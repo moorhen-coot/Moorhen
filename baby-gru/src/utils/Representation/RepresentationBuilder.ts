@@ -522,6 +522,8 @@ export interface BuildRepresentationParams {
     chainName: string | null;
     sequenceResidueRange: [number, number] | null;
     propertyRange: [number, number];
+    propertyName: keyof moorhen.AtomInfo;
+    propertyRangeMode: "within" | "outside";
 }
 
 /**
@@ -594,6 +596,8 @@ export function extractRepresentationParams(representation: MoleculeRepresentati
         visible: representation.visible,
         interfaceVisible: representation.interfaceOption.visible ?? representation.visible,
         propertyRange: copy(snapshot.propertyRange ?? [0, 100]),
+        propertyName: representation.buildParams.propertyName ?? "tempFactor",
+        propertyRangeMode: representation.buildParams.propertyRangeMode ?? "within",
     };
 }
 

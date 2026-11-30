@@ -162,11 +162,11 @@ export const AddCustomRepresentationCard = memo(
                     return;
                 }
 
-                const limits = values.reduce(
-                    ([min, max], value): [number, number] => [
+                const limits: [number, number] = values.reduce<[number, number]>(
+                        ([min, max], value): [number, number] => [
                         Math.min(min, value),
                         Math.max(max, value),
-                    ],
+                    ], 
                     [Infinity, -Infinity]
                 );
 
