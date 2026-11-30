@@ -42,7 +42,7 @@ import {
 } from "@/utils/threeDObjectFactories";
 import { v4 as uuidv4 } from "uuid";
 import { MoorhenMap, MoorhenMolecule } from "@/utils";
-import { autoOpenFiles } from "@/utils/FileLoading";
+import { autoOpenFiles, type FileLoadOptions } from "@/utils/FileLoading";
 import { batchLoadLigands } from "@/utils/BatchLigandLoading";
 import type { BatchLigandSource, BatchLoadLigandsOptions, BatchLoadLigandsResult } from "@/utils/BatchLigandLoading";
 import { loadMtzMaps } from "@/utils/MtzLoading";
@@ -82,6 +82,18 @@ export type LoadFilesResult = {
     molNo: number;
     fileName: string;
 }[];
+
+/**
+ * One file for `MoorhenInstance.files.loadFiles`: a `File`, a URL (as a string or `URL`), or an
+ * object wrapping either, which may also carry {@link FileLoadOptions} for that file.
+ * In the `{ url }` form, `filename` names the downloaded file (by default, the last part of the URL).
+ */
+export type LoadFilesInput =
+    | File
+    | string
+    | URL
+    | ({ url: string | URL; filename?: string } & FileLoadOptions)
+    | ({ file: File } & FileLoadOptions);
 
 /**
  * User preferences as exchanged with a host application: what Moorhen keeps in its preference storage,
@@ -469,7 +481,12 @@ export class MoorhenInstance extends StoreExtension {
              * - a `string`/`string[]` or `URL`/`URL[]` pointing at a file to fetch
              *   (`http(s)://`, `blob:`, `file://` or, in a Node context, a local path)
              * - an object `{ url, filename }` (or an array of them) to fetch a URL and
-             *   give the downloaded file a specific name
+             *   give the downloaded file a specific name (`filename` is optional)
+             * - an object `{ file }` wrapping a `File`
+             *
+             * The object forms also take per-file {@link FileLoadOptions}, e.g.
+             * `{ url, isDifference: true }` to read a map as a difference map whatever its name.
+             * An array may mix the forms.
              *
              * The kind of object created is detected from the file name extension:
              * - `.pdb`, `.ent`, `.cif`, `.mmcif` are read as structures (a `.cif` that
@@ -491,21 +508,14 @@ export class MoorhenInstance extends StoreExtension {
              *   "https://example.com/model.pdb",
              *   { url: "https://example.com/emd.map", filename: "my-map.map" }
              * ]);
+             * @example
+             * await instance.files.loadFiles([
+             *   "https://example.com/model.cif",
+             *   { url: "https://example.com/2fofc.map", active: true },
+             *   { url: "https://example.com/fofc.map", isDifference: true },
+             * ]);
              */
-            async loadFiles(
-                files:
-                    | File[]
-                    | File
-                    | FileList
-                    | string
-                    | string[]
-                    | URL
-                    | URL[]
-                    | { url: string | URL; filename: string }[]
-                    | { url: string | URL; filename: string },
-                origin?: string
-            ): Promise<LoadFilesResult> {
-                let filesArray: File[] = [];
+            async loadFiles(files: LoadFilesInput | LoadFilesInput[] | FileList, origin?: string): Promise<LoadFilesResult> {
                 const getFileFromURL = async (url: string | URL, filename?: string): Promise<File | null> => {
                     const urlString = url instanceof URL ? url.toString() : url;
 
@@ -544,40 +554,38 @@ export class MoorhenInstance extends StoreExtension {
                 const defaultBondSmoothness = store.getState().sceneSettings.defaultBondSmoothness;
                 const backgroundColor = store.getState().sceneSettings.backgroundColor;
 
-                if (files instanceof File) {
-                    filesArray = [files];
-                } else if (typeof FileList !== "undefined" && files instanceof FileList) {
-                    filesArray = Array.from(files);
-                } else if (typeof files === "string") {
-                    filesArray = [await getFileFromURL(files)];
-                } else if (typeof files === "object" && "url" in files) {
-                    filesArray = [
-                        await getFileFromURL(
-                            (files as { url: string | URL; filename: string }).url,
-                            (files as { url: string | URL; filename: string }).filename
-                        ),
-                    ];
-                } else if (Array.isArray(files)) {
-                    if (typeof files[0] === "string" || files[0] instanceof URL) {
-                        filesArray = await Promise.all((files as (string | URL)[]).map(file => getFileFromURL(file)));
-                    } else if (files[0] instanceof File) {
-                        filesArray = files as File[];
-                    } else if (typeof files[0] === "object" && "url" in files[0]) {
-                        filesArray = await Promise.all(
-                            (files as { url: string | URL; filename: string }[]).map(file => getFileFromURL(file.url, file.filename))
-                        );
-                    } else {
-                        console.warn(
-                            "Unrecognized file input format, expected array of strings, URLs, Files, or objects with url and filename properties."
-                        );
+                const fileOptions = new Map<File, FileLoadOptions>();
+                const toFile = async (input: LoadFilesInput): Promise<File | null> => {
+                    if (input instanceof File) return input;
+                    if (typeof input === "string" || input instanceof URL) return getFileFromURL(input);
+                    if (input && typeof input === "object") {
+                        const { isDifference, active, visible } = input;
+                        let file: File | null = null;
+                        if ("file" in input && input.file instanceof File) {
+                            file = input.file;
+                        } else if ("url" in input && input.url) {
+                            file = await getFileFromURL(input.url, input.filename);
+                        }
+                        if (file) {
+                            fileOptions.set(file, { isDifference, active, visible });
+                            return file;
+                        }
                     }
-                }
+                    console.warn("Unrecognized file input, expected a File, a string, a URL, { url, filename } or { file }:", input);
+                    return null;
+                };
 
-                filesArray = filesArray.filter(Boolean);
+                const inputs: LoadFilesInput[] =
+                    typeof FileList !== "undefined" && files instanceof FileList
+                        ? Array.from(files)
+                        : Array.isArray(files)
+                          ? files
+                          : [files as LoadFilesInput];
+                const filesArray: File[] = (await Promise.all(inputs.map(toFile))).filter(Boolean);
                 console.log("Files to load: ", filesArray);
 
                 const createdObjects = await execWhenReady(() =>
-                    autoOpenFiles(filesArray, moorhenInstance, backgroundColor, defaultBondSmoothness)
+                    autoOpenFiles(filesArray, moorhenInstance, backgroundColor, defaultBondSmoothness, fileOptions)
                 );
 
                 for (const callbacks of Object.values(filesLoadedCallbacks)) {

@@ -764,11 +764,27 @@ export const loadGltfFile = async (
     return uniqueId;
 };
 
+/**
+ * Options for one file passed to `MoorhenInstance.files.loadFiles`. Each option is ignored
+ * for file types it does not apply to.
+ * @property isDifference - Map files (.mrc, .map, .ccp4): read as a difference map. Overrides the
+ * guess from the file name (`fofc`, `diff`, `delfwt`, `mfo-dfc`).
+ * @property active - Map files: make this the active map. By default a map becomes active unless
+ * it is a difference map or a local-resolution map.
+ * @property visible - Map files: show the map once loaded. Defaults to true, except for local-resolution maps.
+ */
+export type FileLoadOptions = {
+    isDifference?: boolean;
+    active?: boolean;
+    visible?: boolean;
+};
+
 export const autoOpenFiles = async (
     files: File[],
     moorhenInstance: MoorhenInstance,
     backgroundColor: [number, number, number, number],
-    defaultBondSmoothness: number
+    defaultBondSmoothness: number,
+    fileOptions?: Map<File, FileLoadOptions>
 ) => {
     const areThereMolecules = moorhenInstance.getMoleculeList().length > 0
     const store = moorhenInstance.store;
@@ -972,7 +988,8 @@ export const autoOpenFiles = async (
         ) {
             try {
                 let newMap: MoorhenMap = null;
-                const isDiff = /fofc|diff|delfwt|mfo-?dfc/i.test(file.name);
+                const options = fileOptions?.get(file) ?? {};
+                const isDiff = options.isDifference ?? /fofc|diff|delfwt|mfo-?dfc/i.test(file.name);
                 const isLocres = lowerName.includes("_locres.mrc");
                 try {
                     if (lowerName.endsWith(".gz")) {
@@ -992,12 +1009,10 @@ export const autoOpenFiles = async (
                 if (molecules.length === 0 && !isLocres) {
                     await newMap.centreOnMap();
                 }
-                if (isLocres) {
-                    newMap.showOnLoad = false;
-                }
+                newMap.showOnLoad = options.visible ?? !isLocres;
                 dispatch(addMap(newMap));
                 // Difference maps are never made active by default
-                if (!isLocres && !newMap.isDifference) {
+                if (options.active ?? (!isLocres && !newMap.isDifference)) {
                     dispatch(setActiveMap(newMap));
                 }
                 mapsCreated.push(newMap);
@@ -1007,7 +1022,7 @@ export const autoOpenFiles = async (
                 // dispatch(enqueueSnackbar({ message:"Error reading map files",  variant: "error" }));
                 console.log(`Cannot read files`);
             } finally {
-                document.body.click();
+                if (typeof document !== "undefined") document.body.click();
             }
         } else if (isCubeFileName(file.name)) {
             // A Gaussian Cube. Parsed here and converted to a map per field, so a file of several
@@ -1041,7 +1056,7 @@ export const autoOpenFiles = async (
                     variant: "warning",
                 }));
             } finally {
-                document.body.click();
+                if (typeof document !== "undefined") document.body.click();
             }
         } else if (gltfSidecarNames.has(file.name)) {
             // A buffer or an image belonging to a glTF opened alongside it. Already loaded with

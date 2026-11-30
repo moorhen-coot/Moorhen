@@ -125,6 +125,17 @@ describe('Testing MoorhenMap', () => {
         expect(map_2.isDifference).toBeTruthy();
     })
 
+    test('loadFiles map file with per-file options', async () => {
+        const fileUrl = path.join(__dirname, '..', 'test_data', 'low-res-emd-32143.map');
+        const plain = await moorhenInstance.files.loadFiles(fileUrl)
+        expect(moorhenInstance.getMap(plain[0].uniqueID).isDifference).toBeFalsy();
+
+        const files = await moorhenInstance.files.loadFiles({ url: fileUrl, isDifference: true, visible: false })
+        const map = moorhenInstance.getMap(files[0].uniqueID)
+        expect(map.isDifference).toBeTruthy();
+        expect(map.showOnLoad).toBe(false);
+    })
+
     test('initialise keeps the header info on the map', async () => {
         // MapOriginListener and the map card read map.headerInfo.cell; it used to stay null
         const fileUrl = path.join(__dirname, '..', 'test_data', '5a3h_sigmaa.mtz');

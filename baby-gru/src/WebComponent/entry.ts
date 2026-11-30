@@ -33,7 +33,8 @@ export type {
     MainMenuEntryJSX,
     MainMenuEntryAction,
 } from "../components/menu-system/mainMenuConfig";
-export type { LoadFilesResult, StoredPreferences } from "../InstanceManager/MoorhenInstance";
+export type { LoadFilesResult, LoadFilesInput, StoredPreferences } from "../InstanceManager/MoorhenInstance";
+export type { FileLoadOptions } from "../utils/FileLoading";
 // CCP4 Cloud
 export { createCallbackBackupStorage } from "./ccp4cloud/backupStorage";
 export type { CloudBackup, BackupStorageCallbacks } from "./ccp4cloud/backupStorage";
