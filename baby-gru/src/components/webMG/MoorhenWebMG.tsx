@@ -132,6 +132,9 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList)
     const activeMap = useSelector((state: moorhen.State) => state.generalStates.activeMap)
     const originState = useSelector((state: moorhen.State) => state.sceneSettings.origin)
+    /** Bumped when the next view asked for is to be taken up at once (a session restore). */
+    const cameraSnap = useSelector((state: moorhen.State) => state.glRef.cameraSnap.count)
+    const lastCameraSnap = useRef(cameraSnap)
     const activeMolecule = useSelector((state: moorhen.State) => state.glRef.activeMolecule)
     const draggableMolecule = useSelector((state: moorhen.State) => state.glRef.draggableMolecule)
 
@@ -828,11 +831,15 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
 
     // These two are reconciliation now rather than the way the slab is set: the camera owns it and
     // echoes it back here. They skip when the renderer already agrees, which is what keeps the echo
-    // and the effect from chasing each other over a last-bit difference.
+    // and the effect from chasing each other over a last-bit difference, and when the store holds
+    // the camera's own echo: while the camera eases with auto clip / fog that echo is a step behind,
+    // and writing it back made the two chase each other until React gave up (slab.ts, isEchoOf).
     useEffect(() => {
         if (glRef !== null && typeof glRef !== 'function' && glRef.current) {
             const camera = glRef.current.cameraController.state
             if (Math.abs(camera.clipFront - clipStart) < 1e-9 && Math.abs(camera.clipBack - clipEnd) < 1e-9) return
+            // The camera's own echo, behind it while it eases: not a request (slab.ts, isEchoOf)
+            if (glRef.current.isOwnSlabEcho({ clipStart, clipEnd })) return
             glRef.current.set_clip_range(-clipStart, clipEnd)
             glRef.current.drawScene()
         }
@@ -843,6 +850,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
             const camera = glRef.current.cameraController.state
             if (Math.abs(camera.eyeDistance - camera.fogFront - fogStart) < 1e-9 &&
                 Math.abs(camera.eyeDistance + camera.fogBack - fogEnd) < 1e-9) return
+            if (glRef.current.isOwnSlabEcho({ fogStart, fogEnd })) return
             glRef.current.set_fog_range(fogStart, fogEnd)
             glRef.current.drawScene()
         }
@@ -973,10 +981,19 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
                 { origin: originState, quat, zoom },
                 { origin: glRef.current.origin, quat: glRef.current.myQuat, zoom: glRef.current.zoom })
             if(!isSilent(wanted)){
-                glRef.current.setOriginOrientationAndZoomAnimated(originState,quat,zoom)
+                // A session restore says so: taken up at once rather than eased into. See
+                // glRefSlice.cameraSnap - nobody wants to watch the camera cross the molecule on
+                // opening a file, and the ease is a window in which the move can be interrupted.
+                // Compared against what this effect last saw, so the snap applies to the view it
+                // arrived with and to nothing afterwards.
+                glRef.current.setOriginOrientationAndZoomAnimated(originState, quat, zoom,
+                    { instant: cameraSnap !== lastCameraSnap.current })
             }
         }
-    }, [zoom,quat,originState])
+        // Consumed whether or not the renderer was there to take it, or a snap dispatched before
+        // it mounted would wait and turn some later, unrelated centring into a jump.
+        lastCameraSnap.current = cameraSnap
+    }, [zoom,quat,originState,cameraSnap])
 
     return  <>
                 <figure style={{position: "absolute", top: 0, left: 0, width: `${width}px`, height: `${height}px`, margin: "0px"}}>
