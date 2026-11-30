@@ -159,29 +159,25 @@ export const ResidueSelectionSection = (props: ResidueSelectionSectionProps) => 
                         <option value="outside">Outside range</option>
                     </MoorhenSelect>
 
-                    <label>Minimum</label>
-                    <input
-                        type="number"
-                        min={propertyLimits?.[0]}
-                        max={propertyLimits?.[1]}
-                        disabled={!propertyLimits}
+                    <MoorhenSlider
+                        type="range"
                         value={propertyRange[0]}
-                        onChange={e =>
-                            setPropertyRange([Number(e.target.value), propertyRange[1]])
+                        value2={propertyRange[1]}
+                        setValue={value =>
+                            setPropertyRange([value, propertyRange[1]])
                         }
-                    />
-
-                    <label>Maximum</label>
-                    <input
-                        type="number"
-                        min={propertyLimits?.[0]}
-                        max={propertyLimits?.[1]}
-                        disabled={!propertyLimits}
-                        value={propertyRange[1]}
-                        onChange={e =>
-                            setPropertyRange([propertyRange[0], Number(e.target.value)])
+                        setValue2={value =>
+                            setPropertyRange([propertyRange[0], value])
                         }
-
+                        minVal={propertyLimits?.[0] ?? 0}
+                        maxVal={propertyLimits?.[1] ?? 100}
+                        sliderTitle={propertyName === "tempFactor" ? "B-factor range" : "Occupancy range"}
+                        decimalPlaces={propertyName === "occupancy" ? 2 : 1}
+                        showButtons={false}
+                        showLabels={false}
+                        showTicks={false}
+                        usePreciseInput={true}
+                        isDisabled={!propertyLimits}
                     />
                 </>
             )}
