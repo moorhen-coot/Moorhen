@@ -12,11 +12,10 @@ import {
     setAllowMergeFittedLigand,
     setAllowScripting,
     setDisableFileUpload,
-    setTheme,
     setViewOnly,
 } from "../../store/generalStatesSlice";
 import { setRequestDrawScene } from "../../store/glRefSlice";
-import { setEnableAtomHovering, setHoveredAtom } from "../../store/hoveringStatesSlice";
+import {  setHoveredAtom } from "../../store/hoveringStatesSlice";
 import { MOORHEN_ATOM_TAG_KIND, MOORHEN_MESH_RESIDUE_TAG_KIND } from "../../utils/enums";
 import { addAvailableFontList, emptyAvailableFonts } from "../../store/labelSettingsSlice";
 import { setRefinementSelection } from "../../store/refinementSettingsSlice";
@@ -109,7 +108,6 @@ export const MoorhenContainer = (props: ContainerProps) => {
         allowScripting = true,
         allowAddNewFittedLigand = false,
         allowMergeFittedLigand = true,
-        viewOnly = false,
         aceDRGInstance = null,
         webComponentMode = false,
     } = props;
@@ -118,6 +116,8 @@ export const MoorhenContainer = (props: ContainerProps) => {
     const glRef = props.glRef ? props.glRef : innerGlRef;
     //const innerLastHoveredAtomRef = useRef<null | moorhen.HoveredAtom>(null);
     //const lastHoveredAtomRef = props.lastHoveredAtomRef ? props.lastHoveredAtomRef : innerLastHoveredAtomRef;
+
+    const viewOnly = useSelector((state: RootState) => state.generalStates.viewOnly);
 
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
     const maps = useSelector((state: moorhen.State) => state.maps);
@@ -419,7 +419,7 @@ export const MoorhenContainer = (props: ContainerProps) => {
         const startupEffect = async () => {
             if (!window.gemmiModule) windowGemmiLoader(`${urlPrefix}/wasm/`);
             setWindowDimensions();
-            dispatch(setViewOnly(viewOnly));
+            dispatch(setViewOnly(props.viewOnly?? false));
             dispatch(setDisableFileUpload(disableFileUploads));
             dispatch(setAllowScripting(allowScripting));
             dispatch(setAllowAddNewFittedLigand(allowAddNewFittedLigand));
@@ -561,7 +561,7 @@ export const MoorhenContainer = (props: ContainerProps) => {
                 data-theme={isDark ? "dark" : "light"}
             >
                 <div className="moorhen__viewport-container" style={viewportStyle}>
-                    <MoorhenMainMenu />
+                    {!viewOnly && <MoorhenMainMenu />}
                     <PopupControls />
                     <SnackBars />
                     <ActivityIndicator />

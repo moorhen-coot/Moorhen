@@ -13,6 +13,7 @@ export const BottomPanelContainer = () => {
     const sidePanelIsOpen = useSelector((state: RootState) => state.globalUI.shownSidePanel);
     const [activePanels] = useState<BottomPanelIDs[]>(["sequences-viewer", "validation"]);
     const [containerHeight, setContainerHeight] = useState<number | null>(null);
+    const viewOnly = useSelector((state: RootState) => state.generalStates.viewOnly);
     const contentRef = useRef<HTMLDivElement | null>(null);
     const width = `calc(100% - ${sidePanelIsOpen ? sidePanelWidth : 0}px)`;
     const shownPanel = useSelector((state: RootState) => state.bottomPanels.shownBottomPanel);
@@ -41,7 +42,6 @@ export const BottomPanelContainer = () => {
                 dispatch(setBottomPanelHeight(contentRef.current?.scrollHeight ?? 0));
             }, 250);
         }
-            // dispatch(setBottomPanelHeight(contentRef.current.scrollHeight));
         );
 
         resizeObserver.observe(contentRef.current);
@@ -70,7 +70,7 @@ export const BottomPanelContainer = () => {
             <div ref={contentRef} style={{ padding: "0", margin: "0" }}>
                 <div className="moorhen__bottom-panel-tabs-container">
                     <SequenceViewerTab/>
-                    <ValidationTab/>
+                    {!viewOnly && <ValidationTab/>}
                 </div>
                 {panels}
             </div>
