@@ -46,7 +46,7 @@ import { AnaglyphCombine, anaglyphUniforms } from './anaglyphCombine';
 import { type HoverHighlight, type HoverOverlay, NO_HIGHLIGHT, NO_HOVER, type SubBufferHighlight, hoverHighlight } from './hoverHighlight';
 import { HoverOverlayLayer } from './hoverOverlay';
 import {
-    ColourSource, FRAME_FLOATS, MeshChunk, PreviewCameraSource, PreviewDraw, PreviewPlan, PreviewView, effectSettings, frameUniforms, hoverSphereRadius, interactiveGlow, interactiveModel, planMeshChunks, planPreview, previewViews, symmetryCopyGrey, viewShows,
+    ColourSource, FRAME_FLOATS, MeshChunk, PreviewCameraSource, PreviewDraw, PreviewPlan, PreviewView, effectSettings, frameUniforms, hoverSphereRadius, interactiveGlow, interactiveModel, planMeshChunks, planFrame, previewViews, symmetryCopyGrey, viewShows,
 } from './previewScene';
 
 
@@ -640,7 +640,9 @@ export class WebGPUPreviewRenderer {
     private drawFrame(displayBuffers: readonly DisplayBuffer[], camera: PreviewCameraSource, gpuDraws: readonly PreviewGpuDraw[],
                       target: FrameTarget): PreviewFrameReport {
         const started = performance.now();
-        const plan = planPreview(displayBuffers);
+        // The whole scene goes to syncResources, so leaving the hover balls out of a picture's
+        // plan does not throw their GPU copies away.
+        const plan = planFrame(displayBuffers, camera.hoverSuppressed);
         const uploads = this.syncResources(displayBuffers, plan.draws);
         // What the hover lights: read by writeDrawBlocks and drawHoverOverlay, in every view.
         this.hover = hoverHighlight(camera, displayBuffers);

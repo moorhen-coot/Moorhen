@@ -17,6 +17,9 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import { hoverHighlight } from "../../src/WebGPUComponents/hoverHighlight";
 import { drawThenCapture } from "../../src/utils/keyframeThumbnail";
+import { leftOutOfPicture } from "../../src/WebGLgComponents/hoverSuppression";
+import { createWebGLBuffers } from "../../src/WebGLgComponents/createWebGLBuffers";
+import { planFrame } from "../../src/WebGPUComponents/previewScene";
 
 const source = (path: string) => readFileSync(join(__dirname, "../../src", path), "utf8");
 
@@ -134,5 +137,74 @@ describe("the capture paths", () => {
         const player = source("utils/moviePlayer.ts");
         const preview = player.slice(player.indexOf("export function previewMovie"));
         expect(preview).not.toContain("hoverSuppressed");
+    });
+});
+
+describe("the hover balls", () => {
+    // The gold spheres on a hovered atom. Unlike the rest of the hover they are not state the
+    // renderer reads but display buffers of their own (isHoverBuffer), so emptying the hover
+    // state leaves them drawn. The screenshot button used to clear them; once it stopped, they
+    // were in every picture taken with the pointer on an atom.
+
+    /** Perfect spheres as they arrive: origin, size (x3) and colour per sphere. */
+    const spheres = (hover: boolean) => {
+        const buffer = createWebGLBuffers({
+            prim_types: [["PERFECT_SPHERES"]],
+            vert_tri: [[new Float32Array([0, 0, 0, 3, 0, 0])]],
+            norm_tri: [[new Float32Array([0, 0, 0, 3, 0, 0])]],
+            col_tri: [[new Float32Array([1, 0, 0, 1, 0, 0, 1, 1])]],
+            idx_tri: [[new Uint32Array([0, 1])]],
+            instance_origins: [[new Float32Array([0, 0, 0, 3, 0, 0])]],
+            instance_sizes: [[new Float32Array([0.5, 0.5, 0.5, 0.7, 0.7, 0.7])]],
+            instance_orientations: [[new Float32Array(32)]],
+            instance_use_colors: [[true]],
+        }, 0);
+        buffer.isHoverBuffer = hover;
+        return buffer;
+    };
+
+    it("are left out of a picture, and nothing else is", () => {
+        expect(leftOutOfPicture({ isHoverBuffer: true }, true)).toBe(true);
+        expect(leftOutOfPicture({ isHoverBuffer: false }, true)).toBe(false);
+        expect(leftOutOfPicture({} as never, true)).toBe(false);
+    });
+
+    it("stay on screen when no picture is being taken", () => {
+        expect(leftOutOfPicture({ isHoverBuffer: true }, false)).toBe(false);
+        expect(leftOutOfPicture({ isHoverBuffer: true }, undefined)).toBe(false);
+    });
+
+    it("are not in a WebGPU picture's plan, and the atoms beside them are", () => {
+        const atoms = spheres(false);
+        const balls = spheres(true);
+        const onScreen = planFrame([atoms, balls], false);
+        expect(onScreen.draws.map(draw => draw.buffer)).toEqual([atoms, balls]);
+        expect(onScreen.spheres).toBe(4);
+
+        const picture = planFrame([atoms, balls], true);
+        expect(picture.draws.map(draw => draw.buffer)).toEqual([atoms]);
+        expect(picture.spheres).toBe(2);
+        expect(picture.skipped).toEqual({});
+    });
+
+    it("keep their GPU copies through a WebGPU picture", () => {
+        // The plan leaves them out; the scene handed to syncResources must not, or every
+        // screenshot would throw the balls' buffers away and upload them again afterwards.
+        const renderer = source("WebGPUComponents/previewRenderer.ts");
+        const frame = renderer.slice(renderer.indexOf("private drawFrame("));
+        expect(frame).toContain("const plan = planFrame(displayBuffers, camera.hoverSuppressed);");
+        expect(frame).toContain("this.syncResources(displayBuffers, plan.draws)");
+        // drawFrame is the only way into a frame, so no other plan can let them back in.
+        expect(renderer).not.toMatch(/planPreview\(/);
+    });
+
+    it("are skipped by every WebGL pass, inside drawTriangles' buffer loop", () => {
+        const drawCore = source("WebGLgComponents/mgWebGLParts/drawCore.ts");
+        const drawTriangles = drawCore.slice(drawCore.indexOf("export function drawTriangles("));
+        const loop = drawTriangles.slice(drawTriangles.indexOf("const idx = drawOrder[n]"));
+        const skip = loop.indexOf("if (leftOutOfPicture(displayBuffers[idx], hoverSuppressed)) {");
+        expect(skip).toBeGreaterThan(-1);
+        // Before anything is bound or drawn for the buffer.
+        expect(skip).toBeLessThan(loop.indexOf("const bufferTypes = displayBuffers[idx].bufferTypes"));
     });
 });

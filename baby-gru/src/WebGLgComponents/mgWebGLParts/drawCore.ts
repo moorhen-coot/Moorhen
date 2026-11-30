@@ -18,6 +18,7 @@ import { beginGpuTimer, endGpuTimer, recordFrame, renderStats, waitForGpu } from
 import { ensureDepthPeelResolveBuffer, resolveDepthPeelResolveBuffer } from './framebuffers';
 import { SCREENSHOT_HARD_SHADOW_RADIUS_TEXELS, SCREENSHOT_SOFT_SHADOW_TARGET_TEXELS, SOFT_SHADOW_TARGET_TEXELS, fitShadowFrustum, lightAxes, radiusAbout, softShadowRegion } from '../shadowFrustum';
 import { anaglyphChannels } from '../anaglyph';
+import { leftOutOfPicture } from '../hoverSuppression';
 
 /** A bounding box over the shadow casters, with the diagonal the rest of the renderer calls the atom span. */
 interface ShadowCasterBounds {
@@ -608,6 +609,12 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
             }
 
             if (!displayBuffers[idx].visible) {
+                continue;
+            }
+
+            // The hover balls are buffers, not hover state, so the locals above cannot empty
+            // them: while a picture is taken they are left out here instead, in every pass.
+            if (leftOutOfPicture(displayBuffers[idx], hoverSuppressed)) {
                 continue;
             }
 
