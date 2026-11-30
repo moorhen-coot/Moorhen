@@ -1,5 +1,5 @@
 import { useDispatch, useSelector, useStore } from "react-redux";
-import { memo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useCommandCentre } from "@/InstanceManager";
 import { RootState, enqueueSnackbar } from "@/store";
 import { MoleculeRepresentation, RepresentationStyles } from "@/utils/Representation/MoorhenMoleculeRepresentation";
@@ -20,9 +20,16 @@ import { ColourSettingsSection } from "./components/ColourSettingsSection";
 import { FilterToggles } from "./components/FilterToggles";
 import { NeighbourhoodSettings } from "./components/NeighbourhoodSettings";
 import { ResidueEnvironmentStyleSelectors } from "./components/ResidueEnvironmentStyleSelectors";
-import { ResidueSelectionRuleType, ResidueSelectionSection } from "./components/ResidueSelectionSection";
+// import { ResidueSelectionRuleType, ResidueSelectionSection } from "./components/ResidueSelectionSection";
 import { StyleSelector } from "./components/StyleSelector";
-import { extractRepresentationParams, getNonCustomAlpha } from "../../../../utils/Representation/RepresentationBuilder";
+// import { extractRepresentationParams, getNonCustomAlpha } from "../../../../utils/Representation/RepresentationBuilder";
+import { ResidueSelectionRuleType, ResidueSelectionSection, AtomProperty } from "./components/ResidueSelectionSection";
+import {
+    extractRepresentationParams,
+    getNonCustomAlpha,
+    cidModel,
+    withCidModel,
+} from "../../../../utils/Representation/RepresentationBuilder";
 
 export const AddCustomRepresentationCard = memo(
     function AddCustomRepresentationCard(props: {
@@ -92,7 +99,20 @@ export const AddCustomRepresentationCard = memo(
         const [sequenceResidueRange, setSequenceResidueRange] = useState<[number, number] | null>(
             existingParams?.sequenceResidueRange ?? null
         );
-        
+        const [propertyRange, setPropertyRange] = useState<[number, number]>(
+            existingParams?.propertyRange ?? [0, 100]
+        );
+        const [propertyName, setPropertyName] = useState<AtomProperty>(
+            existingParams?.propertyName === "occupancy" ? "occupancy" : "tempFactor"
+        );
+
+        const [propertyRangeMode, setPropertyRangeMode] = useState<"within" | "outside">(
+            existingParams?.propertyRangeMode ?? "within"
+        );
+        const [propertyLimits, setPropertyLimits] = useState<[number, number] | null>(null);
+
+
+
         const [cid, setCid] = useState<string>(existingParams?.cid ?? "/*/*/*/*:*");
         const [adaptBondOOF, setAdaptBondOOF] = useState<RepresentationStyles>("CRs");
         const [adaptDist, setAdaptDist] = useState<number>(props.representation?.residueEnvironmentOptions.adaptiveDist ?? 8.0);
@@ -112,7 +132,59 @@ export const AddCustomRepresentationCard = memo(
             props.representation ?? new MoleculeRepresentation(representationStyle, "/*/*/*/*:*", commandCentre.current)
         );
         representationRef.current.interfaceOption.selectionType = ruleType !== "neighbourhood" ? ruleType : "molecule";
+       
+        useEffect(() => {
+            if (ruleType !== "property-range" || !selectedChain) {
+                setPropertyLimits(null);
+                return;
+            }
 
+            let cancelled = false;
+
+            const retrievePropertyLimits = async () => {
+                const chainCid = withCidModel(
+                    `//${selectedChain}/*/:*`,
+                    cidModel(cid)
+                );
+
+                const atoms = await props.molecule.gemmiAtomsForCid(chainCid, true);
+
+                if (cancelled) return;
+
+                const values = atoms
+                    .map(atom => atom[propertyName])
+                    .filter((value): value is number =>
+                        typeof value === "number" && Number.isFinite(value)
+                    );
+
+                if (values.length === 0) {
+                    setPropertyLimits(null);
+                    return;
+                }
+
+                const limits = values.reduce(
+                    ([min, max], value): [number, number] => [
+                        Math.min(min, value),
+                        Math.max(max, value),
+                    ],
+                    [Infinity, -Infinity]
+                );
+
+                setPropertyLimits(limits);
+                setPropertyRange(limits);
+            };
+
+            retrievePropertyLimits().catch(error => {
+                if (!cancelled) {
+                    console.error("Failed to retrieve property limits:", error);
+                    setPropertyLimits(null);
+                }
+            });
+
+            return () => {
+                cancelled = true;
+            };
+        }, [props.molecule, ruleType, selectedChain, propertyName, cid]);
 
 
         const isThereLigand: boolean = props.molecule.ligands.length > 0;
@@ -190,6 +262,9 @@ export const AddCustomRepresentationCard = memo(
                         nonCustomOpacity: nonCustomAlpha,
                         viewDependentTransparency,
                         hbondedTo,
+                        propertyRange,
+                        propertyName,  
+                        propertyRangeMode,
                     });
 
                     if (!representation) {
@@ -239,6 +314,9 @@ export const AddCustomRepresentationCard = memo(
                         nonCustomOpacity: nonCustomAlpha,
                         viewDependentTransparency,
                         hbondedTo,
+                        propertyRange,
+                        propertyName,
+                        propertyRangeMode,
                     });}
 
                     else {
@@ -298,6 +376,13 @@ export const AddCustomRepresentationCard = memo(
                             setCid={setCid}
                             setRestrictToNeighbours={setRestrictToNeighbours}
                             isThereLigand={isThereLigand}
+                            propertyRange={propertyRange}
+                            setPropertyRange={setPropertyRange}
+                            propertyName={propertyName}
+                            setPropertyName={setPropertyName}
+                            propertyRangeMode={propertyRangeMode}
+                            setPropertyRangeMode={setPropertyRangeMode}
+                            propertyLimits={propertyLimits}
                         />
                     )}
                     <FilterToggles
