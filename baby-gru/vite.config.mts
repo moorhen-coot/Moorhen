@@ -14,7 +14,7 @@ const enableCompilerDiagnostics = process.env.MOORHEN_COMPILER_DIAGNOSTICS === "
 export default defineConfig({
     resolve: {
         alias: {
-            "@": path.resolve(__dirname, "./src"),
+            "@": path.resolve(import.meta.dirname, "./src"),
         },
     },
     css: {
