@@ -1,4 +1,3 @@
-//import react from '@vitejs/plugin-react-swc';
 import react from "@vitejs/plugin-react";
 import path from "path";
 import { defineConfig } from "vite";
@@ -7,11 +6,10 @@ import checker from "vite-plugin-checker";
 import crossOriginIsolation from "vite-plugin-cross-origin-isolation";
 // import { VitePWA } from "vite-plugin-pwa";
 import svgr from "vite-plugin-svgr";
-import topLevelAwait from "vite-plugin-top-level-await";
-import wasm from "vite-plugin-wasm";
 
 
 const enableTypeCheck = process.env.MOORHEN_TYPECHECK === "1";
+const enableCompilerDiagnostics = process.env.MOORHEN_COMPILER_DIAGNOSTICS === "1";
 
 export default defineConfig({
     resolve: {
@@ -51,10 +49,10 @@ export default defineConfig({
                 },
             },
         }),
-        react({ babel: { plugins: ["babel-plugin-react-compiler"] } }),
-        //react(),
-        wasm(),
-        topLevelAwait(),
+        // React Compiler via the Rust/Oxc port (experimental). The old `babel` option is
+        // silently ignored by plugin-react >= 6, so don't reintroduce it here.
+        // Set MOORHEN_COMPILER_DIAGNOSTICS=1 to log recoverable compiler warnings.
+        react({ compiler: { logDiagnostics: enableCompilerDiagnostics } }),
         crossOriginIsolation(),
         ...(enableTypeCheck
             ? [
