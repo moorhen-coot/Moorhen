@@ -1,17 +1,16 @@
 import { useDispatch, useSelector, } from "react-redux";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ActivityCompat } from "@/components/interface-base/Compatibility";
-import { RootState, setBottomPanelHeight } from "@/store";
+import { RootState, setBottomPanelHeight, setShownBottomPanel } from "@/store";
 import { BottomPanelIDs, BottomPanelsList } from "./BottomPanelsList";
 import { PanelErrorBoundary } from "../../interface-base";
-import {  SequenceViewerTab } from "./SequenceViewerPanel/SequenceViewerTab";
+import { SequenceViewerTab } from "./SequenceViewerPanel/SequenceViewerTab";
 import { ValidationTab } from "./SequenceViewerPanel/ValidationTab";
 import "./bottom-panel.css";
 
 export const BottomPanelContainer = () => {
     const sidePanelWidth = useSelector((state: RootState) => state.globalUI.sidePanelWidth);
     const sidePanelIsOpen = useSelector((state: RootState) => state.globalUI.shownSidePanel);
-    const [activePanels] = useState<BottomPanelIDs[]>(["sequences-viewer", "validation"]);
     const [containerHeight, setContainerHeight] = useState<number | null>(null);
     const viewOnly = useSelector((state: RootState) => state.generalStates.viewOnly);
     const contentRef = useRef<HTMLDivElement | null>(null);
@@ -19,6 +18,14 @@ export const BottomPanelContainer = () => {
     const shownPanel = useSelector((state: RootState) => state.bottomPanels.shownBottomPanel);
 
     const dispatch = useDispatch();
+
+    // Validation is hidden in view-only mode: don't mount it, and close it if it was open when view-only was turned on.
+    const activePanels: BottomPanelIDs[] = viewOnly ? ["sequences-viewer"] : ["sequences-viewer", "validation"];
+    useEffect(() => {
+        if (viewOnly && shownPanel === "validation") {
+            dispatch(setShownBottomPanel(null));
+        }
+    }, [viewOnly, shownPanel, dispatch]);
 
     useLayoutEffect(() => {
         if (!contentRef.current) {

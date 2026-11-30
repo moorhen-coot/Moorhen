@@ -415,11 +415,16 @@ export const MoorhenContainer = (props: ContainerProps) => {
         if (cootInitialized && !window.MathJax) loadMathjax(`${urlPrefix}`);
     }, [cootInitialized]);
 
+    // Keep the store in sync with the prop so hosts can toggle view-only at runtime.
+    // Skipped when the prop is undefined so it doesn't override store.extension.setViewOnly().
+    useEffect(() => {
+        if (props.viewOnly !== undefined) dispatch(setViewOnly(props.viewOnly));
+    }, [props.viewOnly, dispatch]);
+
     useEffect(() => {
         const startupEffect = async () => {
             if (!window.gemmiModule) windowGemmiLoader(`${urlPrefix}/wasm/`);
             setWindowDimensions();
-            dispatch(setViewOnly(props.viewOnly?? false));
             dispatch(setDisableFileUpload(disableFileUploads));
             dispatch(setAllowScripting(allowScripting));
             dispatch(setAllowAddNewFittedLigand(allowAddNewFittedLigand));
