@@ -1106,7 +1106,6 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         return isEchoOf(values, this.lastEchoedSlab)
     }
 
-
     /**
      * Tell the store where the view ended up.
      *

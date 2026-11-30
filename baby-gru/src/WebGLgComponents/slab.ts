@@ -137,5 +137,11 @@ export function slabDifference(wanted: StoreSlab, held: StoreSlab): Partial<Stor
  */
 export function isEchoOf(values: Partial<StoreSlab>, echoed: StoreSlab | null): boolean {
     if (!echoed) return false;
-    return (Object.keys(values) as (keyof StoreSlab)[]).every(key => Math.abs(values[key] - echoed[key]) < SLAB_EPSILON);
+    const keys = Object.keys(values) as (keyof StoreSlab)[];
+    // Nothing is not an echo. `every` on an empty list is true, which would answer "yes, leave the
+    // camera alone" to a caller that asked about no values at all - the one answer that cannot be
+    // checked against anything. Both callers today pass a pair; this is so a third cannot be quietly
+    // wrong.
+    if (keys.length === 0) return false;
+    return keys.every(key => Math.abs(values[key] - echoed[key]) < SLAB_EPSILON);
 }
