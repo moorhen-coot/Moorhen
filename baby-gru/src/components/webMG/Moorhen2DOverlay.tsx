@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { DamageRegion, chromeDamageRegions, regionsToClear } from "../../utils/chromeDamageRegions";
 import { useDispatch, useSelector, useStore } from 'react-redux'
 import * as quat4 from 'gl-matrix/quat';
@@ -8,8 +8,9 @@ import { get_grid } from "../../utils/utils"
 import { addImageOverlay, addTextOverlay, addSvgPathOverlay, addFracPathOverlay, emptyOverlays } from "../../store/overlaysSlice"
 import { quatToMat4, quat4Inverse } from '../../WebGLgComponents/quatToMat4.js';
 import { contrastingTextColour, latexToImage } from '../../utils/textStyle';
-import type { Overlay2DTextFrac } from '../../store/overlaysSlice';
-import { fracPathPairs } from '../../store/overlaysSlice';
+import type { Overlay2DFracPath, Overlay2DObject, Overlay2DSvgPath, Overlay2DTextFrac } from '../../store/overlaysSlice';
+import { anyOverlayBehindScene, fracPathPairs, overlaysInDrawOrder } from '../../store/overlaysSlice';
+import { setRequestDrawScene } from '../../store/glRefSlice';
 import { textBoxFromMetrics } from '../../utils/overlay2DGeometry';
 import { drawShape, rotateAbout } from '../../utils/overlay2DDraw';
 import {  RootState } from '../../store/MoorhenReduxStore';
@@ -18,12 +19,15 @@ import { MoorhenStack } from "../interface-base";
 import "./UoY-legal.css"
 
 interface ImageFrac2D {
+    /** The image or LaTeX text overlay this draws, which places it in the draw order. */
+    uniqueId?: string
     x: number
     y: number
     width: number
     height: number
     img: HTMLImageElement
-    zIndex: number;
+    /** No longer used: the draw order places images. */
+    zIndex?: number;
     /** Pixels from the top of the image to its baseline, which is what sits at y. 0 puts the top at y. */
     ascent?: number;
     /** Clockwise turn in degrees, about the middle of the image. */
@@ -45,7 +49,7 @@ export const latexOverlayImages = async (textOverlays: Overlay2DTextFrac[], back
         const colour = t.fillStyle || t.strokeStyle || contrastingTextColour(backgroundColor)
         const latex = await latexToImage(t.text, t.fontPixelSize, colour, resolution)
         if (latex) {
-            images.push({ x: t.x, y: t.y, img: latex.img, width: latex.width, height: latex.height, ascent: latex.ascent, zIndex: t.zIndex, rotation: t.rotation })
+            images.push({ uniqueId: t.uniqueId, x: t.x, y: t.y, img: latex.img, width: latex.width, height: latex.height, ascent: latex.ascent, zIndex: t.zIndex, rotation: t.rotation })
         }
     }
     return images
@@ -158,16 +162,23 @@ function drawArrow(ctx, fromx, fromy, tox, toy, arrowWidth, color, scale){
     ctx.restore();
 }
 
-export const drawOn2DContext = (canvas2D_ctx: CanvasRenderingContext2D, width: number, height: number, scale: number, helpText: string[], images: ImageFrac2D[], drawQuat: quat4, zIndex: number, store: Store<RootState>) => {
+/** Which of the two 2D canvases: the one under the 3D scene, or the one over it. */
+export type Overlay2DLayer = "behind" | "front"
+
+/**
+ * Draw the 2D objects of one layer, in the draw order (store/overlaysSlice.ts drawOrder): those
+ * behind the 3D scene, or those in front of it with the help text, the callbacks and the chrome
+ * (scale bar, crosshairs, axes) over them.
+ *
+ * @param background - Behind only: fill with the background colour first. The 3D view is drawn
+ *   see-through while anything is behind it, so the colour has to come from here.
+ */
+export const drawOn2DContext = (canvas2D_ctx: CanvasRenderingContext2D, width: number, height: number, scale: number, helpText: string[], images: ImageFrac2D[], drawQuat: quat4, layer: Overlay2DLayer, store: Store<RootState>, options: { background?: boolean } = {}) => {
 
     if(!canvas2D_ctx) return
 
     const backgroundColor = store.getState().sceneSettings.backgroundColor
 
-    const imageOverlays = store.getState().overlays.imageOverlayList
-    const textOverlays = store.getState().overlays.textOverlayList
-    const svgPathOverlays = store.getState().overlays.svgPathOverlayList
-    const fracPathOverlays = store.getState().overlays.fracPathOverlayList
     const callbacks = store.getState().overlays.callBacks
     const zoom = store.getState().sceneSettings.zoom
     const quat = drawQuat
@@ -185,32 +196,17 @@ export const drawOn2DContext = (canvas2D_ctx: CanvasRenderingContext2D, width: n
     const molecules = store.getState().molecules.moleculeList
 
     const bright_y = backgroundColor[0] * 0.299 + backgroundColor[1] * 0.587 + backgroundColor[2] * 0.114
+    const defaultColour = bright_y < 0.5 ? "white" : "black"
 
-    let help_y = 90 // This is a bit bigger than the bird hopefully
-    canvas2D_ctx.font = "12px helvetica"
-    const textMetric = canvas2D_ctx.measureText("Mgq!^(){}|'\"~`√∫Å");
-    const actualHeight = textMetric.fontBoundingBoxAscent + textMetric.fontBoundingBoxDescent;
+    const { behind, front } = overlaysInDrawOrder(store.getState().overlays)
+    // Images and typeset LaTeX, by the object they draw.
+    const imageOf = new Map<string, ImageFrac2D>()
+    images.forEach(img => { if(img.uniqueId) imageOf.set(img.uniqueId, img) })
 
-    canvas2D_ctx.lineWidth = scale
-
-    helpText.toReversed().forEach(t => {
-        canvas2D_ctx.save()
-        if(bright_y<0.5)
-           canvas2D_ctx.fillStyle = "white"
-        else
-           canvas2D_ctx.fillStyle = "black"
-        canvas2D_ctx.fillText(t,10,help_y)
-        help_y += actualHeight
-        canvas2D_ctx.restore()
-    })
-
-    textOverlays.forEach(t => {
-        // LaTeX arrives typeset, among the images.
-        if(t.latex) return
-        if((!t.zIndex&&zIndex===0)||(t.zIndex===zIndex)){
+    const drawText = (t: Overlay2DTextFrac) => {
         canvas2D_ctx.save()
         canvas2D_ctx.beginPath()
-        if(t.lineWidth) canvas2D_ctx.lineWidth = t.lineWidth * scale
+        canvas2D_ctx.lineWidth = t.lineWidth ? t.lineWidth * scale : scale
         canvas2D_ctx.font = Math.floor(t.fontPixelSize*scale) +"px "+t.fontFamily
         if(t.rotation){
             // About the middle of the text, as the handles turn it.
@@ -218,49 +214,24 @@ export const drawOn2DContext = (canvas2D_ctx: CanvasRenderingContext2D, width: n
             rotateAbout(canvas2D_ctx, t.x*width + (minX+maxX)/2, t.y*height + (minY+maxY)/2, t.rotation)
         }
         if(t.drawStyle==="stroke"){
-            if(t.strokeStyle){
-                canvas2D_ctx.strokeStyle = t.strokeStyle
-            } else {
-                if(bright_y<0.5)
-                    canvas2D_ctx.strokeStyle = "white"
-                else
-                    canvas2D_ctx.strokeStyle = "black"
-            }
+            canvas2D_ctx.strokeStyle = t.strokeStyle || defaultColour
             canvas2D_ctx.strokeText(t.text,t.x*width,t.y*height)
         } else {
-            if(t.fillStyle){
-                canvas2D_ctx.fillStyle = t.fillStyle
-            } else {
-                if(bright_y<0.5)
-                    canvas2D_ctx.fillStyle = "white"
-                else
-                    canvas2D_ctx.fillStyle = "black"
-            }
+            canvas2D_ctx.fillStyle = t.fillStyle || defaultColour
             canvas2D_ctx.fillText(t.text,t.x*width,t.y*height)
         }
         canvas2D_ctx.restore()
-        }
-    })
+    }
 
-    canvas2D_ctx.lineWidth = 1.0
-    canvas2D_ctx.scale(scale, scale);
-
-    svgPathOverlays.forEach(t => {
-        if((!t.zIndex&&zIndex===0)||(t.zIndex===zIndex)){
+    const drawSvgPath = (t: Overlay2DSvgPath) => {
         canvas2D_ctx.save()
+        // In the path's own units, which are CSS pixels.
+        canvas2D_ctx.scale(scale, scale)
         if(t.offset) canvas2D_ctx.translate(t.offset[0], t.offset[1])
         const p = new Path2D(t.path)
-        if(t.lineWidth) canvas2D_ctx.lineWidth = t.lineWidth
-        else canvas2D_ctx.lineWidth = 1.0
+        canvas2D_ctx.lineWidth = t.lineWidth ? t.lineWidth : 1.0
         if(t.drawStyle==="stroke"){
-            if(t.strokeStyle){
-                canvas2D_ctx.strokeStyle = t.strokeStyle
-            } else {
-                if(bright_y<0.5)
-                    canvas2D_ctx.strokeStyle = "white"
-                else
-                    canvas2D_ctx.strokeStyle = "black"
-            }
+            canvas2D_ctx.strokeStyle = t.strokeStyle || defaultColour
             canvas2D_ctx.stroke(p)
         } else {
             if(t.fillStyle&&t.drawStyle!=="gradient"){
@@ -276,53 +247,33 @@ export const drawOn2DContext = (canvas2D_ctx: CanvasRenderingContext2D, width: n
                 })
                 canvas2D_ctx.fillStyle = grad
             } else {
-                if(bright_y<0.5)
-                    canvas2D_ctx.fillStyle = "white"
-                else
-                    canvas2D_ctx.fillStyle = "black"
+                canvas2D_ctx.fillStyle = defaultColour
             }
             canvas2D_ctx.fill(p)
         }
         canvas2D_ctx.restore()
+    }
+
+    const drawImage = (img: ImageFrac2D | undefined) => {
+        if(!img || !img.img) return
+        try {
+            const left = width*img.x
+            const top = height*img.y-(img.ascent ?? 0)*scale
+            canvas2D_ctx.save()
+            rotateAbout(canvas2D_ctx, left + img.width*scale/2, top + img.height*scale/2, img.rotation)
+            canvas2D_ctx.drawImage(img.img,left,top,img.width*scale,img.height*scale)
+            canvas2D_ctx.restore()
+        } catch(e) {
+            console.log("Failed to draw image")
         }
-    })
+    }
 
-    canvas2D_ctx.scale(1.0/scale, 1.0/scale);
-
-    images.forEach(img => {
-        if((!img.zIndex&&zIndex===0)||(img.zIndex===zIndex)){
-            if(img.img){
-                try {
-                    const left = width*img.x
-                    const top = height*img.y-(img.ascent ?? 0)*scale
-                    canvas2D_ctx.save()
-                    rotateAbout(canvas2D_ctx, left + img.width*scale/2, top + img.height*scale/2, img.rotation)
-                    canvas2D_ctx.drawImage(img.img,left,top,img.width*scale,img.height*scale)
-                    canvas2D_ctx.restore()
-                } catch(e) {
-                    console.log("Failed to draw image")
-                }
-            }
-        }
-    })
-
-    canvas2D_ctx.lineWidth = scale
-
-    fracPathOverlays.forEach(t => {
-        if((!t.zIndex&&zIndex===0)||(t.zIndex===zIndex)){
+    const drawFracPath = (t: Overlay2DFracPath) => {
         canvas2D_ctx.save()
         canvas2D_ctx.beginPath()
-        if(t.lineWidth) canvas2D_ctx.lineWidth = t.lineWidth * scale
-        else canvas2D_ctx.lineWidth = scale
+        canvas2D_ctx.lineWidth = t.lineWidth ? t.lineWidth * scale : scale
         if(t.drawStyle==="stroke"){
-            if(t.strokeStyle){
-                canvas2D_ctx.strokeStyle = t.strokeStyle
-            } else {
-                if(bright_y<0.5)
-                    canvas2D_ctx.strokeStyle = "white"
-                else
-                    canvas2D_ctx.strokeStyle = "black"
-            }
+            canvas2D_ctx.strokeStyle = t.strokeStyle || defaultColour
         } else {
             if(t.fillStyle&&t.drawStyle!=="gradient"){
                 canvas2D_ctx.fillStyle = t.fillStyle
@@ -337,10 +288,7 @@ export const drawOn2DContext = (canvas2D_ctx: CanvasRenderingContext2D, width: n
                 })
                 canvas2D_ctx.fillStyle = grad
             } else {
-                if(bright_y<0.5)
-                    canvas2D_ctx.fillStyle = "white"
-                else
-                    canvas2D_ctx.fillStyle = "black"
+                canvas2D_ctx.fillStyle = defaultColour
             }
         }
         // Flat or as pairs: see fracPathPairs.
@@ -352,16 +300,55 @@ export const drawOn2DContext = (canvas2D_ctx: CanvasRenderingContext2D, width: n
             canvas2D_ctx.fill()
         }
         canvas2D_ctx.restore()
-        }
-    })
+    }
 
-    const shapeOverlays = store.getState().overlays.shapeOverlayList
-    const defaultShapeColour = bright_y < 0.5 ? "white" : "black"
-    shapeOverlays.forEach(shape => {
-        if((!shape.zIndex&&zIndex===0)||(shape.zIndex===zIndex)){
-            drawShape(canvas2D_ctx, shape, width, height, scale, defaultShapeColour)
+    /** One object, whatever it is. */
+    const drawObject = (o: Overlay2DObject) => {
+        switch(o.type){
+            case "Text":
+                // LaTeX arrives typeset, among the images.
+                if(o.latex) drawImage(imageOf.get(o.uniqueId))
+                else drawText(o)
+                break
+            case "SvgPath":
+                drawSvgPath(o)
+                break
+            case "Image":
+                drawImage(imageOf.get(o.uniqueId))
+                break
+            case "FracPath":
+                drawFracPath(o)
+                break
+            default:
+                drawShape(canvas2D_ctx, o, width, height, scale, defaultColour)
         }
+    }
+
+    if(layer === "behind"){
+        if(options.background){
+            canvas2D_ctx.save()
+            const [r, g, b] = backgroundColor
+            canvas2D_ctx.fillStyle = `rgb(${Math.round(r*255)},${Math.round(g*255)},${Math.round(b*255)})`
+            canvas2D_ctx.fillRect(0, 0, width, height)
+            canvas2D_ctx.restore()
+        }
+        behind.forEach(drawObject)
+        return
+    }
+
+    let help_y = 90 // This is a bit bigger than the bird hopefully
+    canvas2D_ctx.save()
+    canvas2D_ctx.font = "12px helvetica"
+    const textMetric = canvas2D_ctx.measureText("Mgq!^(){}|'\"~`√∫Å");
+    const actualHeight = textMetric.fontBoundingBoxAscent + textMetric.fontBoundingBoxDescent;
+    canvas2D_ctx.fillStyle = defaultColour
+    helpText.toReversed().forEach(t => {
+        canvas2D_ctx.fillText(t,10,help_y)
+        help_y += actualHeight
     })
+    canvas2D_ctx.restore()
+
+    front.forEach(drawObject)
 
     callbacks.forEach(f => {
         canvas2D_ctx.save()
@@ -369,7 +356,7 @@ export const drawOn2DContext = (canvas2D_ctx: CanvasRenderingContext2D, width: n
         canvas2D_ctx.restore()
     })
 
-    if(drawScaleBar&&zIndex===4) {
+    if(drawScaleBar) {
 
         canvas2D_ctx.save()
         if(bright_y<0.5) {
@@ -437,7 +424,7 @@ export const drawOn2DContext = (canvas2D_ctx: CanvasRenderingContext2D, width: n
         canvas2D_ctx.restore()
     }
 
-    if(drawCrosshairs&&zIndex===4){
+    if(drawCrosshairs){
         canvas2D_ctx.save()
         if(bright_y<0.5) {
             canvas2D_ctx.strokeStyle = "white"
@@ -575,7 +562,7 @@ export const drawOn2DContext = (canvas2D_ctx: CanvasRenderingContext2D, width: n
         canvas2D_ctx.restore()
     }
 
-    if(doDrawAxes&&zIndex===4){
+    if(doDrawAxes){
         canvas2D_ctx.save()
         if(bright_y<0.5) {
             canvas2D_ctx.strokeStyle = "white"
@@ -710,11 +697,21 @@ export const Moorhen2DOverlay = ((props) => {
     const fracPathOverlays = useSelector((state: moorhen.State) => state.overlays.fracPathOverlayList)
     const shapeOverlays = useSelector((state: moorhen.State) => state.overlays.shapeOverlayList)
     const callbacks = useSelector((state: moorhen.State) => state.overlays.callBacks)
+    const drawOrder = useSelector((state: moorhen.State) => state.overlays.drawOrder)
+    const behindScene = anyOverlayBehindScene({ drawOrder })
+    const dispatch = useDispatch()
 
     const helpText = useSelector((state: moorhen.State) => state.glRef.shortCutHelp)
 
-    /** Which layers had something on them last frame, so an emptied one is cleared exactly once. */
-    const layersDrawnRef = useRef<boolean[]>([true,true,true,true,true])
+    /**
+     * Whether each canvas (behind, front) had overlay objects on it when it was last drawn, so an
+     * emptied one is cleared exactly once - and in full. The front canvas with only the chrome on
+     * it is cleared just where the chrome is; the frame an object leaves it has to be cleared
+     * everywhere, or the object stays on screen until a resize.
+     */
+    const hadObjectsRef = useRef<{ behind: boolean, front: boolean }>({ behind: true, front: true })
+    /** Whether each canvas had anything at all on it (objects or chrome) when last drawn. */
+    const hadContentRef = useRef<{ behind: boolean, front: boolean }>({ behind: true, front: true })
 
     /** Last frame's drawing inputs, so a frame that only rotated the view can be skipped. */
     const drawSignatureRef = useRef<unknown[] | null>(null)
@@ -728,11 +725,18 @@ export const Moorhen2DOverlay = ((props) => {
      */
     const chromeRegionsRef = useRef<DamageRegion[] | null>(null)
 
-    const canvas2DRef0 = useRef<HTMLCanvasElement>(null)
-    const canvas2DRef1 = useRef<HTMLCanvasElement>(null)
-    const canvas2DRef2 = useRef<HTMLCanvasElement>(null)
-    const canvas2DRef3 = useRef<HTMLCanvasElement>(null)
-    const canvas2DRef4 = useRef<HTMLCanvasElement>(null)
+    /** Under the 3D view (see the figure's isolation in MoorhenWebMG), and over it. */
+    const behindCanvasRef = useRef<HTMLCanvasElement>(null)
+    const frontCanvasRef = useRef<HTMLCanvasElement>(null)
+
+    // The 3D view is drawn see-through while anything is behind it (drawCore.ts, previewRenderer.ts):
+    // it has to draw a frame when that starts or stops, whether or not the view is moving.
+    const behindSceneRef = useRef(behindScene)
+    useEffect(() => {
+        if (behindSceneRef.current === behindScene) return
+        behindSceneRef.current = behindScene
+        dispatch(setRequestDrawScene(true))
+    }, [behindScene, dispatch])
 
     const [images, setImages] = useState<ImageFrac2D[]>([])
 
@@ -764,20 +768,20 @@ export const Moorhen2DOverlay = ((props) => {
                     const blobUrl = URL.createObjectURL(blob)
                     img.src = blobUrl
                     img.crossOrigin = "Anonymous"
-                    const img_frac:ImageFrac2D = {x:imgSrc.x,y:imgSrc.y,img,width:imgSrc.width,height:imgSrc.height,zIndex:imgSrc.zIndex,rotation:imgSrc.rotation}
+                    const img_frac:ImageFrac2D = {uniqueId:imgSrc.uniqueId,x:imgSrc.x,y:imgSrc.y,img,width:imgSrc.width,height:imgSrc.height,zIndex:imgSrc.zIndex,rotation:imgSrc.rotation}
                     new_images.push(img_frac)
                 } else if(imgSrc.src.startsWith("data:image")){
                     if(imgSrc.src.indexOf(";")>10){
                         const mimeType = imgSrc.src.substring(5,imgSrc.src.indexOf(";"))
                         img.src = imgSrc.src
                         img.crossOrigin = "Anonymous"
-                        const img_frac:ImageFrac2D = {x:imgSrc.x,y:imgSrc.y,img,width:imgSrc.width,height:imgSrc.height,zIndex:imgSrc.zIndex,rotation:imgSrc.rotation}
+                        const img_frac:ImageFrac2D = {uniqueId:imgSrc.uniqueId,x:imgSrc.x,y:imgSrc.y,img,width:imgSrc.width,height:imgSrc.height,zIndex:imgSrc.zIndex,rotation:imgSrc.rotation}
                         new_images.push(img_frac)
                     }
                 } else {
                     img.src = imgSrc.src
                     img.crossOrigin = "Anonymous"
-                    const img_frac:ImageFrac2D = {x:imgSrc.x,y:imgSrc.y,img,width:imgSrc.width,height:imgSrc.height,zIndex:imgSrc.zIndex,rotation:imgSrc.rotation}
+                    const img_frac:ImageFrac2D = {uniqueId:imgSrc.uniqueId,x:imgSrc.x,y:imgSrc.y,img,width:imgSrc.width,height:imgSrc.height,zIndex:imgSrc.zIndex,rotation:imgSrc.rotation}
                     new_images.push(img_frac)
                 }
             }
@@ -792,67 +796,39 @@ export const Moorhen2DOverlay = ((props) => {
         return () => { superseded = true }
     }, [textOverlays, imageOverlays, backgroundColor, ratio])
 
-    const getContexts = useCallback(() => {
-        const contexts = []
-        const refs = [canvas2DRef0,canvas2DRef1,canvas2DRef2,canvas2DRef3,canvas2DRef4]
-        refs.forEach((ref) => {
-            if(ref&&ref.current){
-                contexts.push(ref.current.getContext('2d', { alpha: true }))
-            } else {
-                contexts.push(null)
-            }
-        })
-        return contexts
-    }, [canvas2DRef0,canvas2DRef1,canvas2DRef2,canvas2DRef3,canvas2DRef4])
-
     const draw2D = () => {
-
-        const refs = [canvas2DRef0,canvas2DRef1,canvas2DRef2,canvas2DRef3,canvas2DRef4]
-        const contexts = getContexts()
 
         // Size only when the size actually changed.
         //
         // Assigning to canvas.width or canvas.height resets the canvas even when the value is the
-        // one already there, so this avoided five pointless resets a frame. Measured on Firefox it
-        // bought nothing, which says the reset is lazy rather than an eager reallocation - the cost
-        // of an untouched frame turned out to be the clearRect below, not this. Kept because it is
-        // still work that need not happen, but do not expect it to show up in a timing.
-        //
-        // Truncated, not rounded: canvas.width is an unsigned long, so assigning a fraction
-        // truncates towards zero. Rounding here would read back as a different number on any
-        // fractional device pixel ratio, the guard would never match, and the reallocation would
-        // quietly continue every frame while looking fixed.
+        // one already there. Truncated, not rounded: canvas.width is an unsigned long, so assigning
+        // a fraction truncates towards zero. Rounding here would read back as a different number on
+        // any fractional device pixel ratio, the guard would never match, and the reallocation
+        // would quietly continue every frame while looking fixed.
         const pixelWidth = Math.trunc(width * ratio)
         const pixelHeight = Math.trunc(height * ratio)
 
-        // Whether layer i will draw anything at all.
-        //
-        // Clearing a full-screen 2D canvas is a solid rect fill, and Firefox does it on the CPU -
-        // a profile of an empty spinning scene put neon::rect_memset32, under skcpu::Draw::drawRect,
-        // at the top of everything that was not idle. Five of these run every frame, and in the
-        // common case four of them have nothing on them: layers 0 to 3 carry only overlays, and
-        // layer 4 carries the scale bar, crosshairs and axes.
-        //
-        // helpText and the callbacks are not filtered by zIndex, so either makes every layer live.
+        // Everything is judged from the same store snapshot that drawOn2DContext draws from, not
+        // from this render's selector values. The effect can run after a dispatch this render has
+        // not seen (React flushes a pending passive effect before the next render, which with a new
+        // drawQuat every frame is most of the time); judging from one and drawing the other left
+        // ghosts behind.
         const state = store.getState()
         const sceneSettings = state.sceneSettings
+        const overlaysNow = state.overlays
+        const callbacksNow = overlaysNow.callBacks
         const chromeOnTop = sceneSettings.drawScaleBar || sceneSettings.drawCrosshairs || sceneSettings.drawAxes
+        const { behind, front } = overlaysInDrawOrder(overlaysNow)
 
         // Whether anything other than the view rotation changed since the last call.
         //
         // This effect fires on every frame, because drawScene pushes a new drawQuat each time. But
-        // the rotation is used by exactly one thing in drawOn2DContext - the axes, which are gated
-        // to layer 4 - so on a spin with the axes off there is nothing for any layer to redraw.
+        // the rotation is used only by the axes (and maybe the callbacks), so on a spin with the
+        // axes off there is nothing to redraw. That matters: in Firefox these canvases are software
+        // surfaces, and every redraw is copied and format-converted up to the compositor.
         //
-        // That matters more than it sounds. These canvases are software surfaces in Firefox, as the
-        // earlier skcpu::Draw frames showed, so every redraw has to be copied and format-converted
-        // up to the compositor: _platform_memmove and gfx Swizzle were the largest remaining cost
-        // in the profile after the empty layers were dealt with.
-        //
-        // The slices are compared by reference rather than the twenty individual values
-        // drawOn2DContext reads out of them. Coarser, so an unrelated change to sceneSettings
-        // causes a redundant redraw - but it cannot go stale, which the enumerated version would
-        // the first time someone read one more value in there.
+        // The slices are compared by reference: coarser, so an unrelated change to sceneSettings
+        // causes a redundant redraw, but it cannot go stale.
         const signature = [state.sceneSettings, state.overlays, state.molecules,
                            width, height, ratio, helpText, images]
         const previous = drawSignatureRef.current
@@ -861,21 +837,14 @@ export const Moorhen2DOverlay = ((props) => {
             && previous.every((value, i) => value === signature[i])
         drawSignatureRef.current = signature
 
-        // Callbacks get no quat, but nothing stops one reading the rotation out of the store, so
-        // they are treated as rotation-sensitive rather than assumed not to be.
-        const usesRotation = (i: number) => (i === 4 && sceneSettings.drawAxes) || callbacks.length > 0
-        // Overlays are unbounded - they can be anywhere - so a layer carrying one always needs a
-        // full clear. The chrome is the only thing whose extent is known.
-        const hasOverlayContent = (i: number) => {
-            if(helpText.length > 0 || callbacks.length > 0) return true
-            const onLayer = (z?: number) => (!z && i === 0) || z === i
-            if(textOverlays.some(t => onLayer(t.zIndex))) return true
-            if(svgPathOverlays.some(t => onLayer(t.zIndex))) return true
-            if(fracPathOverlays.some(t => onLayer(t.zIndex))) return true
-            if(shapeOverlays.some(t => onLayer(t.zIndex))) return true
-            return images.some(img => onLayer(img.zIndex))
+        // Callbacks get no quat, but nothing stops one reading the rotation out of the store.
+        const frontUsesRotation = sceneSettings.drawAxes || callbacksNow.length > 0
+        // Objects are unbounded - they can be anywhere - so a canvas carrying one needs a full
+        // clear. The chrome is the only thing whose extent is known.
+        const objects = {
+            behind: behind.length > 0,
+            front: front.length > 0 || helpText.length > 0 || callbacksNow.length > 0,
         }
-        const layerHasContent = (i: number) => hasOverlayContent(i) || (i === 4 && chromeOnTop)
 
         const simpleLayout = !sceneSettings.doSideBySideStereo && !sceneSettings.doCrossEyedStereo
             && !sceneSettings.doThreeWayView && !sceneSettings.doMultiView
@@ -885,72 +854,65 @@ export const Moorhen2DOverlay = ((props) => {
             drawCrosshairs: sceneSettings.drawCrosshairs,
             simpleLayout,
         })
-
-        /**
-         * Layer 4 carrying only chrome in a simple layout: clear where it draws, not everywhere.
-         *
-         * Both this frame's boxes and last frame's have to be known, since the clear has to cover
-         * where the chrome was as well as where it is going. A layout change either way - into or
-         * out of stereo or multi-view - falls back to a full clear for one frame.
-         */
+        // Both this frame's boxes and last frame's: the clear has to cover where the chrome was as
+        // well as where it is going. A layout change falls back to a full clear for one frame.
         const clearRegions = regionsToClear(chromeRegionsRef.current, chromeRegions)
-        const damageOnly = (i: number) => i === 4 && clearRegions !== null && !hasOverlayContent(4)
 
-        contexts.forEach((ctx,i) => {
-            const canvas = refs[i] ? refs[i].current : null
-            if(canvas){
-                if(canvas.width !== pixelWidth) canvas.width = pixelWidth
-                if(canvas.height !== pixelHeight) canvas.height = pixelHeight
-                const cssWidth = `${width}px`
-                const cssHeight = `${height}px`
-                if(canvas.style.width !== cssWidth) canvas.style.width = cssWidth
-                if(canvas.style.height !== cssHeight) canvas.style.height = cssHeight
-            }
+        const layers: { layer: Overlay2DLayer, canvas: HTMLCanvasElement | null, hasContent: boolean, usesRotation: boolean, damageOnly: boolean }[] = [
+            { layer: "behind", canvas: behindCanvasRef.current, hasContent: objects.behind, usesRotation: false, damageOnly: false },
+            { layer: "front", canvas: frontCanvasRef.current, hasContent: objects.front || chromeOnTop, usesRotation: frontUsesRotation,
+              damageOnly: clearRegions !== null && !objects.front && !hadObjectsRef.current.front },
+        ]
 
-            // A layer that has just become empty still needs one last clear to remove what it was
+        for (const { layer, canvas, hasContent, usesRotation, damageOnly } of layers) {
+            if(!canvas) continue
+            if(canvas.width !== pixelWidth) canvas.width = pixelWidth
+            if(canvas.height !== pixelHeight) canvas.height = pixelHeight
+            const cssWidth = `${width}px`
+            const cssHeight = `${height}px`
+            if(canvas.style.width !== cssWidth) canvas.style.width = cssWidth
+            if(canvas.style.height !== cssHeight) canvas.style.height = cssHeight
+
+            // A canvas that has just become empty still needs one last clear to remove what it was
             // showing; after that it is left alone until something arrives on it again.
-            const hasContent = layerHasContent(i)
-            if(!hasContent && !layersDrawnRef.current[i]) return
-            if(onlyRotationChanged && !usesRotation(i)) return
-            layersDrawnRef.current[i] = hasContent
+            if(!hasContent && !hadContentRef.current[layer]) continue
+            if(onlyRotationChanged && !usesRotation) continue
+            hadContentRef.current[layer] = hasContent
+            hadObjectsRef.current[layer] = objects[layer]
 
-            if(ctx){
-                ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+            const ctx = canvas.getContext('2d', { alpha: true })
+            if(!ctx) continue
+            ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+            // Nothing carries over from the previous frame: the canvas is only reset by a resize.
+            ctx.fillStyle = "#000000"
+            ctx.strokeStyle = "#000000"
+            ctx.lineWidth = 1
+            ctx.globalAlpha = 1
+            ctx.font = "10px sans-serif"
+            ctx.textAlign = "start"
+            ctx.textBaseline = "alphabetic"
 
-                // Resizing the canvas used to reset every context property as a side effect, and
-                // the drawing below has always been free to rely on starting from the defaults.
-                // Now that the canvas is only resized when its size changed, put them back
-                // explicitly so nothing carries over from the previous frame.
-                ctx.fillStyle = "#000000"
-                ctx.strokeStyle = "#000000"
-                ctx.lineWidth = 1
-                ctx.globalAlpha = 1
-                ctx.font = "10px sans-serif"
-                ctx.textAlign = "start"
-                ctx.textBaseline = "alphabetic"
-
-                if(damageOnly(i)){
-                    for(const region of clearRegions) ctx.clearRect(region.x, region.y, region.w, region.h)
-                } else {
-                    ctx.clearRect(0,0,width,height)
-                }
-                drawOn2DContext(ctx, width, height, 1.0, helpText, images, props.drawQuat, i, store)
+            if(damageOnly){
+                for(const region of clearRegions) ctx.clearRect(region.x, region.y, region.w, region.h)
+            } else {
+                ctx.clearRect(0,0,width,height)
             }
-        })
+            drawOn2DContext(ctx, width, height, 1.0, helpText, images, props.drawQuat, layer, store, { background: objects.behind })
+        }
 
         chromeRegionsRef.current = chromeRegions
     }
 
     useEffect(() => {
         draw2D()
-    }, [draw2D,textOverlays,imageOverlays,svgPathOverlays,fracPathOverlays,shapeOverlays,callbacks,props.drawQuat])
+    }, [draw2D,textOverlays,imageOverlays,svgPathOverlays,fracPathOverlays,shapeOverlays,callbacks,drawOrder,props.drawQuat])
 
     return  <>
-           <canvas style={{zIndex:0, pointerEvents: "none", position: "absolute", top: 0, left:0}} ref={canvas2DRef0} height={width} width={height} />
-           <canvas style={{zIndex:1, pointerEvents: "none", position: "absolute", top: 0, left:0}} ref={canvas2DRef1} height={width} width={height} />
-           <canvas style={{zIndex:2, pointerEvents: "none", position: "absolute", top: 0, left:0}} ref={canvas2DRef2} height={width} width={height} />
-           <canvas style={{zIndex:3, pointerEvents: "none", position: "absolute", top: 0, left:0}} ref={canvas2DRef3} height={width} width={height} />
-           <canvas style={{zIndex:4, pointerEvents: "none", position: "absolute", top: 0, left:0}} ref={canvas2DRef4} height={width} width={height} />
+           {/* Under the 3D view: the figure is isolated (MoorhenWebMG), so -1 is above its
+               background and below the WebGL canvas. Only drawn on while something is behind. */}
+           <canvas data-testid="overlay-2d-behind" style={{zIndex:-1, pointerEvents: "none", position: "absolute", top: 0, left:0}} ref={behindCanvasRef} />
+           {/* Over the 3D view, and over the WebGPU canvas (z-index 0, earlier in the figure). */}
+           <canvas data-testid="overlay-2d-front" style={{zIndex:1, pointerEvents: "none", position: "absolute", top: 0, left:0}} ref={frontCanvasRef} />
            { isLegalVisible && <div className="moorhen-legal-statements" >
                 Hosted by the University of York, please see Help-&gt;About for Legal Statements.
                 <MoorhenStack direction="line" gap={"1rem"}>

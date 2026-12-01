@@ -17,8 +17,12 @@ import {
     newLineOverlay,
     newPolygonOverlay,
     regularPolygonPoints,
+    reorderOverlay,
+    setOverlayDrawOrder,
+    OVERLAY_SCENE_ID,
 } from "../../store/overlaysSlice";
-import { setSelected2DObject } from "../../store/generalStatesSlice";
+import type { OverlayReorder } from "../../store/overlaysSlice";
+import { setEdit2DPoints, setSelected2DObject } from "../../store/generalStatesSlice";
 import { boxOfPoints, pairsOf } from "../../utils/overlay2DGeometry";
 import type {
     Overlay2DShape,
@@ -45,6 +49,8 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
     const fracPathOverlays = useSelector((state: moorhen.State) => state.overlays.fracPathOverlayList);
     const shapeOverlays = useSelector((state: moorhen.State) => state.overlays.shapeOverlayList);
     const selected2DObjectId = useSelector((state: moorhen.State) => state.generalStates.selected2DObjectId);
+    const drawOrder = useSelector((state: moorhen.State) => state.overlays.drawOrder);
+    const editPoints = useSelector((state: moorhen.State) => state.generalStates.edit2DPoints);
 
     const dispatch = useDispatch();
 
@@ -114,7 +120,6 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
     /** The stored object last loaded into the panel, to tell when the handles have changed it. */
     const lastLoadedRef = useRef<unknown>(null);
     const [selectedOption, setSelectedOption] = useState<string>("new");
-    const [selectedDepth, setSelectedDepth] = useState<number>(0);
     const [selectedDrawStyle, setSelectedDrawStyle] = useState<string>("fill");
     const [pathText, setPathText] = useState<string>("");
     const [gradientBoundaryText, setGradientBoundaryText] = useState<string>("0,0,1,1");
@@ -199,8 +204,34 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
         return newPolygonOverlay({ ...common, ...paint, x, y, sides: o.sides, points: o.points, rotation: o.rotation ?? 0 });
     };
 
+    /**
+     * Back to a new object of the given type, with that type's defaults: a fresh id, a regular
+     * shape, nothing selected.
+     *
+     * Delete used to set the Object select to "New" and leave everything else as it was, so the
+     * next Apply added the deleted object back - its id, its reshaped points, its rotation, its
+     * position - rather than a new one.
+     */
+    const startNewObject = (mode: string) => {
+        if (vectorSelectRef.current) vectorSelectRef.current.value = "new";
+        setSelectedOption("new");
+        const drawStyle = mode === "svgpath" || mode === "fracpath" ? "stroke" : "fill";
+        setOverlayObject({ ...newOverlayObject(), drawMode: mode, drawStyle });
+        setSelectedDrawStyle(drawStyle);
+        setPathText("");
+        setImageString("");
+        setGradientBoundaryText("0,0,1,1");
+        setPositionText(mode === "circle" || mode === "polygon" ? "0.5, 0.5" : "0.1, 0.9");
+        setSelectedAlpha(1.0);
+        lastLoadedRef.current = null;
+        dispatch(setSelected2DObject(null));
+        setDrawMode(mode);
+    };
+
     const handleDelete = () => {
         deleteCurrentObject();
+        // Keep the type, so deleting a polygon and pressing Apply makes a new, regular one.
+        startNewObject(drawMode);
     };
 
     /** Which panel type an object in the store is, or null if it is not there. */
@@ -213,7 +244,20 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
         return shape ? shape.type.toLowerCase() : null;
     };
 
+    /**
+     * Apply, keeping the object's place in the draw order. A new object goes in front of
+     * everything; one whose type changed (deleted and added again under the same id) goes back
+     * where it was.
+     */
     const handleApply = () => {
+        const before = drawOrder;
+        const existed = before.includes(theOverlayObject.uniqueId);
+        applyPanel();
+        if (existed) dispatch(setOverlayDrawOrder(before));
+        else dispatch(reorderOverlay({ uniqueId: theOverlayObject.uniqueId, how: "front" }));
+    };
+
+    const applyPanel = () => {
         const objectType = drawModeRef.current.value;
         if (isShapeType(objectType)) {
             // Changed in place when it exists, so it keeps its place in the drawing order.
@@ -379,7 +423,6 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
                 setImageString("");
                 setOverlayObject(newOverlayObject());
                 setSelectedDrawStyle("fill");
-                setSelectedDepth(0);
                 setSelectedAlpha(1.0);
                 lastLoadedRef.current = null;
                 dispatch(setSelected2DObject(null));
@@ -515,12 +558,6 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
                                     );
                             }
                         }
-                    }
-                    if (existingObject.zIndex === undefined) {
-                        setSelectedDepth(0);
-                        setOverlayObject(Object.assign({}, existingObject, { zIndex: 0 }));
-                    } else {
-                        setSelectedDepth(existingObject.zIndex);
                     }
                     if (drawModeRef.current.value !== "image") {
                         existingObject = existingObject as Overlay2DTextFrac | Overlay2DSvgPath | Overlay2DFracPath;
@@ -811,6 +848,27 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
         updateObject({ sides: n, points: regularPolygonPoints(n, polygonSize) }, "polygon");
     };
 
+    /**
+     * Where the object shown sits in the draw order: which side of the 3D scene, and how far from
+     * the top (in front) or from the scene (behind). Null for an object not applied yet.
+     * Forward and backward step over the scene too, so an object is sent behind the molecule by
+     * sending it backward past it.
+     */
+    const orderInfo = (() => {
+        const i = drawOrder.indexOf(theOverlayObject.uniqueId);
+        if (selectedOption === "new" || i < 0) return null;
+        const scene = drawOrder.indexOf(OVERLAY_SCENE_ID);
+        const inFront = i > scene;
+        return {
+            inFront,
+            place: inFront ? drawOrder.length - i : scene - i,
+            count: inFront ? drawOrder.length - 1 - scene : scene,
+            top: i === drawOrder.length - 1,
+            bottom: i === 0,
+        };
+    })();
+    const reorder = (how: OverlayReorder) => dispatch(reorderOverlay({ uniqueId: theOverlayObject.uniqueId, how }));
+
     // Text and images are placed by a fraction of the view, held as "x, y" text for handleApply.
     const parsedPosition = positionText.split(",").map(a => parseFloat(a));
     const position2D = parsedPosition.length === 2 && parsedPosition.every(Number.isFinite) ? parsedPosition : [0.1, 0.9];
@@ -1066,6 +1124,13 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
                             setValue={lineWidth => updateObject({ lineWidth }, drawModeNow)}
                         />
                     )}
+                    {drawModeNow === "polygon" && selectedOption !== "new" && (
+                        <>
+                            {/* Also by double-clicking the polygon in the view. */}
+                            <span>Edit points</span>
+                            <MoorhenToggle label="" checked={editPoints} onChange={evt => dispatch(setEdit2DPoints(evt.target.checked))} />
+                        </>
+                    )}
                     {drawModeNow === "line" && (
                         <>
                             <span>Arrow at start</span>
@@ -1206,31 +1271,31 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
                     </MoorhenStack>
                 </MoorhenStack>
             )}
-            <MoorhenStack card inputGrid>
-                <MoorhenSelect
-                    label="Z-depth"
-                    value={selectedDepth}
-                    onChange={(evt: React.ChangeEvent<HTMLSelectElement>) => {
-                        setSelectedDepth(parseInt(evt.target.value));
-                        updateObject({ zIndex: parseInt(evt.target.value) }, drawModeRef.current.value);
-                    }}
-                >
-                    <option key="0" value="0">
-                        0
-                    </option>
-                    <option key="1" value="1">
-                        1
-                    </option>
-                    <option key="2" value="2">
-                        2
-                    </option>
-                    <option key="3" value="3">
-                        3
-                    </option>
-                    <option key="4" value="4">
-                        4
-                    </option>
-                </MoorhenSelect>
+            <MoorhenStack card>
+                <div>Order</div>
+                <div style={{ fontSize: "0.85em", opacity: 0.8 }} data-testid="overlay-order-position">
+                    {orderInfo === null
+                        ? "A new object goes in front of everything."
+                        : orderInfo.inFront
+                          ? `In front of the 3D scene: ${orderInfo.place} of ${orderInfo.count} from the top.`
+                          : `Behind the 3D scene: ${orderInfo.place} of ${orderInfo.count} back from it.`}
+                </div>
+                <MoorhenStack direction="line">
+                    <MoorhenButton disabled={!orderInfo || orderInfo.top} onClick={() => reorder("front")}>
+                        Bring to front
+                    </MoorhenButton>
+                    <MoorhenButton disabled={!orderInfo || orderInfo.top} onClick={() => reorder("forward")}>
+                        Bring forward
+                    </MoorhenButton>
+                </MoorhenStack>
+                <MoorhenStack direction="line">
+                    <MoorhenButton disabled={!orderInfo || orderInfo.bottom} onClick={() => reorder("backward")}>
+                        Send backward
+                    </MoorhenButton>
+                    <MoorhenButton disabled={!orderInfo || orderInfo.bottom} onClick={() => reorder("back")}>
+                        Send to back
+                    </MoorhenButton>
+                </MoorhenStack>
             </MoorhenStack>
             {footer}
         </>
