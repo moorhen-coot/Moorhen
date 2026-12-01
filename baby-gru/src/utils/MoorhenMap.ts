@@ -5,7 +5,7 @@ import pako from "pako";
 import { appendOtherData, buildBuffers } from "../WebGLgComponents/buildBuffers";
 import { setDisplayBuffers, setMapSlice, setOrigin, setRequestDrawScene, setZoom } from "../store";
 import type { MapStyle } from "../store/mapContourSettingsSlice";
-import type { MapUnitCellGrid } from "../WebGPUComponents/mapContour/mapContourBox";
+import { emDataSphereFromMrcHeader, withEmRange, type MapUnitCellGrid, type MrcCellHeader } from "../WebGPUComponents/mapContour/mapContourBox";
 import { makeMapGridSampler, type MapGridSampler } from "./mapSlice/mapGridSampler";
 import { DEFAULT_SLICE_CONTOUR_SPACING, SLICE_NODAL_MIN_FRACTION, contourMapSlice, newMapSlice, sliceHalfSize, sliceLevels, sliceLinearLevels, sliceLinesObject, sliceRange } from "./mapSlice/mapSlice";
 import { libcootApi } from "../types/libcoot";
@@ -774,7 +774,8 @@ export class MoorhenMap {
                         console.warn(`Map ${this.molNo}: the Coot worker could not export its grid for a 2D slice`);
                         return null;
                     }
-                    return makeMapGridSampler(result.result);
+                    // An EM map's data from where its file starts it (as the GPU contours take it).
+                    return makeMapGridSampler(withEmRange(result.result, this.fileHeader));
                 })
                 .catch(err => {
                     console.warn(err);
@@ -1579,7 +1580,13 @@ export class MoorhenMap {
                     this.suggestedRadius = Math.min(headerInfo.cell.a, headerInfo.cell.b, headerInfo.cell.c) / 2 - 1;
                 } else {
                     console.log("Trying to find bounding sphere for EM map with non-MTZ origin");
-                    const result = await this.getMapBoundingSphere(this.suggestedContourLevel);
+                    // Coot's sphere looks at the cell from 0: for a map whose data starts
+                    // elsewhere it is the cell's, not the data's, so the header says instead.
+                    const header = this.fileHeader as Partial<MrcCellHeader> | null;
+                    const fromHeader = header?.start && header.dimensions && header.sampling && header.axisMapping && header.unitCell
+                        ? emDataSphereFromMrcHeader(header as MrcCellHeader) : null;
+                    const result = fromHeader ? { center: fromHeader.centre, radius: fromHeader.radius }
+                        : await this.getMapBoundingSphere(this.suggestedContourLevel);
                     this.mapCentre = result.center.map(coord => -coord) as [number, number, number];
                     this.drawOrigin = result.center.map(coord => -coord) as [number, number, number];
                 this.suggestedRadius = result.radius;}

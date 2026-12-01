@@ -17,8 +17,8 @@ import type { MoorhenMap } from "../../utils/MoorhenMap";
 import type { PreviewGpuDraw } from "../previewRenderer";
 import { formatCount } from "../rendererReport";
 import { GpuIsosurface, GpuMapGrid, MapContourKernels } from "./gpuMapContour";
-import { emRangeFromMrcHeader } from "./mapContourBox";
-import type { MapUnitCellGrid, MrcGridHeader } from "./mapContourBox";
+import { withEmRange } from "./mapContourBox";
+import type { MapUnitCellGrid } from "./mapContourBox";
 import { gpuMapContourSetting, mapStyleOf, onMapDataChanged } from "./setting";
 
 /** The radius MoorhenMapManager contours a map at. */
@@ -249,10 +249,7 @@ export class GpuMapLayer {
                 const grid = result.result;
                 // Where an EM map's data starts, which the grid (periodic) does not say: from the
                 // map file's header. Maps made in Coot have none, and get the whole cell.
-                const header = map.fileHeader as Partial<MrcGridHeader> | null;
-                if (grid.isEM && header?.axisMapping && header.start && header.sampling && header.dimensions) {
-                    grid.emRange = emRangeFromMrcHeader(header as MrcGridHeader, grid) ?? undefined;
-                }
+                withEmRange(grid, map.fileHeader);
                 // Too big for the GPU, or out of its memory: rejects, and Coot contours the maps.
                 return GpuMapGrid.create(this.kernels, grid).then(made => {
                     if (this.destroyed || this.maps.get(map) !== entry) {
