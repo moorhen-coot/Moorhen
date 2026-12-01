@@ -983,10 +983,10 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
                                         handleColorChange(rgbToHex(color[0], color[1], color[2]) + componentToHex(Math.floor(color[3] * 255)));
                                     }}
                                     useAlpha={true}
+                                    showOpacity={true}
                                     position="bottom"
                                     tooltip="Change colour"
                                 />
-                                {selectedAlpha < 0.99 && <div>(Opacity {selectedAlpha.toFixed(2)})</div>}
                             </MoorhenStack>
                         )}
                 </MoorhenStack>
@@ -1113,7 +1113,9 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
                                 <MoorhenStack inputGrid gridWidth={3}>
                                     <label></label>
                                     <MoorhenColourPicker
-                                        colour={col}
+                                        // With the stop's alpha: without it the picker showed every
+                                        // stop as opaque, and moving the colour reset its opacity.
+                                        colour={col ? [col[0], col[1], col[2], alpha] : col}
                                         setColour={color => {
                                             if (color.length === 4 && isNaN(color[3])) color[3] = 1.0;
                                             if (color.length === 3) color.push(1.0);
@@ -1135,11 +1137,12 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
                                             );
                                         }}
                                         useAlpha={true}
+                                        showOpacity={true}
                                         position="bottom"
                                         tooltip="Change colour"
                                     />
-                                    {alpha < 0.99 && <div>(Opacity {alpha.toFixed(2)})</div>}
-                                    {alpha >= 0.99 && <div></div>}
+                                    {/* The cell the note used to take, kept so the row lays out as before. */}
+                                    <div></div>
                                     <MoorhenNumberInput
                                         type="number"
                                         minMax={[0.0, 1.0]}
