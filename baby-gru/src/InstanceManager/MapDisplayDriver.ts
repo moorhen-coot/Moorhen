@@ -167,14 +167,22 @@ export class MapDisplayDriver {
 
         if (state.mapContourSettings.mapLineWidth !== this.lastLineWidth) {
             this.lastLineWidth = state.mapContourSettings.mapLineWidth;
-            this.representations.forEach(representation => void representation.redraw());
+            this.cootContoured().forEach(representation => void representation.redraw());
         }
         if (viewMoved) {
             this.lastOrigin = origin;
             if (!state.mapContourSettings.reContourMapOnlyOnMouseUp) {
-                this.representations.forEach(representation => representation.onViewMoved());
+                this.cootContoured().forEach(representation => representation.onViewMoved());
             }
         }
+    }
+
+    /**
+     * The representations Coot contours. The others are hidden, slices (drawn by the map) or GPU contours (the WebGPU
+     * map layer reads their records from the store): view moves and line width changes are nothing to them.
+     */
+    private cootContoured(): MapRepresentation[] {
+        return [...this.representations.values()].filter(representation => representation.contouredByCoot);
     }
 
     /**
@@ -266,7 +274,7 @@ export class MapDisplayDriver {
     /** With `reContourMapOnlyOnMouseUp`, maps follow the view when the mouse is released */
     private readonly onMouseUp = (): void => {
         if (this.instance.store.getState().mapContourSettings.reContourMapOnlyOnMouseUp) {
-            this.representations.forEach(representation => representation.onViewMoved());
+            this.cootContoured().forEach(representation => representation.onViewMoved());
         }
     };
 }

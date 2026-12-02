@@ -13,7 +13,7 @@ import {
 } from "../../WebGLgComponents/mgWebGLParts/renderStats";
 import { checkerboardTexture, registerTexture } from "../../WebGLgComponents/textureRegistry";
 import { webGPUAdapterSummary, webGPUUnavailableReason } from "../../WebGPUComponents/gpu";
-import { applyGpuMapContours, gpuMapContourSetting } from "../../WebGPUComponents/mapContour/setting";
+import { applyGpuMapContours, gpuMapContourSetting, mapContourTiming } from "../../WebGPUComponents/mapContour/setting";
 import { gpuMetaBallsSetting } from "../../WebGPUComponents/metaballs";
 import { setUseGemmi } from "../../store/generalStatesSlice";
 import { showModal } from "../../store/modalsSlice";
@@ -200,6 +200,7 @@ export const MoorhenDevMenu = () => {
     const [centreOnHighlight, setCentreOnHighlight] = useState<boolean>(meshCentringSetting.followHighlight);
     const [splitField, setSplitField] = useState<boolean>(gpuMetaBallsSetting.splitField);
     const [gpuMapContours, setGpuMapContours] = useState<boolean>(gpuMapContourSetting.wanted);
+    const [timingMapContours, setTimingMapContours] = useState<boolean>(mapContourTiming.enabled);
     // Why there is no WebGPU here, or null: no navigator.gpu at once, no adapter once asked. Then
     // every WebGPU switch shows off and cannot be changed, whatever it is set to.
     const [noWebGPU, setNoWebGPU] = useState<string | null>(webGPUUnavailableReason());
@@ -612,6 +613,16 @@ export const MoorhenDevMenu = () => {
                     >
                         Worker command queue
                     </MoorhenMenuItem>
+                    <MoorhenToggle
+                        type="switch"
+                        checked={timingMapContours}
+                        label="Log map contour times"
+                        tooltip="Log how long each map contouring takes to the console: Coot's on the CPU, and the GPU's (timestamp queries, where the device offers them)."
+                        onChange={() => {
+                            mapContourTiming.enabled = !timingMapContours;
+                            setTimingMapContours(!timingMapContours);
+                        }}
+                    />
                     <MoorhenToggle
                         type="switch"
                         checked={countingDraws}

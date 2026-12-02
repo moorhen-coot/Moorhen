@@ -13,6 +13,13 @@
  */
 export const gpuMapContourSetting = { enabled: false, active: false, wanted: true };
 
+/**
+ * Log how long each map contouring takes (dev menu, off by default): Coot's on the CPU
+ * (MapRepresentation), and the GPU's from timestamp queries (GpuIsosurface). Off, the GPU
+ * contours write no timestamps at all.
+ */
+export const mapContourTiming = { enabled: false };
+
 const modeListeners = new Set<() => void>();
 
 /**

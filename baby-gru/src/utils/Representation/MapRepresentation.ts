@@ -23,7 +23,7 @@ import { selectMapRepresentation } from "../../store/mapRepresentationsSlice";
 import type { MoorhenInstance } from "../../InstanceManager/MoorhenInstance";
 import type { MapContourMesh, MapContourMeshType } from "../../InstanceManager/CommandCentre/WorkerWrapper";
 import { CommandSquashedError } from "../../InstanceManager/CommandCentre/CootCommandError";
-import { gpuMapContourSetting } from "../../WebGPUComponents/mapContour/setting";
+import { gpuMapContourSetting, mapContourTiming } from "../../WebGPUComponents/mapContour/setting";
 import type { MoorhenMap } from "../MoorhenMap";
 import { type MapColour, type MapRepresentationData, type MapStyle, type Vec3, currentAlpha, currentRadius } from "./mapRepresentationData";
 
@@ -97,6 +97,15 @@ export class MapRepresentation {
     /** The record, read from the store each time: the class never keeps a copy of settings */
     get data(): MapRepresentationData | undefined {
         return selectMapRepresentation(this.instance.store.getState(), this.id);
+    }
+
+    /**
+     * Coot contours this representation: shown, not a slice, and not left to the GPU contours. The driver only sends
+     * view moves and line width changes to these.
+     */
+    get contouredByCoot(): boolean {
+        const data = this.data;
+        return !!data?.visible && data.style !== "slice" && drawnByCoot(data);
     }
 
     /** Called by the driver when the record changed: does the minimum (hide, re-contour or recolour) */
@@ -244,6 +253,7 @@ export class MapRepresentation {
      * the older ones still waiting (same squash key), so only the latest is contoured.
      */
     private requestContour(): Promise<void> {
+        
         const data = this.data;
         // On the GPU, the WebGPU main view contours and draws the map itself (mapContour/setting.ts)
         if (!data?.visible || data.style === "slice" || !drawnByCoot(data)) {
@@ -260,7 +270,11 @@ export class MapRepresentation {
     private async contour(key: ContourKey): Promise<void> {
         this.pendingContour = key;
         try {
+            const start = mapContourTiming.enabled ? performance.now() : 0;
             await this.contourNow(key);
+            if (mapContourTiming.enabled) {
+                console.log(`Map recontouring took ${(performance.now() - start).toFixed(2)}ms on cpu`);
+            }
         } finally {
             // Landed, failed or squashed by a newer one (which is pending now)
             if (this.pendingContour === key) this.pendingContour = null;
