@@ -61,6 +61,8 @@ import { WorkerWrapper } from "./CommandCentre/WorkerWrapper";
 import { StoreExtension } from "./StoreExtension";
 import { startStoreSyncs } from "./StoreSync";
 import { MapDisplayDriver } from "./MapDisplayDriver";
+import { makeMapRepresentationApi } from "./mapRepresentationApi";
+import type { MapRepresentationApi } from "./mapRepresentationApi";
 import { MoorhenUserSceneManager } from "./UserSceneManager";
 import { type DefaultRepresentationStyle, setDefaultRepresentationStyle } from "../store/sceneSettingsSlice";
 import { initPreferencePersistence } from "./Preferences/PreferencePersistence";
@@ -1590,6 +1592,23 @@ export class MoorhenInstance extends StoreExtension {
                 return representations.map(representation => representation.uniqueId);
             },
         };
+    }
+
+    /**
+     * Map representation API for this instance: get, create, edit and delete the representations of a map (a mesh,
+     * a surface, a 2D slice..., each at its own level, colour and opacity), and run the map wizard. The counterpart
+     * of {@link representation} for maps. See {@link MapRepresentationApi}.
+     *
+     * A map representation is a plain record ({@link MapRepresentationData}); a map gets its first one when it is
+     * loaded, and always has at least one.
+     * @example
+     * const [first] = instance.mapRepresentation.getList(mapUid);
+     * const repUid = await instance.mapRepresentation.create(mapUid, { style: "solid", contourLevel: 2 * first.contourLevel, alpha: 0.4 });
+     * await instance.mapRepresentation.edit(repUid, { colour: { r: 1, g: 0.5, b: 0 } });
+     * await instance.mapRepresentation.delete(repUid);
+     */
+    public get mapRepresentation(): MapRepresentationApi {
+        return makeMapRepresentationApi(this);
     }
 
     /**

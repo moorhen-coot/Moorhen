@@ -86,6 +86,8 @@ export type { ModalCall } from "./store/modalsSlice";
 // Representation
 export type { RepresentationStyles, m2tParameters, residueEnvironmentOptions, gaussianSurfSettings } from "./utils/Representation/MoorhenMoleculeRepresentation";
 export type { BuildRepresentationParams } from "./utils/Representation/RepresentationBuilder";
+export type { MapRepresentationData, MapRepresentationChanges, MapStyle, MapDrawMode, MapColour, MapSliceSettings } from "./utils/Representation/mapRepresentationData";
+export type { MapRepresentationApi, MapRepresentationParams, MapRepresentationPresetId } from "./InstanceManager/mapRepresentationApi";
 // Colour, map, molecule, preferences, history
 export type { ColourRuleType, ColourRulePropertyType } from "./utils/MoorhenColourRule";
 export type { MRCHeaderJson, MTZHeaderJson } from "./utils/mapHeaders";
