@@ -22,6 +22,7 @@ const record: MapRepresentationData = {
     positiveColour: null,
     negativeColour: null,
     colourByMap: null,
+    colourShift: null,
     // Locked at C1 by a scene
     originLock: { centre: [10, 20, 30] },
     slice: null,

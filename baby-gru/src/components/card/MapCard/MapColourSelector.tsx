@@ -5,6 +5,8 @@ import { moorhen } from "../../../types/moorhen";
 import { MoorhenColourPicker } from "../../inputs";
 import { colourTableToCssGradient } from "../../inputs/MoorhenGradientPicker/gradientPresets";
 import { ColourByMapSection } from "./ColourByMapControls";
+import { drawnColours } from "../../../utils/Representation/colourShift";
+import type { MapColour } from "../../../utils/Representation/mapRepresentationData";
 
 interface MoorhenMapColorSelector {
     map: moorhen.Map;
@@ -23,9 +25,14 @@ export const MapColourSelector = (props: MoorhenMapColorSelector) => {
     const display = useMapDisplay(props.map, props.recordId);
     const store = useStore<moorhen.State>();
     const to255 = (colour: { r: number; g: number; b: number }) => ({ r: colour.r * 255, g: colour.g * 255, b: colour.b * 255 });
-    const mapColour = to255(display.colour);
-    const negativeMapColour = to255(display.negativeColour);
-    const positiveMapColour = to255(display.positiveColour);
+    // On a chip, the colours it is drawn in (shifted: colourShift.ts); on the card, the map's own, which the shifts of
+    // its representations apply to
+    const shown = props.recordId && display.record
+        ? drawnColours(display.record, props.map)
+        : { colour: display.colour, positiveColour: display.positiveColour, negativeColour: display.negativeColour };
+    const mapColour = to255(shown.colour);
+    const negativeMapColour = to255(shown.negativeColour);
+    const positiveMapColour = to255(shown.positiveColour);
 
     // Coloured by another map: the swatch shows its gradient, and picking a colour goes back to a plain one
     const colourByMap = display.record?.colourByMap ?? null;
@@ -45,12 +52,21 @@ export const MapColourSelector = (props: MoorhenMapColorSelector) => {
         ids.forEach(id => dispatch(setMapRepresentation({ id, changes })));
     };
 
-    // A colour of its own: no longer coloured by another map (a difference map's too)
-    const handlePositiveMapColorChange = (color: { r: number; g: number; b: number }) => changeDisplay({ positiveColour: toUnit(color), colourByMap: null });
+    // A colour of its own: no longer coloured by another map (a difference map's too). On the card, the shifts of the
+    // representations are kept, so they follow the new colour. On a chip, the colour is the one drawn: its shift goes,
+    // its other colours kept as drawn (a difference map's other sign)
+    const pick = (changes: { colour?: MapColour; positiveColour?: MapColour; negativeColour?: MapColour }) =>
+        changeDisplay(
+            props.recordId
+                ? { colourByMap: null, ...shown, ...changes, colourShift: null }
+                : { colourByMap: null, ...changes }
+        );
 
-    const handleNegativeMapColorChange = (color: { r: number; g: number; b: number }) => changeDisplay({ negativeColour: toUnit(color), colourByMap: null });
+    const handlePositiveMapColorChange = (color: { r: number; g: number; b: number }) => pick({ positiveColour: toUnit(color) });
 
-    const handleColorChange = (color: { r: number; g: number; b: number }) => changeDisplay({ colour: toUnit(color), colourByMap: null });
+    const handleNegativeMapColorChange = (color: { r: number; g: number; b: number }) => pick({ negativeColour: toUnit(color) });
+
+    const handleColorChange = (color: { r: number; g: number; b: number }) => pick({ colour: toUnit(color) });
 
     const dropdown = () => {
         if (!props.map.isDifference) {

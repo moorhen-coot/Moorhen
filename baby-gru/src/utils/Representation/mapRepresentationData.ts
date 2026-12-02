@@ -8,6 +8,7 @@ import { type GradientColourTable, gradientPresets } from "../../components/inpu
 import type { MapSlicePlacement, SliceContourSpacing } from "../mapSlice/mapSlice";
 import type { MoorhenMap } from "../MoorhenMap";
 import { guid } from "../utils";
+import type { ColourShift } from "./colourShift";
 
 /**
  * Where a map's 2D slice is and how it is contoured (the "slice" style, MoorhenMap.drawMapSlice). Kept when the map is
@@ -46,6 +47,12 @@ export type MapRepresentationData = {
     colour: MapColour | null;
     positiveColour: MapColour | null;
     negativeColour: MapColour | null;
+    /**
+     * Drawn in the colours above made lighter and turned in hue (colourShift.ts, `drawnColours`), null: as they are.
+     * Set by the map wizard's presets (a surface lighter than its mesh); the card's colour changes the colours above and
+     * keeps it, a colour picked on the representation's own chip replaces it.
+     */
+    colourShift: ColourShift | null;
     /**
      * Colour the contour by the values of another map, from `min` to `max` along `gradient` (as the gradient picker
      * gives it: stops 0-1, colours 0-255). `colour` is then unused.
@@ -147,6 +154,7 @@ export const createDefaultMapRepresentationData = (
         colour: map.defaultMapColour ? { ...map.defaultMapColour } : null,
         positiveColour: map.defaultPositiveMapColour ? { ...map.defaultPositiveMapColour } : null,
         negativeColour: map.defaultNegativeMapColour ? { ...map.defaultNegativeMapColour } : null,
+        colourShift: null,
         colourByMap: null,
         // mapCentre / cellCentre are scene origins (negated world coordinates)
         originLock: map.isEM && centre ? { centre: centre.map(coord => -coord) as Vec3 } : null,

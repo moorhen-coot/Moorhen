@@ -22,6 +22,7 @@ import {
     defaultColourByMapGradient,
     withChanges,
 } from "./Representation/mapRepresentationData";
+import { drawnColours } from "./Representation/colourShift";
 import type { GradientColourTable } from "../components/inputs/MoorhenGradientPicker/gradientPresets";
 import type { MapStyle } from "../store/mapContourSettingsSlice";
 import type { MapUnitCellGrid } from "../WebGPUComponents/mapContour/mapContourBox";
@@ -787,14 +788,15 @@ export class MoorhenMap {
     }
 
     private getMapContourParamsOf(record: MapRepresentationData): ReturnType<MoorhenMap["getMapContourParams"]> {
+        const colours = drawnColours(record, this);
         return {
             mapRadius: currentRadius(record),
             contourLevel: record.contourLevel,
             mapAlpha: currentAlpha(record),
             mapStyle: record.style,
-            mapColour: record.colour ?? this.defaultMapColour,
-            positiveMapColour: record.positiveColour ?? this.defaultPositiveMapColour,
-            negativeMapColour: record.negativeColour ?? this.defaultNegativeMapColour,
+            mapColour: colours.colour,
+            positiveMapColour: colours.positiveColour,
+            negativeMapColour: colours.negativeColour,
             viewDependentTransparency: record.viewDependentTransparency ?? false,
         };
     }

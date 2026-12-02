@@ -23,6 +23,7 @@ import { emRangeFromMrcHeader } from "./mapContourBox";
 import type { MapUnitCellGrid, MrcGridHeader } from "./mapContourBox";
 import { gpuMapContourSetting, onMapDataChanged } from "./setting";
 import { currentAlpha, currentRadius } from "../../utils/Representation/mapRepresentationData";
+import { drawnColours } from "../../utils/Representation/colourShift";
 
 interface MapEntry {
     grid: GpuMapGrid | null;
@@ -116,10 +117,10 @@ export class GpuMapLayer {
                 const centre = record.originLock
                     ? ([...record.originLock.centre] as [number, number, number])
                     : ([-origin[0], -origin[1], -origin[2]] as [number, number, number]);
-                const colour = record.colour ?? map.defaultMapColour;
+                const colours = drawnColours(record, map);
                 const levels = map.isDifference
-                    ? [{ sign: 1, colour: record.positiveColour ?? map.defaultPositiveMapColour }, { sign: -1, colour: record.negativeColour ?? map.defaultNegativeMapColour }]
-                    : [{ sign: 1, colour }];
+                    ? [{ sign: 1, colour: colours.positiveColour }, { sign: -1, colour: colours.negativeColour }]
+                    : [{ sign: 1, colour: colours.colour }];
                 for (const { sign, colour } of levels) {
                     const key = `${record.id}:${sign}`;
                     surfacesUsed.add(key);

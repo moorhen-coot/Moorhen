@@ -29,6 +29,7 @@ const record = (changes: Partial<MapRepresentationData> = {}): MapRepresentation
     positiveColour: null,
     negativeColour: null,
     colourByMap: null,
+    colourShift: null,
     originLock: null,
     slice: null,
     viewDependentTransparency: false,

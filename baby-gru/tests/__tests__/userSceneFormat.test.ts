@@ -16,6 +16,7 @@ const record = {
     positiveColour: null,
     negativeColour: null,
     colourByMap: null,
+    colourShift: null,
     originLock: null,
     slice: null,
     viewDependentTransparency: false,
@@ -52,6 +53,21 @@ describe("a scene's maps section, read from a file", () => {
             { ...older, colourByMap, originLock, slice, positiveColour, negativeColour },
             { ...record, id: "bad-slice" },
         ]);
+    });
+
+    test("keeps a colour shift as saved, and reads a malformed one as none", () => {
+        const scene = fromFileEntry({
+            id: "custom-1",
+            name: "Figure",
+            objects: { molecules: {}, maps: { "map-1": "map.mtz" } },
+            sections: {
+                maps: [
+                    { ...record, id: "shifted", colourShift: { lighter: 10, hue: 20 } },
+                    { ...record, id: "bad-shift", colourShift: { lighter: "lots" } },
+                ] as never,
+            },
+        });
+        expect(scene.content.sections.maps.map(item => item.colourShift)).toEqual([{ lighter: 10, hue: 20 }, null]);
     });
 
     test("drops records that cannot be contoured: empty or partial radii, an unknown style; fills opacities in", () => {

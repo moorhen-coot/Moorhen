@@ -19,6 +19,7 @@ const base: MapRepresentationData = {
     positiveColour: { r: 0.2, g: 0.6, b: 0.2 },
     negativeColour: { r: 0.6, g: 0.2, b: 0.2 },
     colourByMap: null,
+    colourShift: null,
     originLock: { centre: [1, 2, 3] },
     slice: null,
     viewDependentTransparency: false,

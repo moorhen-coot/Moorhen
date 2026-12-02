@@ -152,6 +152,12 @@ const readMapRecords = (value: unknown): MapRepresentationData[] =>
                   colour: isColour(item.colour) ? (item.colour as MapRepresentationData["colour"]) : null,
                   positiveColour: isColour(item.positiveColour) ? (item.positiveColour as MapRepresentationData["colour"]) : null,
                   negativeColour: isColour(item.negativeColour) ? (item.negativeColour as MapRepresentationData["colour"]) : null,
+                  colourShift:
+                      isObject(item.colourShift) &&
+                      typeof item.colourShift.lighter === "number" &&
+                      typeof item.colourShift.hue === "number"
+                          ? { lighter: item.colourShift.lighter, hue: item.colourShift.hue }
+                          : null,
                   colourByMap:
                       isObject(item.colourByMap) &&
                       typeof item.colourByMap.mapUid === "string" &&

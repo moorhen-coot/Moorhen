@@ -48,6 +48,7 @@ const record = (id: string, mapUid: string, changes: Partial<MapRepresentationDa
     positiveColour: null,
     negativeColour: null,
     colourByMap: null,
+    colourShift: null,
     originLock: null,
     slice: null,
     viewDependentTransparency: false,

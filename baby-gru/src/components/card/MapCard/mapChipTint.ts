@@ -1,5 +1,6 @@
 import type { MoorhenMap } from "../../../utils/MoorhenMap";
 import type { MapRepresentationData } from "../../../utils/Representation/mapRepresentationData";
+import { drawnColours } from "../../../utils/Representation/colourShift";
 import { colourTableToCssGradient } from "../../inputs/MoorhenGradientPicker/gradientPresets";
 
 /**
@@ -14,7 +15,8 @@ export const mapChipTint = (map: MoorhenMap, record: MapRepresentationData): Rea
         return { backgroundImage: colourTableToCssGradient(gradient, alpha), borderColor: `rgb(${r}, ${g}, ${b})` };
     }
     // As the contour is drawn (MapRepresentation): a difference map by its positive colour
-    const colour = map.isDifference ? (record.positiveColour ?? map.defaultPositiveMapColour) : (record.colour ?? map.defaultMapColour);
+    const colours = drawnColours(record, map);
+    const colour = map.isDifference ? colours.positiveColour : colours.colour;
     return {
         backgroundColor: `rgba(${colour.r * 255}, ${colour.g * 255}, ${colour.b * 255}, ${alpha})`,
         borderColor: `rgb(${colour.r * 255}, ${colour.g * 255}, ${colour.b * 255})`,

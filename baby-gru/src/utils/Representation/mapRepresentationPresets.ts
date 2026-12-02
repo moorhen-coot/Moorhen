@@ -2,6 +2,12 @@
 const SURFACE = { style: "solid" as const, alpha: 0.75, viewDependentTransparency: true };
 
 /**
+ * How a surface drawn with a mesh differs from the mesh's colour, so the two read apart: lighter (CIELAB L* points,
+ * 0-100) and its hue turned (degrees, in CIELAB's a*b* plane)
+ */
+const SURFACE_SHIFT = { lighter: 10, hue: 10 };
+
+/**
  * Ready-made sets of representations for a map (.roadmaps/map-display.md), the map wizard beside the "+" of its card.
  * A preset replaces the map's representations. Levels are multiples of the map's load level (defaultContourLevel: 1
  * rms for an X-ray map, the histogram's suggestion for an EM map, where multiples of the rms suit poorly), the same
@@ -11,6 +17,7 @@ const SURFACE = { style: "solid" as const, alpha: 0.75, viewDependentTransparenc
  */
 import { guid } from "../utils";
 import type { MapColour, MapRepresentationData, MapStyle } from "./mapRepresentationData";
+import type { ColourShift } from "./colourShift";
 
 export type MapRepresentationPreset = {
     id: string;
@@ -18,9 +25,17 @@ export type MapRepresentationPreset = {
     description: string;
     /**
      * Each representation: style, level as a multiple of the map's load level (`times`), opacity of that style, a colour of its own, and
-     * whether it thickens where seen edge-on ("Denser at edges", for transparent surfaces)
+     * whether it thickens where seen edge-on ("Denser at edges", for transparent surfaces), and how it differs from the
+     * map's colour (`shift`, kept on the record as its `colourShift`; ignored with a colour of its own)
      */
-    layers: { style: MapStyle; times: number; alpha?: number; colour?: MapColour; viewDependentTransparency?: boolean }[];
+    layers: {
+        style: MapStyle;
+        times: number;
+        alpha?: number;
+        colour?: MapColour;
+        viewDependentTransparency?: boolean;
+        shift?: ColourShift;
+    }[];
 };
 
 export const MAP_REPRESENTATION_PRESETS: MapRepresentationPreset[] = [
@@ -30,7 +45,7 @@ export const MAP_REPRESENTATION_PRESETS: MapRepresentationPreset[] = [
         description: "A mesh at the default level, and a transparent surface at 3 times it",
         layers: [
             { style: "lines", times: 1 },
-            { ...SURFACE, times: 3 },
+            { ...SURFACE, times: 3, shift: SURFACE_SHIFT },
         ],
     },
     {
@@ -58,13 +73,17 @@ export const MAP_REPRESENTATION_PRESETS: MapRepresentationPreset[] = [
         name: "Envelope",
         description: "A transparent surface at half the default level, where the density is, and lit lines at 1.5 times it for detail (low resolution, EM)",
         layers: [
-            { ...SURFACE, times: 0.5 },
+            { ...SURFACE, times: 0.5, shift: SURFACE_SHIFT },
             { style: "lit-lines", times: 1.5 },
         ],
     },
 ];
 
-/** The records a preset makes for a map, from one of its records, at multiples of `unit` (the map's load level) */
+/**
+ * The records a preset makes for a map, from one of its records, at multiples of `unit` (the map's load level). The
+ * colours are the base record's; a layer's `shift` is kept on its record (`colourShift`), so it follows the colour
+ * picked for the whole map afterwards.
+ */
 export const presetRecords = (
     preset: MapRepresentationPreset,
     base: MapRepresentationData,
@@ -72,17 +91,21 @@ export const presetRecords = (
     unit: number
 ): MapRepresentationData[] => {
     const { hiddenWithMap: _hiddenWithMap, ...rest } = base;
-    return preset.layers.map(layer => ({
-        ...rest,
-        id: guid(),
-        visible: true,
-        style: layer.style,
-        contourLevel: layer.times * unit,
-        alpha: { ...base.alpha, [layer.style]: layer.alpha ?? 1 },
-        viewDependentTransparency: layer.viewDependentTransparency ?? false,
-        colour: layer.colour && !map.isDifference ? { ...layer.colour } : base.colour,
-        // Coloured as the preset says, not by another map
-        colourByMap: layer.colour && !map.isDifference ? null : base.colourByMap,
-        slice: null,
-    }));
+    return preset.layers.map(layer => {
+        const ownColour = layer.colour && !map.isDifference;
+        return {
+            ...rest,
+            id: guid(),
+            visible: true,
+            style: layer.style,
+            contourLevel: layer.times * unit,
+            alpha: { ...base.alpha, [layer.style]: layer.alpha ?? 1 },
+            viewDependentTransparency: layer.viewDependentTransparency ?? false,
+            colour: ownColour ? { ...layer.colour } : base.colour,
+            colourShift: ownColour ? null : (layer.shift ?? null),
+            // Coloured as the preset says, not by another map
+            colourByMap: ownColour ? null : base.colourByMap,
+            slice: null,
+        };
+    });
 };

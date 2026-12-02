@@ -25,6 +25,7 @@ import type { MapContourMesh, MapContourMeshType } from "../../InstanceManager/C
 import { CommandSquashedError } from "../../InstanceManager/CommandCentre/CootCommandError";
 import { gpuMapContourSetting, mapContourTiming } from "../../WebGPUComponents/mapContour/setting";
 import type { MoorhenMap } from "../MoorhenMap";
+import { drawnColours } from "./colourShift";
 import { type MapColour, type MapRepresentationData, type MapStyle, type Vec3, currentAlpha, currentRadius } from "./mapRepresentationData";
 
 /** Below this, buffers are drawn as transparent with per-vertex colours; above, opaque with a custom colour */
@@ -241,9 +242,7 @@ export class MapRepresentation {
     private appearanceKey(data: MapRepresentationData): AppearanceKey {
         return {
             alpha: currentAlpha(data),
-            colour: data.colour ?? this.map.defaultMapColour,
-            positiveColour: data.positiveColour ?? this.map.defaultPositiveMapColour,
-            negativeColour: data.negativeColour ?? this.map.defaultNegativeMapColour,
+            ...drawnColours(data, this.map),
             viewDependentTransparency: data.viewDependentTransparency ?? false,
         };
     }
