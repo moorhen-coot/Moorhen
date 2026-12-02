@@ -1129,6 +1129,26 @@ const residueSpecToJSArray = (residueSpecs: emscriptem.vector<libcootApi.Residue
     return returnResult
 }
 
+function plainAtomOverlapToJSArray(cootResult) {
+    const result = [];
+
+    for (let i = 0; i < cootResult.size(); i++) {
+        const overlap = cootResult.get(i);
+
+        result.push({
+            ligand_atom_index: overlap.ligand_atom_index,
+            atom_spec_1: overlap.atom_spec_1,
+            atom_spec_2: overlap.atom_spec_2,
+            overlap_volume: overlap.overlap_volume,
+            r_1: overlap.r_1,
+            r_2: overlap.r_2,
+            is_h_bond: overlap.is_h_bond,
+        });
+    }
+
+    return result;
+}
+
 const stringPairVectorToJSArray = (stringPairsVector: emscriptem.vector<libcootApi.PairType<string, string>>) => {
     let result: { first: string; second: string }[] = []
     const stringPairsVectorSize = stringPairsVector.size()
@@ -2051,6 +2071,15 @@ const doCootCommand = (messageData: {
         }
 
         let returnResult;
+        if (command === 'get_atom_overlaps') {
+            console.log("get_atom_overlaps diagnostics:", {
+                returnType,
+                commandArgs,
+                resultSize: cootResult?.size?.(),
+                resultType: typeof cootResult,
+                hasGet: typeof cootResult?.get,
+            });
+        }
         switch (returnType) {
             case 'number':
                 returnResult = cootResult
@@ -2161,6 +2190,11 @@ const doCootCommand = (messageData: {
                 break;
             case 'atom_specs':
                 returnResult = atomSpecToJSArray(cootResult)
+                break;
+            case 'vector_plain_atom_overlap':
+                console.log("Converting plain atom overlaps");
+                returnResult = plainAtomOverlapToJSArray(cootResult);
+                console.log("Converted overlaps:", returnResult);
                 break;
             case 'ramachandran_data':
                 returnResult = ramachandranDataToJSArray(cootResult, messageData.chainID as string)

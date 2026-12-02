@@ -36,7 +36,8 @@ import { NEFRestraintsSettingsPanel } from "./NEFRestraintsSettingsCard"
 import { selectCustomRepresentations, selectGeneralRepresentations, selectIsMoleculeVisible } from "./moleculeCardSelectors";
 import { setMoleculeVisible } from "../../../utils/moleculeVisibility";
 import "./molecule-card.css";
-
+import { ConformationalChangeCard } from "./ConformationalChangeCard";
+import { MinimizeEnergy } from "../../menu-item";
 interface MoleculeCardProps {
     dropdownId: number;
     accordionDropdownId: number;
@@ -100,7 +101,21 @@ export const MoleculeCard = (props: MoleculeCardProps) => {
     const [clickedResidue, setClickedResidue] = useState<clickedResidueType | null>(null);
 
     const [symmetryRadius, setSymmetryRadius] = useState<number>(props.molecule.symmetryRadius);
+    const [showClashDetails, setShowClashDetails] = useState(false);
+    const [showMinimize, setShowMinimize] = useState(false);
+    const initialClashStats = (
+        props.molecule as moorhen.Molecule & {
+            clashStats?: {
+                total: number;
+                clashes: number;
+                hydrogenBonds: number;
+                meanOverlapVolume: number;
+            };
+        }
+    ).clashStats;
 
+    const [clashStats, setClashStats] = useState(initialClashStats);
+    const [previousClashCount, setPreviousClashCount] = useState<number | null>(null);
     const customRepresentationList = useSelector(
         (state: RootState) => selectCustomRepresentations(state, props.molecule.molNo),
         shallowEqual
@@ -471,6 +486,100 @@ export const MoleculeCard = (props: MoleculeCardProps) => {
                         <RepresentationCheckbox key={key} style={key} molecule={props.molecule} isVisible={isVisible} />
                     ))}
                 </div> */}
+            {clashStats && (
+                <MoorhenStack card>
+                    <button
+                        className="btn btn-outline-secondary w-100 d-flex justify-content-between align-items-center"
+                        onClick={() => setShowClashDetails(!showClashDetails)}
+                    >
+                        <span>
+                            <strong>Clash summary</strong>
+                            {" "}({clashStats.clashes} potential clashes)
+                        </span>
+                        <span>{showClashDetails ? "▲" : "▼"}</span>
+                    </button>
+                    {previousClashCount !== null && clashStats && (
+                        <div className="small mt-2 text-muted">
+                            <strong>Change after minimisation:</strong>{" "}
+                            {previousClashCount - clashStats.clashes > 0
+                                ? `${previousClashCount - clashStats.clashes} fewer clashes`
+                                : previousClashCount - clashStats.clashes < 0
+                                    ? `${Math.abs(previousClashCount - clashStats.clashes)} more clashes`
+                                    : "No change in clash count"}
+                        </div>
+                    )}
+                    {showClashDetails && (
+                        <MoorhenStack>
+                            <div className="d-flex justify-content-between">
+                                <span>Total overlaps</span>
+                                <strong>{clashStats.total}</strong>
+                            </div>
+                            <div className="d-flex justify-content-between">
+                                <span>Potential clashes</span>
+                                <strong>{clashStats.clashes}</strong>
+                            </div>
+                            <div className="d-flex justify-content-between">
+                                <span>Hydrogen-bond overlaps</span>
+                                <strong>{clashStats.hydrogenBonds}</strong>
+                            </div>
+                            <div className="d-flex justify-content-between">
+                                <span>Mean overlap volume</span>
+                                <strong>{clashStats.meanOverlapVolume.toFixed(4)}</strong>
+                            </div>
+                        </MoorhenStack>
+                    )}
+                </MoorhenStack>
+                
+            )}
+
+            {clashStats && (
+                <MoorhenStack card>
+                    <MoorhenPopoverButton
+                        tooltip="Minimise energy"
+                        closeButton
+                        size="medium"
+                        icon="MatSymCalculate"
+                        label="Minimize"
+
+                    >
+                        <MinimizeEnergy
+                            initialMolNo={props.molecule.molNo}
+                            onComplete={async () => {
+                                const previousCount = clashStats?.clashes ?? 0;
+
+                                const response = await props.molecule.commandCentre.cootCommand(
+                                    {
+                                        command: "get_atom_overlaps",
+                                        commandArgs: [props.molecule.molNo],
+                                        returnType: "vector_plain_atom_overlap",
+                                    },
+                                    false
+                                );
+
+                                const overlaps = response.data.result.result;
+
+                                const updatedStats = {
+                                    total: overlaps.length,
+                                    clashes: overlaps.filter(item => !item.is_h_bond).length,
+                                    hydrogenBonds: overlaps.filter(item => item.is_h_bond).length,
+                                    meanOverlapVolume: overlaps.length > 0
+                                        ? overlaps.reduce((sum, item) => sum + item.overlap_volume, 0) / overlaps.length
+                                        : 0,
+                                };
+
+                                setPreviousClashCount(previousCount);
+                                setClashStats(updatedStats);
+
+                                (props.molecule as typeof props.molecule & {
+                                    clashStats: typeof updatedStats;
+                                }).clashStats = updatedStats;
+
+                                dispatch(triggerUpdate(props.molecule.molNo));
+                            }}
+                        />
+                    </MoorhenPopoverButton>
+                </MoorhenStack>
+            )}
                 <MoorhenAccordion title="Tools">
                     <MoorhenStack>
                         <MoorhenStack direction="row" align="center">
@@ -634,7 +743,30 @@ export const MoleculeCard = (props: MoleculeCardProps) => {
 
                         </MoorhenStack>
                         }
+                {props.molecule.numberOfModels > 1 && (
+                    <MoorhenStack direction="row" align="center">
+                        <MoorhenPopoverButton
+                        tooltip="Conformational change"
+                        icon="MatSymCalculate"
+                        size="accordion"
+                    >
+                        <ConformationalChangeCard molecule={props.molecule} />
+                    </MoorhenPopoverButton>
 
+                        <span>Calculate conformational change</span>
+
+                        <MoorhenInfoCard
+                            infoText={
+                                <>
+                                    Calculate the conformational change between two
+                                    models of this molecule. The structures are
+                                    superposed before calculating atomic displacement
+                                    vectors.
+                                </>
+                            }
+                        />
+                    </MoorhenStack>
+                )}
                     </MoorhenStack>
                 </MoorhenAccordion>
                 {/* <div className="moorhen__molecule_card_representation-buttons"></div> */}

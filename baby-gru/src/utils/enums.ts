@@ -9,6 +9,7 @@ export const modalKeys = Object.freeze({
     RAMA_PLOT: "rama-plot",
     DIFF_MAP_PEAKS: "diff-map-peaks",
     VALIDATION_PLOT: "validation-plot",
+    CLASH_ANALYSIS: "clash-analysis",
     MMRRCC: "mmrrcc",
     WATER_VALIDATION: "water-validation",
     LIGAND_VALIDATION: "lig-validation",
@@ -34,6 +35,7 @@ export const modalKeys = Object.freeze({
     CONKIT: "conkit",
     NOE: "NOE",
     FSC : "fourier-shell-correlation"
+    
 });
 
 

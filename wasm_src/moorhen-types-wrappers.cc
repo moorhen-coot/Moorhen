@@ -1,5 +1,5 @@
 #include "moorhen-wrappers-helpers.h"
-
+#include "api/plain-atom-overlap.hh"
 coot::simple_mesh_t DrawCremerPopleSphere(const std::string  &file_content, bool add_radial_conformations);
 gemmi::Structure cloneGemmiStructureWithTrimmedAtomNames(const gemmi::Structure &st){
 
@@ -136,6 +136,18 @@ EMSCRIPTEN_BINDINGS(moorhen_types) {
     .field("ligand_atom_index", &coot::atom_overlap_t::ligand_atom_index)
     ;
     register_vector<coot::atom_overlap_t>("vector_overlap");
+
+    value_object<coot::plain_atom_overlap_t>("plain_atom_overlap_t")
+    .field("ligand_atom_index", &coot::plain_atom_overlap_t::ligand_atom_index)
+    .field("atom_spec_1", &coot::plain_atom_overlap_t::atom_spec_1)
+    .field("atom_spec_2", &coot::plain_atom_overlap_t::atom_spec_2)
+    .field("overlap_volume", &coot::plain_atom_overlap_t::overlap_volume)
+    .field("r_1", &coot::plain_atom_overlap_t::r_1)
+    .field("r_2", &coot::plain_atom_overlap_t::r_2)
+    .field("is_h_bond", &coot::plain_atom_overlap_t::is_h_bond)
+    ;
+    register_vector<coot::plain_atom_overlap_t>("vector_plain_atom_overlap");
+
     register_vector<coot::simple_mesh_t>("vector_mesh");
     class_<clipper::Spgr_descr>("Spgr_descr")
     .function("spacegroup_number", &clipper::Spgr_descr::spacegroup_number)

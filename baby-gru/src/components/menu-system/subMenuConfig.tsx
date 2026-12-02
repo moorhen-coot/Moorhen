@@ -468,6 +468,12 @@ export const subMenuMap: SubMenuMap = {
                 modal: "validation-plot",
             },
             {
+                id: "clash-analysis",
+                label: "Clash analysis...",
+                type: "showModal",
+                modal: "clash-analysis",
+            },
+            {
                 id: "lig-validation",
                 label: "Ligand validation...",
                 type: "showModal",

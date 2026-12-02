@@ -486,6 +486,15 @@ export namespace libcootApi {
         string_user_data: string;
         model_number: number;
     }
+    interface PlainAtomOverlap {
+        ligand_atom_index: number;
+        atom_spec_1: AtomSpecT;
+        atom_spec_2: AtomSpecT;
+        overlap_volume: number;
+        r_1: number;
+        r_2: number;
+        is_h_bond: boolean;
+    }
     interface ResidueValidationInformationT {
         label: string;
         residue_spec: ResidueSpecT;
@@ -783,6 +792,7 @@ export namespace libcootApi {
         set_max_number_of_simple_mesh_vertices(maxVertex: number);
         get_max_number_of_simple_mesh_vertices(): numbers;
         get_overlap_dots(imol: number): void;
+        get_atom_overlaps(imol: number): PlainAtomOverlap[];
         set_colour_map_for_map_coloured_by_other_map(arg0: any): void;
         set_refinement_is_verbose(arg0: boolean): void;
         set_use_gemmi(arg0: boolean): void;
