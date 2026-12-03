@@ -2,8 +2,13 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
 import type { ConformationalChange } from "@/utils/conformationalChange";
 
+export interface SavedConformationalChange {
+    transformation: ConformationalChange;
+    moleculeUniqueId: string;
+}
+
 export interface ConformationalChangesState {
-    transformationsList: ConformationalChange[];
+    transformationsList: SavedConformationalChange[];
 }
 
 const initialState: ConformationalChangesState = {
@@ -16,14 +21,14 @@ const conformationalChangesSlice = createSlice({
     reducers: {
         addTransformation: (
             state,
-            action: PayloadAction<ConformationalChange>
+            action: PayloadAction<SavedConformationalChange>
         ) => {
             state.transformationsList.push(action.payload);
         },
 
         addTransformations: (
             state,
-            action: PayloadAction<ConformationalChange[]>
+            action: PayloadAction<SavedConformationalChange[]>
         ) => {
             state.transformationsList.push(...action.payload);
         },
@@ -33,7 +38,7 @@ const conformationalChangesSlice = createSlice({
             action: PayloadAction<string>
         ) => {
             state.transformationsList = state.transformationsList.filter(
-                transformation => transformation.uniqueId !== action.payload
+                item => item.transformation.uniqueId !== action.payload
             );
         },
 
@@ -44,7 +49,7 @@ const conformationalChangesSlice = createSlice({
             const ids = new Set(action.payload);
 
             state.transformationsList = state.transformationsList.filter(
-                transformation => !ids.has(transformation.uniqueId)
+                item => !ids.has(item.transformation.uniqueId)
             );
         },
 
@@ -52,16 +57,14 @@ const conformationalChangesSlice = createSlice({
             state,
             action: PayloadAction<{ uniqueId: string; name: string }>
         ) => {
-            const transformation = state.transformationsList.find(
-                item => item.uniqueId === action.payload.uniqueId
+            const item = state.transformationsList.find(
+                item => item.transformation.uniqueId === action.payload.uniqueId
             );
 
-            if (transformation) {
-                transformation.name = action.payload.name;
+            if (item) {
+                item.transformation.name = action.payload.name;
             }
         },
-
-        emptyTransformations: () => initialState,
     },
 });
 

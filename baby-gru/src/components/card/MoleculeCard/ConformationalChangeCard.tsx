@@ -48,6 +48,32 @@ type MoleculeWithClashData = MoorhenMolecule & {
     };
     clashRecords?: libcootApi.PlainAtomOverlap[];
 };
+
+const downloadTransformation = (transformation: ConformationalChange) => {
+    const json = JSON.stringify(transformation, null, 2);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${transformation.name || "conformational-change"}.moorhen-transform.json`;
+
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+
+    URL.revokeObjectURL(url);
+};
+
+export interface SavedConformationalChange {
+    transformation: ConformationalChange;
+    moleculeUniqueId: string;
+}
+
+export interface ConformationalChangesState {
+    transformationsList: SavedConformationalChange[];
+}
+
 export function ConformationalChangeCard(
     props: ConformationalChangeCardProps
 ) {
@@ -81,7 +107,10 @@ export function ConformationalChangeCard(
     );
 
     const transformations = useSelector(
-        (state: RootState) => state.conformationalChanges.transformationsList
+        (state: RootState) =>
+            state.conformationalChanges.transformationsList.filter(
+                item => item.moleculeUniqueId === props.molecule.uniqueId
+            )
     );
     const [targetModels, setTargetModels] = useState<Record<string, number>>({});
     const [transformedMolecule, setTransformedMolecule] =
@@ -137,7 +166,7 @@ export function ConformationalChangeCard(
         setTargetModels(previous => {
             const updated = { ...previous };
 
-            transformations.forEach(transformation => {
+            transformations.forEach(({ transformation }) => {
                 if (!(transformation.uniqueId in updated)) {
                     updated[transformation.uniqueId] = modelNumbers[0];
                 }
@@ -378,7 +407,10 @@ export function ConformationalChangeCard(
                     })
                 }
             );
-            dispatch(addTransformation(result));
+        dispatch(addTransformation({
+            transformation: result,
+            moleculeUniqueId: props.molecule.uniqueId,
+        }));
             setChange(result);
 
         } catch (err) {
@@ -712,12 +744,12 @@ export function ConformationalChangeCard(
                         overflowX: "hidden",
                     }}
                 >
-                    {transformations.length === 0 ? (
-                        <div className="text-muted">
-                            No transformations calculated yet.
-                        </div>
-                    ) : (
-                        transformations.map(transformation => (
+            {transformations.length === 0 ? (
+                <div className="text-muted">
+                    No transformations calculated yet.
+                </div>
+            ) : (
+                transformations.map(({ transformation }) => (
                             <MoorhenAccordion
                                 key={transformation.uniqueId}
                                 title={
@@ -748,8 +780,21 @@ export function ConformationalChangeCard(
                                                 )
                                             )
                                         }
-                                    />
-                                ]}
+                                    />,
+                                
+                                
+                                    <MoorhenButton
+                                        key="download"
+                                        size="accordion"
+                                        type="icon-only"
+                                        icon="MatSymSave"
+                                        tooltip="Save transformation"
+                                        onClick={() => downloadTransformation(transformation)}
+                                    >
+                                        <i className="fa fa-download" />
+                                    </MoorhenButton>
+                                ]
+                                }
                             >
                                 <div className="p-2">
                                     <div>
