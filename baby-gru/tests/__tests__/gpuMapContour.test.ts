@@ -197,4 +197,12 @@ describe("an EM map's data, from its file's header", () => {
         // An MTZ's header has none of these.
         expect(withEmRange(grid(), { records: {} }).emRange).toBeUndefined();
     });
+
+    it("keeps the range Coot gave with the grid over what the header says", () => {
+        // A map saved by an older Coot, or one made from a map: its header starts at 0.
+        const fromZero = { ...emd5524, start: { nxstart: 0, nystart: 0, nzstart: 0 } };
+        const fromCoot = { min: [-144, -144, -144] as [number, number, number], max: [144, 144, 144] as [number, number, number] };
+        const grid = { ...gridFor([288, 288, 288], orthFor(800.64, 800.64, 800.64, 90, 90, 90)), isEM: true, emRange: fromCoot };
+        expect(withEmRange(grid, fromZero).emRange).toEqual(fromCoot);
+    });
 });
