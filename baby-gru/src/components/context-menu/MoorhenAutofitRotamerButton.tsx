@@ -17,15 +17,7 @@ export const MoorhenAutofitRotamerButton = (props: ContextButtonProps) => {
     const fillOrAutoFit = async (selectedMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
         const { chain_id, res_no, ins_code, alt_conf } = chosenAtom;
         if (await selectedMolecule.residueHasMissingAtoms(chain_id, res_no, ins_code)) {
-            return selectedMolecule.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "fill_partial_residue",
-                    commandArgs: [selectedMolecule.molNo, chain_id, res_no, ins_code],
-                    changesMolecules: [selectedMolecule.molNo],
-                },
-                true
-            );
+            return selectedMolecule.moorhenInstance.workerCommand.fill_partial_residue(selectedMolecule.molNo, chain_id, res_no, ins_code);
         }
         return selectedMolecule.autoFitRotamer(chain_id, res_no, ins_code, alt_conf, activeMap);
     };

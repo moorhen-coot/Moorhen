@@ -18,6 +18,8 @@ export { MoorhenMap } from "./utils/MoorhenMap";
 export { getMultiColourRuleArgs } from "./utils/utils";
 export { CommandCentre } from "./InstanceManager/CommandCentre";
 export { WorkerWrapper, CootCommandWrapper } from "./InstanceManager/CommandCentre/WorkerWrapper";
+export { WorkerQueue } from "./InstanceManager/CommandCentre/WorkerQueue";
+export { LatestRun } from "./InstanceManager/CommandCentre/LatestRun";
 export { CootCommandError, CommandSquashedError, throwIfCootFailed } from "./InstanceManager/CommandCentre/CootCommandError";
 export { MoorhenTimeCapsule } from "./utils/MoorhenTimeCapsule";
 export { MoorhenMoleculeSelect } from "./components/inputs";
@@ -52,7 +54,8 @@ export { createMoorhenStore } from "@/store/MoorhenReduxStore";
 
 // Types referenced by the exported API. These are re-exported so
 // that the API reference (TypeDoc) documents them and can link to them.
-export type { ValidationData, ResidueValidationData, CootValidationData, CootContactAtom, MergedMolecule, SelectionHBond, SaltBridge, XhpiInteraction, WorkerCommandOptions, MapContourMesh, MapContourMeshType } from "./InstanceManager/CommandCentre/WorkerWrapper";
+export type { ValidationData, ResidueValidationData, CootValidationData, CootContactAtom, MergedMolecule, SelectionHBond, SaltBridge, XhpiInteraction, WorkerCommandOptions, MapContourMesh, MapContourMeshType, StatusInstancedMeshPair, RFactorStats, MergeMoleculesResult, SliceNDiceResidue, MtzColumns, FscPoint, BondMeshArgs, BondMeshType, MeshFileType, SelectionColour, SymmetryMateJS, PickableMeshJS, GltfSidecar, GltfGroupJS, GltfGroupsJS } from "./InstanceManager/CommandCentre/WorkerWrapper";
+export type { WorkerQueueEntry, WorkerQueueStatus, WorkerTransport, CootMethodName, CootMethodArgs } from "./InstanceManager/CommandCentre/WorkerQueue";
 export type { WorkerResponse, WorkerMessage, cootCommandKwargs } from "./InstanceManager/CommandCentre/MoorhenCommandCentre";
 export type { moleculeChangeAction } from "./InstanceManager/MoorhenInstance";
 export type { CreateRepresentationParams, PublicRepresentationStyles } from "./utils/Representation/RepresentationBuilder";

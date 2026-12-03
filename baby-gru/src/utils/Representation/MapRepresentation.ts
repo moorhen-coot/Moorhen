@@ -22,7 +22,8 @@ import { setDisplayBuffers, setRequestDrawScene } from "../../store";
 import { selectMapRepresentation } from "../../store/mapRepresentationsSlice";
 import type { MoorhenInstance } from "../../InstanceManager/MoorhenInstance";
 import type { MapContourMesh, MapContourMeshType } from "../../InstanceManager/CommandCentre/WorkerWrapper";
-import { CommandSquashedError } from "../../InstanceManager/CommandCentre/CootCommandError";
+import { LatestRun } from "../../InstanceManager/CommandCentre/LatestRun";
+import type { WorkerCommandOptions } from "../../InstanceManager/CommandCentre/WorkerQueue";
 import { gpuMapContourSetting, mapContourTiming } from "../../WebGPUComponents/mapContour/setting";
 import type { MoorhenMap } from "../MoorhenMap";
 import { drawnColours } from "./colourShift";
@@ -83,11 +84,17 @@ export class MapRepresentation {
     /** Whether the map's 2D slice was drawn for this representation ("slice" style) */
     private showingSlice = false;
     private disposed = false;
+    /**
+     * Contours of this representation squash each other in the worker queue: only the latest one waiting is sent,
+     * and whoever awaits a squashed contour resumes once the latest one is drawn.
+     */
+    private readonly contourRun: LatestRun;
 
     constructor(id: string, map: MoorhenMap, instance: MoorhenInstance) {
         this.id = id;
         this.map = map;
         this.instance = instance;
+        this.contourRun = new LatestRun(`map-contour:${id}`);
     }
 
     /** The GL buffers this representation drew (Coot contours; a slice's are the map's) */
@@ -171,9 +178,7 @@ export class MapRepresentation {
             return Promise.resolve();
         }
         return this.contour({ ...this.contourKey(data), centre: [...centre] as Vec3 }).catch(err => {
-            if (!(err instanceof CommandSquashedError)) {
-                console.error(`Map representation ${this.id}: contour failed`, err);
-            }
+            console.error(`Map representation ${this.id}: contour failed`, err);
         });
     }
 
@@ -213,11 +218,6 @@ export class MapRepresentation {
         this.hide();
     }
 
-    /** Contours of this representation squash each other in the worker queue: only the latest one waiting is sent */
-    private get squashKey(): string {
-        return `map-contour:${this.id}`;
-    }
-
     private contourKey(data: MapRepresentationData): ContourKey {
         // The scene origin is the negated view centre. A fast radius is drawn around the view, even when locked
         const lockedCentre = this.fastRadius === null ? data.originLock?.centre : undefined;
@@ -249,10 +249,9 @@ export class MapRepresentation {
 
     /**
      * Queue a contour with the current record and view. Requests are not coalesced here: the worker queue squashes
-     * the older ones still waiting (same squash key), so only the latest is contoured.
+     * the older ones still waiting (contourRun), so only the latest is contoured; a squashed one resolves with it.
      */
     private requestContour(): Promise<void> {
-        
         const data = this.data;
         // On the GPU, the WebGPU main view contours and draws the map itself (mapContour/setting.ts)
         if (!data?.visible || data.style === "slice" || !drawnByCoot(data)) {
@@ -260,30 +259,30 @@ export class MapRepresentation {
             return Promise.resolve();
         }
         return this.contour(this.contourKey(data)).catch(err => {
-            if (!(err instanceof CommandSquashedError)) {
-                console.error(`Map representation ${this.id}: contour failed`, err);
+            console.error(`Map representation ${this.id}: contour failed`, err);
+        });
+    }
+
+    /** Resolves once this contour, or a newer one that squashed it, is drawn */
+    private contour(key: ContourKey): Promise<void> {
+        return this.contourRun.run(async options => {
+            this.pendingContour = key;
+            try {
+                const start = mapContourTiming.enabled ? performance.now() : 0;
+                await this.contourNow(key, options);
+                if (mapContourTiming.enabled) {
+                    console.log(`Map recontouring took ${(performance.now() - start).toFixed(2)}ms on cpu`);
+                }
+            } finally {
+                // Landed, failed or squashed by a newer one (which is pending now)
+                if (this.pendingContour === key) this.pendingContour = null;
             }
         });
     }
 
-    private async contour(key: ContourKey): Promise<void> {
-        this.pendingContour = key;
-        try {
-            const start = mapContourTiming.enabled ? performance.now() : 0;
-            await this.contourNow(key);
-            if (mapContourTiming.enabled) {
-                console.log(`Map recontouring took ${(performance.now() - start).toFixed(2)}ms on cpu`);
-            }
-        } finally {
-            // Landed, failed or squashed by a newer one (which is pending now)
-            if (this.pendingContour === key) this.pendingContour = null;
-        }
-    }
-
-    private async contourNow(key: ContourKey): Promise<void> {
+    private async contourNow(key: ContourKey, options: WorkerCommandOptions): Promise<void> {
         const worker = this.instance.workerCommand;
         const meshType = MESH_TYPES[key.style as Exclude<MapStyle, "slice">];
-        const options = { squashKey: this.squashKey };
         const mesh = key.colourByMap
             ? await worker.get_map_contours_mesh_coloured_by_other_map(
                   key.colourByMap.gradient,

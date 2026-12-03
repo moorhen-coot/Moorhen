@@ -233,7 +233,7 @@ export class MoorhenInstance extends StoreExtension {
     public setCommandCentre(commandCentre: CommandCentre): void {
         this._commandCentre = commandCentre;
         this.commandCentreRef.current = commandCentre;
-        this._workerCommand = new WorkerWrapper(this.commandCentre.cootCommand.bind(this.commandCentre));
+        this._workerCommand = new WorkerWrapper(this.commandCentre);
     }
     /**
      * The typed API to send commands to the worker, queued and sent one at a time (see {@link WorkerWrapper}).
@@ -466,9 +466,8 @@ export class MoorhenInstance extends StoreExtension {
     public get files() {
         const moorhenInstance = this;
         const store = this.store;
-        const cootCommand = this.cootCommand;
+        const workerCommand = this.workerCommand;
         const dispatch = this.dispatch;
-        const commandCentreRef = this.commandCentreRef;
         const paths = this.paths;
         const timeCapsuleRef = this.timeCapsuleRef;
         const execWhenReady = this.execWhenReady.bind(this);
@@ -692,7 +691,7 @@ export class MoorhenInstance extends StoreExtension {
              * @returns A promise resolving to a {@link LoadFilesResult}.
              */
             async ligandFromSmiles(smiles: string, ligname: string): Promise<LoadFilesResult> {
-                const pdbString = await cootCommand.get_pdb_from_smiles(smiles, ligname ?? "LIG", 10, 100);
+                const pdbString = await workerCommand.get_pdb_from_smiles(smiles, ligname ?? "LIG", 10, 100);
                 return this.loadCifString(pdbString, ligname);
             },
 

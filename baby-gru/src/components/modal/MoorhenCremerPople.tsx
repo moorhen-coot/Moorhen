@@ -1,7 +1,7 @@
 import { moorhen } from "../../types/moorhen";
 import { privateer } from "../../types/privateer";
 import { SimpleWebGL } from "./SimpleWebGL";
-import { useCommandCentre } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
 //import { meshDataToGlb } from "../../utils/meshDataToGlb";
 import { doDownload } from "../../utils/utils";
 import { useCallback, useEffect, useState } from 'react';
@@ -10,7 +10,7 @@ export const MoorhenCremerPople = (props: { stackDirection: "horizontal" | "vert
 
     const plotWidth = props.width ? props.width : 500
     const plotHeight = plotWidth
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
 
     const [showRadialConformations, setShowRadialConformations] = useState<boolean>(true)
     const [cremerPopleParams, setCremerPopleParams] = useState<privateer.CremerPopleParameters[]>([])
@@ -26,15 +26,7 @@ export const MoorhenCremerPople = (props: { stackDirection: "horizontal" | "vert
         let cancelled = false
         const measure = async () => {
             const input_cif_string = window.gemmiModule.get_mmcif_string_from_gemmi_struct(props.molecule.gemmiStructure)
-            const response = await commandCentre.current.cootCommand(
-                {
-                    returnType: "mesh",
-                    command: "DrawCremerPopleSphere",
-                    commandArgs: [input_cif_string, false],
-                },
-                false
-            )
-            const mesh = response.data.result.result
+            const mesh = await moorhenInstance.workerCommand.DrawCremerPopleSphere(input_cif_string, false)
             let maxR2 = 0
             for (const group of (mesh?.vert_tri ?? [])) {
                 for (const verts of group) {
@@ -62,16 +54,7 @@ export const MoorhenCremerPople = (props: { stackDirection: "horizontal" | "vert
 
     const getCremerPopleSphere = useCallback(async () => {
         const input_cif_string = window.gemmiModule.get_mmcif_string_from_gemmi_struct(props.molecule.gemmiStructure)
-        const response = await commandCentre.current.cootCommand(
-            {
-                returnType: "mesh",
-                command: "DrawCremerPopleSphere",
-                message: "DrawCremerPopleSphere",
-                commandArgs: [input_cif_string, showRadialConformations],
-            },
-            false
-        )
-        return response.data.result.result;
+        return moorhenInstance.workerCommand.DrawCremerPopleSphere(input_cif_string, showRadialConformations)
     }, [props.molecule.gemmiStructure, showRadialConformations])
 
     const getMesh = async () => {

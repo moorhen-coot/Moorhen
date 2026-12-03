@@ -12,7 +12,7 @@ import { representationLabelMapping } from "../../../utils/enums";
 import { AddCustomRepresentationCard } from "./addRepresentation/AddRepresentationCard";
 import "./representation.css";
 import { parseCid } from "@/utils/utils";
-import { useCommandCentre } from "../../../InstanceManager";
+import { useMoorhenInstance } from "../../../InstanceManager";
 import { useMoleculeChanged } from "@/hooks";
 import { selectIsMoleculeVisible } from "./moleculeCardSelectors";
 
@@ -26,7 +26,7 @@ export const CustomRepresentationChip = (props: {
     if (representation.interfaceOption.visible === undefined) {
         representation.interfaceOption.visible = representation.visible;
     }
-    const commandCentre = useCommandCentre()
+    const moorhenInstance = useMoorhenInstance();
     const [representationIsVisible, setRepresentationIsVisible] = useState<boolean>(representation.interfaceOption.visible);
     const [reload, setReload] = useState<boolean>(false);
     const [monomersWarning, setMonomersWarning] = useState<string>("");
@@ -51,15 +51,7 @@ export const CustomRepresentationChip = (props: {
 
     useEffect(() => {
         const checkMonomerStatus = async() => {
-            const unknownMonomersStatus = await commandCentre.current.cootCommand(
-                {
-                    returnType: "string_array",
-                    command: "get_residue_names_with_no_dictionary",
-                    commandArgs: [molecule.molNo ],
-                },
-                false
-            );
-            const unknownMonomers = unknownMonomersStatus.data.result.result
+            const unknownMonomers = await moorhenInstance.workerCommand.get_residue_names_with_no_dictionary(molecule.molNo);
             if(unknownMonomers.length>0){
                 setMonomersWarning(" (missing dictionary)")
             } else {

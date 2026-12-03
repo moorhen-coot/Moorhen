@@ -4,7 +4,8 @@ import { centreOfObject } from "../store/threeDObjectsSlice";
 import pako from "pako";
 import type { Dispatch, Store } from "redux";
 import { MoorhenInstance } from "@/InstanceManager";
-import { CommandCentre } from "@/InstanceManager/CommandCentre";
+import { CootCommandError } from "@/InstanceManager/CommandCentre/CootCommandError";
+import type { GltfGroupsJS } from "@/InstanceManager/CommandCentre/WorkerWrapper";
 import { MoorhenReduxStoreType, enqueueSnackbar, setSeqViewerOption, setShownBottomPanel } from "@/store";
 import { moorhensession } from "../protobuf/MoorhenSession";
 import { setActiveMap } from "../store/generalStatesSlice";
@@ -407,20 +408,19 @@ const readCifDictionary = async (
         // dictionaryFilesContent.push(content);
         // const compIdsVector = window.gemmiModule.parse_ligand_dict_info(content);
 
-        const result: moorhen.WorkerResponse<number> = await moorhenInstance.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "get_monomer_and_position_at",
-                commandArgs: [dict.comp_id, -999999, ...moorhenInstance.store.getState().sceneSettings.origin.map(coord => -coord)],
-            },
-            true
-        );
-        // "Completed" says only that the command ran. Coot answers -1 when it could not make the
-        // monomer - a CIF that is not really a dictionary, or one with no coordinates to place -
-        // and a molecule built on -1 has no atoms to fetch: drawing it failed with a gemmi
-        // binding error when its coordinates came back as nothing.
-        if (result.data.result.status === "Completed" && result.data.result.result !== -1) {
-            newMonomer.molNo = result.data.result.result;
+        const origin = moorhenInstance.store.getState().sceneSettings.origin;
+        let molNo = -1;
+        try {
+            molNo = await moorhenInstance.workerCommand.get_monomer_and_position_at(dict.comp_id, -999999, -origin[0], -origin[1], -origin[2]);
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
+        }
+        // Coot answers -1 when it could not make the monomer - a CIF that is not really a
+        // dictionary, or one with no coordinates to place - and a molecule built on -1 has no
+        // atoms to fetch: drawing it failed with a gemmi binding error when its coordinates came
+        // back as nothing.
+        if (molNo !== -1) {
+            newMonomer.molNo = molNo;
             newMonomer.name = moleculeNameFromFileName(file.name);
             newMonomer.setBackgroundColour(backgroundColor);
             newMonomer.defaultBondOptions.smoothness = defaultBondSmoothness;
@@ -452,7 +452,7 @@ const loadMapFile = async (
     source: File,
     isDiffMap: boolean = false,
     decompress: boolean = false,
-    commandCentre: CommandCentre,
+    moorhenInstance: MoorhenInstance,
     store: MoorhenReduxStoreType
 ): Promise<moorhen.Map> => {
     const arrayBuffer = await source.arrayBuffer();
@@ -467,22 +467,11 @@ const loadMapFile = async (
     }
 
     try {
-        const reply = await commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "shim_read_ccp4_map",
-                commandArgs: [mapData, name, isDiffMap],
-            },
-            true
-        );
-        if (reply.data.result?.status === "Exception") {
-            console.warn("Exception raised when reading map");
-            return Promise.reject(reply.data.result.consoleMessage);
-        } else if (reply.data.result?.result === -1) {
+        const molNo = await moorhenInstance.workerCommand.read_ccp4_map(mapData, mapName, isDiffMap);
+        if (molNo === -1) {
             console.warn("Returned map has molNo -1");
-            return Promise.reject(reply.data.result.consoleMessage);
+            return Promise.reject("Returned map has molNo -1");
         }
-        const molNo = reply.data.result.result;
         const isDifference = isDiffMap;
     } catch (err) {
         console.warn(err);
@@ -668,19 +657,13 @@ export const loadGltfFile = async (
         new Map(payloadSidecars.map(sidecar => [sidecar.name, sidecar.data]))
     );
 
-    const reply = await moorhenInstance.commandCentre.cootCommand(
-        {
-            returnType: "status",
-            command: "shim_load_gltf_groups",
-            commandArgs: [payload, payloadName, payloadSidecars],
-        },
-        true
-    );
-
-    if (reply.data.result?.status === "Exception") {
-        return Promise.reject(reply.data.result.consoleMessage);
+    let mesh: GltfGroupsJS;
+    try {
+        mesh = await moorhenInstance.workerCommand.load_gltf_groups(payload, payloadName, payloadSidecars);
+    } catch (err) {
+        if (!(err instanceof CootCommandError)) throw err;
+        return Promise.reject(err.consoleMessage);
     }
-    const mesh = reply.data.result?.result;
 
     /**
      * How a failure is worded, wherever it is noticed.
@@ -773,7 +756,6 @@ export const autoOpenFiles = async (
     const areThereMolecules = moorhenInstance.getMoleculeList().length > 0
     const store = moorhenInstance.store;
     const dispatch = moorhenInstance.dispatch;
-    const commandCentre = moorhenInstance.getCommandCentreRef();
     const monomerLibraryPath = moorhenInstance.paths.monomerLibraryPath;
 
     const molecules = store.getState().molecules.moleculeList;

@@ -2,7 +2,8 @@ import { Chart, registerables } from "chart.js";
 import { mapLevelChange, selectMapRepresentationsOfMap } from "@/store/mapRepresentationsSlice";
 import annotationPlugin from "chartjs-plugin-annotation";
 import { useDispatch, useSelector, useStore } from "react-redux";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { LatestRun } from "@/InstanceManager/CommandCentre/LatestRun";
 import { libcootApi } from "../../../types/libcoot";
 import { moorhen } from "../../../types/moorhen";
 import { convertViewtoPx } from "../../../utils/utils";
@@ -25,6 +26,9 @@ export const MapHistogramAccordion = (props: MapHistogramProps) => {
     // A ref, not document.getElementById: inside the web component the canvas is in a shadow root
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const [zoomFactor, setZoomFactor] = useState<number>(1);
+    // Zoom clicks, theme and window size changes: only the latest histogram is wanted, one LatestRun per accordion
+    const instanceId = useId();
+    const [histogramRun] = useState(() => new LatestRun(`map-histogram:${props.map.uniqueId}:${instanceId}`));
     const isDark = useSelector((state: moorhen.State) => state.sceneSettings.isDark);
     const store = useStore<moorhen.State>();
     const width = useSelector((state: moorhen.State) => state.sceneSettings.width);
@@ -170,25 +174,27 @@ export const MapHistogramAccordion = (props: MapHistogramProps) => {
 
             setHistogramBusy(true);
 
-            const histogram = await props.map.getHistogram(200, zoomFactor);
-            const ctx = canvasRef.current?.getContext("2d");
-            const chartData = parseHistogramData(histogram);
+            await histogramRun.run(async options => {
+                const histogram = await props.map.getHistogram(200, zoomFactor, options);
+                const ctx = canvasRef.current?.getContext("2d");
+                const chartData = parseHistogramData(histogram);
 
-            if (!chartData || !ctx) {
-                setHistogramBusy(false);
-                return;
-            }
+                if (!chartData || !ctx) {
+                    setHistogramBusy(false);
+                    return;
+                }
 
-            if (chartRef !== null && typeof chartRef !== "function") {
-                chartRef.current?.destroy();
-                chartRef.current = new Chart(ctx, chartData as any);
-                setBase(histogram.base);
-                setBinWidth(histogram.bin_width);
-            }
+                if (chartRef !== null && typeof chartRef !== "function") {
+                    chartRef.current?.destroy();
+                    chartRef.current = new Chart(ctx, chartData as any);
+                    setBase(histogram.base);
+                    setBinWidth(histogram.bin_width);
+                }
 
-            setTimeout(() => {
-                setHistogramBusy(false);
-            }, 500);
+                setTimeout(() => {
+                    setHistogramBusy(false);
+                }, 500);
+            });
         };
 
         fetchHistogram();

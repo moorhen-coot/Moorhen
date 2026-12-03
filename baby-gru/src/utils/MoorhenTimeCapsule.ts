@@ -975,7 +975,6 @@ export class MoorhenTimeCapsule {
         const timeCapsuleRef = moorhenInstance.getTimeCapsuleRef();
         const molecules = moorhenInstance.getMoleculeList();
         const maps = moorhenInstance.getMapList();
-        const commandCentre = moorhenInstance.getCommandCentreRef();
         const store = moorhenInstance.store;
         const dispatch = moorhenInstance.dispatch;
         const monomerLibraryPath = moorhenInstance.paths.monomerLibraryPath;
@@ -1396,26 +1395,8 @@ export class MoorhenTimeCapsule {
             const [reflectionMap, twoFoFcMap, foFcMap] = oldConnectedMolecule.connectedToMaps.map(
                 item => newMaps[sessionData.mapData.findIndex(map => map.molNo === item)].molNo
             );
-            const connectMapsArgs = [molecule, reflectionMap, twoFoFcMap, foFcMap];
-            const sFcalcArgs = [molecule, twoFoFcMap, foFcMap, reflectionMap];
-
-            await commandCentre.current.cootCommand(
-                {
-                    command: "connect_updating_maps",
-                    commandArgs: connectMapsArgs,
-                    returnType: "status",
-                },
-                false
-            );
-
-            await commandCentre.current.cootCommand(
-                {
-                    command: "sfcalc_genmaps_using_bulk_solvent",
-                    commandArgs: sFcalcArgs,
-                    returnType: "status",
-                },
-                false
-            );
+            await moorhenInstance.workerCommand.connect_updating_maps(molecule, reflectionMap, twoFoFcMap, foFcMap);
+            await moorhenInstance.workerCommand.sfcalc_genmaps_using_bulk_solvent(molecule, twoFoFcMap, foFcMap, reflectionMap);
             // The 2Fo-Fc and Fo-Fc maps were made again in place, perhaps after they were first
             // fetched for the GPU contours.
             newMaps.filter(map => map.molNo === twoFoFcMap || map.molNo === foFcMap).forEach(map => map.markDataChanged());
