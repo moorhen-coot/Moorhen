@@ -111,6 +111,7 @@ export type SubMenuMap = {
     [submenu: string]: SubMenu;
 };
 
+
 export const subMenuMap: SubMenuMap = {
     file: {
         label: "Files",
@@ -312,7 +313,7 @@ export const subMenuMap: SubMenuMap = {
                 type: "popover",
                 keywords: ["minimize", "energy"],
                 description: "Minimize ligand energy",
-                content: MenuItems.MinimizeEnergy,
+                content: MenuItems.MinimizeEnergyMenu,
             },
             {
                 id: "slice-n-dice",

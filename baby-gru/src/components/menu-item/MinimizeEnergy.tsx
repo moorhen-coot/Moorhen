@@ -221,3 +221,6 @@ export const MinimizeEnergy = ({
         </>
     );
 };
+export const MinimizeEnergyMenu = () => {
+    return <MinimizeEnergy />;
+};

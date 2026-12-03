@@ -25,7 +25,7 @@ import { addMolecule } from "@/store/moleculesSlice";
 import { libcootApi } from "../../../types/libcoot";
 import { useEffect, useRef, useState } from "react";
 import { MoorhenPopover } from "../../interface-base/Popovers/Popover";
-
+import type { RootState } from "@/store/MoorhenReduxStore";
 import { MinimizeEnergy } from "../../menu-item";
 interface ConformationalChangeCardProps {
     molecule: MoorhenMolecule
@@ -76,9 +76,12 @@ export function ConformationalChangeCard(
     const [neighboursCid, setNeighboursCid] = useState<string>("");
     const [neighboursDistance, setNeighboursDistance] = useState<number>(6.0);
     const dispatch = useDispatch();
-    const molecules = useSelector(state => state.molecules.moleculeList);
+    const molecules = useSelector(
+        (state: RootState) => state.molecules.moleculeList
+    );
+
     const transformations = useSelector(
-        state => state.conformationalChanges.transformationsList
+        (state: RootState) => state.conformationalChanges.transformationsList
     );
     const [targetModels, setTargetModels] = useState<Record<string, number>>({});
     const [transformedMolecule, setTransformedMolecule] =

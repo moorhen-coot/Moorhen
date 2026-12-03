@@ -115,17 +115,20 @@ export const MoorhenClashAnalysis = () => {
         (sum, residue) => sum + residue.count, 0
     );
 
-    const handleChartClick = (event: ChartEvent) => {
-        if (!chartRef.current || !selectedMolecule) {
+    const handleChartClick = (event: ChartEvent, _elements: unknown[], chart: Chart) => {
+            if (!chartRef.current || !selectedMolecule) {
             return;
         }
 
-        const points = chartRef.current.getElementsAtEventForMode(
-            event,
-            "nearest",
-            { intersect: true },
-            true
-        );
+    const nativeEvent = event.native;
+    if (!nativeEvent) return;
+
+    const points = chart.getElementsAtEventForMode(
+        nativeEvent,
+        "nearest",
+        { intersect: true },
+        true
+    );
 
         if (points.length === 0) {
             return;
