@@ -30,6 +30,11 @@ export interface SurfaceField {
     colouring?: SurfaceColouring;
     /** Set by releaseSurfaceField: drawn no more from now on, whatever still refers to it. */
     released?: boolean;
+    /**
+     * Set when its device was lost (released too): its buffers went with the device, and a view on a
+     * new device cannot draw with them. Whoever drew with it makes the surface again (onSurfaceFieldLost).
+     */
+    lost?: boolean;
 }
 
 /**
@@ -44,7 +49,29 @@ export function makeSurfaceField(device: GPUDevice, buffer: GPUBuffer, grid: { n
         buffer, dims: [grid.nx, grid.ny, grid.nz], origin: [grid.origin[0], grid.origin[1], grid.origin[2]], spacing: grid.spacing,
     };
     devices.set(field, device);
+    device.lost.then(() => {
+        if (field.released) return;
+        field.released = true;
+        field.lost = true;
+        const callbacks = lostCallbacks.get(field) ?? [];
+        lostCallbacks.delete(field);
+        callbacks.forEach(callback => callback());
+    });
     return field;
+}
+
+const lostCallbacks = new WeakMap<SurfaceField, (() => void)[]>();
+
+/**
+ * Calls `callback` if `field`'s device is lost while it is still in use (not released): the surface
+ * it shades is then drawn per vertex, from an unsplit mesh, until it is made again.
+ */
+export function onSurfaceFieldLost(field: SurfaceField, callback: () => void): void {
+    if (field.lost) {
+        callback();
+        return;
+    }
+    lostCallbacks.set(field, [...(lostCallbacks.get(field) ?? []), callback]);
 }
 
 /** A surface's atoms on the GPU, for colouring it per pixel. */

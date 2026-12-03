@@ -2100,6 +2100,9 @@ const doCootCommand = (messageData: {
             case "is64bit":
                 cootResult = cootModule.is64bit()
                 break
+            case "shim_get_memory_stats":
+                cootResult = workerMemoryStats()
+                break
             case "get_coord_header_info":
                 cootResult = cootModule.get_coord_header_info(...commandArgs as [string,string])
                 break
@@ -2341,6 +2344,42 @@ onmessage = function (e) {
 
 // The libcoot module, loaded once. Started by CootLoadModule, or by CootInitialize for a host
 // that sends only that.
+/**
+ * The worker's memory, for the Dev menu's Memory section: the wasm heap (get_heap_stats_json, null in a
+ * module built before it), and the files Coot keeps in its in-memory filesystem (undo backups among
+ * them), whose contents are in the worker's JS heap rather than the wasm heap.
+ */
+function workerMemoryStats(): { heap: Record<string, number> | null; memfsBytes: number; memfsFiles: number; memfsByDir: Record<string, number> } {
+    const heap = typeof cootModule.get_heap_stats_json === "function" ? JSON.parse(cootModule.get_heap_stats_json()) : null
+    let memfsBytes = 0
+    let memfsFiles = 0
+    const memfsByDir: Record<string, number> = {}
+    const fs = cootModule.FS
+    const walk = (dir: string) => {
+        for (const name of fs.readdir?.(dir) ?? []) {
+            if (name === "." || name === "..") continue
+            const path = dir === "/" ? `/${name}` : `${dir}/${name}`
+            if (["/dev", "/proc", "/sys"].includes(path)) continue
+            const stat = fs.stat?.(path)
+            if (!stat) continue
+            if (fs.isDir?.(stat.mode)) {
+                walk(path)
+            } else if (fs.isFile?.(stat.mode)) {
+                memfsBytes += stat.size
+                memfsFiles++
+                const key = path.split("/").slice(0, 3).join("/") || "/"
+                memfsByDir[key] = (memfsByDir[key] ?? 0) + stat.size
+            }
+        }
+    }
+    try {
+        walk("/")
+    } catch (err) {
+        console.warn("Could not walk the in-memory filesystem:", err)
+    }
+    return { heap, memfsBytes, memfsFiles, memfsByDir }
+}
+
 let cootModulePromise: Promise<{ returnedModule: libcootApi.CootModule; scriptName: string; memory64: boolean }> | null = null
 
 type LoadedCootModule = { returnedModule: libcootApi.CootModule; scriptName: string; memory64: boolean }

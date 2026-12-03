@@ -18,7 +18,7 @@
 import type { DisplayBuffer } from '../WebGLgComponents/displayBuffer';
 import type * as mat4 from 'gl-matrix/mat4';
 import * as quat from 'gl-matrix/quat';
-import { BufferUsage, GpuSpanTimer, MapMode, ShaderStage, TextureUsage, getGpuContext } from './gpu';
+import { BufferUsage, GpuSpanTimer, MapMode, ShaderStage, TextureUsage, getGpuContext, withGpuOwner } from './gpu';
 import { SnapshotTile, expandTile, narrowToTile, planTiles } from './snapshotTiles';
 import { type CasterBounds, type ShadowSoftness, casterBounds, shadowCamera, shadowFrameUniforms } from './shadowMap';
 import { SCREENSHOT_HARD_SHADOW_RADIUS_TEXELS, SCREENSHOT_SOFT_SHADOW_TARGET_TEXELS, SOFT_SHADOW_TARGET_TEXELS } from '../WebGLgComponents/shadowFrustum';
@@ -1545,7 +1545,8 @@ export class WebGPUPreviewRenderer {
             if (existing && existing.dataVersion === item.buffer.dataVersion
                 && existing.sources.every((s, i) => s === sources[i])) continue;
             existing?.buffers.forEach(b => b.destroy());
-            subs[item.index] = this.upload(item, sources);
+            // Counted as the display buffer's (gpu/gpuMemory.ts): the memory report names its molecule or map.
+            subs[item.index] = withGpuOwner(item.buffer, () => this.upload(item, sources));
             uploads++;
         }
         return uploads;

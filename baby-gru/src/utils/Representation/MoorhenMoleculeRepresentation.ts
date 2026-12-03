@@ -31,9 +31,11 @@ import { influenceListsFromSharesSliced } from "../../WebGLgComponents/ownedMesh
 import { runSliced, yieldToBrowser } from "../timeSlicing";
 import { surfaceAtomRadius } from "../m2tAtomRadii";
 import {
-    GPU_SMOOTH_MAX_LINE, type SmoothUnblurredField, attachSurfaceColouring, gpuSmoothSurfaceIfFast, ownershipBand, releaseSurfaceField,
-    setSurfaceColours, smoothGrid,
+    GPU_SMOOTH_MAX_LINE, type GpuSmoothSurface, type SmoothBlurOptions, type SmoothUnblurredField, type SurfaceField, attachSurfaceColouring, checkGpuSurface,
+    estimateGpuSurfaceBytes, gpuSmoothSurfaceIfFast, gpuSurfacesAllowed, onSurfaceFieldLost, oneGpuSurfaceAtATime, ownershipBand,
+    recordGpuSurfaceFailure, releaseSurfaceField, setSurfaceColours, smoothGrid,
 } from "../../WebGPUComponents/smoothSurface";
+import { type GpuContext, getGpuContext, gpuMemoryOf, isGpuOutOfMemory } from "../../WebGPUComponents/gpu";
 import { surfaceChainGroups } from "../surfaceChainGroups";
 
 /**
@@ -1954,6 +1956,12 @@ export class MoleculeRepresentation {
         // Shaded from its field: its atoms with it, to colour it per pixel too (smoothSurfaceSetting.pixelColours,
         // read each frame) and to light it per pixel when hovered (their residues) - but not for
         // electrostatics, whose colours are M2T's, per vertex.
+        // Its field gone with a lost device: the surface made again (on the new device, or by the C++
+        // if the budget says so), rather than drawn per vertex from a mesh left unsplit for the field.
+        if (surface.field) {
+            const field = surface.field;
+            onSurfaceFieldLost(field, () => this.remakeAfterLostField(field));
+        }
         if (surface.field && !potential) {
             void attachSurfaceColouring(surface.field, packAtoms(atoms), colours, ownershipBand(probe), smoothSurfaceSetting.colourBlend, residueOf);
         }
@@ -1974,6 +1982,19 @@ export class MoleculeRepresentation {
     }
 
     /**
+     * A surface whose field (to shade it per pixel) went with a lost WebGPU device: made again if it
+     * is still this representation's - now, if it is shown; when next shown, if it is hidden.
+     */
+    private remakeAfterLostField(field: SurfaceField): void {
+        if (!this.buffers?.some(buffer => buffer.fieldShading?.includes(field))) return;
+        if (this.visible) {
+            this.redraw().catch(err => console.warn("Remaking a surface after the WebGPU device was lost failed:", err));
+        } else {
+            this.deleteBuffers();
+        }
+    }
+
+    /**
      * The surface of `atoms`, with each vertex's atoms numbered as in `atoms`. With WebGPU
      * (smoothSurfaceSetting.gpu), the C++ makes the field in the worker and the GPU the rest
      * (src/WebGPUComponents/smoothSurface); otherwise, or if the GPU fails, the C++ makes all of it.
@@ -1984,57 +2005,116 @@ export class MoleculeRepresentation {
         const packed = packAtoms(atoms);
         const gpu = smoothSurfaceSetting.gpu ? await gpuSmoothSurfaceIfFast(smoothSurfaceSetting.gpuOnSoftware) : null;
         if (gpu) {
-            try {
-                const blur = {
-                    sigma: smoothSurfaceSetting.sigma, maxShift: smoothSurfaceSetting.maxShift,
-                    openUncapped: smoothSurfaceSetting.openUncapped, healBlur: smoothSurfaceSetting.healBlur, fieldShading: keepField,
-                    // Split or not (smoothSurfaceSetting.refine): "auto" leaves one shaded per pixel whole.
-                    split: splitSurface(keepField && smoothSurfaceSetting.fieldShading),
-                };
-                // All of it on the GPU, from the atoms (stages 5 to 1) - unless the grid's lines are too long.
-                const grid = smoothGrid(packed, probe, smoothSurfaceSetting.spacing, smoothSurfaceSetting.sigma, smoothSurfaceSetting.openRadius);
-                if (Math.max(grid.nx, grid.ny, grid.nz) <= GPU_SMOOTH_MAX_LINE) {
-                    const { surface, exposureMs } = await gpu.surfaceFromAtoms(packed, residueOf, {
-                        ...blur, probe, openRadius: smoothSurfaceSetting.openRadius, spacing: smoothSurfaceSetting.spacing,
-                    });
-                    if (surface) {
-                        console.debug(`Smooth surface: ${atoms.length} atoms, grid ${grid.nx}x${grid.ny}x${grid.nz} at ` +
-                            `${grid.spacing.toFixed(2)} Å; ${surface.positions.length / 3} vertices, ${surface.indices.length / 3} triangles; ` +
-                            `exposed SAS (WebGPU) ${exposureMs.toFixed(0)} ms, field + blur + contour (WebGPU) ${surface.timings.contour.toFixed(0)} ms, ` +
-                            `finish (WebGPU) ${surface.timings.finish.toFixed(0)} ms; ${surface.field ? "shaded per pixel (unsplit)" : "per-vertex normals (split)"}`);
-                    }
-                    return surface;
-                }
-                let started = performance.now();
-                // A grid line longer than the GPU's feature transform takes: the C++ makes the field up
-                // to the opening, the GPU the rest.
-                started = performance.now();
-                const response = (await this.commandCentre.cootCommand(
-                    { returnType: "smoothed_field", command: "shim_smooth_surface_unblurred_field_from_atoms", commandArgs: [packed.slice(), probe, options] },
-                    false
-                )) as moorhen.WorkerResponse<{ field: (SmoothUnblurredField & { timings: Record<string, number> }) | null }>;
-                if (response.data.result.status !== "Completed") throw new Error("the worker made no field");
-                const field = response.data.result.result.field;
-                if (!field) return null;
-                const fieldMs = performance.now() - started;
-                const surface = await gpu.surfaceFromUnblurred(field, blur, packed, residueOf, probe);
-                if (surface) {
-                    const t = field.timings;
-                    console.debug(`Smooth surface: ${atoms.length} atoms, grid ${field.nx}x${field.ny}x${field.nz} at ${field.spacing.toFixed(2)} Å; ` +
-                        `${surface.positions.length / 3} vertices, ${surface.indices.length / 3} triangles; field to the opening (C++) ${fieldMs.toFixed(0)} ms ` +
-                        `(sas ${t.sas.toFixed(0)}, seeds ${t.seeds.toFixed(0)}, transform ${t.transform.toFixed(0)}, distance ${t.distance.toFixed(0)}), ` +
-                        `blur + contour (WebGPU) ${surface.timings.contour.toFixed(0)} ms, finish (WebGPU) ${surface.timings.finish.toFixed(0)} ms`);
-                }
-                return surface;
-            } catch (err) {
-                console.warn("GPU smooth surface failed; the C++ makes it.", err);
-            }
+            const surface = await oneGpuSurfaceAtATime(() => this.gpuAtomSurface(gpu, packed, atoms.length, residueOf, probe, options, keepField));
+            if (surface !== undefined) return surface;
         }
         const response = (await this.commandCentre.cootCommand(
             { returnType: "smoothed_surface", command: "shim_smooth_surface_from_atoms", commandArgs: [packed, residueOf.slice(), probe, options] },
             false
         )) as moorhen.WorkerResponse<{ surface: AtomSurface | null }>;
         return response.data.result.status === "Completed" ? response.data.result.result.surface : null;
+    }
+
+    /**
+     * The surface made on the GPU, or undefined for the C++ to make it: when it would not fit this
+     * GPU's memory budget (WebGPUComponents/smoothSurface/gpuBudget.ts), or failed. A failure from
+     * running out of memory, or the device lost while it was being made, lowers the budget for next
+     * time and says so. Null if there is nothing to contour. One at a time (oneGpuSurfaceAtATime).
+     */
+    private async gpuAtomSurface(gpu: GpuSmoothSurface, packed: Float32Array, atomCount: number, residueOf: Int32Array, probe: number,
+                                 options: Record<string, number | boolean>, keepField: boolean): Promise<AtomSurface | null | undefined> {
+        let context: GpuContext;
+        try {
+            context = await getGpuContext();
+        } catch {
+            return undefined;
+        }
+        const blur = {
+            sigma: smoothSurfaceSetting.sigma, maxShift: smoothSurfaceSetting.maxShift,
+            openUncapped: smoothSurfaceSetting.openUncapped, healBlur: smoothSurfaceSetting.healBlur, fieldShading: keepField,
+            // Split or not (smoothSurfaceSetting.refine): "auto" leaves one shaded per pixel whole.
+            split: splitSurface(keepField && smoothSurfaceSetting.fieldShading),
+        };
+        const grid = smoothGrid(packed, probe, smoothSurfaceSetting.spacing, smoothSurfaceSetting.sigma, smoothSurfaceSetting.openRadius);
+        // Before anything is made: what it would take, with what is held already, against the budget.
+        const meter = gpuMemoryOf(context.device);
+        const held = meter?.live ?? 0;
+        const estimate = estimateGpuSurfaceBytes(grid, atomCount, blur.split);
+        const check = checkGpuSurface(context.adapterDescription, held, estimate);
+        if (!check.fits) {
+            console.info(`Smooth surface: ${atomCount} atoms made on the CPU, as ${check.reason}.`);
+            return undefined;
+        }
+        meter?.resetPeak();
+        const mb = (bytes: number) => `${Math.round(bytes / 1024 ** 2)} MB`;
+        const memory = () => `; GPU memory ${mb((meter?.peak ?? held) - held)} at most over ${mb(held)} held (estimate ${mb(estimate)})`;
+        let lostInfo: GPUDeviceLostInfo | null = null;
+        const lost = context.lost.then(info => {
+            lostInfo = info;
+            throw new Error(`the WebGPU device was lost: ${info.message}`);
+        });
+        lost.catch(() => undefined);
+        try {
+            // A lost device can leave a wait unanswered: whichever comes first.
+            return await Promise.race([this.gpuAtomSurfaceWork(gpu, packed, atomCount, residueOf, probe, options, blur, grid, memory), lost]);
+        } catch (err) {
+            // A lost device is known a moment after the failure it causes.
+            if (!lostInfo) await Promise.race([lost.catch(() => undefined), new Promise(resolve => setTimeout(resolve, 250))]);
+            // A device destroyed on purpose (the page closing) is no failure of the surface's.
+            const deviceLost = !!lostInfo && (lostInfo as GPUDeviceLostInfo).reason !== "destroyed";
+            const cause = deviceLost ? "device lost" : isGpuOutOfMemory(err) ? "out of memory" : null;
+            if (cause) {
+                const budget = recordGpuSurfaceFailure(context.adapterDescription, held + estimate, cause);
+                const message = `The GPU ${cause === "out of memory" ? "ran out of memory" : "was lost"} making a surface: it is made on the CPU ` +
+                    `instead. Surfaces needing over ${mb(budget.bytes)} will be from now on on this GPU` +
+                    (gpuSurfacesAllowed() ? "." : ", and every surface until the page is loaded again.");
+                console.warn(message, err);
+                this.parentMolecule.store.dispatch(enqueueSnackbar({ message, variant: "warning" }));
+            } else {
+                console.warn("GPU smooth surface failed; the C++ makes it.", err);
+            }
+            return undefined;
+        }
+    }
+
+    /** gpuAtomSurface's making of it: all on the GPU, or (grid lines too long) the field to the opening by the C++. */
+    private async gpuAtomSurfaceWork(gpu: GpuSmoothSurface, packed: Float32Array, atomCount: number, residueOf: Int32Array, probe: number,
+                                     options: Record<string, number | boolean>, blur: SmoothBlurOptions & { fieldShading: boolean; split: boolean },
+                                     grid: { nx: number; ny: number; nz: number; spacing: number }, memory: () => string): Promise<AtomSurface | null> {
+        // All of it on the GPU, from the atoms (stages 5 to 1) - unless the grid's lines are too long.
+        if (Math.max(grid.nx, grid.ny, grid.nz) <= GPU_SMOOTH_MAX_LINE) {
+            const { surface, exposureMs } = await gpu.surfaceFromAtoms(packed, residueOf, {
+                ...blur, probe, openRadius: smoothSurfaceSetting.openRadius, spacing: smoothSurfaceSetting.spacing,
+            });
+            if (surface) {
+                console.debug(`Smooth surface: ${atomCount} atoms, grid ${grid.nx}x${grid.ny}x${grid.nz} at ` +
+                    `${grid.spacing.toFixed(2)} Å; ${surface.positions.length / 3} vertices, ${surface.indices.length / 3} triangles; ` +
+                    `exposed SAS (WebGPU) ${exposureMs.toFixed(0)} ms, field + blur + contour (WebGPU) ${surface.timings.contour.toFixed(0)} ms, ` +
+                    `finish (WebGPU) ${surface.timings.finish.toFixed(0)} ms; ${surface.field ? "shaded per pixel (unsplit)" : "per-vertex normals (split)"}` +
+                    memory());
+            }
+            return surface;
+        }
+        // A grid line longer than the GPU's feature transform takes: the C++ makes the field up
+        // to the opening, the GPU the rest.
+        const started = performance.now();
+        const response = (await this.commandCentre.cootCommand(
+            { returnType: "smoothed_field", command: "shim_smooth_surface_unblurred_field_from_atoms", commandArgs: [packed.slice(), probe, options] },
+            false
+        )) as moorhen.WorkerResponse<{ field: (SmoothUnblurredField & { timings: Record<string, number> }) | null }>;
+        if (response.data.result.status !== "Completed") throw new Error("the worker made no field");
+        const field = response.data.result.result.field;
+        if (!field) return null;
+        const fieldMs = performance.now() - started;
+        const surface = await gpu.surfaceFromUnblurred(field, blur, packed, residueOf, probe);
+        if (surface) {
+            const t = field.timings;
+            console.debug(`Smooth surface: ${atomCount} atoms, grid ${field.nx}x${field.ny}x${field.nz} at ${field.spacing.toFixed(2)} Å; ` +
+                `${surface.positions.length / 3} vertices, ${surface.indices.length / 3} triangles; field to the opening (C++) ${fieldMs.toFixed(0)} ms ` +
+                `(sas ${t.sas.toFixed(0)}, seeds ${t.seeds.toFixed(0)}, transform ${t.transform.toFixed(0)}, distance ${t.distance.toFixed(0)}), ` +
+                `blur + contour (WebGPU) ${surface.timings.contour.toFixed(0)} ms, finish (WebGPU) ${surface.timings.finish.toFixed(0)} ms` + memory());
+        }
+        return surface;
     }
 
     /**

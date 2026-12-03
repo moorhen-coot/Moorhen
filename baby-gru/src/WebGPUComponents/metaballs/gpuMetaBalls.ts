@@ -20,7 +20,7 @@
  * field-gradient ones), and vertex_owner / point_triangles, which DrawMoorhenMetaBalls does not
  * return.
  */
-import { BufferUsage, GpuScan, MapMode, dispatchSize } from "../gpu";
+import { BufferUsage, GpuScan, MapMode, describeGpuError, dispatchSize } from "../gpu";
 import { MC_TRIANGLE_TABLE } from "./mcTable";
 import {
     METABALLS_FIELD_CUTOFF, MetaBallsGrid, binPoints, boxZSpan, fieldFixedPointBits, metaballsGrid, pointIndexBoxes, slabDepth,
@@ -372,7 +372,7 @@ export class GpuMetaBalls {
             if (!scopes) {
                 const validation = this.device.popErrorScope();
                 const memory = this.device.popErrorScope();
-                scopes = Promise.all([validation, memory]).then(([v, m]) => v ?? m);
+                scopes = Promise.all([validation, memory]).then(([v, m]) => m ?? v);
             }
             return scopes;
         };
@@ -478,7 +478,7 @@ export class GpuMetaBalls {
             this.scan.releaseTransient();
         }
         const error = await closeScopes();
-        if (error) throw new Error(`GPU contour: ${error.message}`);
+        if (error) throw new Error(`GPU contour: ${describeGpuError(error)}`);
         if (overflow > 0) return { overflow };
         const join = <T extends Float32Array | Uint32Array>(parts: T[], make: (n: number) => T): T => {
             const out = make(parts.reduce((total, part) => total + part.length, 0));
@@ -517,7 +517,7 @@ export class GpuMetaBalls {
             if (!scopes) {
                 const validation = this.device.popErrorScope();
                 const memory = this.device.popErrorScope();
-                scopes = Promise.all([validation, memory]).then(([v, m]) => v ?? m);
+                scopes = Promise.all([validation, memory]).then(([v, m]) => m ?? v);
             }
             return scopes;
         };
@@ -763,7 +763,7 @@ export class GpuMetaBalls {
             ? Promise.race([this.timer.read(), new Promise<undefined>(done => setTimeout(() => done(undefined), 2000))])
             : undefined;
         this.timer = null;
-        if (error) throw new Error(`GPU MetaBalls: ${error.message}`);
+        if (error) throw new Error(`GPU MetaBalls: ${describeGpuError(error)}`);
         const timings: MetaBallsTimings = {
             totalMs: performance.now() - started, slabs, field: split ? "split" : "plain",
             setupMs, encodeMs, waitMs, copyMs, gpuMs,

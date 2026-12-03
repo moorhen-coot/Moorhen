@@ -344,3 +344,115 @@ test("shadows on a surface shaded per pixel follow the field: no triangles in an
     // shadow's edge, 31% of the surface in shadow; 42% with the field's small one.
     expect(result.shadowedFraction).toBeGreaterThan(0.37);
 });
+
+/**
+ * GPU memory (smoothSurface/gpuBudget.ts): each surface's peak, as gpu/gpuMemory.ts counts it, stays
+ * within the estimate it was weighed with; and with the budget (as learned from a failure) too small
+ * for it, the surface is made by the C++ instead, without the GPU being tried.
+ */
+test("a surface takes no more GPU memory than estimated, and one over the budget is made on the CPU", async ({ page }) => {
+    test.setTimeout(240_000);
+    const lines: string[] = [];
+    page.on("console", message => {
+        if (message.text().startsWith("Smooth surface:")) lines.push(message.text());
+    });
+    const moorhen = await startAndGetInstance(page);
+    await moorhen.loadFiles([{ url: "https://files.rcsb.org/download/1hck.pdb", filename: "1hck.pdb" }]);
+    const result = await page.evaluate(async targetId => {
+        const host = document.getElementById(targetId) as any;
+        const instance = await host.getMoorhenInstance();
+        const molecule = instance.getMoleculeList()[0];
+        const { smoothSurfaceSetting } = await import("/src/utils/smoothSurface.ts");
+        const { getGpuContext } = await import("/src/WebGPUComponents/gpu/index.ts");
+        const budget = await import("/src/WebGPUComponents/smoothSurface/gpuBudget.ts");
+        smoothSurfaceSetting.gpu = true;
+        smoothSurfaceSetting.gpuOnSoftware = true;
+        const representation = await molecule.show("MolecularSurface");
+        smoothSurfaceSetting.fieldShading = false;
+        await representation.redraw();
+        smoothSurfaceSetting.fieldShading = true;
+        // As a failure would leave it: 1 MB for this GPU.
+        const adapter = (await getGpuContext()).adapterDescription;
+        localStorage.setItem("moorhen-gpu-surface-budget", JSON.stringify({ [adapter]: 1024 ** 2 }));
+        await representation.redraw();
+        const triangles = representation.smoothColouring.indices.length / 3;
+        budget.resetGpuSurfaceBudget();
+        return { triangles, stored: localStorage.getItem("moorhen-gpu-surface-budget") };
+    }, moorhen.elementId);
+    console.log(`GPU memory: ${JSON.stringify(result)}\n${lines.join("\n")}`);
+    const memory = lines.slice(0, 2).map(line => line.match(/GPU memory (\d+) MB at most over (\d+) MB held \(estimate (\d+) MB\)/));
+    expect(memory.every(m => m !== null)).toBe(true);
+    for (const m of memory) {
+        const [peak, estimate] = [Number(m![1]), Number(m![3])];
+        expect(peak).toBeGreaterThan(10);
+        expect(peak).toBeLessThanOrEqual(estimate);
+    }
+    expect(lines[2]).toMatch(/made on the CPU, as it needs about \d+ MB with \d+ MB held, over this GPU's budget of 1 MB \(learned/);
+    expect(lines[3]).toMatch(/contour \(C\+\+\)/);
+    expect(result.triangles).toBeGreaterThan(100_000);
+    expect(result.stored).toBeNull();
+});
+
+/**
+ * A lost WebGPU device (smoothSurface/surfaceField.ts, onSurfaceFieldLost): a surface shaded per pixel
+ * whose field went with it is made again, on a new device; and one being made when the device goes
+ * is made by the C++ instead - neither left half drawn. Lost here by destroying the device, which is
+ * not taken as the surface's failure: the budget stays as it was.
+ */
+test("a lost device: a surface shaded from its field is made again, one being made is made by the C++", async ({ page }) => {
+    test.setTimeout(300_000);
+    const lines: string[] = [];
+    page.on("console", message => {
+        const text = message.text();
+        if (text.startsWith("Smooth surface:") || text.startsWith("GPU smooth surface failed")) lines.push(text);
+    });
+    const moorhen = await startAndGetInstance(page);
+    await moorhen.loadFiles([{ url: "https://files.rcsb.org/download/1hck.pdb", filename: "1hck.pdb" }]);
+    const result = await page.evaluate(async targetId => {
+        const host = document.getElementById(targetId) as any;
+        const instance = await host.getMoorhenInstance();
+        const molecule = instance.getMoleculeList()[0];
+        const { smoothSurfaceSetting } = await import("/src/utils/smoothSurface.ts");
+        const { getGpuContext } = await import("/src/WebGPUComponents/gpu/index.ts");
+        const budget = await import("/src/WebGPUComponents/smoothSurface/gpuBudget.ts");
+        smoothSurfaceSetting.gpu = true;
+        smoothSurfaceSetting.gpuOnSoftware = true;
+        const representation = await molecule.show("MolecularSurface");
+        const fieldOf = () => representation.buffers?.find((b: any) => b.fieldShading?.[0])?.fieldShading?.[0] ?? null;
+        const until = async (done: () => boolean, ms: number) => {
+            const end = performance.now() + ms;
+            while (!done() && performance.now() < end) await new Promise(resolve => setTimeout(resolve, 100));
+            return done();
+        };
+        // Lost once the surface is made: its field is retired, the surface made again on a new device.
+        const first = fieldOf();
+        const firstDevice = (await getGpuContext()).device;
+        firstDevice.destroy();
+        const remade = await until(() => !!fieldOf() && fieldOf() !== first, 120_000);
+        const second = fieldOf();
+        const secondDevice = (await getGpuContext()).device;
+        const secondOnNewDevice = secondDevice !== firstDevice && !second?.lost;
+        // Lost while one is being made: the C++ makes it.
+        const redrawn = representation.redraw();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        secondDevice.destroy();
+        await redrawn;
+        await until(() => representation.buffers?.length > 0, 60_000);
+        return {
+            firstLost: !!first?.lost, remade, secondOnNewDevice,
+            triangles: representation.smoothColouring?.indices.length / 3, visible: representation.visible,
+            budgetLearned: budget.gpuSurfaceBudget((await getGpuContext()).adapterDescription).learned,
+            allowed: budget.gpuSurfacesAllowed(),
+        };
+    }, moorhen.elementId);
+    console.log(`Lost devices: ${JSON.stringify(result)}\n${lines.join("\n")}`);
+    expect(result.firstLost).toBe(true);
+    expect(result.remade).toBe(true);
+    expect(result.secondOnNewDevice).toBe(true);
+    expect(lines.some(line => line.startsWith("GPU smooth surface failed; the C++ makes it."))).toBe(true);
+    expect(lines.at(-1)).toMatch(/contour \(C\+\+\)/);
+    expect(result.triangles).toBeGreaterThan(100_000);
+    expect(result.visible).toBe(true);
+    expect(result.budgetLearned).toBe(false);
+    expect(result.allowed).toBe(true);
+});

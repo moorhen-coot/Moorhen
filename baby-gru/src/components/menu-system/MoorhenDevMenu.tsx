@@ -44,6 +44,7 @@ import { newVector } from "../../utils/vectorFactories";
 import { MoorhenLinearProgress } from "../icons";
 import { MoorhenFileInput, MoorhenNumberInput, MoorhenSlider, MoorhenToggle } from "../inputs";
 import { formatSurfaceBenchmark, runSurfaceBenchmark } from "../../utils/surfaceBenchmark";
+import { MoorhenMemorySection } from "./MoorhenMemorySection";
 import { MoorhenButton } from "../inputs/MoorhenButton/MoorhenButton";
 import { MoorhenAccordion, MoorhenMenuItem, MoorhenStack } from "../interface-base";
 
@@ -642,6 +643,9 @@ export const MoorhenDevMenu = () => {
                         }}
                     />
                 </MoorhenStack>
+            </MoorhenAccordion>
+            <MoorhenAccordion title="Memory">
+                <MoorhenMemorySection />
             </MoorhenAccordion>
             <MoorhenAccordion title="Smooth surface">
                 <MoorhenStack>

@@ -5,7 +5,7 @@
  * steps onto the surface with normals from the field, winding, and each vertex's atoms - the same
  * AtomSurface the C++'s smoothSurfaceFromAtoms returns, read back once at the end.
  */
-import { BufferUsage, ComputeKernel, GpuScan, MapMode, createBuffer, readBuffer } from "../gpu";
+import { BufferUsage, ComputeKernel, GpuScan, MapMode, createBuffer, describeGpuError, readBuffer } from "../gpu";
 import type { GpuMetaBalls } from "../metaballs";
 import { SLICE_MASK, runSliced, yieldToBrowser } from "../../utils/timeSlicing";
 import { type SurfaceField, makeSurfaceField } from "./surfaceField";
@@ -440,10 +440,10 @@ export class GpuSmoothSurface {
         } finally {
             const validation = await this.device.popErrorScope();
             const memory = await this.device.popErrorScope();
-            const error = validation ?? memory;
+            const error = memory ?? validation;
             if (error) {
                 result?.surface?.field?.buffer.destroy();
-                throw new Error(`GPU smooth surface: ${error.message}`);
+                throw new Error(`GPU smooth surface: ${describeGpuError(error)}`);
             }
         }
         return result;
@@ -879,8 +879,9 @@ export class GpuSmoothSurface {
             const memory = this.device.popErrorScope();
             owned.forEach(b => b.destroy());
             this.scan.releaseTransient();
-            const error = (await validation) ?? (await memory);
-            if (error) throw new Error(`GPU smooth surface: ${error.message}`);
+            const [v, m] = [await validation, await memory];
+            const error = m ?? v;
+            if (error) throw new Error(`GPU smooth surface: ${describeGpuError(error)}`);
         }
     }
 }

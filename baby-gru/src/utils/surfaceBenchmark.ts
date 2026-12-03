@@ -13,6 +13,8 @@
  * The run is here; the text in surfaceBenchmarkReport.ts, without the browser, so that it can be tested.
  */
 import { formatRendererReport } from "../WebGPUComponents/rendererReport";
+import { getGpuContext, gpuMemoryOf } from "../WebGPUComponents/gpu";
+import { gpuSurfaceBudget, gpuSurfacesAllowed } from "../WebGPUComponents/smoothSurface";
 import { smoothSurfaceSetting } from "./smoothSurface";
 import { M2T_SURFACE_REPRESENTATIONS } from "./enums";
 import { setDoClip, setOrigin, setQuat, setUseSmoothSurface, setZoom } from "../store";
@@ -102,6 +104,9 @@ async function run(instance: MoorhenInstance, options: SurfaceBenchmarkOptions):
     };
     const cases: SurfaceBenchmarkCase[] = [];
     let surfaceCount = 0;
+    const context = await getGpuContext().catch(() => null);
+    const meter = context ? gpuMemoryOf(context.device) : null;
+    meter?.resetPeak();
     try {
         if (!saved.smooth) store.dispatch(setUseSmoothSurface(true));
         // Nothing clipped: the whole surface in the whole view, and close up the surface over the
@@ -172,5 +177,9 @@ async function run(instance: MoorhenInstance, options: SurfaceBenchmarkOptions):
         canvas: machine.canvas,
         cases,
         seconds: (performance.now() - started) / 1000,
+        gpuMemory: context && meter ? (() => {
+            const budget = gpuSurfaceBudget(context.adapterDescription);
+            return { held: meter.live, peak: meter.peak, budget: budget.bytes, learned: budget.learned, surfacesAllowed: gpuSurfacesAllowed() };
+        })() : undefined,
     };
 }

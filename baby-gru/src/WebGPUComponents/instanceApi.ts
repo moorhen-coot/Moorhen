@@ -247,7 +247,11 @@ export interface WebGPUApi {
 }
 
 /** Who owns a DisplayBuffer: a molecule's representation or a map's display object, if either. */
-function ownerOf(host: WebGPUApiHost, buffer: DisplayBuffer): string {
+export function displayBufferOwner(host: Pick<WebGPUApiHost, "store">, buffer: DisplayBuffer): string {
+    return ownerOf(host, buffer);
+}
+
+function ownerOf(host: Pick<WebGPUApiHost, "store">, buffer: DisplayBuffer): string {
     type Named = { name?: string };
     const state = host.store.getState();
     for (const molecule of (state.molecules?.moleculeList ?? []) as (Named & { representations?: { style?: string; buffers?: unknown[] }[] })[]) {

@@ -30,12 +30,25 @@ export interface SurfaceBenchmarkFacts {
     canvas: { width: number; height: number };
     cases: SurfaceBenchmarkCase[];
     seconds: number;
+    /**
+     * Moorhen's GPU memory (gpu/gpuMemory.ts) - held after the run, and the most at once during it -
+     * and the budget smooth surfaces are made on the GPU within (smoothSurface/gpuBudget.ts).
+     */
+    gpuMemory?: { held: number; peak: number; budget: number; learned: boolean; surfacesAllowed: boolean };
 }
 
 const ms = (t: number | null): string => t === null ? "-" : t.toFixed(1);
 const pad = (text: string, width: number): string => text.length >= width ? text : text + " ".repeat(width - text.length);
 const padLeft = (text: string, width: number): string => text.length >= width ? text : " ".repeat(width - text.length) + text;
 const count = (n: number): string => n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}k` : `${n}`;
+
+const mb = (bytes: number): string => `${Math.round(bytes / 1024 ** 2)} MB`;
+
+function gpuMemoryLine(m: NonNullable<SurfaceBenchmarkFacts["gpuMemory"]>): string {
+    return `GPU memory: ${mb(m.held)} held, ${mb(m.peak)} at most during the run; surfaces made on the GPU within ${mb(m.budget)} `
+        + `(${m.learned ? "learned from a surface that failed" : "the default guess"})`
+        + (m.surfacesAllowed ? "" : "; none for the rest of this session (the GPU was lost)");
+}
 
 /** A case's cost: the GPU's time where it was timed, else the time to the GPU being idle. */
 export const caseCost = (c: SurfaceBenchmarkCase): number | null => c.timing.gpuMs ?? c.timing.idleMs;
@@ -48,6 +61,7 @@ export function formatSurfaceBenchmark(f: SurfaceBenchmarkFacts): string {
         `Structures: ${f.molecules.map(m => m.atoms === null ? m.name : `${m.name} (${m.atoms} atoms)`).join(", ") || "none"}; `
             + `${f.surfaces} surface${f.surfaces === 1 ? "" : "s"}${f.surfaceAdded ? " (shown for the run)" : ""}; `
             + `canvas ${f.canvas.width}x${f.canvas.height}; ${Math.round(f.seconds)} s`,
+        ...(f.gpuMemory ? [gpuMemoryLine(f.gpuMemory)] : []),
         "frame: between frames as shown (capped by the display); GPU: timestamp queries; to idle: drawn and waited for; "
             + "cost: GPU (or to idle) against per vertex in the same view and opacity",
         "",

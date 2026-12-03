@@ -33,6 +33,18 @@ describe("formatSurfaceBenchmark", () => {
         expect(text).toContain("3j2w (30928 atoms); 1 surface (shown for the run); canvas 1920x1080; 61 s");
     });
 
+    it("says Moorhen's GPU memory and the surface budget, where it knows them", () => {
+        const MB = 1024 ** 2;
+        const plain = formatSurfaceBenchmark(facts([surfaceCase({})]));
+        expect(plain).not.toContain("GPU memory");
+        const text = formatSurfaceBenchmark({
+            ...facts([surfaceCase({})]),
+            gpuMemory: { held: 312 * MB, peak: 950 * MB, budget: 819 * MB, learned: true, surfacesAllowed: false },
+        });
+        expect(text).toContain("GPU memory: 312 MB held, 950 MB at most during the run; surfaces made on the GPU within 819 MB "
+            + "(learned from a surface that failed); none for the rest of this session (the GPU was lost)");
+    });
+
     it("gives each case a row, its cost against per vertex in the same view and opacity", () => {
         const text = formatSurfaceBenchmark(facts([
             surfaceCase({}),

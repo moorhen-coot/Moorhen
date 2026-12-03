@@ -9,8 +9,13 @@ export { GpuSmoothSurface, binAtoms, ownershipBand, smoothGrid } from "./gpuSmoo
 export type { GpuAtomSurface, SmoothBlurOptions, SmoothExposure, SmoothFieldGrid, SmoothFieldOptions, SmoothUnblurredField } from "./gpuSmoothSurface";
 export { gaussianKernel } from "./gpuSmoothSurface";
 export {
-    ATOM_COLOUR_WGSL, FIELD_GRADIENT_WGSL, type SurfaceField, attachSurfaceColouring, releaseSurfaceField, setSurfaceColours, surfaceFieldUniform,
+    ATOM_COLOUR_WGSL, FIELD_GRADIENT_WGSL, type SurfaceField, attachSurfaceColouring, onSurfaceFieldLost, releaseSurfaceField, setSurfaceColours,
+    surfaceFieldUniform,
 } from "./surfaceField";
+export {
+    type GpuSurfaceBudget, type GpuSurfaceCheck, checkGpuSurface, estimateGpuSurfaceBytes, gpuSurfaceBudget, gpuSurfacesAllowed,
+    oneGpuSurfaceAtATime, recordGpuSurfaceFailure, resetGpuSurfaceBudget,
+} from "./gpuBudget";
 /** The longest grid line the GPU's feature transform takes: past it, the C++ makes the field to the opening. */
 export { MAX_LINE as GPU_SMOOTH_MAX_LINE } from "./smoothSurfaceShaders";
 

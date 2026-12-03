@@ -696,7 +696,17 @@ export namespace libcootApi {
             mkdir: (arg0: string) => void;
             /** Removes an empty directory. Throws if anything is still in it. */
             rmdir: (arg0: string) => void;
+            readdir?: (path: string) => string[];
+            stat?: (path: string) => { mode: number; size: number };
+            isDir?: (mode: number) => boolean;
+            isFile?: (mode: number) => boolean;
         };
+        /**
+         * The wasm heap (wasm_src/moorhen-wrappers-helpers.h): JSON of wasm_memory_bytes (the size
+         * wasm memory has grown to, never shrinking), and mallinfo's arena_bytes, in_use_bytes,
+         * free_bytes, mmap_bytes. Absent from a module built before it.
+         */
+        get_heap_stats_json?: () => string;
         FS_unlink(tempFilename: string): void;
         FS_createDataFile(arg0: string, arg1: string, arg2: Uint8Array | string, arg3: boolean, arg4: boolean, arg5?: boolean): void;
         testFloat32Array(arg0: any): Float32Array;
