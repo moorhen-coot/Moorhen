@@ -135,11 +135,26 @@ const pruneContexts = () => {
     }
 };
 
+/**
+ * Textures that sweepTextures never frees.
+ *
+ * For small textures shared by things the sweep does not walk: the sweep is fed only the 3D
+ * objects' textures, so anything else registered here would be freed one sweep after it was made.
+ * Glycoblock labels (utils/glycoBlockLabels.ts) are pinned - one tiny image per letter.
+ */
+const pinned = new Set<string>();
+
+/** Keep a texture registered whatever sweepTextures is told is in use. */
+export const pinTexture = (id: string) => {
+    pinned.add(id);
+};
+
 /** Forget a texture entirely, including its pixels. */
 export const forgetTexture = (id: string) => {
     forgetUploaded(id);
     sources.delete(id);
     fresh.delete(id);
+    pinned.delete(id);
 };
 
 /**
@@ -161,7 +176,7 @@ export const forgetTexture = (id: string) => {
 export const sweepTextures = (inUse: Set<string>): number => {
     let freed = 0;
     for (const id of [...sources.keys()]) {
-        if (inUse.has(id)) continue;
+        if (inUse.has(id) || pinned.has(id)) continue;
         // One sweep of grace, so a texture registered moments before its object exists is not
         // taken away in between.
         if (fresh.has(id)) continue;

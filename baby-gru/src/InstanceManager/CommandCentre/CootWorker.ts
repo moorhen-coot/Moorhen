@@ -258,6 +258,8 @@ const instancedMeshToMeshData = (instanceMesh: libcootApi.InstancedMeshT, perm: 
     let totInstance_orientations: number[][] = []
     let totInstanceUseColours: boolean[] = []
     let totInstancePrimTypes: string[] = []
+    // Kept so the main thread can recognise geometries by name (glycoblock labels).
+    let totNames: string[] = []
 
     const geom = instanceMesh.geom
     const markup = instanceMesh.markup
@@ -273,6 +275,7 @@ const instancedMeshToMeshData = (instanceMesh: libcootApi.InstancedMeshT, perm: 
         let thisInstance_orientations: number[] = []
         const inst = geom.get(i);
         if (inst.name === "spherical-atoms") thisToSpheres = true;
+        totNames.push(inst.name);
         const vertices = inst.vertices;
         const triangles = inst.triangles;
         const trianglesSize = triangles.size()
@@ -443,7 +446,8 @@ const instancedMeshToMeshData = (instanceMesh: libcootApi.InstancedMeshT, perm: 
                 instance_use_colors: [totInstanceUseColours, null],
                 instance_sizes: [totInstance_sizes, null],
                 instance_origins: [totInstance_origins, null],
-                instance_orientations: [totInstance_orientations, null]
+                instance_orientations: [totInstance_orientations, null],
+                geom_names: [totNames, null]
             }
         } else {
             return {
@@ -455,7 +459,8 @@ const instancedMeshToMeshData = (instanceMesh: libcootApi.InstancedMeshT, perm: 
                 instance_use_colors: [totInstanceUseColours, null],
                 instance_sizes: [totInstance_sizes, null],
                 instance_origins: [totInstance_origins, null],
-                instance_orientations: [totInstance_orientations, null]
+                instance_orientations: [totInstance_orientations, null],
+                geom_names: [totNames, null]
             }
         }
     } else {
@@ -468,7 +473,8 @@ const instancedMeshToMeshData = (instanceMesh: libcootApi.InstancedMeshT, perm: 
             instance_use_colors: [totInstanceUseColours],
             instance_sizes: [totInstance_sizes],
             instance_origins: [totInstance_origins],
-            instance_orientations: [totInstance_orientations]
+            instance_orientations: [totInstance_orientations],
+            geom_names: [totNames]
         }
     }
 }

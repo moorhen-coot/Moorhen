@@ -18,6 +18,7 @@ import { CommandCentre } from "@/InstanceManager/CommandCentre";
 import { wholeMeshPickInfo } from "../../WebGLgComponents/wholeMeshPick";
 import { type OwnerNumbering, newOwnerNumbering, ownedMeshPickInfo } from "../../WebGLgComponents/ownedMeshPick";
 import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwners";
+import { addGlycoBlockLabelTextures } from "../glycoBlockLabels";
 import {
     METABALLS_GRID_SIZE, METABALLS_ISO_LEVEL, METABALLS_RADIUS, METABALLS_SPHERE_ARGS,
     gpuMetaBallsSetting, metaballsInputFromSpheres, metaballsMeshData, sharedGpuMetaBalls,
@@ -2057,7 +2058,10 @@ export class MoleculeRepresentation {
                 },
                 false
             )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
-            const objects = [{...response.data.result.result,pick_info:{}}];
+            const result = response.data.result.result;
+            // Blocks carrying a text label come as their own geometries; give them the texture.
+            addGlycoBlockLabelTextures(result);
+            const objects = [{...result,pick_info:{}}];
             return objects;
         } catch (err) {
             console.log(err);

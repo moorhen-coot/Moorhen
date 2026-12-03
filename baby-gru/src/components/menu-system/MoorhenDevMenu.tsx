@@ -166,6 +166,11 @@ const addTwoPartMeshTo = (moorhenInstance: ReturnType<typeof useMoorhenInstance>
     return uniqueId;
 };
 
+// Glycoblocks symbol table (dev comparison, not saved): false - glycoblocks' own SNFG tables;
+// true - privateer's, as in its 2D glycan diagrams (anything without a privateer symbol: a white
+// flat hexagon). Kept here so the switch remembers its state while the session lasts.
+const glycoBlocksSetting = { privateerSymbols: false };
+
 export const MoorhenDevMenu = () => {
     // Read, not subscribed: the buffer report is one-shot, and selecting the buffer list would
     // re-render this menu every time any of them changed.
@@ -198,6 +203,7 @@ export const MoorhenDevMenu = () => {
     const [countingDraws, setCountingDraws] = useState<boolean>(renderStats.enabled);
     const [syncingGpu, setSyncingGpu] = useState<boolean>(renderStats.syncGpu);
     const [gpuMetaBalls, setGpuMetaBalls] = useState<boolean>(gpuMetaBallsSetting.enabled);
+    const [privateerGlycoSymbols, setPrivateerGlycoSymbols] = useState<boolean>(glycoBlocksSetting.privateerSymbols);
     const [centreOnHighlight, setCentreOnHighlight] = useState<boolean>(meshCentringSetting.followHighlight);
     const [splitField, setSplitField] = useState<boolean>(gpuMetaBallsSetting.splitField);
     const [gpuMapContours, setGpuMapContours] = useState<boolean>(gpuMapContourSetting.wanted);
@@ -646,6 +652,32 @@ export const MoorhenDevMenu = () => {
                     >
                         Log triangles by representation
                     </MoorhenMenuItem>
+                </MoorhenStack>
+            </MoorhenAccordion>
+            <MoorhenAccordion title="Glycoblocks">
+                <MoorhenStack>
+                    <MoorhenToggle
+                        type="switch"
+                        checked={privateerGlycoSymbols}
+                        label="Use privateer's symbol table"
+                        tooltip="Off: glycoblocks' own SNFG tables. On: the symbols privateer's 2D glycan diagrams use (residues without one are white flat hexagons). For comparison only; not saved."
+                        onChange={async () => {
+                            const on = !privateerGlycoSymbols;
+                            glycoBlocksSetting.privateerSymbols = on;
+                            setPrivateerGlycoSymbols(on);
+                            await moorhenInstance.commandCentre.cootCommand(
+                                { returnType: "status", command: "SetGlycoBlocksSymbolTable", commandArgs: [on ? 1 : 0] },
+                                false
+                            );
+                            for (const molecule of store.getState().molecules.moleculeList) {
+                                for (const representation of molecule.representations) {
+                                    if (representation.style === "glycoBlocks") {
+                                        await molecule.redrawRepresentation(representation.uniqueId);
+                                    }
+                                }
+                            }
+                        }}
+                    />
                 </MoorhenStack>
             </MoorhenAccordion>
             <MoorhenAccordion title="Files">

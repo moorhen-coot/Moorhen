@@ -561,6 +561,11 @@ export namespace libcootApi {
         instance_sizes: any;
         instance_origins: any;
         instance_orientations: any;
+        /** Each instanced geometry's name, parallel to the sub-buffers of the first data set. */
+        geom_names?: (string[] | null)[];
+        /** Texture coordinates and materials, added on the main thread (e.g. glycoblock labels). */
+        tex_tri?: number[][][];
+        materials?: any[][];
     };
     interface MovedAtomT extends emscriptem.instance<MovedAtomT> {
         atom_name: string;

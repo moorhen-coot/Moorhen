@@ -43,8 +43,10 @@
 #include <sstream>
 #include <iostream>
 #include <iomanip>
+#include <functional>
 
 #include "api/instancing.hh"
+#include "glycoblocks_aliases.h"
 /*
 //FIXME - only makes sense in context of molecules_container_t
 #include "molecules_container.hh"
@@ -64,17 +66,28 @@
    square prism - blocks NDG, A2G, NGA, BM3, KDM, KDN, SIA, SLB
    triangular prism - blocks FUC, FUL
    star prism - blocks XYS, XYP
-   square-edged triangular prism - blocks PA1, GCS, GCU, BDP, GTR, ADA, MAV, BEM, IDR
+   diamond prism (whole or divided) - blocks GCU, BDP, GTR, ADA, MAV, BEM, IDR, IDS, SIA, KDN, ...
 
  */
 
 using namespace mmdb;
 using namespace coot;
 
-std::vector<std::string> sugarResidues {"KDN","KDM","A2G", "NDG", "GAL","GLA","GLC","MAN","NGA","NAG","RAM","RIB","RIP","XYS","SUC","RER","BGC","LAT","LBT","BNG","BOG","AGC","GCD","IDT","BM3","BMA","GLO","DMU","LMT","TRE","FFC","XYP","SIA","SLB","FUC","FCA","FCB","FUL","GCS","GCU","BDP","GTR", "ADA", "MAV", "BEM", "IDR","PA1","TDX","CXY","RBY","XYL"};
+std::vector<std::string> sugarResidues {"KDN","KDM","A2G", "NDG", "GAL","GLA","GLC","MAN","NGA","NAG","RAM","RIB","RIP","XYS","SUC","RER","BGC","LAT","LBT","BNG","BOG","AGC","GCD","IDT","BM3","BMA","GLO","DMU","LMT","TRE","FFC","XYP","SIA","SLB","FUC","FCA","FCB","FUL","GCS","GCU","BDP","GTR", "ADA", "MAV", "BEM", "IDR","PA1","TDX","CXY","RBY","XYL","DGU","SI3","GC4","GCV","GCW","IDS","REL","NBG","NG1","NG6","XLS","SGN","ARA","ARB","AHR","FUB","6MN","GLP","GP4","FRU","Z9N","LFR","BDF","SOE","PSV","XXM","KDO","KDA","GMH","AMU","MUB","ABE","TYV","6PZ","NGC","NGE","3MK","SHD","Z6H","4GL","GL0","GUP","Z8H","SDY","ZEE","G6D","YYK","RM4","XXR","66O","Z9W","49T","DDA","RAE","Z5J","PZU","Z3U","289","1S4","MUR","T6T","LXB","ALL","ZCD","NAA","LXZ","X6X","95Z","LGU","X1X","LDY","B6D"};
+
+// Modified/derivative monosaccharides drawn as their base (glycoblocks_aliases.h).
+static const glyco_alias_t *findGlycoAlias(const std::string &resName){
+    static std::map<std::string, const glyco_alias_t*> aliasMap;
+    if(aliasMap.empty())
+        for(const auto &a : glycoAliases) aliasMap[a.code] = &a;
+    auto it = aliasMap.find(resName);
+    return it==aliasMap.end() ? nullptr : it->second;
+}
 
 bool isSugar(const std::string &resName){
     if (std::find(std::begin(sugarResidues), std::end(sugarResidues), resName) != std::end(sugarResidues))
+        return true;
+    if (findGlycoAlias(resName))
         return true;
     return false;
 }
@@ -187,6 +200,41 @@ void SelectAminoNotHet (Manager *molHnd, int selHnd, mmdb::SELECTION_TYPE selTyp
     molHnd->Select(selHnd,selType,aminoSel,selKey);
 
     molHnd->DeleteSelection(aminoSel);
+}
+
+// Build a flat prism (z = -1..1, like the other glyco shapes) from a convex 2D polygon given
+// anticlockwise. If open_last_edge is true, the side face for the edge from the last vertex back
+// to the first is left out - used for half shapes, where that face would be hidden inside the
+// other half (cf. the bi_square meshes).
+static void make_prism_geom(coot::instanced_geometry_t &geom, const std::vector<glm::vec2> &poly, bool open_last_edge, const std::string &name){
+    std::vector<coot::api::vn_vertex> vertices;
+    std::vector<g_triangle> triangles;
+    const unsigned n = poly.size();
+    for(unsigned i=0;i<n;i++)
+        vertices.push_back(coot::api::vn_vertex(glm::vec3(poly[i].x,poly[i].y, 1),glm::vec3( 0,  0,  1)));
+    for(unsigned i=0;i<n;i++)
+        vertices.push_back(coot::api::vn_vertex(glm::vec3(poly[i].x,poly[i].y,-1),glm::vec3( 0,  0, -1)));
+    for(unsigned i=1;i+1<n;i++){
+        triangles.push_back(g_triangle(  0,    i,  i+1));
+        triangles.push_back(g_triangle(n+i,    n, n+i+1));
+    }
+    const unsigned nedges = open_last_edge ? n-1 : n;
+    for(unsigned i=0;i<nedges;i++){
+        const glm::vec2 p0 = poly[i];
+        const glm::vec2 p1 = poly[(i+1)%n];
+        glm::vec3 normal(p1.y-p0.y, -(p1.x-p0.x), 0); // outward for an anticlockwise polygon
+        normal = normal / sqrtf(normal.x*normal.x + normal.y*normal.y);
+        const unsigned k = vertices.size();
+        vertices.push_back(coot::api::vn_vertex(glm::vec3(p0.x,p0.y,-1),normal));
+        vertices.push_back(coot::api::vn_vertex(glm::vec3(p1.x,p1.y,-1),normal));
+        vertices.push_back(coot::api::vn_vertex(glm::vec3(p1.x,p1.y, 1),normal));
+        vertices.push_back(coot::api::vn_vertex(glm::vec3(p0.x,p0.y, 1),normal));
+        triangles.push_back(g_triangle(  k,  k+1,  k+2));
+        triangles.push_back(g_triangle(  k,  k+2,  k+3));
+    }
+    geom.vertices = vertices;
+    geom.triangles = triangles;
+    geom.name = name;
 }
 
 class glyco_shapes_t {
@@ -493,6 +541,28 @@ class glyco_shapes_t {
         bi_square_2_geom.triangles = bi_square_2_triangles;
         bi_square_2_geom.name = "bi_square_2_mesh";
 
+        // DIAMOND (SNFG hexuronates and sialic acids). Corners on +-x (the C1-C4 direction) and
+        // +-y, fitting the same -1..1 box as the square, as in the SNFG symbol set.
+        make_prism_geom(diamond_geom, {{ 1, 0},{ 0, 1},{-1, 0},{ 0,-1}}, false, "diamond_mesh");
+        // DIAMOND halves, divided along the x axis: half 1 is the y>0 half, half 2 the y<0 half.
+        make_prism_geom(diamond_half_1_geom, {{ 1, 0},{ 0, 1},{-1, 0}}, true, "diamond_half_1_mesh");
+        make_prism_geom(diamond_half_2_geom, {{-1, 0},{ 0,-1},{ 1, 0}}, true, "diamond_half_2_mesh");
+
+        // DIVIDED TRIANGLE (deoxyhexNAcs: QuiNAc, RhaNAc, 6dAltNAc, 6dTalNAc, FucNAc). SNFG divides it
+        // vertically through the apex, right half coloured. Half 1 is the right (x>0) half.
+        make_prism_geom(triangle_half_1_geom, {{ 0,-0.8660},{ 1,-0.8660},{ 0, 0.8660}}, true, "triangle_half_1_mesh");
+        make_prism_geom(triangle_half_2_geom, {{ 0, 0.8660},{-1,-0.8660},{ 0,-0.8660}}, true, "triangle_half_2_mesh");
+
+        // Further SNFG shapes, proportions taken from the NCBI symbol SVGs (148px box, 67px half-width).
+        // PENTAGON (assigned ketoses etc.: Api, Fru, Tag, Sor, Psi), point up.
+        make_prism_geom(pentagon_geom, {{ 0, 0.9511},{-1, 0.2245},{-0.6180,-0.9511},{ 0.6180,-0.9511},{ 1, 0.2245}}, false, "pentagon_mesh");
+        // FLAT HEXAGON (Bac, LDmanHep, Kdo, Dha, DDmanHep, MurNAc, MurNGc, Mur).
+        make_prism_geom(flat_hexagon_geom, {{ 1, 0},{ 0.5, 0.6124},{-0.5, 0.6124},{-1, 0},{-0.5,-0.6124},{ 0.5,-0.6124}}, false, "flat_hexagon_mesh");
+        // FLAT RECTANGLE (di-deoxyhexoses: Oli, Tyv, Abe, Par, Dig, Col).
+        make_prism_geom(flat_rectangle_geom, {{ 1,-0.5774},{ 1, 0.5774},{-1, 0.5774},{-1,-0.5774}}, false, "flat_rectangle_mesh");
+        // FLAT DIAMOND (3,9-dideoxy-nonulosonic acids: Pse, Leg, Aci, 4eLeg).
+        make_prism_geom(flat_diamond_geom, {{ 1, 0},{ 0, 0.6640},{-1, 0},{ 0,-0.6640}}, false, "flat_diamond_mesh");
+
         std::vector<coot::api::vn_vertex> sphere_vertices;
         std::vector<g_triangle> sphere_triangles;
         sphere_vertices.push_back(coot::api::vn_vertex(glm::vec3(0,  0,  0),glm::vec3(-1,  0,  0))); //Dummy, I hope!
@@ -510,7 +580,32 @@ class glyco_shapes_t {
     coot::instanced_geometry_t pentagram_geom;
     coot::instanced_geometry_t bi_square_1_geom;
     coot::instanced_geometry_t bi_square_2_geom;
+    coot::instanced_geometry_t diamond_geom;
+    coot::instanced_geometry_t diamond_half_1_geom;
+    coot::instanced_geometry_t diamond_half_2_geom;
+    coot::instanced_geometry_t triangle_half_1_geom;
+    coot::instanced_geometry_t triangle_half_2_geom;
+    coot::instanced_geometry_t pentagon_geom;
+    coot::instanced_geometry_t flat_hexagon_geom;
+    coot::instanced_geometry_t flat_rectangle_geom;
+    coot::instanced_geometry_t flat_diamond_geom;
     coot::instanced_geometry_t sphere_geom;
+
+    // Copies of a shape for blocks that carry a text label. A label is drawn as a texture, and a
+    // texture belongs to a whole instanced geometry, so each (shape, label) pair needs its own
+    // copy. Named "<shape name>|label=<text>"; the JavaScript side reads the label from the name
+    // and textures the copy's flat faces (utils/glycoBlockLabels.ts).
+    std::map<std::string, coot::instanced_geometry_t> labelled_geoms;
+    coot::instanced_geometry_t &labelled(const coot::instanced_geometry_t &base, const std::string &label){
+        const std::string key = base.name + "|label=" + label;
+        auto it = labelled_geoms.find(key);
+        if(it==labelled_geoms.end()){
+            coot::instanced_geometry_t copy(base.vertices, base.triangles);
+            copy.name = key;
+            it = labelled_geoms.emplace(key, copy).first;
+        }
+        return it->second;
+    }
 };
 
 std::vector<double> DistanceBetweenPointAndLine(const Cartesian &ls, const Cartesian &le, const Cartesian &p){
@@ -590,10 +685,51 @@ std::vector<double> DistanceBetweenTwoLines(const Cartesian &p1, const Cartesian
 
 }
 
-std::vector<Cartesian> DrawSugarBlockInt(mmdb::Residue* res1, int selHnd, mmdb::Atom* at1,mmdb::Atom* at2,mmdb::Atom* at3,mmdb::Atom* at4,mmdb::Atom* at5,mmdb::Atom* at6, mmdb::Residue* res, mmdb::Manager *molHnd, bool two_colour, float sugar_block_thickness, float sugar_block_scale, glyco_shapes_t &glyco_shapes){
+// Which symbol table glycoblocks uses (set from the dev menu, not saved):
+//   0 - its own SNFG tables (the branches below, glycoblocks_aliases.h, ...);
+//   1 - privateer's, as used for its 2D glycan diagrams: privateer names a residue with
+//       clipper::data::carbname_of() and draws a symbol for 18 of those names only; anything else
+//       is a white hexagon with the residue code's first letter (here a white flat hexagon, no text).
+// privateer is not linked into the coot library this file is part of, so the wrapper layer
+// installs carbname_of as a hook (SetGlycoBlocksPrivateerNameHook).
+static int glycoBlocksSymbolTable = 0;
+static std::function<std::string(const std::string&)> privateerCarbNameOf;
+
+void SetGlycoBlocksSymbolTable(int table){ glycoBlocksSymbolTable = table; }
+void SetGlycoBlocksPrivateerNameHook(std::function<std::string(const std::string&)> hook){ privateerCarbNameOf = hook; }
+
+// The base code glycoblocks draws for each name privateer has a symbol for
+// (privateer::glycanbuilderplot, plot_glycan: Glc ... KDN). Anything else: "?UN".
+static const char *privateerBaseOf(const char *resName){
+    static const std::map<std::string,const char*> base = {
+        {"Glc","GLC"},{"Gal","GAL"},{"Man","MAN"},{"Fuc","FUC"},{"Xyl","XYS"},
+        {"GlcN","GCS"},{"GalN","X6X"},{"ManN","95Z"},
+        {"GlcNAc","NAG"},{"GalNAc","NGA"},{"ManNAc","BM3"},
+        {"GlcA","BDP"},{"GalA","GTR"},{"ManA","BEM"},{"IdoA","IDR"},
+        {"Neu5Gc","NGC"},{"Neu5Ac","SIA"},{"KDN","KDN"}};
+    auto it = base.find(privateerCarbNameOf(std::string(resName)));
+    return it==base.end() ? "?UN" : it->second;
+}
+
+// The name to draw ring ring_index of a residue as: for residues holding two different
+// monosaccharides, the one that ring is; for modified sugars, their base (glycoblocks_aliases.h).
+// Ring order is that of ringOverrides (below). LAT/LBT: Gal(b1-4)Glc, unprimed ring is Gal.
+// SUC: Glc(a1-2b)Fru, unprimed ring is Glc, primed ring the Fru furanose.
+static const char *effectiveSugarName(const char *resName, int ring_index){
+    if(glycoBlocksSymbolTable==1 && privateerCarbNameOf) return privateerBaseOf(resName);
+    if(strncmp(resName,"LAT",3)==0||strncmp(resName,"LBT",3)==0) return ring_index==0 ? "GAL" : "GLC";
+    if(strncmp(resName,"SUC",3)==0) return ring_index==0 ? "GLC" : "FRU";
+    const glyco_alias_t *alias = findGlycoAlias(std::string(resName));
+    if(alias) return alias->base;
+    return resName;
+}
+
+std::vector<Cartesian> DrawSugarBlockInt(int ring_index, mmdb::Residue* res1, int selHnd, mmdb::Atom* at1,mmdb::Atom* at2,mmdb::Atom* at3,mmdb::Atom* at4,mmdb::Atom* at5,mmdb::Atom* at6, mmdb::Residue* res, mmdb::Manager *molHnd, bool two_colour, float sugar_block_thickness, float sugar_block_scale, glyco_shapes_t &glyco_shapes){
+
+    const char *rn = effectiveSugarName(res->GetResName(), ring_index);
 
     // FIXME, likely broken for F6P,RIB and friends.
-    //std::cout << "Possibly drawing " << res->GetResName() << std::endl;
+    //std::cout << "Possibly drawing " << rn << std::endl;
     std::vector<Cartesian> retval;
 
     const auto blue_col = glm::vec4(0,0.56,0.73,1);
@@ -601,6 +737,11 @@ std::vector<Cartesian> DrawSugarBlockInt(mmdb::Residue* res1, int selHnd, mmdb::
     const auto yellow_col = glm::vec4(0.8,0.63,0,1);
     const auto red_col = glm::vec4(0.92,0.1,0.14,1);
     const auto orange_col = glm::vec4(1,0.49,0,1);
+    const auto purple_col = glm::vec4(0.65,0.26,0.6,1);
+    const auto light_blue_col = glm::vec4(0.56,0.8,0.91,1);
+    const auto brown_col = glm::vec4(0.63,0.48,0.3,1);
+    const auto white_col = glm::vec4(1,1,1,1);
+    const auto pink_col = glm::vec4(0.96,0.62,0.63,1);
 
     // Should not be able to get here with these not already registered.
     int udd_C1X = molHnd->GetUDDHandle ( UDR_RESIDUE,"GLYCO_BLOCK_C1X" );
@@ -665,7 +806,7 @@ std::vector<Cartesian> DrawSugarBlockInt(mmdb::Residue* res1, int selHnd, mmdb::
                     norm_vec.push_back(c561);
                     mid_vec.push_back(cat6);
                     //std::cout << "We have 6 membered ring\n";
-                } else if(d61>4.0&&d61<7.0&&strncmp(res->GetResName(),"XLS",3)==0) {
+                } else if(d61>4.0&&d61<7.0&&strncmp(rn,"XLS",3)==0) {
                     norm_vec.push_back(c123);
                     norm_vec.push_back(c234);
                     norm_vec.push_back(c345);
@@ -715,20 +856,22 @@ std::vector<Cartesian> DrawSugarBlockInt(mmdb::Residue* res1, int selHnd, mmdb::
             Cartesian centre = MidPoint(mid_vec);
             retval.push_back(centre);
             retval.push_back(normal);
-            //std::cout << "res name tests " << res->GetResName() << std::endl;
-            if(strncmp(res->GetResName(),"PA1",3)==0||strncmp(res->GetResName(),"BM3",3)==0||strncmp(res->GetResName(),"NAC",3)==0||strncmp(res->GetResName(),"NDG",3)==0||strncmp(res->GetResName(),"NAG",3)==0||strncmp(res->GetResName(),"NBG",3)==0||strncmp(res->GetResName(),"NGA",3)==0||strncmp(res->GetResName(),"NG1",3)==0||strncmp(res->GetResName(),"NG6",3)==0||strncmp(res->GetResName(),"GCS",3)==0||strncmp(res->GetResName(),"6MN",3)==0||strncmp(res->GetResName(),"GLP",3)==0||strncmp(res->GetResName(),"GP4",3)==0||strncmp(res->GetResName(),"A2G",3)==0){
+            //std::cout << "res name tests " << rn << std::endl;
+            if(strncmp(rn,"PA1",3)==0||strncmp(rn,"BM3",3)==0||strncmp(rn,"NAC",3)==0||strncmp(rn,"NDG",3)==0||strncmp(rn,"NAG",3)==0||strncmp(rn,"NGA",3)==0||strncmp(rn,"NG1",3)==0||strncmp(rn,"NG6",3)==0||strncmp(rn,"GCS",3)==0||strncmp(rn,"6MN",3)==0||strncmp(rn,"GLP",3)==0||strncmp(rn,"GP4",3)==0||strncmp(rn,"A2G",3)==0||strncmp(rn,"SGN",3)==0||strncmp(rn,"LXB",3)==0||strncmp(rn,"NAA",3)==0||strncmp(rn,"LXZ",3)==0||strncmp(rn,"X6X",3)==0||strncmp(rn,"95Z",3)==0){
 
                 bool diagonal = false;
-                if(strncmp(res->GetResName(),"GCS",3)==0||strncmp(res->GetResName(),"PA1",3)==0) {
-                    diagonal = true;
+                if(strncmp(rn,"GCS",3)==0||strncmp(rn,"PA1",3)==0||strncmp(rn,"SGN",3)==0
+                        ||strncmp(rn,"GLP",3)==0||strncmp(rn,"GP4",3)==0||strncmp(rn,"6MN",3)==0
+                        ||strncmp(rn,"X6X",3)==0||strncmp(rn,"95Z",3)==0) {
+                    diagonal = true; // hexosamines (GlcN, ManN, and derivatives): crossed square
                 }
                 two_colour = two_colour && diagonal;
 
-                //std::cout << "should draw a glycoblock!! " << res->GetResName() << std::endl;
+                //std::cout << "should draw a glycoblock!! " << rn << std::endl;
                 Cartesian c1c4 = cat1-cat4;
                 c1c4.normalize();
 
-                glm::vec4 block_col;
+                glm::vec4 block_col = white_col; // SNFG generic, for any name not given a colour below
                 Cartesian c1c4p = Cartesian::CrossProduct(c1c4,normal);
                 c1c4p.normalize();
                 Cartesian normalp = Cartesian::CrossProduct(c1c4p,c1c4);
@@ -739,11 +882,19 @@ std::vector<Cartesian> DrawSugarBlockInt(mmdb::Residue* res1, int selHnd, mmdb::
                 glm::mat4 R3 = R2*R;
 
                 glm::vec3 block_pos(centre.get_x(),centre.get_y(),centre.get_z());
-                if(strncmp(res->GetResName(),"GCS",3)==0||strncmp(res->GetResName(),"PA1",3)==0||strncmp(res->GetResName(),"NDG",3)==0||strncmp(res->GetResName(),"NAG",3)==0||strncmp(res->GetResName(),"NAC",3)==0||strncmp(res->GetResName(),"NBG",3)==0)
+                if(strncmp(rn,"GCS",3)==0||strncmp(rn,"PA1",3)==0||strncmp(rn,"SGN",3)==0||strncmp(rn,"NDG",3)==0||strncmp(rn,"NAG",3)==0||strncmp(rn,"NAC",3)==0||strncmp(rn,"GLP",3)==0||strncmp(rn,"GP4",3)==0)
                     block_col = blue_col;
-                if(strncmp(res->GetResName(),"A2G",3)==0||strncmp(res->GetResName(),"NGA",3)==0||strncmp(res->GetResName(),"NG1",3)==0||strncmp(res->GetResName(),"NG6",3)==0)
+                if(strncmp(rn,"6MN",3)==0)
+                    block_col = green_col; // ManN
+                if(strncmp(rn,"A2G",3)==0||strncmp(rn,"NGA",3)==0||strncmp(rn,"NG1",3)==0||strncmp(rn,"NG6",3)==0)
                     block_col = yellow_col;
-                if(strncmp(res->GetResName(),"BM3",3)==0)
+                if(strncmp(rn,"LXB",3)==0)
+                    block_col = orange_col; // GulNAc
+                if(strncmp(rn,"NAA",3)==0) block_col = purple_col; // AllNAc
+                if(strncmp(rn,"LXZ",3)==0) block_col = brown_col;  // IdoNAc
+                if(strncmp(rn,"X6X",3)==0) block_col = yellow_col; // GalN
+                if(strncmp(rn,"95Z",3)==0) block_col = green_col;  // ManN
+                if(strncmp(rn,"BM3",3)==0)
                     block_col = green_col;
 
                 glm::vec3 block_size(sugar_block_scale,sugar_block_scale,sugar_block_thickness);
@@ -757,7 +908,11 @@ std::vector<Cartesian> DrawSugarBlockInt(mmdb::Residue* res1, int selHnd, mmdb::
                     glyco_shapes.square_geom.instancing_data_B.push_back(block);
                 }
 
-            } else if(strncmp(res->GetResName(),"BMA",3)==0||strncmp(res->GetResName(),"MAN",3)==0||strncmp(res->GetResName(),"GLA",3)==0||strncmp(res->GetResName(),"GAL",3)==0||strncmp(res->GetResName(),"GLC",3)==0||strncmp(res->GetResName(),"BGC",3)==0){
+            } else if(strncmp(rn,"BMA",3)==0||strncmp(rn,"MAN",3)==0||strncmp(rn,"GLA",3)==0||strncmp(rn,"GAL",3)==0||strncmp(rn,"GLC",3)==0||strncmp(rn,"BGC",3)==0
+                    ||strncmp(rn,"AGC",3)==0||strncmp(rn,"BNG",3)==0||strncmp(rn,"BOG",3)==0
+                    ||strncmp(rn,"TRE",3)==0||strncmp(rn,"LMT",3)==0||strncmp(rn,"DMU",3)==0||strncmp(rn,"FFC",3)==0
+                    ||strncmp(rn,"NBG",3)==0
+                    ||strncmp(rn,"3MK",3)==0||strncmp(rn,"SHD",3)==0||strncmp(rn,"Z6H",3)==0||strncmp(rn,"4GL",3)==0||strncmp(rn,"GL0",3)==0||strncmp(rn,"GUP",3)==0||strncmp(rn,"Z8H",3)==0||strncmp(rn,"SDY",3)==0||strncmp(rn,"ZEE",3)==0||strncmp(rn,"ALL",3)==0||strncmp(rn,"ZCD",3)==0){
 
                 glm::vec4 circle_col;
 
@@ -771,12 +926,20 @@ std::vector<Cartesian> DrawSugarBlockInt(mmdb::Residue* res1, int selHnd, mmdb::
                 glm::mat4 R = get_orientation_matrix(normalp,Cartesian(0.0,0.0,1.0));
 
                 glm::vec3 circle_pos(centre.get_x(),centre.get_y(),centre.get_z());
-                if(strncmp(res->GetResName(),"GLC",3)==0||strncmp(res->GetResName(),"BGC",3)==0)
-                    circle_col = blue_col;
-                if(strncmp(res->GetResName(),"GAL",3)==0||strncmp(res->GetResName(),"GLA",3)==0)
+                if(strncmp(rn,"GLC",3)==0||strncmp(rn,"BGC",3)==0
+                        ||strncmp(rn,"AGC",3)==0||strncmp(rn,"BNG",3)==0||strncmp(rn,"BOG",3)==0
+                        ||strncmp(rn,"TRE",3)==0||strncmp(rn,"LMT",3)==0||strncmp(rn,"DMU",3)==0||strncmp(rn,"FFC",3)==0
+                        ||strncmp(rn,"NBG",3)==0)
+                    circle_col = blue_col; // Glc (TRE, LMT, DMU, FFC have two Glc rings, each drawn)
+                if(strncmp(rn,"GAL",3)==0||strncmp(rn,"GLA",3)==0)
                     circle_col = yellow_col;
-                if(strncmp(res->GetResName(),"MAN",3)==0||strncmp(res->GetResName(),"BMA",3)==0)
+                if(strncmp(rn,"MAN",3)==0||strncmp(rn,"BMA",3)==0)
                     circle_col = green_col;
+                if(strncmp(rn,"3MK",3)==0||strncmp(rn,"SHD",3)==0||strncmp(rn,"Z6H",3)==0) circle_col = pink_col;       // Alt
+                if(strncmp(rn,"4GL",3)==0||strncmp(rn,"GL0",3)==0||strncmp(rn,"GUP",3)==0||strncmp(rn,"Z8H",3)==0) circle_col = orange_col;     // Gul
+                if(strncmp(rn,"SDY",3)==0||strncmp(rn,"ZEE",3)==0) circle_col = light_blue_col; // Tal
+                if(strncmp(rn,"ALL",3)==0) circle_col = purple_col; // All
+                if(strncmp(rn,"ZCD",3)==0) circle_col = brown_col;  // Ido
 
                 glm::vec3 circle_size(sugar_block_scale,sugar_block_scale,sugar_block_thickness);
                 coot::instancing_data_type_B_t test_circle(circle_pos, circle_col, circle_size, R);
@@ -811,10 +974,12 @@ std::vector<Cartesian> DrawSugarBlockInt(mmdb::Residue* res1, int selHnd, mmdb::
                 Cartesian c5p = centre + r;
                 res->PutUDData(udd_C5X,c5p.get_x()); res->PutUDData(udd_C5Y,c5p.get_y()); res->PutUDData(udd_C5Z,c5p.get_z());
 
-            } else if(strncmp(res->GetResName(),"FCA",3)==0
-                    ||strncmp(res->GetResName(),"FCB",3)==0
-                    ||strncmp(res->GetResName(),"FUC",3)==0
-                    ||strncmp(res->GetResName(),"FUL",3)==0
+            } else if(strncmp(rn,"FCA",3)==0
+                    ||strncmp(rn,"FCB",3)==0
+                    ||strncmp(rn,"FUC",3)==0
+                    ||strncmp(rn,"FUL",3)==0
+                    ||strncmp(rn,"RAM",3)==0
+                    ||strncmp(rn,"G6D",3)==0||strncmp(rn,"YYK",3)==0||strncmp(rn,"RM4",3)==0||strncmp(rn,"XXR",3)==0||strncmp(rn,"66O",3)==0||strncmp(rn,"Z9W",3)==0||strncmp(rn,"49T",3)==0
                     ){
                 /* Draw a triangle */
                 //std::cout << "Draw a triangle" << std::endl;
@@ -824,7 +989,16 @@ std::vector<Cartesian> DrawSugarBlockInt(mmdb::Residue* res1, int selHnd, mmdb::
                 // ADD TO MESH - FUC and friends
 
                 glm::vec4 triangle_col;
-                triangle_col = red_col;
+                triangle_col = red_col; // Fuc
+                if(strncmp(rn,"RAM",3)==0||strncmp(rn,"RM4",3)==0||strncmp(rn,"XXR",3)==0)
+                    triangle_col = green_col; // Rha
+                if(strncmp(rn,"G6D",3)==0||strncmp(rn,"YYK",3)==0)
+                    triangle_col = blue_col;  // Qui
+                if(strncmp(rn,"66O",3)==0)
+                    triangle_col = orange_col; // 6dGul
+                bool divided_triangle = false; // deoxyhexNAcs
+                if(strncmp(rn,"Z9W",3)==0){ triangle_col = blue_col; divided_triangle = true; } // QuiNAc
+                if(strncmp(rn,"49T",3)==0){ triangle_col = red_col;  divided_triangle = true; } // FucNAc
                 c1c4.normalize();
 
                 Cartesian c1c4p = Cartesian::CrossProduct(c1c4,normal);
@@ -838,70 +1012,134 @@ std::vector<Cartesian> DrawSugarBlockInt(mmdb::Residue* res1, int selHnd, mmdb::
 
                 glm::vec3 triangle_pos(centre.get_x(),centre.get_y(),centre.get_z());
                 glm::vec3 triangle_size(sugar_block_scale,sugar_block_scale,sugar_block_thickness);
-                coot::instancing_data_type_B_t test_triangle(triangle_pos, triangle_col, triangle_size, R3);
-                glyco_shapes.triangle_geom.instancing_data_B.push_back(test_triangle);
+                if(divided_triangle){
+                    coot::instancing_data_type_B_t half1(triangle_pos, triangle_col, triangle_size, R3);
+                    coot::instancing_data_type_B_t half2(triangle_pos, white_col, triangle_size, R3);
+                    glyco_shapes.triangle_half_1_geom.instancing_data_B.push_back(half1);
+                    glyco_shapes.triangle_half_2_geom.instancing_data_B.push_back(half2);
+                } else {
+                    coot::instancing_data_type_B_t test_triangle(triangle_pos, triangle_col, triangle_size, R3);
+                    glyco_shapes.triangle_geom.instancing_data_B.push_back(test_triangle);
+                }
 
-            } else if(strncmp(res->GetResName(),"BEM",3)==0
-                    ||strncmp(res->GetResName(),"GTR",3)==0
-                    ||strncmp(res->GetResName(),"ADA",3)==0
-                    ||strncmp(res->GetResName(),"DGU",3)==0
-                    ||strncmp(res->GetResName(),"KDN",3)==0
-                    ||strncmp(res->GetResName(),"SI3",3)==0
-                    ||strncmp(res->GetResName(),"NCC",3)==0
+            } else if(strncmp(rn,"BEM",3)==0
+                    ||strncmp(rn,"KDM",3)==0
+                    ||strncmp(rn,"NGC",3)==0
+                    ||strncmp(rn,"NGE",3)==0
+                    ||strncmp(rn,"IDT",3)==0
+                    ||strncmp(rn,"LGU",3)==0
+                    ||strncmp(rn,"X1X",3)==0
+                    ||strncmp(rn,"MAV",3)==0
+                    ||strncmp(rn,"BDP",3)==0
+                    ||strncmp(rn,"SLB",3)==0
+                    ||strncmp(rn,"GTR",3)==0
+                    ||strncmp(rn,"ADA",3)==0
+                    ||strncmp(rn,"DGU",3)==0
+                    ||strncmp(rn,"KDN",3)==0
+                    ||strncmp(rn,"SI3",3)==0
 
-                    ||strncmp(res->GetResName(),"IDR",3)==0
-                    ||strncmp(res->GetResName(),"GC4",3)==0
-                    ||strncmp(res->GetResName(),"GCD",3)==0
-                    ||strncmp(res->GetResName(),"GCU",3)==0
-                    ||strncmp(res->GetResName(),"GCV",3)==0
-                    ||strncmp(res->GetResName(),"GCW",3)==0
-                    ||strncmp(res->GetResName(),"IDS",3)==0
-                    ||strncmp(res->GetResName(),"REL",3)==0
+                    ||strncmp(rn,"IDR",3)==0
+                    ||strncmp(rn,"GC4",3)==0
+                    ||strncmp(rn,"GCD",3)==0
+                    ||strncmp(rn,"GCU",3)==0
+                    ||strncmp(rn,"GCV",3)==0
+                    ||strncmp(rn,"GCW",3)==0
+                    ||strncmp(rn,"IDS",3)==0
+                    ||strncmp(rn,"REL",3)==0
 
-                    ||strncmp(res->GetResName(),"SIA",3)==0
+                    ||strncmp(rn,"SIA",3)==0
 
                     ){
-                bool horizontal = false;
-                bool vertical = false;
+                // SNFG (checked against the NCBI symbol SVGs): every hexuronate is a diamond divided by
+                // a horizontal line through its left and right corners. D-configured ones (GlcA, ManA,
+                // GalA, GulA, AllA, TalA) have the top half coloured; L-configured ones (IdoA, AltA) the
+                // bottom half. The nonulosonic acids (Neu5Ac, Neu5Gc, Kdn, ...) are filled diamonds.
+                bool divided = true;
                 bool invert_colour = false;
-                if(strncmp(res->GetResName(),"IDR",3)==0
-                        ||strncmp(res->GetResName(),"GC4",3)==0
-                        ||strncmp(res->GetResName(),"GCD",3)==0
-                        ||strncmp(res->GetResName(),"GCU",3)==0
-                        ||strncmp(res->GetResName(),"GCV",3)==0
-                        ||strncmp(res->GetResName(),"GCW",3)==0
-                        ||strncmp(res->GetResName(),"IDS",3)==0
-                        ||strncmp(res->GetResName(),"REL",3)==0) {
-                    horizontal = true;
+                if(strncmp(rn,"SIA",3)==0
+                        ||strncmp(rn,"SLB",3)==0
+                        ||strncmp(rn,"SI3",3)==0
+                        ||strncmp(rn,"KDM",3)==0
+                        ||strncmp(rn,"NGC",3)==0
+                        ||strncmp(rn,"NGE",3)==0
+                        ||strncmp(rn,"KDN",3)==0) {
+                    divided = false;
                 }
-                if(strncmp(res->GetResName(),"GTR",3)==0
-                        ||strncmp(res->GetResName(),"ADA",3)==0
-                        ||strncmp(res->GetResName(),"DGU",3)==0
-                        ||strncmp(res->GetResName(),"BEM",3)==0) {
-                    vertical = true;
-                }
-                if(strncmp(res->GetResName(),"IDR",3)==0
-                        ||strncmp(res->GetResName(),"BEM",3)==0) {
-                    invert_colour = true;
+                if(strncmp(rn,"IDR",3)==0
+                        ||strncmp(rn,"IDS",3)==0) {
+                    invert_colour = true; // L-IdoA
                 }
 
-                two_colour = two_colour && (horizontal||vertical);
+                two_colour = two_colour && divided;
 
                 /* Draw a diamond */
                 //std::cout << "Draw a diamond" << std::endl;
                 Cartesian c1c4 = cat1-cat4;
                 c1c4.normalize();
-                // ADD TO MESH TriangleElement *tri;
 
-                // ADD TO MESH - BEM and friends, horizontal/vertical ?
+                // SNFG colours. Default blue: GlcA (GCU, BDP, GC4, ...).
+                glm::vec4 diamond_col = blue_col;
+                if(strncmp(rn,"BEM",3)==0||strncmp(rn,"MAV",3)==0)
+                    diamond_col = green_col;  // ManA
+                if(strncmp(rn,"GTR",3)==0||strncmp(rn,"ADA",3)==0||strncmp(rn,"DGU",3)==0)
+                    diamond_col = yellow_col; // GalA
+                if(strncmp(rn,"IDR",3)==0||strncmp(rn,"IDS",3)==0)
+                    diamond_col = brown_col;  // IdoA
+                if(strncmp(rn,"SIA",3)==0||strncmp(rn,"SLB",3)==0||strncmp(rn,"SI3",3)==0)
+                    diamond_col = purple_col; // Neu5Ac
+                if(strncmp(rn,"KDN",3)==0||strncmp(rn,"KDM",3)==0)
+                    diamond_col = green_col;  // Kdn
+                if(strncmp(rn,"NGC",3)==0||strncmp(rn,"NGE",3)==0)
+                    diamond_col = light_blue_col; // Neu5Gc
+                if(strncmp(rn,"LGU",3)==0)
+                    diamond_col = orange_col; // GulA
+                if(strncmp(rn,"X1X",3)==0)
+                    diamond_col = light_blue_col; // TalA
+                if(strncmp(rn,"GCD",3)==0||strncmp(rn,"IDT",3)==0)
+                    diamond_col = white_col;  // 4,5-unsaturated uronic acids: no SNFG colour, generic hexuronate
 
-            } else if(strncmp(res->GetResName(),"XLS",3)==0
-                    ||strncmp(res->GetResName(),"CXY",3)==0
-                    ||strncmp(res->GetResName(),"RBY",3)==0
-                    ||strncmp(res->GetResName(),"TDX",3)==0
-                    ||strncmp(res->GetResName(),"XYL",3)==0 /* Should all be orange */
-                    ||strncmp(res->GetResName(),"XYS",3)==0
-                    ||strncmp(res->GetResName(),"XYP",3)==0
+                // Same orientation as the square/star: local z along the ring normal, local +x from C1 towards C4.
+                Cartesian c1c4p = Cartesian::CrossProduct(c1c4,normal);
+                c1c4p.normalize();
+                Cartesian normalp = Cartesian::CrossProduct(c1c4p,c1c4);
+
+                glm::mat4 R = get_orientation_matrix(normalp,Cartesian(0.0,0.0,1.0));
+                glm::vec4 xprime = R * glm::vec4(1.0,0.0,0.0,1.0);
+                glm::mat4 R2 = get_orientation_matrix(c1c4,Cartesian(-xprime[0],-xprime[1],-xprime[2]));
+                glm::mat4 R3 = R2*R;
+
+                glm::vec3 diamond_pos(centre.get_x(),centre.get_y(),centre.get_z());
+                glm::vec3 diamond_size(sugar_block_scale,sugar_block_scale,sugar_block_thickness);
+
+                if(divided){
+                    // Divided along the C1-C4 axis (the SNFG "horizontal" line, as the chain runs
+                    // through C1 and C4). The coloured "top" half is on local +y for D sugars;
+                    // invert_colour puts it on -y for L sugars.
+                    glm::vec4 col1 = invert_colour ? white_col : diamond_col;
+                    glm::vec4 col2 = invert_colour ? diamond_col : white_col;
+                    coot::instancing_data_type_B_t half1(diamond_pos, col1, diamond_size, R3);
+                    coot::instancing_data_type_B_t half2(diamond_pos, col2, diamond_size, R3);
+                    glyco_shapes.diamond_half_1_geom.instancing_data_B.push_back(half1);
+                    glyco_shapes.diamond_half_2_geom.instancing_data_B.push_back(half2);
+                } else {
+                    coot::instancing_data_type_B_t block(diamond_pos, diamond_col, diamond_size, R3);
+                    glyco_shapes.diamond_geom.instancing_data_B.push_back(block);
+                }
+
+            } else if(strncmp(rn,"XLS",3)==0
+                    ||strncmp(rn,"CXY",3)==0
+                    ||strncmp(rn,"RBY",3)==0
+                    ||strncmp(rn,"TDX",3)==0
+                    ||strncmp(rn,"XYL",3)==0 /* Should all be orange */
+                    ||strncmp(rn,"XYS",3)==0
+                    ||strncmp(rn,"XYP",3)==0
+                    ||strncmp(rn,"RIB",3)==0
+                    ||strncmp(rn,"RIP",3)==0
+                    ||strncmp(rn,"ARA",3)==0
+                    ||strncmp(rn,"ARB",3)==0
+                    ||strncmp(rn,"AHR",3)==0
+                    ||strncmp(rn,"FUB",3)==0
+                    ||strncmp(rn,"LDY",3)==0
                     ){
                 /* Draw a star! */
                 //std::cout << "Draw a star!" << std::endl;
@@ -910,7 +1148,14 @@ std::vector<Cartesian> DrawSugarBlockInt(mmdb::Residue* res1, int selHnd, mmdb::
 
                 // ADD TO MESH - XLS and friends
 
-                glm::vec4 pentagram_col = orange_col;
+                glm::vec4 pentagram_col = orange_col; // Xyl
+                if(strncmp(rn,"RIB",3)==0||strncmp(rn,"RIP",3)==0)
+                    pentagram_col = pink_col;  // Rib
+                if(strncmp(rn,"ARA",3)==0||strncmp(rn,"ARB",3)==0
+                        ||strncmp(rn,"AHR",3)==0||strncmp(rn,"FUB",3)==0)
+                    pentagram_col = green_col; // Ara
+                if(strncmp(rn,"LDY",3)==0)
+                    pentagram_col = yellow_col; // Lyx
                 c1c4.normalize();
 
                 Cartesian c1c4p = Cartesian::CrossProduct(c1c4,normal);
@@ -928,8 +1173,60 @@ std::vector<Cartesian> DrawSugarBlockInt(mmdb::Residue* res1, int selHnd, mmdb::
                 coot::instancing_data_type_B_t block(pentagram_pos, pentagram_col, pentagram_size, R3);
                 glyco_shapes.pentagram_geom.instancing_data_B.push_back(block);
 
+            } else if(strncmp(rn,"FRU",3)==0||strncmp(rn,"Z9N",3)==0||strncmp(rn,"LFR",3)==0||strncmp(rn,"BDF",3)==0
+                    ||strncmp(rn,"SOE",3)==0||strncmp(rn,"PSV",3)==0||strncmp(rn,"XXM",3)==0
+                    ||strncmp(rn,"KDO",3)==0||strncmp(rn,"KDA",3)==0||strncmp(rn,"GMH",3)==0||strncmp(rn,"AMU",3)==0||strncmp(rn,"MUB",3)==0
+                    ||strncmp(rn,"ABE",3)==0||strncmp(rn,"TYV",3)==0
+                    ||strncmp(rn,"6PZ",3)==0
+                    ||strncmp(rn,"B6D",3)==0
+                    ||strncmp(rn,"?UN",3)==0
+                    ||strncmp(rn,"DDA",3)==0||strncmp(rn,"RAE",3)==0||strncmp(rn,"Z5J",3)==0||strncmp(rn,"PZU",3)==0||strncmp(rn,"Z3U",3)==0||strncmp(rn,"289",3)==0||strncmp(rn,"1S4",3)==0||strncmp(rn,"MUR",3)==0||strncmp(rn,"T6T",3)==0
+                    ){
+                // Pentagon, flat hexagon, flat rectangle, flat diamond. Same orientation as the other
+                // blocks: local z along the ring normal, local x (the long axis) along C1-C4.
+                coot::instanced_geometry_t *geom = &glyco_shapes.pentagon_geom;
+                glm::vec4 col = white_col;
+                if(strncmp(rn,"FRU",3)==0||strncmp(rn,"Z9N",3)==0||strncmp(rn,"LFR",3)==0||strncmp(rn,"BDF",3)==0) col = green_col; // Fru
+                if(strncmp(rn,"SOE",3)==0) col = orange_col;  // Sor
+                if(strncmp(rn,"PSV",3)==0) col = pink_col;    // Psi
+                if(strncmp(rn,"XXM",3)==0) col = blue_col;    // Api
+                if(strncmp(rn,"KDO",3)==0||strncmp(rn,"KDA",3)==0){ geom = &glyco_shapes.flat_hexagon_geom; col = yellow_col; } // Kdo
+                if(strncmp(rn,"GMH",3)==0){ geom = &glyco_shapes.flat_hexagon_geom; col = green_col; }  // LDmanHep
+                if(strncmp(rn,"AMU",3)==0||strncmp(rn,"MUB",3)==0){ geom = &glyco_shapes.flat_hexagon_geom; col = purple_col; } // MurNAc
+                if(strncmp(rn,"ABE",3)==0){ geom = &glyco_shapes.flat_rectangle_geom; col = orange_col; } // Abe
+                if(strncmp(rn,"TYV",3)==0){ geom = &glyco_shapes.flat_rectangle_geom; col = green_col; }  // Tyv
+                if(strncmp(rn,"6PZ",3)==0){ geom = &glyco_shapes.flat_diamond_geom; col = green_col; }    // Pse
+                if(strncmp(rn,"B6D",3)==0){ geom = &glyco_shapes.flat_hexagon_geom; col = blue_col; }     // Bac (diNAcBac)
+                if(strncmp(rn,"?UN",3)==0){
+                    // Privateer table, no symbol: privateer draws a white hexagon with the first
+                    // letter of the residue code in it (plot_glycan), so the same letter is put on.
+                    col = white_col;
+                    geom = &glyco_shapes.labelled(glyco_shapes.flat_hexagon_geom, std::string(1, res->GetResName()[0]));
+                }
+                if(strncmp(rn,"T6T",3)==0) col = yellow_col; // Tag
+                if(strncmp(rn,"DDA",3)==0||strncmp(rn,"RAE",3)==0||strncmp(rn,"Z5J",3)==0){ geom = &glyco_shapes.flat_rectangle_geom; col = blue_col; }   // Oli
+                if(strncmp(rn,"PZU",3)==0){ geom = &glyco_shapes.flat_rectangle_geom; col = pink_col; }   // Par
+                if(strncmp(rn,"Z3U",3)==0){ geom = &glyco_shapes.flat_rectangle_geom; col = purple_col; } // Dig
+                if(strncmp(rn,"289",3)==0){ geom = &glyco_shapes.flat_hexagon_geom; col = pink_col; }    // DDmanHep
+                if(strncmp(rn,"1S4",3)==0||strncmp(rn,"MUR",3)==0){ geom = &glyco_shapes.flat_hexagon_geom; col = brown_col; }    // Mur
+
+                Cartesian c1c4 = cat1-cat4;
+                c1c4.normalize();
+                Cartesian c1c4p = Cartesian::CrossProduct(c1c4,normal);
+                c1c4p.normalize();
+                Cartesian normalp = Cartesian::CrossProduct(c1c4p,c1c4);
+                glm::mat4 R = get_orientation_matrix(normalp,Cartesian(0.0,0.0,1.0));
+                glm::vec4 xprime = R * glm::vec4(1.0,0.0,0.0,1.0);
+                glm::mat4 R2 = get_orientation_matrix(c1c4,Cartesian(-xprime[0],-xprime[1],-xprime[2]));
+                glm::mat4 R3 = R2*R;
+
+                glm::vec3 shape_pos(centre.get_x(),centre.get_y(),centre.get_z());
+                glm::vec3 shape_size(sugar_block_scale,sugar_block_scale,sugar_block_thickness);
+                coot::instancing_data_type_B_t block(shape_pos, col, shape_size, R3);
+                geom->instancing_data_B.push_back(block);
+
             } else {
-                //std::cout << "I don't know what to draw for " << res->GetResName() << std::endl;
+                //std::cout << "I don't know what to draw for " << rn << std::endl;
                 // ADD TO MESH - unknown
             }
         }
@@ -938,6 +1235,12 @@ std::vector<Cartesian> DrawSugarBlockInt(mmdb::Residue* res1, int selHnd, mmdb::
 }
 
 static std::vector<std::vector<std::vector<std::string> > > sugarAtomNames;
+// Residues whose rings must be given explicitly: ketoses, nonulosonic acids, furanoses and some
+// disaccharides have atoms that would also fit the generic sets (e.g. an exocyclic O5 next to
+// C1..C5), giving a false ring. Ring atoms were checked against the wwPDB CCD bond tables; the
+// anomeric carbon comes first and the ring oxygen last. For two-ring residues the ring order here
+// is the ring_index used by effectiveSugarName.
+static std::map<std::string, std::vector<std::vector<std::string> > > ringOverrides;
 
 void populateSugarAtomNames(){
     // FIXME - We should almost certainly check that residue names match as well. This requires user being able
@@ -1081,41 +1384,82 @@ void populateSugarAtomNames(){
     a2gAtomNames.push_back(a2gR1AtomNames);
     sugarAtomNames.push_back(a2gAtomNames);
 
+    const std::vector<std::string> aldofuranose {"C1","C2","C3","C4","O4"};
+    const std::vector<std::string> ketofuranose {"C2","C3","C4","C5","O5"};
+    const std::vector<std::string> ulopyranose  {"C2","C3","C4","C5","C6","O6"};
+    for(const char *r : {"RIB","AHR","FUB","XXM"}) ringOverrides[r] = {aldofuranose};
+    for(const char *r : {"FRU","Z9N","LFR","PSV"}) ringOverrides[r] = {ketofuranose};
+    for(const char *r : {"BDF","SOE","KDO","KDA","KDN","KDM","6PZ","SIA","SLB","SI3","NGC","NGE","T6T"}) ringOverrides[r] = {ulopyranose};
+    ringOverrides["LAT"] = {{"C1","C2","C3","C4","C5","O5"},{"C1'","C2'","C3'","C4'","C5'","O5'"}};
+    ringOverrides["LBT"] = ringOverrides["LAT"];
+    ringOverrides["SUC"] = {{"C1","C2","C3","C4","C5","O5"},{"C2'","C3'","C4'","C5'","O2'"}};
+    ringOverrides["DMU"] = {{"C6","C1","C2","C3","C4","O5"},{"C10","C5","C7","C8","C9","O1"}};
+    for(const auto &a : glycoAliases) ringOverrides[a.code] = {a.ring};
+    ringOverrides["LMT"] = {{"C1'","C2'","C3'","C4'","C5'","O5'"},{"C1B","C2B","C3B","C4B","C5B","O5B"}}; // alkyl chain is C1..C12
+
 }
 
-std::vector<Cartesian> DrawSugarBlock(mmdb::Residue* res1, int selHnd, mmdb::Manager *molHnd, bool two_colour, float sugar_block_thickness, float sugar_block_scale, glyco_shapes_t &glyco_shapes){
+// The linkage anchor points of one drawn ring: p[0] is the anomeric carbon (C1 slot), p[1..4] the
+// C2..C5 slots (moved onto the rim for circles). DrawSugarBlockInt leaves these in the residue's
+// GLYCO_BLOCK_* UDD, which the next ring of the same residue overwrites, so they are copied out
+// after each ring is drawn.
+struct glyco_ring_slots_t {
+    int ring_index; // which ring of which ring set (isugartype*100+iring): equal for altloc copies of one ring
+    Cartesian p[5];
+};
+
+static glyco_ring_slots_t readRingSlots(mmdb::Residue *res, mmdb::Manager *molHnd, int ring_index){
+    glyco_ring_slots_t slots;
+    slots.ring_index = ring_index;
+    const char *names[5] = {"C1","C2","C3","C4","C5"};
+    for(int i=0;i<5;i++){
+        mmdb::realtype x=0, y=0, z=0;
+        res->GetUDData(molHnd->GetUDDHandle(UDR_RESIDUE,(std::string("GLYCO_BLOCK_")+names[i]+"X").c_str()),x);
+        res->GetUDData(molHnd->GetUDDHandle(UDR_RESIDUE,(std::string("GLYCO_BLOCK_")+names[i]+"Y").c_str()),y);
+        res->GetUDData(molHnd->GetUDDHandle(UDR_RESIDUE,(std::string("GLYCO_BLOCK_")+names[i]+"Z").c_str()),z);
+        slots.p[i] = Cartesian(x,y,z);
+    }
+    return slots;
+}
+
+std::vector<Cartesian> DrawSugarBlock(mmdb::Residue* res1, int selHnd, mmdb::Manager *molHnd, bool two_colour, float sugar_block_thickness, float sugar_block_scale, glyco_shapes_t &glyco_shapes, std::vector<glyco_ring_slots_t> *ringSlots=nullptr){
     //std::cout << "DrawSugarBlock " << res1->GetResName() << "\n";
 
     if(sugarAtomNames.size()==0){
         populateSugarAtomNames();
     }
 
+    std::vector<std::vector<std::vector<std::string> > > overrideAtomNames;
+    auto ov = ringOverrides.find(std::string(res1->GetResName()));
+    if(ov!=ringOverrides.end()) overrideAtomNames.push_back(ov->second);
+    const std::vector<std::vector<std::vector<std::string> > > &ringAtomNames = overrideAtomNames.size()>0 ? overrideAtomNames : sugarAtomNames;
+
     std::set<std::string> inRingMatch;
 
-    for(unsigned isugartype=0;isugartype<sugarAtomNames.size();isugartype++){
-        for(unsigned iring=0;iring<sugarAtomNames[isugartype].size();iring++){
-            if(sugarAtomNames[isugartype][iring].size()>4){
+    for(unsigned isugartype=0;isugartype<ringAtomNames.size();isugartype++){
+        for(unsigned iring=0;iring<ringAtomNames[isugartype].size();iring++){
+            if(ringAtomNames[isugartype][iring].size()>4){
 
                 int nring = 0;
 
-                auto pos = inRingMatch.find(sugarAtomNames[isugartype][iring][0]);
+                auto pos = inRingMatch.find(ringAtomNames[isugartype][iring][0]);
                 if(pos!=inRingMatch.end()) nring++;
-                pos = inRingMatch.find(sugarAtomNames[isugartype][iring][1]);
+                pos = inRingMatch.find(ringAtomNames[isugartype][iring][1]);
                 if(pos!=inRingMatch.end()) nring++;
-                pos = inRingMatch.find(sugarAtomNames[isugartype][iring][2]);
+                pos = inRingMatch.find(ringAtomNames[isugartype][iring][2]);
                 if(pos!=inRingMatch.end()) nring++;
-                pos = inRingMatch.find(sugarAtomNames[isugartype][iring][3]);
+                pos = inRingMatch.find(ringAtomNames[isugartype][iring][3]);
                 if(pos!=inRingMatch.end()) nring++;
-                pos = inRingMatch.find(sugarAtomNames[isugartype][iring][4]);
+                pos = inRingMatch.find(ringAtomNames[isugartype][iring][4]);
                 if(pos!=inRingMatch.end()) nring++;
 
                 if(nring>0) continue; // A sugar atom shouldn't be in more than 1 ring?
 
-                const char* c1name = sugarAtomNames[isugartype][iring][0].c_str();
-                const char* c2name = sugarAtomNames[isugartype][iring][1].c_str();
-                const char* c3name = sugarAtomNames[isugartype][iring][2].c_str();
-                const char* c4name = sugarAtomNames[isugartype][iring][3].c_str();
-                const char* c5name = sugarAtomNames[isugartype][iring][4].c_str();
+                const char* c1name = ringAtomNames[isugartype][iring][0].c_str();
+                const char* c2name = ringAtomNames[isugartype][iring][1].c_str();
+                const char* c3name = ringAtomNames[isugartype][iring][2].c_str();
+                const char* c4name = ringAtomNames[isugartype][iring][3].c_str();
+                const char* c5name = ringAtomNames[isugartype][iring][4].c_str();
                 const char* o5name = NULL;
                 mmdb::Atom* c1 = res1->GetAtom(c1name);
                 mmdb::Atom* c2 = res1->GetAtom(c2name);
@@ -1123,23 +1467,24 @@ std::vector<Cartesian> DrawSugarBlock(mmdb::Residue* res1, int selHnd, mmdb::Man
                 mmdb::Atom* c4 = res1->GetAtom(c4name);
                 mmdb::Atom* c5 = res1->GetAtom(c5name);
                 mmdb::Atom* o5 = NULL;
-                if(sugarAtomNames[isugartype][iring].size()==6){
-                    o5name = sugarAtomNames[isugartype][iring][5].c_str();
+                if(ringAtomNames[isugartype][iring].size()==6){
+                    o5name = ringAtomNames[isugartype][iring][5].c_str();
                     o5 = res1->GetAtom(o5name);
                     //std::cout << "Looking for " << c1name << " " << c2name << " " << c3name << " " << c4name << " " << c5name << " " << o5name << "\n";
                 } else {
                     //std::cout << "Looking for " << c1name << " " << c2name << " " << c3name << " " << c4name << " " << c5name << "\n";
                 }
-                if(c1&&c2&&c3&&c4&&c5&&(o5||sugarAtomNames[isugartype][iring].size()!=6)){
+                if(c1&&c2&&c3&&c4&&c5&&(o5||ringAtomNames[isugartype][iring].size()!=6)){
                     //std::cout << "Have them all (1)\n";
-                    inRingMatch.insert(sugarAtomNames[isugartype][iring][0]);
-                    inRingMatch.insert(sugarAtomNames[isugartype][iring][1]);
-                    inRingMatch.insert(sugarAtomNames[isugartype][iring][2]);
-                    inRingMatch.insert(sugarAtomNames[isugartype][iring][3]);
-                    inRingMatch.insert(sugarAtomNames[isugartype][iring][4]);
-                    std::vector<Cartesian> res = DrawSugarBlockInt(res1, selHnd, c1,c2,c3,c4,c5,o5,res1, molHnd, two_colour, sugar_block_thickness, sugar_block_scale, glyco_shapes );
+                    inRingMatch.insert(ringAtomNames[isugartype][iring][0]);
+                    inRingMatch.insert(ringAtomNames[isugartype][iring][1]);
+                    inRingMatch.insert(ringAtomNames[isugartype][iring][2]);
+                    inRingMatch.insert(ringAtomNames[isugartype][iring][3]);
+                    inRingMatch.insert(ringAtomNames[isugartype][iring][4]);
+                    std::vector<Cartesian> res = DrawSugarBlockInt(iring, res1, selHnd, c1,c2,c3,c4,c5,o5,res1, molHnd, two_colour, sugar_block_thickness, sugar_block_scale, glyco_shapes );
                     //std::cout << "retval size: " << res.size() << std::endl;
-                    if(iring==sugarAtomNames[isugartype].size()-1&&res.size()==2) return res;
+                    if(res.size()==2&&ringSlots) ringSlots->push_back(readRingSlots(res1,molHnd,isugartype*100+iring));
+                    if(iring==ringAtomNames[isugartype].size()-1&&res.size()==2) return res;
                 }
 
                 c1 = res1->GetAtom(c1name,NULL,"A");
@@ -1147,19 +1492,20 @@ std::vector<Cartesian> DrawSugarBlock(mmdb::Residue* res1, int selHnd, mmdb::Man
                 c3 = res1->GetAtom(c3name,NULL,"A");
                 c4 = res1->GetAtom(c4name,NULL,"A");
                 c5 = res1->GetAtom(c5name,NULL,"A");
-                if(sugarAtomNames[isugartype][iring].size()==6){
+                if(ringAtomNames[isugartype][iring].size()==6){
                     o5 = res1->GetAtom(o5name,NULL,"A");
                 }
-                if(c1&&c2&&c3&&c4&&c5&&(o5||sugarAtomNames[isugartype][iring].size()!=6)){
-                    if(c1->isInSelection(selHnd)&&c2->isInSelection(selHnd)&&c3->isInSelection(selHnd)&&c4->isInSelection(selHnd)&&c5->isInSelection(selHnd)&&o5->isInSelection(selHnd)){
+                if(c1&&c2&&c3&&c4&&c5&&(o5||ringAtomNames[isugartype][iring].size()!=6)){
+                    if(c1->isInSelection(selHnd)&&c2->isInSelection(selHnd)&&c3->isInSelection(selHnd)&&c4->isInSelection(selHnd)&&c5->isInSelection(selHnd)&&(!o5||o5->isInSelection(selHnd))){
                         //std::cout << "Have them all (2)\n";
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][0]);
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][1]);
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][2]);
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][3]);
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][4]);
-                        std::vector<Cartesian> res = DrawSugarBlockInt(res1, selHnd, c1,c2,c3,c4,c5,o5,res1, molHnd, two_colour, sugar_block_thickness, sugar_block_scale, glyco_shapes );
-                        if(iring==sugarAtomNames[isugartype].size()-1&&res.size()==2) return res;
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][0]);
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][1]);
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][2]);
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][3]);
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][4]);
+                        std::vector<Cartesian> res = DrawSugarBlockInt(iring, res1, selHnd, c1,c2,c3,c4,c5,o5,res1, molHnd, two_colour, sugar_block_thickness, sugar_block_scale, glyco_shapes );
+                        if(res.size()==2&&ringSlots) ringSlots->push_back(readRingSlots(res1,molHnd,isugartype*100+iring));
+                        if(iring==ringAtomNames[isugartype].size()-1&&res.size()==2) return res;
                     }
                 }
                 c1 = res1->GetAtom(c1name,NULL,"B");
@@ -1167,19 +1513,20 @@ std::vector<Cartesian> DrawSugarBlock(mmdb::Residue* res1, int selHnd, mmdb::Man
                 c3 = res1->GetAtom(c3name,NULL,"B");
                 c4 = res1->GetAtom(c4name,NULL,"B");
                 c5 = res1->GetAtom(c5name,NULL,"B");
-                if(sugarAtomNames[isugartype][iring].size()==6){
+                if(ringAtomNames[isugartype][iring].size()==6){
                     o5 = res1->GetAtom(o5name,NULL,"B");
                 }
-                if(c1&&c2&&c3&&c4&&c5&&(o5||sugarAtomNames[isugartype][iring].size()!=6)){
-                    if(c1->isInSelection(selHnd)&&c2->isInSelection(selHnd)&&c3->isInSelection(selHnd)&&c4->isInSelection(selHnd)&&c5->isInSelection(selHnd)&&o5->isInSelection(selHnd)){
+                if(c1&&c2&&c3&&c4&&c5&&(o5||ringAtomNames[isugartype][iring].size()!=6)){
+                    if(c1->isInSelection(selHnd)&&c2->isInSelection(selHnd)&&c3->isInSelection(selHnd)&&c4->isInSelection(selHnd)&&c5->isInSelection(selHnd)&&(!o5||o5->isInSelection(selHnd))){
                         //std::cout << "Have them all (3)\n";
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][0]);
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][1]);
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][2]);
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][3]);
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][4]);
-                        std::vector<Cartesian> res = DrawSugarBlockInt(res1, selHnd, c1,c2,c3,c4,c5,o5,res1, molHnd, two_colour, sugar_block_thickness, sugar_block_scale, glyco_shapes );
-                        if(iring==sugarAtomNames[isugartype].size()-1&&res.size()==2) return res;
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][0]);
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][1]);
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][2]);
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][3]);
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][4]);
+                        std::vector<Cartesian> res = DrawSugarBlockInt(iring, res1, selHnd, c1,c2,c3,c4,c5,o5,res1, molHnd, two_colour, sugar_block_thickness, sugar_block_scale, glyco_shapes );
+                        if(res.size()==2&&ringSlots) ringSlots->push_back(readRingSlots(res1,molHnd,isugartype*100+iring));
+                        if(iring==ringAtomNames[isugartype].size()-1&&res.size()==2) return res;
                     }
                 }
                 c1 = res1->GetAtom(c1name,NULL,"C");
@@ -1187,19 +1534,20 @@ std::vector<Cartesian> DrawSugarBlock(mmdb::Residue* res1, int selHnd, mmdb::Man
                 c3 = res1->GetAtom(c3name,NULL,"C");
                 c4 = res1->GetAtom(c4name,NULL,"C");
                 c5 = res1->GetAtom(c5name,NULL,"C");
-                if(sugarAtomNames[isugartype][iring].size()==6){
+                if(ringAtomNames[isugartype][iring].size()==6){
                     o5 = res1->GetAtom(o5name,NULL,"C");
                 }
-                if(c1&&c2&&c3&&c4&&c5&&(o5||sugarAtomNames[isugartype][iring].size()!=6)){
-                    if(c1->isInSelection(selHnd)&&c2->isInSelection(selHnd)&&c3->isInSelection(selHnd)&&c4->isInSelection(selHnd)&&c5->isInSelection(selHnd)&&o5->isInSelection(selHnd)){
+                if(c1&&c2&&c3&&c4&&c5&&(o5||ringAtomNames[isugartype][iring].size()!=6)){
+                    if(c1->isInSelection(selHnd)&&c2->isInSelection(selHnd)&&c3->isInSelection(selHnd)&&c4->isInSelection(selHnd)&&c5->isInSelection(selHnd)&&(!o5||o5->isInSelection(selHnd))){
                         //std::cout << "Have them all (4)\n";
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][0]);
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][1]);
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][2]);
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][3]);
-                        inRingMatch.insert(sugarAtomNames[isugartype][iring][4]);
-                        std::vector<Cartesian> res = DrawSugarBlockInt(res1, selHnd, c1,c2,c3,c4,c5,o5,res1, molHnd, two_colour, sugar_block_thickness, sugar_block_scale, glyco_shapes );
-                        if(iring==sugarAtomNames[isugartype].size()-1&&res.size()==2) return res;
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][0]);
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][1]);
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][2]);
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][3]);
+                        inRingMatch.insert(ringAtomNames[isugartype][iring][4]);
+                        std::vector<Cartesian> res = DrawSugarBlockInt(iring, res1, selHnd, c1,c2,c3,c4,c5,o5,res1, molHnd, two_colour, sugar_block_thickness, sugar_block_scale, glyco_shapes );
+                        if(res.size()==2&&ringSlots) ringSlots->push_back(readRingSlots(res1,molHnd,isugartype*100+iring));
+                        if(iring==ringAtomNames[isugartype].size()-1&&res.size()==2) return res;
                     }
                 }
             }
@@ -1401,76 +1749,93 @@ coot::instanced_mesh_t DrawSugarBlocks(mmdb::Manager *molHnd, const std::string 
     */
 
     //std::cout << "Start drawing loop" << std::endl;
+    std::map<mmdb::Residue*, std::vector<glyco_ring_slots_t> > ringSlots;
     for(int ii=0;ii<nSelResidues;ii++){
         mmdb::Residue* res = selResidues[ii];
         if(res&&isSugar(res->name)){
-            DrawSugarBlock(res,selHnd, molHnd, two_colour,sugar_block_thickness, sugar_block_scale, glyco_shapes);
+            DrawSugarBlock(res,selHnd, molHnd, two_colour,sugar_block_thickness, sugar_block_scale, glyco_shapes, &ringSlots[res]);
         }
     }
+
+    // A grey cylinder from c1 to c1+b, with a ball at each end.
+    auto add_linkage = [&](const Cartesian &c1, Cartesian b){
+        double length = b.length();
+        glm::vec3 bond_pos(c1.get_x()+0.5*b.get_x(),c1.get_y()+0.5*b.get_y(),c1.get_z()+0.5*b.get_z());
+        glm::vec3 s1_pos(c1.get_x(),c1.get_y(),c1.get_z());
+        glm::vec3 s2_pos(c1.get_x()+b.get_x(),c1.get_y()+b.get_y(),c1.get_z()+b.get_z());
+        b.normalize();
+        glm::mat4 R = get_orientation_matrix(b,Cartesian(0.0,0.0,1.0));
+        glm::vec4 bond_col(0.5,0.5,0.5,1);
+        glm::vec3 bond_size(stick_thickness, stick_thickness,length*.5);
+        coot::instancing_data_type_B_t bond_cyclinder(bond_pos, bond_col, bond_size, R);
+        glyco_shapes.circle_geom.instancing_data_B.push_back(bond_cyclinder);
+
+        glm::vec3 sphere_size(ball_thickness, ball_thickness,sugar_block_thickness);
+        coot::instancing_data_type_A_t bond_s1(s1_pos, bond_col, sphere_size);
+        glyco_shapes.sphere_geom.instancing_data_A.push_back(bond_s1);
+        coot::instancing_data_type_A_t bond_s2(s2_pos, bond_col, sphere_size);
+        glyco_shapes.sphere_geom.instancing_data_A.push_back(bond_s2);
+    };
+
+    // Shortest vector from from.p[0] (anomeric carbon) to one of to.p[first..4].
+    auto closest_slot = [](const glyco_ring_slots_t &from, const glyco_ring_slots_t &to, int first, Cartesian &best_b){
+        double min_length = 1e6;
+        for(int k=first;k<5;k++){
+            Cartesian b = to.p[k]-from.p[0];
+            if(b.length()<min_length){
+                min_length = b.length();
+                best_b = b;
+            }
+        }
+        return min_length;
+    };
+
+    // Links between the rings of one residue (LAT, LBT, SUC, TRE, LMT, DMU, FFC, ...). Either ring may
+    // carry the anomeric carbon, and it may be bonded to the other ring's anomeric carbon (TRE 1-1,
+    // SUC 1-2), so all slots are tried in both directions. Rings with the same ring_index (the same
+    // ring found again under an altloc) are not linked.
     for(int ii=0;ii<nSelResidues;ii++){
         mmdb::Residue* res = selResidues[ii];
-        if(res&&isSugar(res->name)){
-            mmdb::realtype UDDX, UDDY, UDDZ;
-            res->GetUDData(udd_C1X,UDDX); res->GetUDData(udd_C1Y,UDDY); res->GetUDData(udd_C1Z,UDDZ);
-            Cartesian c1(UDDX,UDDY,UDDZ);
-            for(int jj=0;jj<ii;jj++){
-                mmdb::realtype UDDX2, UDDY2, UDDZ2;
-                mmdb::Residue* res2 = selResidues[jj];
-                if(res2&&isSugar(res2->name)){
-                    double min_length = 1e6;
-                    int i_c2 = -1;
-                    res2->GetUDData(udd_C2X,UDDX2); res2->GetUDData(udd_C2Y,UDDY2); res2->GetUDData(udd_C2Z,UDDZ2);
-                    Cartesian c2_2(UDDX2,UDDY2,UDDZ2);
-                    Cartesian b = c2_2-c1;
-                    Cartesian final_b;
-                    if(b.length()<min_length){
-                        min_length = b.length();
-                        final_b = b;
-                        i_c2 = 2;
-                    }
-                    res2->GetUDData(udd_C3X,UDDX2); res2->GetUDData(udd_C3Y,UDDY2); res2->GetUDData(udd_C3Z,UDDZ2);
-                    Cartesian c2_3(UDDX2,UDDY2,UDDZ2);
-                    b = c2_3-c1;
-                    if(b.length()<min_length){
-                        min_length = b.length();
-                        final_b = b;
-                        i_c2 = 3;
-                    }
-                    res2->GetUDData(udd_C4X,UDDX2); res2->GetUDData(udd_C4Y,UDDY2); res2->GetUDData(udd_C4Z,UDDZ2);
-                    Cartesian c2_4(UDDX2,UDDY2,UDDZ2);
-                    b = c2_4-c1;
-                    if(b.length()<min_length){
-                        min_length = b.length();
-                        final_b = b;
-                        i_c2 = 4;
-                    }
-                    res2->GetUDData(udd_C5X,UDDX2); res2->GetUDData(udd_C5Y,UDDY2); res2->GetUDData(udd_C5Z,UDDZ2);
-                    Cartesian c2_5(UDDX2,UDDY2,UDDZ2);
-                    b = c2_5-c1;
-                    if(b.length()<min_length){
-                        min_length = b.length();
-                        final_b = b;
-                        i_c2 = 5;
-                    }
-                    if(min_length<4.0){
-                        glm::vec3 bond_pos(c1.get_x()+0.5*final_b.get_x(),c1.get_y()+0.5*final_b.get_y(),c1.get_z()+0.5*final_b.get_z());
-                        glm::vec3 s1_pos(c1.get_x(),c1.get_y(),c1.get_z());
-                        glm::vec3 s2_pos(c1.get_x()+final_b.get_x(),c1.get_y()+final_b.get_y(),c1.get_z()+final_b.get_z());
-                        final_b.normalize();
-                        glm::mat4 R = get_orientation_matrix(final_b,Cartesian(0.0,0.0,1.0));
-                        glm::vec4 bond_col(0.5,0.5,0.5,1);
-                        glm::vec3 bond_size(stick_thickness, stick_thickness,min_length*.5);
-                        coot::instancing_data_type_B_t bond_cyclinder(bond_pos, bond_col, bond_size, R);
-                        glyco_shapes.circle_geom.instancing_data_B.push_back(bond_cyclinder);
+        if(!(res&&isSugar(res->name))) continue;
+        const std::vector<glyco_ring_slots_t> &rings = ringSlots[res];
+        for(unsigned ia=0;ia<rings.size();ia++){
+            for(unsigned ib=0;ib<rings.size();ib++){
+                if(rings[ia].ring_index>=rings[ib].ring_index) continue;
+                Cartesian b_ab, b_ba;
+                double d_ab = closest_slot(rings[ia],rings[ib],0,b_ab);
+                double d_ba = closest_slot(rings[ib],rings[ia],0,b_ba);
+                if(d_ab<=d_ba){
+                    if(d_ab<4.0) add_linkage(rings[ia].p[0],b_ab);
+                } else {
+                    if(d_ba<4.0) add_linkage(rings[ib].p[0],b_ba);
+                }
+            }
+        }
+    }
 
-                        glm::vec3 sphere_size(ball_thickness, ball_thickness,sugar_block_thickness);
-                        coot::instancing_data_type_A_t bond_s1(s1_pos, bond_col, sphere_size);
-                        glyco_shapes.sphere_geom.instancing_data_A.push_back(bond_s1);
-                        coot::instancing_data_type_A_t bond_s2(s2_pos, bond_col, sphere_size);
-                        glyco_shapes.sphere_geom.instancing_data_A.push_back(bond_s2);
+    // Links between residues: the anomeric carbon of residue ii to the nearest C2..C5 slot of an
+    // earlier residue jj (as before), now over every drawn ring of each, so that e.g. a sugar on
+    // the Gal ring of lactose is measured against that ring and not the residue's last-drawn ring.
+    for(int ii=0;ii<nSelResidues;ii++){
+        mmdb::Residue* res = selResidues[ii];
+        if(!(res&&isSugar(res->name))) continue;
+        for(int jj=0;jj<ii;jj++){
+            mmdb::Residue* res2 = selResidues[jj];
+            if(!(res2&&isSugar(res2->name))) continue;
+            double min_length = 1e6;
+            Cartesian final_b, final_c1;
+            for(const auto &ra : ringSlots[res]){
+                for(const auto &rb : ringSlots[res2]){
+                    Cartesian b;
+                    double d = closest_slot(ra,rb,1,b);
+                    if(d<min_length){
+                        min_length = d;
+                        final_b = b;
+                        final_c1 = ra.p[0];
                     }
                 }
             }
+            if(min_length<4.0) add_linkage(final_c1,final_b);
         }
     }
 
@@ -1480,6 +1845,16 @@ coot::instanced_mesh_t DrawSugarBlocks(mmdb::Manager *molHnd, const std::string 
     mesh.add(glyco_shapes.pentagram_geom);
     mesh.add(glyco_shapes.bi_square_1_geom);
     mesh.add(glyco_shapes.bi_square_2_geom);
+    mesh.add(glyco_shapes.diamond_geom);
+    mesh.add(glyco_shapes.diamond_half_1_geom);
+    mesh.add(glyco_shapes.diamond_half_2_geom);
+    mesh.add(glyco_shapes.triangle_half_1_geom);
+    mesh.add(glyco_shapes.triangle_half_2_geom);
+    mesh.add(glyco_shapes.pentagon_geom);
+    mesh.add(glyco_shapes.flat_hexagon_geom);
+    mesh.add(glyco_shapes.flat_rectangle_geom);
+    mesh.add(glyco_shapes.flat_diamond_geom);
+    for(const auto &kv : glyco_shapes.labelled_geoms) mesh.add(kv.second);
     mesh.add(glyco_shapes.sphere_geom);
 
     molHnd->DeleteSelection(C1sel);
