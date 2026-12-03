@@ -15,7 +15,8 @@ export interface MapUnitCellGrid {
     isEM: boolean;
     /**
      * For an EM map, the grid points its data covers, from `min` to `max` inclusive of the point
-     * past the end (as the cell is 0 to nu): from the map file's header (`emRangeFromMrcHeader`).
+     * past the end (as the cell is 0 to nu): from Coot, which keeps the range the map file's data
+     * covered, or with an older Coot from the map file's header (`emRangeFromMrcHeader`).
      * The grid itself is periodic, so the data is there wherever the header starts it; without
      * this the cell from 0 is taken, which cuts a map whose start is not 0 in two and swaps the
      * halves (EMD-1001: 30 sections from -15). Absent, the whole cell.
@@ -170,4 +171,59 @@ export function emRangeFromMrcHeader(header: MrcGridHeader, grid: MapUnitCellGri
         max[axis - 1] = starts[i] + counts[i];
     });
     return { min, max };
+}
+
+/** What emDataSphereFromMrcHeader reads of a CCP4/MRC header, beyond the grid: the cell's edges. */
+export interface MrcCellHeader extends MrcGridHeader {
+    unitCell: { cella: { x: number; y: number; z: number } };
+}
+
+/**
+ * The middle of an EM map's data and the radius that takes in all of it (half its diagonal), in
+ * orthogonal coordinates, from its CCP4/MRC header - for a map whose data does not start at the
+ * cell's origin. Null when it does (Coot's bounding sphere is right then), or the header cannot
+ * say.
+ *
+ * Coot's bounding sphere (get_map_bounding_sphere) looks at the cell from 0, so for a map like
+ * EMD-5524 (288³ from -144) the density it finds is the molecule cut into eight, in the cell's
+ * corners, and the sphere is the cell's: centred on its middle, which is a corner of the data.
+ * The map's origin is locked there, and only the corner of the molecule near it was drawn.
+ */
+export function emDataSphereFromMrcHeader(header: MrcCellHeader): { centre: [number, number, number]; radius: number } | null {
+    const axes = [header.axisMapping.mapc, header.axisMapping.mapr, header.axisMapping.maps];
+    if ([...axes].sort().join() !== "1,2,3") return null;
+    const starts = [header.start.nxstart, header.start.nystart, header.start.nzstart];
+    const counts = [header.dimensions.nx, header.dimensions.ny, header.dimensions.nz];
+    if (starts.every(s => s === 0)) return null;
+    if (counts.some(n => !(n > 0)) || starts.some(s => !Number.isInteger(s))) return null;
+    const sampling = [header.sampling.mx, header.sampling.my, header.sampling.mz];
+    const edges = [header.unitCell.cella.x, header.unitCell.cella.y, header.unitCell.cella.z];
+    if (sampling.some(m => !(m > 0)) || edges.some(e => !(e > 0))) return null;
+    // Along x, y and z: the first and last grid point of the data, in angstroms (EM maps have a
+    // rectangular cell, so each axis on its own).
+    const centre: [number, number, number] = [0, 0, 0];
+    let diagonal = 0;
+    axes.forEach((axis, i) => {
+        const a = axis - 1, step = edges[a] / sampling[a];
+        const first = starts[i] * step, last = (starts[i] + counts[i] - 1) * step;
+        centre[a] = (first + last) / 2;
+        diagonal += (last - first) ** 2;
+    });
+    return { centre, radius: Math.sqrt(diagonal) / 2 };
+}
+
+/**
+ * `grid` with the range its data covers, if it is an EM map and `fileHeader` (MoorhenMap's: the
+ * map file's MRC header, or nothing for a map made in Coot) says. The grid itself is changed.
+ * A range Coot gave with the grid (it keeps the one the map file's data covered) is kept: it is
+ * right for maps the header is not (one made from a map, say), and the header is only needed
+ * with a Coot built before it kept the range.
+ */
+export function withEmRange(grid: MapUnitCellGrid, fileHeader: unknown): MapUnitCellGrid {
+    if (grid.emRange) return grid;
+    const header = fileHeader as Partial<MrcGridHeader> | null | undefined;
+    if (grid.isEM && header?.axisMapping && header.start && header.sampling && header.dimensions) {
+        grid.emRange = emRangeFromMrcHeader(header as MrcGridHeader, grid) ?? undefined;
+    }
+    return grid;
 }
