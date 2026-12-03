@@ -9,24 +9,12 @@ export const MoorhenFlipPeptideButton = (props: ContextButtonProps) => {
     const [toolTipLabel, setToolTipLabel] = useState<string>("Flip Peptide");
     const shortCuts = useSelector((state: moorhen.State) => state.shortcutSettings.shortCuts);
 
-    const getCootCommandInput = (
-        selectedMolecule: moorhen.Molecule,
-        chosenAtom: moorhen.ResidueSpec,
-        localParameters?: string
-    ): moorhen.cootCommandKwargs => {
-        return {
-            message: "coot_command",
-            returnType: "status",
-            command: "flipPeptide_cid",
-            commandArgs: [
-                selectedMolecule.molNo,
-                `//${chosenAtom.chain_id}/${chosenAtom.res_no}/${chosenAtom.atom_name}${
-                    chosenAtom.alt_conf === "" ? "" : ":" + chosenAtom.alt_conf
-                }`,
-                chosenAtom.alt_conf === "" ? "" : chosenAtom.alt_conf,
-            ],
-            changesMolecules: [selectedMolecule.molNo],
-        };
+    const editCommand = (selectedMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
+        return selectedMolecule.moorhenInstance.workerCommand.flipPeptide_cid(
+            selectedMolecule.molNo,
+            `//${chosenAtom.chain_id}/${chosenAtom.res_no}/${chosenAtom.atom_name}${chosenAtom.alt_conf === "" ? "" : ":" + chosenAtom.alt_conf}`,
+            chosenAtom.alt_conf === "" ? "" : chosenAtom.alt_conf
+        );
     };
 
     useEffect(() => {
@@ -47,7 +35,7 @@ export const MoorhenFlipPeptideButton = (props: ContextButtonProps) => {
             }
             needsMapData={true}
             toolTipLabel={toolTipLabel}
-            cootCommandInput={getCootCommandInput(props.selectedMolecule, props.chosenAtom)}
+            editCommand={editCommand}
             onExit={() => moorhenInstance.triggerMoleculeChanged(props.selectedMolecule.uniqueId, "modify")}
             {...props}
         />

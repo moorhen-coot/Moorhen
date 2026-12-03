@@ -18,18 +18,20 @@ import { MoleculeRepresentation } from "./Representation/MoorhenMoleculeRepresen
 import { ColourRule } from "./MoorhenColourRule";
 import { MoorhenMap } from "./MoorhenMap";
 import { MoorhenMolecule } from "./MoorhenMolecule";
+import type { MoorhenInstance } from "@/InstanceManager/MoorhenInstance";
 
 export class MoorhenScriptApi  {
 
     molecules: moorhen.Molecule[];
     maps: moorhen.Map[];
-    commandCentre: React.RefObject<moorhen.CommandCentre>;
+    moorhenInstance: MoorhenInstance;
     glRef: React.RefObject<webGL.MGWebGL>;
     store: Store;
 
-    constructor(commandCentre: React.RefObject<moorhen.CommandCentre> = null, store:Store = null, molecules: moorhen.Molecule[] = null, maps: moorhen.Map[] = null) {
-        this.store = store ? store : store;
-        this.commandCentre = commandCentre
+    constructor(moorhenInstance: MoorhenInstance = null, molecules: moorhen.Molecule[] = null, maps: moorhen.Map[] = null) {
+        this.moorhenInstance = moorhenInstance
+        const store = moorhenInstance?.store
+        this.store = store
         this.molecules = molecules ? molecules : store.getState().molecules.moleculeList;
         this.maps = maps ? maps : store.getState().maps;
     }
@@ -71,16 +73,11 @@ export class MoorhenScriptApi  {
     }
 
     setGemanMcclureAlpha = async (newValue: number) => {
-        await this.commandCentre.current.cootCommand({
-            returnType: "status",
-            command: 'set_refinement_geman_mcclure_alpha',
-            commandArgs: [newValue],
-            changesMolecules: []
-          }, true)
+        await this.moorhenInstance.workerCommand.set_refinement_geman_mcclure_alpha(newValue)
     }
 
     runCommand = async (command: string, ...args: any[]): Promise<void> => {
-        await this.commandCentre.current.cootCommand({
+        await this.moorhenInstance.workerCommand.command({
             returnType: 'void',
             command: command,
             commandArgs: [...args]
@@ -107,7 +104,8 @@ export class MoorhenScriptApi  {
                 return obj
             }, {}),
             glRef: this.glRef,
-            commandCentre: this.commandCentre,
+            commandCentre: this.moorhenInstance?.getCommandCentreRef(),
+            workerCommand: this.moorhenInstance?.workerCommand,
             MoorhenMolecule: MoorhenMolecule,
             MoorhenMap: MoorhenMap,
             MoorhenColourRule: ColourRule,

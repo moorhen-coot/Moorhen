@@ -15,7 +15,8 @@
  * whole view. Only if nothing fits at all does the isosurface give up (`tooBig`), and Coot
  * contours the maps.
  */
-import { BufferUsage, ComputeKernel, GpuScan, MapMode, createBuffer, withErrorScope } from "../gpu";
+import { BufferUsage, ComputeKernel, GpuScan, GpuSpanTimer, MapMode, createBuffer, withErrorScope } from "../gpu";
+import type { MarkPass } from "../gpu";
 import { MC_TRIANGLE_TABLE } from "../metaballs/mcTable";
 import { formatCount } from "../rendererReport";
 import {
@@ -25,6 +26,7 @@ import {
     COUNT_LINES_WGSL, COUNT_TRIANGLES_WGSL, COUNT_VERTICES_WGSL, EMIT_LINES_WGSL, EMIT_TRIANGLES_WGSL, EMIT_VERTICES_WGSL, MAP_WORKGROUP,
     SAMPLE_WGSL, TOTALS_WGSL, chunksOf,
 } from "./mapContourShaders";
+import { mapContourTiming } from "./setting";
 
 const { MAP_READ, COPY_SRC, COPY_DST, INDEX, VERTEX, UNIFORM, STORAGE, INDIRECT } = BufferUsage;
 const MAP_MODE_READ = MapMode.READ;
@@ -60,10 +62,11 @@ export class MapContourKernels {
 
     /**
      * One pass of `kernel` over `items` threads, with the parameters at group 0 and `buffers` at
-     * group 1, in binding order.
+     * group 1, in binding order. `timestampWrites`: marks for a GpuSpanTimer.
      */
-    dispatch(encoder: GPUCommandEncoder, kernel: Kernel, params: GPUBuffer, buffers: GPUBuffer[], items: number): void {
-        this.kernels.get(kernel).dispatch(encoder, { groups: [[params], buffers], items });
+    dispatch(encoder: GPUCommandEncoder, kernel: Kernel, params: GPUBuffer, buffers: GPUBuffer[], items: number,
+             timestampWrites?: GPUComputePassTimestampWrites): void {
+        this.kernels.get(kernel).dispatch(encoder, { groups: [[params], buffers], items, timestampWrites });
     }
 
     destroy(): void {
@@ -183,6 +186,12 @@ export class GpuIsosurface {
     private readonly counts: GPUBuffer;
     private readonly countsRead: GPUBuffer;
     private readonly drawArgs: GPUBuffer;
+    /**
+     * GPU time of one contouring (sample | count + scan | emit + totals), logged to the console
+     * while `mapContourTiming.enabled`. Null without "timestamp-query"; a contouring made while the
+     * last reading is in flight is not timed.
+     */
+    private readonly timer: GpuSpanTimer | null;
     private work: { points: number; cells: number; buffers: WorkBuffers } | null = null;
     private output: { vertices: number; triangles: number; lines: number; buffers: GpuContourBuffers } | null = null;
     private last = "";
@@ -223,6 +232,7 @@ export class GpuIsosurface {
         this.countsRead = this.device.createBuffer({ label: "map contour counts read", size: 16, usage: MAP_READ | COPY_DST });
         this.drawArgs = this.device.createBuffer({ label: "map contour draw args", size: 64, usage: STORAGE | INDIRECT | COPY_SRC | COPY_DST });
         this.device.queue.writeBuffer(this.drawArgs, 0, new Uint32Array(16));
+        this.timer = GpuSpanTimer.create(this.device, "map contour", 4);
     }
 
     /** The buffers to draw, or null before the first contour. */
@@ -316,7 +326,9 @@ export class GpuIsosurface {
         const { position, normal, triangles, lines } = out.buffers;
         const k = this.kernels;
         const encoder = this.device.createCommandEncoder({ label: "map contour" });
-        k.dispatch(encoder, "sample", this.params, [this.mapGrid.buffer, field], points);
+        // The kernels below all dispatch (points and cells > 0), so every mark is written.
+        const mark: MarkPass | null = mapContourTiming.enabled ? this.timer?.writes() ?? null : null;
+        k.dispatch(encoder, "sample", this.params, [this.mapGrid.buffer, field], points, mark?.(0, 1));
         // The count and emit kernels take CHUNK points or cells per thread, and only the chunks'
         // sums are scanned (see mapContourShaders).
         const pointChunks = chunksOf(points), cellChunks = chunksOf(cells);
@@ -328,17 +340,27 @@ export class GpuIsosurface {
         k.scan.encode(encoder, triangleChunkSum, triangleChunkOffset, cellChunks);
         k.scan.encode(encoder, lineChunkSum, lineChunkOffset, cellChunks);
         k.dispatch(encoder, "emitVertices", this.params,
-            [this.mapGrid.buffer, field, edgeMask, vertexChunkOffset, vertexOffset, position, normal], pointChunks);
+            [this.mapGrid.buffer, field, edgeMask, vertexChunkOffset, vertexOffset, position, normal], pointChunks, mark?.(2));
         k.dispatch(encoder, "emitTriangles", this.params,
             [field, k.table, edgeMask, vertexOffset, triangleChunkOffset, keepMask, triangles], cellChunks);
         k.dispatch(encoder, "emitLines", this.params,
             [field, k.table, edgeMask, vertexOffset, lineChunkOffset, lineMask, lines], cellChunks);
         k.dispatch(encoder, "totals", this.params,
             [vertexChunkSum, vertexChunkOffset, triangleChunkSum, triangleChunkOffset, lineChunkSum, lineChunkOffset, this.counts, this.drawArgs],
-            1);
+            1, mark?.(undefined, 3));
+        if (mark) this.timer.resolve(encoder);
         const check = !this.reading;
         if (check) encoder.copyBufferToBuffer(this.counts, 0, this.countsRead, 0, 16);
         this.device.queue.submit([encoder.finish()]);
+        if (mark) {
+            this.timer.collect().then(() => {
+                const t = this.timer.take();
+                if (!t.count) return;
+                const [sample, count, emit] = t.segmentsMs.map(ms => ms.toFixed(2));
+                console.log(`Map GPU contouring took ${t.meanMs.toFixed(2)}ms (sample ${sample}, count+scan ${count}, ` +
+                    `emit ${emit}; ${box.size.join("×")} box)`);
+            });
+        }
         // Freed once the commands that use them have run.
         k.scan.releaseTransient();
         this.made++;
@@ -363,6 +385,7 @@ export class GpuIsosurface {
         this.counts.destroy();
         if (!this.reading) this.countsRead.destroy();
         this.drawArgs.destroy();
+        this.timer?.destroy();
     }
 
     /** In the background: if the room was too small, make more and the contour again. */

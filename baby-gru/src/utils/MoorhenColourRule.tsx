@@ -333,31 +333,20 @@ export class ColourRule {
      */
     async apply(style?: string) {
         const _style = style ?? this.parentRepresentation.style;
-        if (!_style || !this.parentMolecule || !this.commandCentre) {
+        const workerCommand = this.parentMolecule?.moorhenInstance?.workerCommand;
+        if (!_style || !this.parentMolecule || !workerCommand) {
             console.warn(
-                "Cannot apply colour rule without a parent molecule, or a command centre assigned, or a representation style defined. Doing nothing..."
+                "Cannot apply colour rule without a parent molecule (and its Moorhen instance), or a representation style defined. Doing nothing..."
             );
         } else if (["CBs", "VdwSpheres", "ligands", "CAs"].includes(_style)) {
             const userDefinedColours = this.getUserDefinedColours();
-            await this.commandCentre.cootCommand(
-                {
-                    message: "coot_command",
-                    command: "shim_set_bond_colours",
-                    returnType: "status",
-                    commandArgs: [this.parentMolecule.molNo, userDefinedColours, this.applyColourToNonCarbonAtoms],
-                },
-                false
-            );
+            await workerCommand.set_bond_colours(this.parentMolecule.molNo, userDefinedColours, this.applyColourToNonCarbonAtoms);
+        } else if (this.isMultiColourRule) {
+            const [selectionsAndColours] = this.getCootColourRuleArgs();
+            await workerCommand.add_colour_rules_multi(this.parentMolecule.molNo, selectionsAndColours);
         } else {
-            await this.commandCentre.cootCommand(
-                {
-                    message: "coot_command",
-                    command: this.isMultiColourRule ? "add_colour_rules_multi" : "add_colour_rule",
-                    returnType: "status",
-                    commandArgs: [this.parentMolecule.molNo, ...this.getCootColourRuleArgs()],
-                },
-                false
-            );
+            const [cid, colour] = this.getCootColourRuleArgs() as [string, string];
+            await workerCommand.add_colour_rule(this.parentMolecule.molNo, cid, colour);
         }
     }
 }

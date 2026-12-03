@@ -151,8 +151,7 @@ const STORE_SYNCS: StoreSync<unknown>[] = [
     sync({
         name: "map sampling rate",
         selector: state => state.mapContourSettings.defaultMapSamplingRate,
-        apply: (instance, rate) =>
-            instance.commandCentre?.cootCommand({ command: "set_map_sampling_rate", commandArgs: [rate], returnType: "status" }, false),
+        apply: (instance, rate) => instance.workerCommand?.set_map_sampling_rate(rate),
     }),
     // The spinner is kept on while a task reports its progress, whatever the worker's queue
     // (MoorhenInstance, onActiveMessagesChanged): once it reports none it follows the queue again,

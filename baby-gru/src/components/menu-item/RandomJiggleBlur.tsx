@@ -1,6 +1,6 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useState } from "react";
-import { useCommandCentre } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
 import { clearResidueSelection } from "../../store/generalStatesSlice";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenSlider } from "../inputs";
@@ -11,7 +11,7 @@ import { MoorhenMapSelect } from "../inputs/Selector/MoorhenMapSelect";
 import { MoorhenStack } from "../interface-base";
 
 export const RandomJiggleBlur = () => {
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
     const dispatch = useDispatch();
     const residueSelection = useSelector((state: moorhen.State) => state.generalStates.residueSelection);
     const maps = useSelector((state: moorhen.State) => state.maps);
@@ -39,18 +39,11 @@ export const RandomJiggleBlur = () => {
         }
 
 
-        await commandCentre.current.cootCommand(
-            {
-                command: "fit_to_map_by_random_jiggle_with_blur_using_cid",
-                returnType: "status",
-                commandArgs: [selectedMolNo, selectedMap, cid, bFactor, noTrials, scaleFactor],
-            },
-            false
-        );
+        await moorhenInstance.workerCommand.fit_to_map_by_random_jiggle_with_blur_using_cid(selectedMolNo, selectedMap, cid, bFactor, noTrials, scaleFactor);
 
         selectedMolecule.setAtomsDirty(true);
         await selectedMolecule.redraw();
-    }, [commandCentre, molecules, residueSelection, selectedMolNo, selectedMap, cid, bFactor, noTrials, scaleFactor]);
+    }, [moorhenInstance, molecules, residueSelection, selectedMolNo, selectedMap, cid, bFactor, noTrials, scaleFactor]);
 
     return (
         <>
