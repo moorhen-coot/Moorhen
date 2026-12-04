@@ -57,9 +57,12 @@ import type { CreateRepresentationParams, PublicRepresentationStyles } from "@/u
 import { guid } from "@/utils/utils";
 import { moorhen } from "../types/moorhen";
 import { CommandCentre } from "./CommandCentre";
-import { CootCommandWrapper } from "./CommandCentre/CootCommandWrapper";
+import { WorkerWrapper } from "./CommandCentre/WorkerWrapper";
 import { StoreExtension } from "./StoreExtension";
 import { startStoreSyncs } from "./StoreSync";
+import { MapDisplayDriver } from "./MapDisplayDriver";
+import { makeMapRepresentationApi } from "./mapRepresentationApi";
+import type { MapRepresentationApi } from "./mapRepresentationApi";
 import { MoorhenUserSceneManager } from "./UserSceneManager";
 import { type DefaultRepresentationStyle, setDefaultRepresentationStyle } from "../store/sceneSettingsSlice";
 import { initPreferencePersistence } from "./Preferences/PreferencePersistence";
@@ -129,7 +132,7 @@ export class MoorhenInstance extends StoreExtension {
     private _preferencesChangeCallbacks = new Set<(stored: StoredPreferences) => void>();
     private moleculesRef: React.RefObject<MoorhenMolecule[] | null>;
     private mapsRef: React.RefObject<MoorhenMap[] | null>;
-    private _cootCommand: CootCommandWrapper;
+    private _workerCommand: WorkerWrapper;
     private _menuSystem: MoorhenMenuSystem;
     private _uiExtensions = new MoorhenUiExtensions();
     private ready: boolean = false;
@@ -137,6 +140,7 @@ export class MoorhenInstance extends StoreExtension {
     private readyCallbacks: Array<() => void | Promise<void>> = [];
     private preferencesUnsubscribe: (() => void) | null = null;
     private storeSyncsUnsubscribe: (() => void) | null = null;
+    private _mapDisplay: MapDisplayDriver | null = null;
     private _userScene: MoorhenUserSceneManager;
 
     /**
@@ -229,13 +233,27 @@ export class MoorhenInstance extends StoreExtension {
     public setCommandCentre(commandCentre: CommandCentre): void {
         this._commandCentre = commandCentre;
         this.commandCentreRef.current = commandCentre;
-        this._cootCommand = new CootCommandWrapper(this.commandCentre.cootCommand.bind(this.commandCentre));
+        this._workerCommand = new WorkerWrapper(this.commandCentre.cootCommand.bind(this.commandCentre));
     }
     /**
-     * The low-level wrapper used to send commands to the Coot worker.
+     * The typed API to send commands to the worker, queued and sent one at a time (see {@link WorkerWrapper}).
      */
-    public get cootCommand(): CootCommandWrapper {
-        return this._cootCommand;
+    public get workerCommand(): WorkerWrapper {
+        return this._workerCommand;
+    }
+
+    /**
+     * Draws the maps from their representation records (see {@link MapDisplayDriver}); null before `startInstance`.
+     */
+    public get mapDisplay(): MapDisplayDriver | null {
+        return this._mapDisplay;
+    }
+
+    /**
+     * @deprecated Renamed {@link MoorhenInstance.workerCommand}.
+     */
+    public get cootCommand(): WorkerWrapper {
+        return this._workerCommand;
     }
 
     /**
@@ -1581,6 +1599,23 @@ export class MoorhenInstance extends StoreExtension {
     }
 
     /**
+     * Map representation API for this instance: get, create, edit and delete the representations of a map (a mesh,
+     * a surface, a 2D slice..., each at its own level, colour and opacity), and run the map wizard. The counterpart
+     * of {@link representation} for maps. See {@link MapRepresentationApi}.
+     *
+     * A map representation is a plain record ({@link MapRepresentationData}); a map gets its first one when it is
+     * loaded, and always has at least one.
+     * @example
+     * const [first] = instance.mapRepresentation.getList(mapUid);
+     * const repUid = await instance.mapRepresentation.create(mapUid, { style: "solid", contourLevel: 2 * first.contourLevel, alpha: 0.4 });
+     * await instance.mapRepresentation.edit(repUid, { colour: { r: 1, g: 0.5, b: 0 } });
+     * await instance.mapRepresentation.delete(repUid);
+     */
+    public get mapRepresentation(): MapRepresentationApi {
+        return makeMapRepresentationApi(this);
+    }
+
+    /**
      * Get the {@link MoorhenMap} whose unique ID matches `uid`.
      * @param uid - The unique ID of the map to look up.
      * @returns The matching map, or undefined if no loaded map has that ID.
@@ -1931,9 +1966,12 @@ export class MoorhenInstance extends StoreExtension {
             await newCommandCentre.init();
         }
 
-        this.cootCommand.set_max_number_of_simple_mesh_vertices(10000000);
+        this.workerCommand.set_max_number_of_simple_mesh_vertices(10000000);
         this.storeSyncsUnsubscribe?.();
         this.storeSyncsUnsubscribe = startStoreSyncs(this);
+        this._mapDisplay?.stop();
+        this._mapDisplay = new MapDisplayDriver(this);
+        this._mapDisplay.start();
         this.dispatch(setGlobalInstanceReady(true));
         this.ready = true;
         await Promise.all(this.readyCallbacks.map(callback => callback()));
@@ -1955,6 +1993,8 @@ export class MoorhenInstance extends StoreExtension {
         }
         this.storeSyncsUnsubscribe?.();
         this.storeSyncsUnsubscribe = null;
+        this._mapDisplay?.stop();
+        this._mapDisplay = null;
         if (this._commandCentre) {
             this.commandCentre.close();
             this._commandCentre = undefined;
