@@ -14,6 +14,8 @@
  * which a consumer may listen to as well (the WebGPU renderer reports them to its owner).
  */
 
+import { meterGpuMemory } from "./gpuMemory";
+
 export interface GpuContext {
     readonly device: GPUDevice;
     /** Vendor, architecture and description, as far as the browser says. */
@@ -70,6 +72,8 @@ async function createContext(): Promise<GpuContext> {
             maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
         },
     });
+    // What Moorhen holds on it, counted (gpuMemory.ts): WebGPU itself never says.
+    meterGpuMemory(device);
     device.addEventListener("uncapturederror", (event: GPUUncapturedErrorEvent) => {
         console.error("WebGPU:", event.error.message);
     });
@@ -89,6 +93,11 @@ async function createContext(): Promise<GpuContext> {
     });
     currentContext = context;
     return context;
+}
+
+/** The shared context if one has been made (and not lost) - without making one, as getGpuContext would. */
+export function currentGpuContext(): GpuContext | null {
+    return currentContext;
 }
 
 /**
@@ -139,5 +148,22 @@ export async function withErrorScope(device: GPUDevice, work: () => void): Promi
     const memory = device.popErrorScope();
     const [v, m] = await Promise.all([validation, memory]);
     if (thrown) throw thrown;
-    return v ?? m ?? null;
+    return m ?? v ?? null;
+}
+
+/**
+ * An error scope's error as text, saying "out of memory" when it is that (GPUOutOfMemoryError,
+ * whose own message varies by browser): what isGpuOutOfMemory looks for in what is thrown on.
+ * Where both scopes caught one, pass the out-of-memory one: a buffer that could not be made is
+ * invalid, and every use of it a validation error after.
+ */
+export function describeGpuError(error: GPUError): string {
+    const outOfMemory = typeof GPUOutOfMemoryError !== "undefined" ? error instanceof GPUOutOfMemoryError : error.constructor?.name === "GPUOutOfMemoryError";
+    return outOfMemory ? `out of memory (${error.message})` : error.message;
+}
+
+/** Whether `err` (thrown with describeGpuError's text, or the browser's own) was the GPU out of memory. */
+export function isGpuOutOfMemory(err: unknown): boolean {
+    const text = err instanceof Error ? err.message : String(err);
+    return /out of memory|outofmemory|not enough memory/i.test(text);
 }
