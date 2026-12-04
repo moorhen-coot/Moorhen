@@ -367,6 +367,9 @@ getgsl() {
 #
 #   coot-thread-limits.patch              https://github.com/pemsley/coot/pull/439
 #   coot-fit-ligand-map-reference.patch   https://github.com/pemsley/coot/pull/438
+#   coot-carbohydrate-bonds.patch         not yet sent upstream: bond C1 only to the
+#                                         nearest O1..O6 of the previous residue, within
+#                                         2.2 A (spurious C1-O3 bonds in 6jpn chain B)
 #
 # Each patch is the diff of the pull request named beside it, less the files that
 # the pull request adds (#439 adds a test program, api/test-thread-limits.cc). A
@@ -380,7 +383,7 @@ getgsl() {
 # patch whose changes are already upstream is reported as "already applied", but
 # unapplycootpatches would then reverse those upstream changes whenever another
 # patch has left the tree modified.
-coot_patches="coot-thread-limits.patch coot-fit-ligand-map-reference.patch"
+coot_patches="coot-thread-limits.patch coot-fit-ligand-map-reference.patch coot-carbohydrate-bonds.patch"
 
 applycootpatches() {
     for p in $coot_patches; do
