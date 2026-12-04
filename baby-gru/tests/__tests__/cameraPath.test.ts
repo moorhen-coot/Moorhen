@@ -9,7 +9,7 @@
 import { describe, expect, it } from "@jest/globals";
 import * as quat4 from "gl-matrix/quat";
 import {
-    Keyframe, Movie, Vec3, easeInOut, movieDuration, sampleMovie,
+    Keyframe, Movie, Vec3, easeInOut, movieDuration, rampedClock, sampleMovie,
 } from "../../src/utils/cameraPath";
 
 const keyframe = (
@@ -189,35 +189,186 @@ describe("spin", () => {
     });
 });
 
+/**
+ * A rock: start on the keyframe, swing out one way, out the other, and come back - at rest at both
+ * ends.
+ *
+ * TWO THINGS WERE WRONG, AND THE SECOND WAS THE ONE PEOPLE SAW
+ *
+ * It used to be timed as a rate - a period in seconds - so it ended wherever the last part-swing
+ * had got to. A three second rock against the two second default is one and a half swings, which
+ * lands back in the middle only because a half swing happens to; two and a half seconds ended
+ * twenty degrees out, and the next segment began by jumping back. Counting whole swings over the
+ * segment makes the ending a property of the rock rather than of its arithmetic.
+ *
+ * And it ran at a constant rate, which puts the camera at its *fastest* exactly where the swing
+ * crosses the middle - which is where a rock begins and ends. So every rock was entered by being
+ * thrown from rest into full speed and left by stopping dead. Easing the clock fixes that without
+ * touching the shape of the swing.
+ *
+ * THE ASSERTIONS ARE ABOUT SHAPE, NOT ABOUT TIMING
+ *
+ * An earlier version of these pinned the extremes to particular instants - a quarter and three
+ * quarters of the way through - which is only true while the clock runs at a constant rate, and so
+ * they failed the moment easing was added even though every one of them still *happened*. What
+ * makes a rock a rock is the sequence and the limits, so that is what is checked here.
+ */
+/**
+ * The clock a rock runs on: up to speed, even, and back down.
+ *
+ * Its own describe because the rock's two complaints - the jolt and the dawdle - are both
+ * properties of this one function, and they pull in opposite directions. Zero rate at the ends is
+ * what stops the jolt; an even rate in between is what stops the dawdle. `easeInOut` gives the
+ * first and not the second, which is why a rock does not use it.
+ */
+describe("the ramped clock", () => {
+    const rate = (u: number, h = 1e-4) => (rampedClock(u + h) - rampedClock(u - h)) / (2 * h);
+
+    it("covers the whole swing, so the rock still lands on its keyframe", () => {
+        expect(rampedClock(0)).toBeCloseTo(0, 12);
+        expect(rampedClock(1)).toBeCloseTo(1, 12);
+    });
+
+    it("never goes backwards", () => {
+        let last = -1;
+        for (let i = 0; i <= 500; i++) {
+            const value = rampedClock(i / 500);
+            expect(value).toBeGreaterThanOrEqual(last);
+            last = value;
+        }
+    });
+
+    it("is at rest at both ends", () => {
+        expect(rate(0.001)).toBeLessThan(0.05);
+        expect(rate(0.999)).toBeLessThan(0.05);
+    });
+
+    it("runs evenly through the middle, which easeInOut does not", () => {
+        const middle = [0.3, 0.4, 0.5, 0.6, 0.7].map(u => rate(u));
+        for (const r of middle) expect(r).toBeCloseTo(middle[2], 6);
+        // For contrast: easeInOut is never even. Its rate is 6u(1-u), a parabola with no flat
+        // stretch anywhere, so it is nearly three times faster at the half way point than a tenth
+        // of the way in. That is the redistribution that cost the rock its rhythm, and it is a
+        // property of the curve rather than of how hard it is applied - which is why the fix had
+        // to be a different clock and not a gentler one.
+        const eased = (u: number, h = 1e-4) => (easeInOut(u + h) - easeInOut(u - h)) / (2 * h);
+        expect(eased(0.5) / eased(0.1)).toBeGreaterThan(2.5);
+        expect(rate(0.5) / rate(0.3)).toBeCloseTo(1, 6);
+    });
+
+    it("is an even rate throughout when there is no ramp to speak of", () => {
+        expect(rampedClock(0.37, 0)).toBeCloseTo(0.37, 12);
+    });
+});
+
 describe("rock", () => {
-    const rock: Movie = {
+    const rocking =(seconds: number, motion: Partial<Extract<Movie["segments"][number]["motion"], { kind: "rock" }>> = {}): Movie => ({
         keyframes: [keyframe([0, 0, 0]), keyframe([0, 0, 0])],
-        segments: [{ seconds: 4, motion: { kind: "rock", degrees: 20, periodSeconds: 2 } }],
+        segments: [{ seconds, motion: { kind: "rock", degrees: 20, ...motion } }],
+    });
+    const rock = rocking(4);
+
+    /**
+     * How far from the held view, in degrees, and which way.
+     *
+     * Signed, because "goes both ways" is the whole point and an unsigned angle cannot tell the
+     * two sides apart. Through atan2 rather than acos: near zero - which is where a rock starts,
+     * finishes and crosses - acos loses most of its precision, and these quaternions are only
+     * unit length to about a part in 10^6. An earlier measurement of this made with acos reported
+     * a 0.4 degree step at a segment boundary that does not exist.
+     */
+    const swing = (movie: Movie, t: number): number => {
+        const held = quat4.normalize(quat4.create(), sampleMovie(movie, 0).quat);
+        const now = quat4.normalize(quat4.create(), sampleMovie(movie, t).quat);
+        const inverse = quat4.create();
+        quat4.invert(inverse, held);
+        const delta = quat4.create();
+        quat4.multiply(delta, inverse, now);
+        quat4.normalize(delta, delta);
+        // The rock turns about y, so the y component carries the sign.
+        const magnitude = 2 * Math.atan2(Math.hypot(delta[0], delta[1], delta[2]), Math.abs(delta[3]));
+        return (Math.sign(delta[1] * delta[3]) || 1) * (magnitude * 180) / Math.PI;
     };
 
-    it("returns to the middle every period", () => {
-        const middle = sampleMovie(rock, 0).quat;
-        for (const t of [0, 2, 4]) {
-            expect((quat4.getAngle(middle, sampleMovie(rock, t).quat) * 180) / Math.PI).toBeCloseTo(0, 3);
+    /** Where it goes, in order, with the flat bits between extremes collapsed. */
+    const shapeOf = (movie: Movie, seconds: number) => {
+        const steps = 2000;
+        const samples = Array.from({ length: steps + 1 }, (_, i) => swing(movie, (i * seconds) / steps));
+        const crossings = samples.slice(1).filter((value, i) =>
+            Math.sign(value) !== 0 && Math.sign(samples[i]) !== 0 && Math.sign(value) !== Math.sign(samples[i])).length;
+        return { crossings, widest: Math.max(...samples), narrowest: Math.min(...samples) };
+    };
+
+    it("ends on the held view, whatever the segment's length", () => {
+        // Every one of these was a different part-swing under a fixed period, and 2.5 and 3.5
+        // seconds ended twenty degrees away from the keyframe.
+        for (const seconds of [1, 2, 2.5, 3, 3.5, 4, 7, 11.3]) {
+            expect(Math.abs(swing(rocking(seconds), seconds))).toBeLessThan(1e-3);
         }
     });
 
-    it("reaches the rock angle and does not exceed it", () => {
-        const middle = sampleMovie(rock, 0).quat;
-        let widest = 0;
-        for (let t = 0; t <= 4; t += 0.01) {
-            widest = Math.max(widest, (quat4.getAngle(middle, sampleMovie(rock, t).quat) * 180) / Math.PI);
+    it("keeps an even rhythm, rather than crawling out and whipping across", () => {
+        // What easeInOut got wrong, and what an exported movie showed before the maths did. A
+        // rock's three legs are twenty degrees out, forty across, twenty back, so at one speed
+        // they take a quarter, a half and a quarter of the segment. Eased over the whole clock
+        // they took about a third each, which made the middle sweep twice as fast as the outer
+        // two and the entry a visible dawdle.
+        //
+        // Asserted as *when the first extreme happens*, which is the one number that says it: a
+        // quarter of the way through for an even rock, a third for an eased one.
+        const steps = 2000;
+        let furthest = { at: 0, by: 0 };
+        for (let i = 0; i <= steps; i++) {
+            const by = swing(rock, (i * 4) / steps);
+            if (by > furthest.by) furthest = { at: i / steps, by };
         }
-        expect(widest).toBeGreaterThan(19);
+        expect(furthest.at).toBeGreaterThan(0.21);
+        expect(furthest.at).toBeLessThan(0.29);
+    });
+
+    it("starts and ends at rest", () => {
+        // The jolt. At a constant rate the first and last frames were the fastest in the whole
+        // segment; now they are a small fraction of it, which is what a smooth join looks like.
+        const frame = 1 / 60;
+        const speedAt = (t: number) => Math.abs(swing(rock, t + frame) - swing(rock, t)) / frame;
+        let peak = 0;
+        for (let t = 0; t < 4; t += frame) peak = Math.max(peak, speedAt(t));
+        expect(speedAt(0)).toBeLessThan(peak / 20);
+        expect(speedAt(4 - frame)).toBeLessThan(peak / 20);
+    });
+
+    it("goes out one way, then the other, and reaches the rock angle on both sides", () => {
+        const { crossings, widest, narrowest } = shapeOf(rock, 4);
+        // One pass back through the middle, between the two extremes.
+        expect(crossings).toBe(1);
+        expect(widest).toBeGreaterThan(19.5);
         expect(widest).toBeLessThan(20.5);
+        expect(narrowest).toBeLessThan(-19.5);
+        expect(narrowest).toBeGreaterThan(-20.5);
     });
 
-    it("goes both ways", () => {
-        // A quarter and three quarters through a period are opposite extremes, so a full rock
-        // angle apart from each other and half that from the middle.
-        const oneWay = sampleMovie(rock, 0.5).quat;
-        const theOther = sampleMovie(rock, 1.5).quat;
-        expect((quat4.getAngle(oneWay, theOther) * 180) / Math.PI).toBeCloseTo(40, 1);
+    it("does several swings when asked, and still ends in the middle", () => {
+        const three = rocking(5, { cycles: 3 });
+        expect(Math.abs(swing(three, 5))).toBeLessThan(1e-3);
+        // Three swings cross the middle five times on the way: out, back, out, back, out, back.
+        expect(shapeOf(three, 5).crossings).toBe(5);
+    });
+
+    it("counts in whole swings, because a part of one cannot end where it started", () => {
+        // Asked for one and a half, given two. Nobody can author a rock that lands off the
+        // keyframe, which is the whole point of counting rather than timing.
+        expect(Math.abs(swing(rocking(4, { cycles: 1.5 }), 4))).toBeLessThan(1e-3);
+        expect(shapeOf(rocking(4, { cycles: 1.5 }), 4).crossings).toBe(3);
+        // And nought is not a rock at all, so it is one.
+        expect(shapeOf(rocking(4, { cycles: 0 }), 4).crossings).toBe(1);
+    });
+
+    it("still plays a movie written when a rock was a rate", () => {
+        // periodSeconds is read as the number of swings it was trying to describe: four seconds at
+        // two seconds a swing is two of them, which cross the middle three times.
+        const old = rocking(4, { periodSeconds: 2 });
+        expect(shapeOf(old, 4).crossings).toBe(3);
+        expect(Math.abs(swing(old, 4))).toBeLessThan(1e-3);
     });
 });
 

@@ -36,6 +36,7 @@ export const BaseSequenceViewerPanel = ({
     const dispatch = useDispatch();
     const moleculeList = useSelector((state: RootState) => state.molecules.moleculeList);
     const residueSelection = useSelector((state: RootState) => state.generalStates.residueSelection);
+    const viewOnly = useSelector((state: RootState) => state.generalStates.viewOnly);
 
     const molecule: MoorhenMolecule | null = useMemo(() => {
         return moleculeList.length > 0
@@ -56,10 +57,10 @@ export const BaseSequenceViewerPanel = ({
 
     const residueSelectionCallback = useCallback(
         (selection) => {
-            if (!molecule) return;
+            if (!molecule || viewOnly) return;
             handleResiduesSelection(selection, molecule, dispatch);
         },
-        [molecule, dispatch]
+        [molecule, dispatch, viewOnly]
     );
 
     const handleHoverResidue = useCallback(
