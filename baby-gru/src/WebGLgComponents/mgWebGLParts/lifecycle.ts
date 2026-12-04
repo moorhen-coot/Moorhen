@@ -97,6 +97,8 @@ export function initInstanceState(self: MGWebGL): void {
     self.doDepthPeelPass = false;
 
     self.transparentScreenshotBackground = false;
+    self.transparentLiveBackground = false;
+    self.fadeReplaceSolid = false;
 
     self.doShadow = false;
     self.doSSAO = false;

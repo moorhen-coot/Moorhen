@@ -15,6 +15,7 @@ export {
 export {
     setSelectedThreeDObject,
     setSelected2DObject,
+    setEdit2DPoints,
     setMovingMapSlice,
     setActiveMap,
     setViewOnly,
@@ -145,6 +146,8 @@ export {
     addShapeOverlay,
     removeShapeOverlay,
     updateOverlay,
+    reorderOverlay,
+    setOverlayDrawOrder,
 }  from "./overlaysSlice";
 export {
     addUserScene,
