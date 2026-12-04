@@ -125,6 +125,7 @@ import { Dispatch, Store } from '@reduxjs/toolkit';
 import { Root } from 'react-dom/client';
 import { RootState } from '@/store/MoorhenReduxStore';
 import type { ExternalRenderer } from './externalRenderer';
+import { clearRendererHover } from './hoverReset';
 import { DEFAULT_ANAGLYPH_COLOURS, type AnaglyphColours } from './anaglyph';
 
 export function getOffsetRect(elem) {
@@ -2593,6 +2594,16 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
      * Set it around a capture with `withoutHover`, which puts it back however the capture ends.
      */
     hoverSuppressed: boolean = false;
+
+    /**
+     * Forget what the pointer is over: when it leaves the canvas, and when atom hovering is
+     * turned off (MoorhenWebMG), since nothing else would clear what was lit. See hoverReset.ts.
+     *
+     * @returns whether anything was lit
+     */
+    clearHover(): boolean {
+        return clearRendererHover(this);
+    }
 
     /**
      * Take a picture with no hover in it, and leave the hover as it was.

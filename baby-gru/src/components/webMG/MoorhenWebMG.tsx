@@ -26,6 +26,7 @@ import { RootState } from '../../store/MoorhenReduxStore';
 import { DrawHoverAtom } from './HoverAtom';
 import { isSilent, viewDifference } from "../../WebGLgComponents/viewEcho";
 import { HighlightHoveredSection } from './HoverSection';
+import { setHoveredAtom } from '../../store/hoveringStatesSlice';
 import { DragHandles } from './DragHandles';
 import { SelectClickedObject } from './SelectObject';
 import { MoorhenWebGPUMainView } from './MoorhenWebGPUMainView';
@@ -359,6 +360,22 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
            moorhenGlobalInstance.setVideoRecorder(videoRecorder);
        }
     }, [])
+
+    // Turning atom hovering off takes the hover callbacks away from the renderer, and with them
+    // the only thing that ever clears a hover - so whatever was lit at that moment stayed lit
+    // until hovering was turned back on. Clear it all here, where the setting is consumed, so the
+    // menu switch, the API (StoreExtension) and the panels that pause hovering while they are
+    // dragged all get it:
+    //   - the renderer's own hover (the lit section, instance or surface overlay);
+    //   - the hovered atom, which takes the gold balls (DrawHoverAtom), the section it lights
+    //     (HighlightHoveredSection) and the hovered atom's label with it.
+    useEffect(() => {
+        if (enableAtomHovering) return
+        if (glRef !== null && typeof glRef !== 'function' && glRef.current) {
+            glRef.current.clearHover()
+        }
+        dispatch(setHoveredAtom({ molecule: null, cid: null, atomInfo: null }))
+    }, [enableAtomHovering])
 
     useEffect(() => {
         if(glRef !== null && typeof glRef !== 'function') {

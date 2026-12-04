@@ -399,6 +399,8 @@ export namespace webGL {
         withoutHover<T>(capture: () => Promise<T> | T): Promise<T>;
         /** True while `withoutHover` is running. Read by the renderers, set by nothing else. */
         hoverSuppressed: boolean;
+        /** Forget what the pointer is over, and redraw if anything was lit. */
+        clearHover(): boolean;
         /** Another renderer drawing the view (the WebGPU main view); screenshots ask it. */
         externalRenderer: ExternalRenderer | null;
         //These 2 are used in MoorhenVercelBuild
