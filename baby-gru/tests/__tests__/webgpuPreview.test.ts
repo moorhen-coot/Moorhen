@@ -268,6 +268,15 @@ const camera = (over: Partial<PreviewCameraSource> = {}): PreviewCameraSource =>
 });
 
 describe("frameUniforms", () => {
+    it("carries the skybox reflectivity, and the cross's layout, only with a sky and reflections on", () => {
+        const sky = { name: "sky", image: {} as ImageBitmap, width: 300, height: 400, layout: "vertical-cross" as const, revision: 1 };
+        expect(Array.from(frameUniforms(camera(), 800, 400).slice(108, 112))).toEqual([0, 0, 0, 0]);
+        expect(Array.from(frameUniforms(camera({ skybox: sky, skyboxReflections: false, skyboxReflectivity: 0.5 }), 800, 400).slice(108, 112))).toEqual([0, 0, 0, 0]);
+        expect(Array.from(frameUniforms(camera({ skyboxReflections: true, skyboxReflectivity: 0.5 }), 800, 400).slice(108, 112))).toEqual([0, 0, 0, 0]);
+        expect(Array.from(frameUniforms(camera({ skybox: sky, skyboxReflections: true, skyboxReflectivity: 0.5 }), 800, 400).slice(108, 112))).toEqual([0.5, 1, 0, 0]);
+        expect(frameUniforms(camera({ skybox: sky, skyboxReflections: true, skyboxReflectivity: 3 }), 800, 400)[108]).toBe(1);
+    });
+
     it("carries the WebGPU-depth camera for the image's own shape", () => {
         const data = frameUniforms(camera(), 800, 400);
         expect(data).toHaveLength(FRAME_FLOATS);

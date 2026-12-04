@@ -49,8 +49,15 @@ import { moorhen } from "../../types/moorhen";
 import { ColourRule } from "../../utils/MoorhenColourRule";
 import { modalKeys } from "../../utils/enums";
 import { hexToRGB, rgbToHex } from "../../utils/utils";
-import { MoorhenButton, MoorhenSelect, MoorhenSlider, MoorhenToggle } from "../inputs";
+import { MoorhenButton, MoorhenFileInput, MoorhenSelect, MoorhenSlider, MoorhenToggle } from "../inputs";
 import { MAX_SHADOW_SOFTNESS } from "../../WebGLgComponents/shadowFrustum";
+import {
+    DEFAULT_SKYBOX_FIELD_OF_VIEW,
+    MAX_SKYBOX_FIELD_OF_VIEW,
+    MIN_SKYBOX_FIELD_OF_VIEW,
+    type Skybox,
+    loadSkybox,
+} from "../../WebGLgComponents/skybox";
 import { MoorhenColorSwatch } from "../inputs/MoorhenColourPicker/MoorhenColorSwatch";
 import { MoorhenStack } from "../interface-base";
 import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/DraggableModalBase";
@@ -292,6 +299,92 @@ const BackgroundColorPanel = () => {
                         handleColorChange({ r, g, b });
                     }}
                 />
+            </div>
+        </MoorhenStack>
+    );
+};
+
+/** What the skybox card needs of the main view (MGWebGL). */
+interface SkyboxView {
+    skybox?: Skybox | null;
+    skyboxFieldOfView?: number;
+    setSkybox(skybox: Skybox | null): void;
+    setSkyboxFieldOfView(degrees: number): void;
+}
+
+/**
+ * A cube-map sky behind the scene, from an image of the cube's faces in a cross (4:3 horizontal or
+ * 3:4 vertical). Kept on the view itself, not in the store: it is an image, not a setting, and is
+ * not saved with scenes or preferences (yet).
+ */
+const SkyboxPanel = () => {
+    const moorhenInstance = useMoorhenInstance();
+    const view = (): SkyboxView | null =>
+        (moorhenInstance.getVideoRecorderRef()?.current?.glRef?.current as unknown as SkyboxView | undefined) ?? null;
+
+    const [name, setName] = useState<string | null>(() => view()?.skybox?.name ?? null);
+    const [fieldOfView, setFieldOfView] = useState<number>(() => view()?.skyboxFieldOfView ?? DEFAULT_SKYBOX_FIELD_OF_VIEW);
+    const [loading, setLoading] = useState<boolean>(false);
+    const [error, setError] = useState<string | null>(null);
+
+    const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        setLoading(true);
+        try {
+            const skybox = await loadSkybox(file, file.name);
+            const target = view();
+            if (!target) {
+                skybox.image.close();
+                throw new Error("There is no view to draw the sky in");
+            }
+            target.setSkybox(skybox);
+            setName(skybox.name);
+            setError(null);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setLoading(false);
+            // So that choosing the same file again loads it again.
+            e.target.value = "";
+        }
+    };
+
+    const handleRemove = () => {
+        view()?.setSkybox(null);
+        setName(null);
+        setError(null);
+    };
+
+    return (
+        <MoorhenStack direction="vertical" card={true} title="Skybox">
+            <MoorhenFileInput
+                label="Cube map (cross)"
+                extraTooltip="An image of the six faces of a cube laid out as a cross: 4:3 (horizontal) or 3:4 (vertical). It is drawn behind the scene in place of the background colour, and turns with the view."
+                accept="image/*"
+                onChange={handleFile}
+                isLoading={loading}
+            />
+            {error && <div style={{ color: "var(--moorhen-danger, #c0392b)", fontSize: "0.85rem" }}>{error}</div>}
+            <MoorhenSlider
+                minVal={MIN_SKYBOX_FIELD_OF_VIEW}
+                maxVal={MAX_SKYBOX_FIELD_OF_VIEW}
+                scale="linear"
+                isDisabled={!name}
+                sliderTitle="Field of view (°)"
+                value={fieldOfView}
+                setValue={val => {
+                    setFieldOfView(val);
+                    view()?.setSkyboxFieldOfView(val);
+                }}
+                stepButtons={5}
+                decimalPlaces={0}
+            />
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name ?? "No skybox"}</span>
+                <MoorhenButton variant="secondary" onClick={handleRemove} disabled={!name}>
+                    Remove
+                </MoorhenButton>
             </div>
         </MoorhenStack>
     );
@@ -659,6 +752,7 @@ export const MoorhenSceneSettings = () => {
             {newSlidersMode && <MoorhenSlidersSettings stackDirection="vertical" />}
             {!newSlidersMode && <ClipFogPanel />}
             <BackgroundColorPanel />
+            <SkyboxPanel />
             <EdgeDetectPanel />
             <LightingPanel />
             {isWebGL2 && !newSlidersMode && <DepthBlurPanel />}

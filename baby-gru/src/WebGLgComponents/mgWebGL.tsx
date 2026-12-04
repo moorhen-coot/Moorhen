@@ -125,6 +125,7 @@ import { Dispatch, Store } from '@reduxjs/toolkit';
 import { Root } from 'react-dom/client';
 import { RootState } from '@/store/MoorhenReduxStore';
 import type { ExternalRenderer } from './externalRenderer';
+import { type Skybox, MAX_SKYBOX_FIELD_OF_VIEW, MIN_SKYBOX_FIELD_OF_VIEW } from './skybox';
 import { DEFAULT_ANAGLYPH_COLOURS, type AnaglyphColours } from './anaglyph';
 
 export function getOffsetRect(elem) {
@@ -245,6 +246,13 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         light_positions: Float32Array;
         light_colours_ambient: Float32Array;
         background_colour: [number, number, number, number];
+        /** A cube-map sky drawn behind the scene in place of the background colour (skybox.ts). */
+        skybox: Skybox | null;
+        /** The sky's vertical field of view, degrees. */
+        skyboxFieldOfView: number;
+        /** Whether surfaces reflect the sky (WebGPU only for now), and how much face-on (0 to 1). */
+        skyboxReflections: boolean;
+        skyboxReflectivity: number;
         drawEnvBOcc: boolean;
         environmentAtoms: {atom:webGL.clickAtom,label:string}[][];
         labelledAtoms: webGL.clickAtom[][];
@@ -1449,6 +1457,25 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
             this.labelsTextCanvasTexture.clearBigTexture();
             this.drawScene();
         }
+    }
+
+    /** Show `skybox` behind the scene, or none (null). The old image is let go. */
+    setSkybox(skybox: Skybox | null) : void {
+        if (this.skybox && this.skybox !== skybox) this.skybox.image.close();
+        this.skybox = skybox;
+        this.drawScene();
+    }
+
+    /** Surfaces reflect the sky, or not; `reflectivity` (0 to 1) is how much they do face-on. */
+    setSkyboxReflections(on: boolean, reflectivity: number = this.skyboxReflectivity) : void {
+        this.skyboxReflections = on;
+        this.skyboxReflectivity = Math.min(Math.max(reflectivity, 0), 1);
+        this.drawScene();
+    }
+
+    setSkyboxFieldOfView(degrees: number) : void {
+        this.skyboxFieldOfView = Math.min(Math.max(degrees, MIN_SKYBOX_FIELD_OF_VIEW), MAX_SKYBOX_FIELD_OF_VIEW);
+        this.drawScene();
     }
 
     setBackground(col: [number, number, number, number]) : void {

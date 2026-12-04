@@ -20,6 +20,7 @@ import { type BufferMaterial, materialTextureIds } from '../WebGLgComponents/tex
 import type { TextSource } from './textLayer';
 import type { OverlayLinesSource } from './overlayLines';
 import type { TexturedShapeSource } from './texturedShapes';
+import type { Skybox } from '../WebGLgComponents/skybox';
 import { SHADOW_MAP_TEXELS, type ShadowMapQuality } from '../WebGLgComponents/shadowMapQuality';
 import { type DepthBlurSettings, depthBlurKernel } from './depthBlur';
 
@@ -43,6 +44,13 @@ export interface PreviewCameraSource extends TextSource, OverlayLinesSource {
     light_colours_specular: ArrayLike<number>;
     specularPower: number;
     background_colour: ArrayLike<number>;
+    /** A cube-map sky behind the scene, drawn in place of the background colour (skybox.ts). */
+    skybox?: Skybox | null;
+    /** The sky's vertical field of view in degrees (DEFAULT_SKYBOX_FIELD_OF_VIEW if absent). */
+    skyboxFieldOfView?: number;
+    /** Whether surfaces reflect the sky, and how much at normal incidence (0 to 1). WebGPU only. */
+    skyboxReflections?: boolean;
+    skyboxReflectivity?: number;
     /**
      * Whether spheres cut by the front clip plane show a flat cap where they are cut, rather
      * than vanishing whole (the scene's clipCap setting; MoorhenWebMG copies it here).
@@ -587,7 +595,7 @@ function copiesOf(buffer: DisplayBuffer): { copies: ArrayLike<number>[]; greyCop
 }
 
 /** Floats in the per-frame uniform block; see Frame in previewShaders.ts. */
-export const FRAME_FLOATS = 108;
+export const FRAME_FLOATS = 112;
 
 /**
  * The camera for an image `width` x `height` (the WebGPU canvas, a snapshot, a view of a divided
@@ -665,6 +673,9 @@ export function frameUniforms(source: PreviewCameraSource, width: number, height
     out.set([0, 0, 0, 0], 100);
     // Fog into the fog colour; the renderer sets x for a transparent snapshot's fading.
     out.set([0, 0, 0, 0], 104);
+    // The sky reflected in surfaces (reflected in previewShaders.ts): reflectivity, vertical cross.
+    const reflectivity = source.skybox && source.skyboxReflections ? Math.max(0, Math.min(1, source.skyboxReflectivity ?? 0)) : 0;
+    out.set([reflectivity, reflectivity > 0 && source.skybox?.layout === "vertical-cross" ? 1 : 0, 0, 0], 108);
     return out;
 }
 

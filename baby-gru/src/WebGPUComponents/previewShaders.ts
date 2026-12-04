@@ -26,6 +26,8 @@
  * Frame must match the packing in previewScene.ts (frameUniforms, FRAME_FLOATS).
  */
 
+import { SKY_CROSS_WGSL } from '../WebGLgComponents/skyboxShaders';
+
 /** The per-frame uniforms, at group 0, shared by every pipeline the renderer draws a frame with. */
 export const FRAME_WGSL = /* wgsl */ `
 struct Frame {
@@ -48,6 +50,8 @@ struct Frame {
     shadowParams: vec4f, // the map's texel size (x, y), the depth bias, the soft filter's radius in texels (0 hard)
     fog: vec4f,          // x: 1 to fade into nothing with distance rather than into fogColour (a
                          // transparent snapshot: the picture is premultiplied, on nothing)
+    reflection: vec4f,   // x: reflectivity of the sky at normal incidence (0: no reflections);
+                         // y: 1 for a vertical cross (skybox.ts)
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -86,6 +90,30 @@ fn ambientLight() -> vec4f {
 @group(0) @binding(3) var effectSampler: sampler;
 @group(0) @binding(4) var shadowMap: texture_depth_2d;
 @group(0) @binding(5) var shadowSampler: sampler_comparison;
+
+// The skybox, reflected (skybox.ts, skyboxLayer.ts): a 1 x 1 stand-in when there is none, and
+// frame.reflection.x 0 then too.
+@group(0) @binding(8) var reflectionSky: texture_2d<f32>;
+@group(0) @binding(9) var reflectionSampler: sampler;
+${SKY_CROSS_WGSL}
+// The lit colour with the sky reflected in the surface: the view's ray (from the eye along
+// -eyeDir: one direction for the whole frame, as the specular uses) reflected about the normal,
+// in model space, where the sky is too. Mixed in by Schlick's Fresnel, so a surface seen edge-on
+// is more mirror than one seen face-on. Alpha untouched.
+fn reflected(colour: vec4f, normal: vec3f) -> vec4f {
+    let f0 = frame.reflection.x;
+    if (f0 <= 0.0) { return colour; }
+    let n = normalize(normal);
+    let E = normalize(frame.eyeDir.xyz);
+    let r = reflect(-E, n);
+    let vertical = frame.reflection.y > 0.5;
+    let cells = select(vec2f(4.0, 3.0), vec2f(3.0, 4.0), vertical);
+    let faceTexels = f32(textureDimensions(reflectionSky).x) / cells.x;
+    let sky = textureSampleLevel(reflectionSky, reflectionSampler, crossCoord(r, vertical, cells, faceTexels), 0.0).rgb;
+    let facing = clamp(abs(dot(n, E)), 0.0, 1.0);
+    let fresnel = f0 + (1.0 - f0) * pow(1.0 - facing, 5.0);
+    return vec4f(mix(colour.rgb, sky, fresnel), colour.a);
+}
 
 // How lit a point is by the light, 0 to 1, from where it lands in the shadow map: the lookup in
 // triangle-fragment-shader.js. 1 without shadows.
@@ -417,7 +445,7 @@ fn withHighlight(colour: vec4f, h: f32) -> vec4f {
 fn meshColour(in: VOut, frontFacing: bool) -> vec4f {
     // Back faces are drawn flat in their own colour, as in WebGL.
     let shadow = shadowAt(in.shadowPos);
-    let colour = select(in.colour * backShade(shadow), lit(in.colour, in.normal, occlusionAt(in.position), shadow), frontFacing);
+    let colour = select(in.colour * backShade(shadow), reflected(lit(in.colour, in.normal, occlusionAt(in.position), shadow), in.normal), frontFacing);
     return withHighlight(
         fogged(colour * edgeAt(in.position),
                viewDependentAlpha(in.colour.a, in.normal), in.eyeDistance),
@@ -631,7 +659,7 @@ fn texturedColour(in: TexturedOut, frontFacing: bool) -> vec4f {
     // Back faces flat in their (textured) colour, as fs_main.
     let shadow = shadowAt(in.shadowPos);
     let surface = select(colour * backShade(shadow),
-        litSurface(colour, n, shininess, specularTint, metallic, roughness, occlusionAt(in.position), shadow), frontFacing);
+        reflected(litSurface(colour, n, shininess, specularTint, metallic, roughness, occlusionAt(in.position), shadow), n), frontFacing);
     // n, not in.normal: where there is a normal map the shell follows the mapped normal, as
     // triangle-fragment-shader.js does - it takes the alpha from norm, after mappedNormal has had
     // it. A bumped surface should thicken along the bumps.
@@ -764,7 +792,7 @@ fn litLineColour(in: VOut) -> vec4f {
     // Edge-dense too, because in WebGL lit lines are drawn by the triangle program and so share
     // its uniform - see the note above litLineColour's WebGL counterpart. Plain lines are not:
     // they have their own fragment shader there, which knows nothing about this.
-    return fogged(lit(in.colour, in.normal, occlusionAt(in.position), 1.0) * edgeAt(in.position),
+    return fogged(reflected(lit(in.colour, in.normal, occlusionAt(in.position), 1.0), in.normal) * edgeAt(in.position),
                   viewDependentAlpha(in.colour.a, in.normal), in.eyeDistance);
 }
 
@@ -854,7 +882,7 @@ fn sphereFragment(in: SphereOut) -> SphereFragment {
     // Shadowed at the surface point itself, where WebGL looks up the square's point: the same away
     // from the sphere's own edge, and it does not shadow itself.
     let shadow = shadowAtNormal(frame.shadowMatrix * vec4f(in.centre + in.radius * n, 1.0), n);
-    let lit = shaded((1.5 * base * ambientLight() + 1.2 * base * (frame.diffuse * nl)) * occ, frame.specular * pow(nl, frame.params.z), shadow);
+    let lit = reflected(shaded((1.5 * base * ambientLight() + 1.2 * base * (frame.diffuse * nl)) * occ, frame.specular * pow(nl, frame.params.z), shadow), n);
     let eyeDistance = abs(in.eye.z / in.eye.w);
     out.colour = fogged(lit * edgeAt(in.position), base.a, eyeDistance);
 

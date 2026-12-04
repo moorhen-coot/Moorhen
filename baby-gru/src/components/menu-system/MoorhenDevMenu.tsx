@@ -41,6 +41,7 @@ import { MoorhenLinearProgress } from "../icons";
 import { MoorhenFileInput, MoorhenNumberInput, MoorhenSlider, MoorhenToggle } from "../inputs";
 import { MoorhenButton } from "../inputs/MoorhenButton/MoorhenButton";
 import { MoorhenAccordion, MoorhenMenuItem, MoorhenStack } from "../interface-base";
+import { DEFAULT_SKYBOX_REFLECTIVITY } from "../../WebGLgComponents/skybox";
 
 /**
  * A flat square carrying the test checkerboard, for checking the texture path by eye.
@@ -201,6 +202,13 @@ export const MoorhenDevMenu = () => {
     const [centreOnHighlight, setCentreOnHighlight] = useState<boolean>(meshCentringSetting.followHighlight);
     const [splitField, setSplitField] = useState<boolean>(gpuMetaBallsSetting.splitField);
     const [gpuMapContours, setGpuMapContours] = useState<boolean>(gpuMapContourSetting.wanted);
+    // Sky reflections live on the main view (MGWebGL), as the skybox itself does.
+    const skyView = () =>
+        (moorhenInstance.getVideoRecorderRef()?.current?.glRef?.current as unknown as
+            | { skyboxReflections?: boolean; skyboxReflectivity?: number; setSkyboxReflections(on: boolean, reflectivity?: number): void }
+            | undefined) ?? null;
+    const [skyReflections, setSkyReflections] = useState<boolean>(() => !!skyView()?.skyboxReflections);
+    const [skyReflectivity, setSkyReflectivity] = useState<number>(() => skyView()?.skyboxReflectivity ?? DEFAULT_SKYBOX_REFLECTIVITY);
     // Why there is no WebGPU here, or null: no navigator.gpu at once, no adapter once asked. Then
     // every WebGPU switch shows off and cannot be changed, whatever it is set to.
     const [noWebGPU, setNoWebGPU] = useState<string | null>(webGPUUnavailableReason());
@@ -603,6 +611,32 @@ export const MoorhenDevMenu = () => {
                                 store.getState().mapContourSettings.visibleMaps
                             );
                         }}
+                    />
+                    <MoorhenToggle
+                        type="switch"
+                        checked={noWebGPU === null && skyReflections}
+                        disabled={noWebGPU !== null}
+                        label="Skybox reflections"
+                        tooltip={`Every lit surface reflects the skybox (Scene settings), more so edge-on. WebGPU only; nothing to reflect without a skybox.${noWebGPU ? " No WebGPU here." : ""}`}
+                        onChange={() => {
+                            const on = !skyReflections;
+                            setSkyReflections(on);
+                            skyView()?.setSkyboxReflections(on, skyReflectivity);
+                        }}
+                    />
+                    <MoorhenSlider
+                        minVal={0}
+                        maxVal={1}
+                        scale="linear"
+                        isDisabled={noWebGPU !== null || !skyReflections}
+                        sliderTitle="Reflectivity (face-on)"
+                        value={skyReflectivity}
+                        setValue={val => {
+                            setSkyReflectivity(val);
+                            skyView()?.setSkyboxReflections(skyReflections, val);
+                        }}
+                        stepButtons={0.05}
+                        decimalPlaces={2}
                     />
                 </MoorhenStack>
             </MoorhenAccordion>

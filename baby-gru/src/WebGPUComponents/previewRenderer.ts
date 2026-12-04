@@ -38,6 +38,8 @@ import { PREVIEW_WGSL } from './previewShaders';
 import { TextLayer, textBatchesOf } from './textLayer';
 import { OverlayLines, overlayLineBatchesOf } from './overlayLines';
 import { TexturedShapeLayer } from './texturedShapes';
+import { SkyboxLayer } from './skyboxLayer';
+import { DEFAULT_SKYBOX_FIELD_OF_VIEW, skyboxUniforms } from '../WebGLgComponents/skybox';
 import { SurfaceTextures } from './surfaceTextures';
 import { EffectMaps, EffectPasses, GBUFFER_DEPTH_FORMAT, GBUFFER_NORMAL_FORMAT, effectMargin, gbufferScale } from './effectPasses';
 import { DepthPeel, PEEL_COLOUR_FORMAT, PEEL_DEPTH_FORMAT, type PeelTargets, transparentLayers } from './depthPeel';
@@ -282,7 +284,9 @@ export class WebGPUPreviewRenderer {
     private readonly module: GPUShaderModule;
     private readonly frameBuffer: GPUBuffer;
     /** The frame's uniforms with white stand-ins for the effects maps, for frames without effects. */
-    private readonly frameBindGroup: GPUBindGroup;
+    private frameBindGroup: GPUBindGroup;
+    /** The skybox generation the frame bind groups were made with (skyboxLayer.ts). */
+    private frameSkyGeneration = 0;
     /**
      * The g-buffer pass's: the same camera, narrowed for a tile to the tile and its margin (see
      * expandTile) where the frame's is narrowed to the tile.
@@ -345,6 +349,8 @@ export class WebGPUPreviewRenderer {
     private readonly overlayLines: OverlayLines;
     /** Planes of values coloured through a ramp (glRef.texturedShapes); after the meshes. */
     private readonly texturedShapes: TexturedShapeLayer;
+    /** The cube-map sky under the scene (camera.skybox; skyboxLayer.ts). */
+    private readonly skybox: SkyboxLayer;
     /** Meshes' textures (DisplayBuffer.materials), uploaded from the texture registry. */
     private readonly surfaceTextures: SurfaceTextures;
     /** Textured meshes: the frame, the draw, and the material at group 2. */
@@ -406,8 +412,12 @@ export class WebGPUPreviewRenderer {
                 { binding: 5, visibility: ShaderStage.FRAGMENT, sampler: { type: "comparison" } },
                 { binding: 6, visibility: ShaderStage.FRAGMENT, texture: { sampleType: "depth", multisampled: true } },
                 { binding: 7, visibility: ShaderStage.FRAGMENT, texture: { sampleType: "depth" } },
+                // The skybox, for reflections (reflected in previewShaders.ts).
+                { binding: 8, visibility: ShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+                { binding: 9, visibility: ShaderStage.FRAGMENT, sampler: { type: "filtering" } },
             ],
         });
+        this.skybox = new SkyboxLayer(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
         this.drawLayout = device.createBindGroupLayout({
             label: "preview draw",
             entries: [{ binding: 0, visibility: ShaderStage.VERTEX | ShaderStage.FRAGMENT, buffer: { type: "uniform" } }],
@@ -644,6 +654,8 @@ export class WebGPUPreviewRenderer {
         const uploads = this.syncResources(displayBuffers, plan.draws);
         // What the hover lights: read by writeDrawBlocks and drawHoverOverlay, in every view.
         this.hover = hoverHighlight(camera, displayBuffers);
+        // The skybox uploaded, and the frame's bind groups holding it, before any view is drawn.
+        const skyReady = this.syncSkybox(camera);
         // A divided canvas - three ways, stereo side by side or crossed, multiple views - is drawn
         // view by view (drawViews); the ordinary view keeps the frame below, its passes unchanged.
         const views = previewViews(camera, displayBuffers, target.width, target.height);
@@ -653,6 +665,8 @@ export class WebGPUPreviewRenderer {
         }
 
         const uniforms = frameUniforms(camera, target.width, target.height, this.frameData);
+        // Nothing to reflect if the sky could not be uploaded.
+        if (!skyReady) uniforms.fill(0, 108, 112);
         const whole = uniforms.slice();
         // The projection is the frame's first 16 floats (Frame in previewShaders.ts).
         if (target.tile) narrowToTile(uniforms, target.tile, target.width, target.height);
@@ -724,8 +738,13 @@ export class WebGPUPreviewRenderer {
         uniforms.set([maps?.flags[0] ?? 0, maps?.flags[1] ?? 0, shadowMap ? 1 : 0, maps?.edgeScale ?? 1], 76);
         uniforms.set([tile.x - area.x, tile.y - area.y, 1 / area.width, 1 / area.height], 80);
         // A transparent snapshot fades with distance rather than fogging into the background's
-        // colour (fogged in previewShaders.ts): over that colour, the same picture.
-        uniforms.set([target.transparentBackground ? 1 : 0, 0, 0, 0], 104);
+        // colour (fogged in previewShaders.ts): over that colour, the same picture. A skybox is
+        // drawn the same way, and goes under the picture at the end (skyboxLayer.ts), so that what
+        // is far away fades into the sky. Not in a transparent snapshot, which asked for no
+        // background.
+        const sky = skyReady && camera.skybox && !target.transparentBackground ? camera.skybox : null;
+        const fadeOut = !!target.transparentBackground || !!sky;
+        uniforms.set([fadeOut ? 1 : 0, 0, 0, 0], 104);
         this.device.queue.writeBuffer(this.frameBuffer, 0, uniforms);
 
         let shapes = 0;
@@ -735,7 +754,7 @@ export class WebGPUPreviewRenderer {
         // nothing of a background that is not there in it. snapshot straightens the colours as it
         // reads them back. (WebGL clears to the background's colour with alpha 0, so its edges
         // carry a fringe of it.)
-        const clearColour = target.transparentBackground
+        const clearColour = fadeOut
             ? { r: 0, g: 0, b: 0, a: 0 }
             : { r: background[0], g: background[1], b: background[2], a: 1 };
         // The last pass ends the GPU timer (and starts it, if nothing has).
@@ -851,6 +870,11 @@ export class WebGPUPreviewRenderer {
             pass.setBindGroup(0, frameGroup);
         }
         if (!pass) throw new Error("No pass for the overlays");
+        // The sky under everything drawn so far, before the overlays and labels go over it.
+        if (sky) {
+            this.skybox.draw(pass, skyboxUniforms(camera.myQuat, camera.skyboxFieldOfView ?? DEFAULT_SKYBOX_FIELD_OF_VIEW,
+                sky.layout, target.width, target.height, target.tile));
+        }
         // Peeled, the hover overlay goes over the composite, against the opaque depth: drawn with
         // the peel layers it would be composited under the transparent ones, or out of them.
         if (peel) this.drawHoverOverlay(pass, plan.draws);
@@ -1170,6 +1194,7 @@ export class WebGPUPreviewRenderer {
         this.textLayer.destroy();
         this.overlayLines.destroy();
         this.texturedShapes.destroy();
+        this.skybox.destroy();
         this.surfaceTextures.destroy();
         this.hoverOverlay.destroy();
         this.effects.destroy();
@@ -1199,8 +1224,26 @@ export class WebGPUPreviewRenderer {
                 { binding: 5, resource: this.shadowSampler },
                 { binding: 6, resource: peel?.opaque ?? this.noOpaqueDepth.createView() },
                 { binding: 7, resource: peel?.previous ?? this.noPreviousLayer.createView() },
+                // Only the main frame reflects the sky; the shadow and g-buffer passes never sample
+                // it, and keep the stand-in so a sky let go cannot leave them holding a dead texture.
+                { binding: 8, resource: (buffer === this.frameBuffer ? this.skybox.view : null) ?? this.skybox.standInView },
+                { binding: 9, resource: this.skybox.filteringSampler },
             ],
         });
+    }
+
+    /**
+     * Upload camera.skybox if it is new (or let it go), and remake the frame bind groups that hold
+     * its texture for reflections when it has changed. Whether there is a sky to draw.
+     */
+    private syncSkybox(camera: PreviewCameraSource): boolean {
+        const ready = this.skybox.prepare(camera.skybox);
+        if (this.skybox.generation !== this.frameSkyGeneration) {
+            this.frameSkyGeneration = this.skybox.generation;
+            this.frameBindGroup = this.frameBindGroupWith(null);
+            this.effectsFrameBindGroup = null;
+        }
+        return ready;
     }
 
     private effectsBindGroup(maps: EffectMaps | null, shadowMap: GPUTextureView | null): GPUBindGroup {

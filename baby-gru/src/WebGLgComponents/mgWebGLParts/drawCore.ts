@@ -18,6 +18,7 @@ import { beginGpuTimer, endGpuTimer, recordFrame, renderStats, waitForGpu } from
 import { ensureDepthPeelResolveBuffer, resolveDepthPeelResolveBuffer } from './framebuffers';
 import { SCREENSHOT_HARD_SHADOW_RADIUS_TEXELS, SCREENSHOT_SOFT_SHADOW_TARGET_TEXELS, SOFT_SHADOW_TARGET_TEXELS, fitShadowFrustum, lightAxes, radiusAbout, softShadowRegion } from '../shadowFrustum';
 import { anaglyphChannels } from '../anaglyph';
+import { drawSkyboxGL } from '../skyboxDraw';
 
 /** A bounding box over the shadow casters, with the diagonal the rest of the renderer calls the atom span. */
 interface ShadowCasterBounds {
@@ -3201,6 +3202,13 @@ export function GLrender(self: MGWebGL, calculatingShadowMap,doClear=true,ratioM
             self.gl.clearColor(self.background_colour[0], self.background_colour[1], self.background_colour[2], self.background_colour[3]);
         }
         if(doClear) self.gl.clear(self.gl.COLOR_BUFFER_BIT | self.gl.DEPTH_BUFFER_BIT);
+
+        // The skybox over the clear, before anything else: only for the ordinary picture (not the
+        // shadow map, the g-buffers, a peel layer or a transparent screenshot). See skyboxDraw.ts.
+        if (doClear && self.skybox && self.WEBGL2 && !calculatingShadowMap && !self.drawingGBuffers
+            && !self.doDepthPeelPass && !(self.renderToTexture && self.transparentScreenshotBackground)) {
+            drawSkyboxGL(self.gl as unknown as WebGL2RenderingContext, self.skybox, self.myQuat, self.skyboxFieldOfView);
+        }
 
         mat4.identity(self.mvMatrix);
 
