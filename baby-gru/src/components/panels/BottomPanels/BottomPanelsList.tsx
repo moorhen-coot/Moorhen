@@ -5,5 +5,5 @@ export type BottomPanelIDs = "sequences-viewer" | "validation" | null;
 
 export const BottomPanelsList: Partial<Record<BottomPanelIDs, React.JSX.Element>> = {
     "sequences-viewer": <SequenceViewerPanel />,
-    validation: <ValidationPanel />,
+    "validation": <ValidationPanel />,
 };
