@@ -65,6 +65,7 @@ const conformationalChangesSlice = createSlice({
                 item.transformation.name = action.payload.name;
             }
         },
+        emptyTransformations: () => initialState,
     },
 });
 
