@@ -966,7 +966,7 @@ export const autoOpenFiles = async (
                 console.warn(e);
             }
             } 
-            else if (lowerName.endsWith(".moorhen-transform.json")) {
+            else if (lowerName.endsWith(".moorhen-transform")) {
                 try {
                     const fileContents = await file.text();
                     const json = JSON.parse(fileContents);

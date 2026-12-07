@@ -56,7 +56,7 @@ const downloadTransformation = (transformation: ConformationalChange) => {
 
     const link = document.createElement("a");
     link.href = url;
-    link.download = `${transformation.name || "conformational-change"}.moorhen-transform.json`;
+    link.download = `${transformation.name || "conformational-change"}.moorhen-transform`;
 
     document.body.appendChild(link);
     link.click();
