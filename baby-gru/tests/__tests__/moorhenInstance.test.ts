@@ -808,8 +808,11 @@ describe('files.loadMtz', () => {
 
         const state = MoorhenReduxStore.getState();
         expect(state.generalStates.activeMap.uniqueId).toBe(map.uniqueId);
-        expect(state.mapContourSettings.positiveMapColours.find(item => item.molNo === diffMap.molNo)?.rgb).toEqual({ r: 0, g: 1, b: 0 });
-        expect(state.mapContourSettings.negativeMapColours.find(item => item.molNo === diffMap.molNo)?.rgb).toEqual({ r: 1, g: 0, b: 0 });
+        // The colours the map is drawn with (0–1, as requested); the store holds them as 0–255
+        const expectColour = (actual: { r: number; g: number; b: number }, expected: { r: number; g: number; b: number }) =>
+            (['r', 'g', 'b'] as const).forEach(c => expect(actual[c]).toBeCloseTo(expected[c], 5));
+        expectColour(diffMap.getMapContourParams().positiveMapColour, { r: 0, g: 1, b: 0 });
+        expectColour(diffMap.getMapContourParams().negativeMapColour, { r: 1, g: 0, b: 0 });
     });
 
     test('applies defaults: name, isDifference, calcStructFact', async () => {
