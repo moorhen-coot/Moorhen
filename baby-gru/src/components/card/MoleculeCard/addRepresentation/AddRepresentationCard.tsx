@@ -26,12 +26,7 @@ import { ResidueSelectionRuleType, ResidueSelectionSection, AtomProperty } from 
 import {
     extractRepresentationParams,
     getNonCustomAlpha,
-    cidModel,
-    withCidModel,
-
     ATOM_PROPERTY_DECIMAL_PLACES,
-    AtomProperty,
-    getNonCustomAlpha,
 } from "../../../../utils/Representation/RepresentationBuilder";
 
 export const AddCustomRepresentationCard = memo(
@@ -110,8 +105,6 @@ export const AddCustomRepresentationCard = memo(
         const [propertyRange, setPropertyRange] = useState<[number, number]>(
             existingParams?.propertyRange ?? [0, 100]
         );
-        const [propertyName, setPropertyName] = useState<AtomProperty>(existingParams?.propertyName ?? "tempFactor");
-
         const [propertyRangeMode, setPropertyRangeMode] = useState<"within" | "outside">(
             existingParams?.propertyRangeMode ?? "within"
         );
@@ -198,10 +191,6 @@ export const AddCustomRepresentationCard = memo(
             };
         }, [props.molecule, ruleType, propertyFilter, propertyName, cid]);
 
-            return () => {
-                cancelled = true;
-            };
-        }, [props.molecule, ruleType, selectedChain, propertyName, cid]);
 
         // The switch only shows for an atom selection (see ResidueSelectionSection): a filter left
         // on there must not apply once another rule or style is picked
