@@ -749,12 +749,7 @@ export async function createRepresentation(params: CreateRepresentationParams): 
     const colourRule = params.colourRules !== undefined ? undefined : await buildColourRule({
         useDefaultColours,
         colourMode,
-        ruleType:
-            ruleType === "neighbourhood"
-                ? "molecule"
-                : ruleType === "property-range"
-                ? "cid"
-                : ruleType,
+        ruleType: ruleType !== "neighbourhood" ? ruleType : "molecule",
         cidSelection,
         colour,
         molecule,
