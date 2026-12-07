@@ -36,7 +36,7 @@ export const LoadFiles = () => {
                 /* .bin is here for glTF: a .gltf keeps its geometry in a separate buffer file,
                    and both have to be selected together or the .gltf has nothing to read.
                    .mhm is a movie: a camera path and the session it was authored against. */
-                accept=".pdb, .mmcif, .cif, .ent, .mol, .mtz, .map, .pb, .mrc, .ccp4, .cube, .cub, .nef, .gltf, .glb, .bin, .gz, .mhm, moorhen-transform.json"
+                accept=".pdb, .pdbqt, .mmcif, .cif, .ent, .mol, .mtz, .map, .pb, .mrc, .ccp4, .cube, .cub, .nef, .gltf, .glb, .bin, .gz, .mhm, moorhen-transform.json"
                 multiple={true}
                 isLoading={isLoading}
                 className="moorhen_menu-custom-left-margin"
