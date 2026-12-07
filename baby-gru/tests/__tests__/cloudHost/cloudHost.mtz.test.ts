@@ -36,8 +36,13 @@ const BLUE = { r: 0.3, g: 0.4, b: 0.9 };
 const GREEN = { r: 0.1, g: 0.8, b: 0.2 };
 const RED = { r: 0.9, g: 0.1, b: 0.1 };
 
-const colourOf = (list: "mapColours" | "positiveMapColours" | "negativeMapColours", molNo: number) =>
-    cloud.store.getState().mapContourSettings[list].find(item => item.molNo === molNo)?.rgb;
+type RGB = { r: number; g: number; b: number };
+
+/** The colour (0–1) a map is drawn with: the store holds 0–255, getMapContourParams reads it back */
+const colourOf = (kind: "mapColour" | "positiveMapColour" | "negativeMapColour", molNo: number): RGB =>
+    cloud.instance.getMapList().find(map => map.molNo === molNo)!.getMapContourParams()[kind];
+
+const expectColour = (actual: RGB, expected: RGB) => (["r", "g", "b"] as const).forEach(c => expect(actual[c]).toBeCloseTo(expected[c], 5));
 
 const activeMap = () => cloud.store.getState().generalStates.activeMap;
 const storeMaps = () => cloud.store.getState().maps;
@@ -66,14 +71,14 @@ describe("MTZ: maps", () => {
         expect(diffMap.isDifference).toBe(true);
     });
 
-    test("MTZ-04 requested colours are in the store after loading", async () => {
+    test("MTZ-04 maps are drawn in the requested colours (0–1)", async () => {
         const result = await cloud.instance.files.loadMtz(jobUrl(SIGMAA), [
             { name: "map", columns: { F: "FWT", PHI: "PHWT" }, style: { colour: BLUE } },
             { name: "diff-map", columns: { F: "DELFWT", PHI: "PHDELWT" }, isDifference: true, style: { positiveColour: GREEN, negativeColour: RED } },
         ]);
-        expect(colourOf("mapColours", result[0].molNo)).toEqual(BLUE);
-        expect(colourOf("positiveMapColours", result[1].molNo)).toEqual(GREEN);
-        expect(colourOf("negativeMapColours", result[1].molNo)).toEqual(RED);
+        expectColour(colourOf("mapColour", result[0].molNo), BLUE);
+        expectColour(colourOf("positiveMapColour", result[1].molNo), GREEN);
+        expectColour(colourOf("negativeMapColour", result[1].molNo), RED);
     });
 
     test("MTZ-05 the four jsCoFE map types load from one URL with their flags and colours", async () => {
@@ -97,12 +102,12 @@ describe("MTZ: maps", () => {
         const maps = result.map(item => cloud.instance.getMap(item.uniqueID));
         expect(maps.map(map => map.name)).toEqual(["map", "diff-map", "anom-map", "anom-diff-map"]);
         expect(maps.map(map => map.isDifference)).toEqual([false, true, false, true]);
-        expect(colourOf("mapColours", maps[0].molNo)).toEqual(BLUE);
-        expect(colourOf("positiveMapColours", maps[1].molNo)).toEqual(GREEN);
-        expect(colourOf("negativeMapColours", maps[1].molNo)).toEqual(RED);
-        expect(colourOf("mapColours", maps[2].molNo)).toEqual(PURPLE);
-        expect(colourOf("positiveMapColours", maps[3].molNo)).toEqual(ANOM_POSITIVE);
-        expect(colourOf("negativeMapColours", maps[3].molNo)).toEqual(ANOM_NEGATIVE);
+        expectColour(colourOf("mapColour", maps[0].molNo), BLUE);
+        expectColour(colourOf("positiveMapColour", maps[1].molNo), GREEN);
+        expectColour(colourOf("negativeMapColour", maps[1].molNo), RED);
+        expectColour(colourOf("mapColour", maps[2].molNo), PURPLE);
+        expectColour(colourOf("positiveMapColour", maps[3].molNo), ANOM_POSITIVE);
+        expectColour(colourOf("negativeMapColour", maps[3].molNo), ANOM_NEGATIVE);
     });
 
     test("MTZ-06 calcStructFact with all reflection columns associates reflection data", async () => {

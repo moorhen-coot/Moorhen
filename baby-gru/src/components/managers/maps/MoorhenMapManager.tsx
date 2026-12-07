@@ -207,6 +207,16 @@ export const MoorhenMapManager = memo((props: { mapMolNo: number }) => {
                 dispatch(setMapFastRadius({ molNo: mapMolNo, radius: -1 }));
                 dispatch(setContourLevel({ molNo: mapMolNo, contourLevel: storeContourLevel ?? contourLevel }));
                 dispatch(setMapStyle({ molNo: mapMolNo, style: map.isEM ? "solid" : mapStyle }));
+            } else {
+                // Loaded hidden (show: false, a local-resolution map, a session's hidden map): given the
+                // settings it has none of yet, so that it contours sensibly once shown. Those a session
+                // restored are kept.
+                const settings = store.getState().mapContourSettings;
+                const has = (list: { molNo: number }[]) => list.some(item => item.molNo === mapMolNo);
+                if (!has(settings.mapRadii)) dispatch(setMapRadius({ molNo: mapMolNo, radius: mapRadius }));
+                if (!has(settings.mapFastRadii)) dispatch(setMapFastRadius({ molNo: mapMolNo, radius: -1 }));
+                if (storeContourLevel === undefined) dispatch(setContourLevel({ molNo: mapMolNo, contourLevel }));
+                if (!has(settings.mapStyles)) dispatch(setMapStyle({ molNo: mapMolNo, style: map.isEM ? "solid" : mapStyle }));
             }
         };
         intialiseMap();
