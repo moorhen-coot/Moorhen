@@ -3,7 +3,7 @@
  * to be Coot's (CIsoSurface::GenerateTriangles_from_Xmap) for the two contours to agree.
  */
 import { describe, expect, it } from "@jest/globals";
-import { cellLengths, contourBox, emDataSphereFromMrcHeader, emRangeFromMrcHeader, formatBytes, inverse3, largestRadiusWithin, rint, roomFor, withEmRange } from "../../src/WebGPUComponents/mapContour/mapContourBox";
+import { cellLengths, contourBox, emRangeFromMrcHeader, formatBytes, inverse3, largestRadiusWithin, rint, roomFor, withEmRange } from "../../src/WebGPUComponents/mapContour/mapContourBox";
 import type { MapUnitCellGrid } from "../../src/WebGPUComponents/mapContour/mapContourBox";
 
 /** clipper's orthogonalising matrix for a cell: a along x, b in the xy plane. */
@@ -155,39 +155,14 @@ describe("an EM map's data range", () => {
     });
 });
 
-describe("an EM map's data, from its file's header", () => {
+describe("an EM map's data range, given to its grid", () => {
     // EMD-5524: 288^3 from -144, a cell of 800.64 A.
     const emd5524 = {
         dimensions: { nx: 288, ny: 288, nz: 288 },
         start: { nxstart: -144, nystart: -144, nzstart: -144 },
         sampling: { mx: 288, my: 288, mz: 288 },
         axisMapping: { mapc: 1, mapr: 2, maps: 3 },
-        unitCell: { cella: { x: 800.64, y: 800.64, z: 800.64 } },
     };
-
-    it("is centred on the data, not on the cell, with a radius that takes it all in", () => {
-        const sphere = emDataSphereFromMrcHeader(emd5524);
-        const step = 800.64 / 288;
-        // Grid points -144 to 143: the middle is half a step below 0.
-        sphere.centre.forEach(c => expect(c).toBeCloseTo(-step / 2, 6));
-        expect(sphere.radius).toBeCloseTo(Math.sqrt(3) * 287 * step / 2, 6);
-    });
-
-    it("follows the header's axes", () => {
-        const emd1001 = {
-            dimensions: { nx: 600, ny: 600, nz: 30 }, start: { nxstart: 0, nystart: 0, nzstart: -15 },
-            sampling: { mx: 600, my: 600, mz: 30 }, axisMapping: { mapc: 1, mapr: 2, maps: 3 },
-            unitCell: { cella: { x: 9280, y: 9280, z: 464 } },
-        };
-        const step = 464 / 30;
-        const sphere = emDataSphereFromMrcHeader(emd1001);
-        expect(sphere.centre[0]).toBeCloseTo(599 * step / 2, 6);
-        expect(sphere.centre[2]).toBeCloseTo(-step / 2, 6);
-    });
-
-    it("leaves a map whose data starts at the origin to Coot's bounding sphere", () => {
-        expect(emDataSphereFromMrcHeader({ ...emd5524, start: { nxstart: 0, nystart: 0, nzstart: 0 } })).toBeNull();
-    });
 
     it("gives the grid its range only for an EM map with a header that describes it", () => {
         const grid = () => ({ ...gridFor([288, 288, 288], orthFor(800.64, 800.64, 800.64, 90, 90, 90)), isEM: true });

@@ -173,45 +173,6 @@ export function emRangeFromMrcHeader(header: MrcGridHeader, grid: MapUnitCellGri
     return { min, max };
 }
 
-/** What emDataSphereFromMrcHeader reads of a CCP4/MRC header, beyond the grid: the cell's edges. */
-export interface MrcCellHeader extends MrcGridHeader {
-    unitCell: { cella: { x: number; y: number; z: number } };
-}
-
-/**
- * The middle of an EM map's data and the radius that takes in all of it (half its diagonal), in
- * orthogonal coordinates, from its CCP4/MRC header - for a map whose data does not start at the
- * cell's origin. Null when it does (Coot's bounding sphere is right then), or the header cannot
- * say.
- *
- * Coot's bounding sphere (get_map_bounding_sphere) looks at the cell from 0, so for a map like
- * EMD-5524 (288³ from -144) the density it finds is the molecule cut into eight, in the cell's
- * corners, and the sphere is the cell's: centred on its middle, which is a corner of the data.
- * The map's origin is locked there, and only the corner of the molecule near it was drawn.
- */
-export function emDataSphereFromMrcHeader(header: MrcCellHeader): { centre: [number, number, number]; radius: number } | null {
-    const axes = [header.axisMapping.mapc, header.axisMapping.mapr, header.axisMapping.maps];
-    if ([...axes].sort().join() !== "1,2,3") return null;
-    const starts = [header.start.nxstart, header.start.nystart, header.start.nzstart];
-    const counts = [header.dimensions.nx, header.dimensions.ny, header.dimensions.nz];
-    if (starts.every(s => s === 0)) return null;
-    if (counts.some(n => !(n > 0)) || starts.some(s => !Number.isInteger(s))) return null;
-    const sampling = [header.sampling.mx, header.sampling.my, header.sampling.mz];
-    const edges = [header.unitCell.cella.x, header.unitCell.cella.y, header.unitCell.cella.z];
-    if (sampling.some(m => !(m > 0)) || edges.some(e => !(e > 0))) return null;
-    // Along x, y and z: the first and last grid point of the data, in angstroms (EM maps have a
-    // rectangular cell, so each axis on its own).
-    const centre: [number, number, number] = [0, 0, 0];
-    let diagonal = 0;
-    axes.forEach((axis, i) => {
-        const a = axis - 1, step = edges[a] / sampling[a];
-        const first = starts[i] * step, last = (starts[i] + counts[i] - 1) * step;
-        centre[a] = (first + last) / 2;
-        diagonal += (last - first) ** 2;
-    });
-    return { centre, radius: Math.sqrt(diagonal) / 2 };
-}
-
 /**
  * `grid` with the range its data covers, if it is an EM map and `fileHeader` (MoorhenMap's: the
  * map file's MRC header, or nothing for a map made in Coot) says. The grid itself is changed.
