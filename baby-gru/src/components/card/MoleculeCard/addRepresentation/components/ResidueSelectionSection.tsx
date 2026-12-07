@@ -103,9 +103,6 @@ export const ResidueSelectionSection = (props: ResidueSelectionSectionProps) => 
                         <option value={"cid"} key={"cid"}>
                             Atom selection
                         </option>
-                        <option value={"property-range"} key={"property-range"}>
-                            Property range
-                        </option>
                     </>
                 )}
             </MoorhenSelect>

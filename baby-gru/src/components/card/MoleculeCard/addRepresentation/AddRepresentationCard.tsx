@@ -22,8 +22,9 @@ import { NeighbourhoodSettings } from "./components/NeighbourhoodSettings";
 import { ResidueEnvironmentStyleSelectors } from "./components/ResidueEnvironmentStyleSelectors";
 // import { ResidueSelectionRuleType, ResidueSelectionSection } from "./components/ResidueSelectionSection";
 import { StyleSelector } from "./components/StyleSelector";
-import { ResidueSelectionRuleType, ResidueSelectionSection, AtomProperty } from "./components/ResidueSelectionSection";
+import { ResidueSelectionRuleType, ResidueSelectionSection } from "./components/ResidueSelectionSection";
 import {
+    AtomProperty,
     extractRepresentationParams,
     getNonCustomAlpha,
     ATOM_PROPERTY_DECIMAL_PLACES,
