@@ -65,6 +65,11 @@ export const ResidueSelectionSection = (props: ResidueSelectionSectionProps) => 
                 defaultValue={ruleType}
                 setValue={e => {
                     setRuleType(e as ResidueSelectionRuleType);
+                    if (e === "property-range") {
+                        setSelectedChain("*");
+                    } else if (selectedChain === "*") {
+                        setSelectedChain(molecule.sequences[0]?.chain ?? "");
+                    }
                     if (e === "neighbourhood") {
                         setRestrictToNeighbours(true);
                     } else {
@@ -122,6 +127,7 @@ export const ResidueSelectionSection = (props: ResidueSelectionSectionProps) => 
                     }}
                     selectedCoordMolNo={molecule.molNo}
                     allowedTypes={[1, 2, 3, 4, 5]}
+                    allowAll={ruleType === "property-range"}
                 />
             )}
             {ruleType === "ligands" && (
