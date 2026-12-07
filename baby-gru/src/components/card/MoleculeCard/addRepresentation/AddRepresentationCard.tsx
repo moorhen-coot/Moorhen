@@ -20,16 +20,9 @@ import { ColourSettingsSection } from "./components/ColourSettingsSection";
 import { FilterToggles } from "./components/FilterToggles";
 import { NeighbourhoodSettings } from "./components/NeighbourhoodSettings";
 import { ResidueEnvironmentStyleSelectors } from "./components/ResidueEnvironmentStyleSelectors";
-// import { ResidueSelectionRuleType, ResidueSelectionSection } from "./components/ResidueSelectionSection";
+import { AtomProperty, ResidueSelectionRuleType, ResidueSelectionSection } from "./components/ResidueSelectionSection";
 import { StyleSelector } from "./components/StyleSelector";
-// import { extractRepresentationParams, getNonCustomAlpha } from "../../../../utils/Representation/RepresentationBuilder";
-import { ResidueSelectionRuleType, ResidueSelectionSection, AtomProperty } from "./components/ResidueSelectionSection";
-import {
-    extractRepresentationParams,
-    getNonCustomAlpha,
-    cidModel,
-    withCidModel,
-} from "../../../../utils/Representation/RepresentationBuilder";
+import { extractRepresentationParams, getNonCustomAlpha } from "../../../../utils/Representation/RepresentationBuilder";
 
 export const AddCustomRepresentationCard = memo(
     function AddCustomRepresentationCard(props: {
@@ -99,6 +92,7 @@ export const AddCustomRepresentationCard = memo(
         const [sequenceResidueRange, setSequenceResidueRange] = useState<[number, number] | null>(
             existingParams?.sequenceResidueRange ?? null
         );
+        const [propertyFilter, setPropertyFilter] = useState<boolean>(existingParams?.propertyFilter ?? false);
         const [propertyRange, setPropertyRange] = useState<[number, number]>(
             existingParams?.propertyRange ?? [0, 100]
         );
@@ -110,6 +104,9 @@ export const AddCustomRepresentationCard = memo(
             existingParams?.propertyRangeMode ?? "within"
         );
         const [propertyLimits, setPropertyLimits] = useState<[number, number] | null>(null);
+        // Editing a filtered rep: keep its saved range when the limits first load, rather than
+        // resetting it to the full min/max
+        const keepPropertyRangeRef = useRef<boolean>(existingParams?.propertyFilter ?? false);
 
 
 
@@ -134,7 +131,7 @@ export const AddCustomRepresentationCard = memo(
         representationRef.current.interfaceOption.selectionType = ruleType !== "neighbourhood" ? ruleType : "molecule";
        
         useEffect(() => {
-            if (ruleType !== "property-range" || !selectedChain) {
+            if (ruleType !== "cid" || !propertyFilter || !cid) {
                 setPropertyLimits(null);
                 return;
             }
@@ -142,12 +139,7 @@ export const AddCustomRepresentationCard = memo(
             let cancelled = false;
 
             const retrievePropertyLimits = async () => {
-                const chainCid = withCidModel(
-                    `//${selectedChain}/*/:*`,
-                    cidModel(cid)
-                );
-
-                const atoms = await props.molecule.gemmiAtomsForCid(chainCid, true);
+                const atoms = await props.molecule.gemmiAtomsForCid(cid, true);
 
                 if (cancelled) return;
 
@@ -171,7 +163,11 @@ export const AddCustomRepresentationCard = memo(
                 );
 
                 setPropertyLimits(limits);
-                setPropertyRange(limits);
+                if (keepPropertyRangeRef.current) {
+                    keepPropertyRangeRef.current = false;
+                } else {
+                    setPropertyRange(limits);
+                }
             };
 
             retrievePropertyLimits().catch(error => {
@@ -184,7 +180,7 @@ export const AddCustomRepresentationCard = memo(
             return () => {
                 cancelled = true;
             };
-        }, [props.molecule, ruleType, selectedChain, propertyName, cid]);
+        }, [props.molecule, ruleType, propertyFilter, propertyName, cid]);
 
 
         const isThereLigand: boolean = props.molecule.ligands.length > 0;
@@ -262,6 +258,7 @@ export const AddCustomRepresentationCard = memo(
                         nonCustomOpacity: nonCustomAlpha,
                         viewDependentTransparency,
                         hbondedTo,
+                        propertyFilter,
                         propertyRange,
                         propertyName,  
                         propertyRangeMode,
@@ -314,6 +311,7 @@ export const AddCustomRepresentationCard = memo(
                         nonCustomOpacity: nonCustomAlpha,
                         viewDependentTransparency,
                         hbondedTo,
+                        propertyFilter,
                         propertyRange,
                         propertyName,
                         propertyRangeMode,
@@ -376,6 +374,8 @@ export const AddCustomRepresentationCard = memo(
                             setCid={setCid}
                             setRestrictToNeighbours={setRestrictToNeighbours}
                             isThereLigand={isThereLigand}
+                            propertyFilter={propertyFilter}
+                            setPropertyFilter={setPropertyFilter}
                             propertyRange={propertyRange}
                             setPropertyRange={setPropertyRange}
                             propertyName={propertyName}

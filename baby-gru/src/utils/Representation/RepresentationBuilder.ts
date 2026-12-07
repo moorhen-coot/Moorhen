@@ -6,7 +6,7 @@ import { MoleculeRepresentation, RepresentationStyles, gaussianSurfSettings, m2t
 import type { wormOptions } from "./wormRadii";
 
 /** The supported ways a representation selection can be built. */
-export type RepresentationRuleType = "ligands" | "cid" | "molecule" | "chain" | "residue-range" | "neighbourhood" | "property-range";
+export type RepresentationRuleType = "ligands" | "cid" | "molecule" | "chain" | "residue-range" | "neighbourhood";
 
 export interface BuildCidSelectionParams {
     ruleType: RepresentationRuleType;
@@ -111,9 +111,8 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
         case "molecule":
         case "neighbourhood":
         case "chain":
-        case "property-range":
         case "residue-range": {
-            if (ruleType === "chain" || ruleType === "property-range") {
+            if (ruleType === "chain") {
                 cidSelection = `//${chainName}/`;
             } else if (ruleType === "residue-range") {
                 cidSelection =
@@ -239,12 +238,12 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
 }
 
 /**
- * Resolve an atomInfo range into an atom-level CID selection.
- * Both endpoints are inclusive.
+ * Narrow a selection to the atoms whose atomInfo property is within (or outside) a range,
+ * as an atom-level CID selection. Both endpoints are inclusive.
  */
 async function buildPropertyRangeCid(
     molecule: MoorhenMolecule,
-    chainCid: string,
+    selectionCid: string,
     propertyName: keyof moorhen.AtomInfo,
     propertyRange: [number, number],
     propertyRangeMode: "within" | "outside"
@@ -256,7 +255,7 @@ async function buildPropertyRangeCid(
         return "/*/*/-999999999";
     }
 
-    const atoms = await molecule.gemmiAtomsForCid(chainCid);
+    const atoms = await molecule.gemmiAtomsForCid(selectionCid);
 
     const matchingAtoms = atoms.filter(atom => {
         const value = atom[propertyName];
@@ -452,9 +451,11 @@ export interface CreateRepresentationParams {
     /** The visibility toggle shown in the UI, which can differ from `visible` when the whole molecule is hidden (default true). */
     interfaceVisible?: boolean;
 
-    /** range to filter residue by property, plus the name of the property from atominfo, and 
-     * whether it's inside or outside of the provided range
+    /**
+     * Narrow the selection to the atoms whose `propertyName` (from atomInfo) is within, or
+     * outside (`propertyRangeMode`), `propertyRange`. Off by default.
      */
+    propertyFilter?: boolean;
     propertyRange?: [number, number];
     propertyName?: keyof moorhen.AtomInfo;
     propertyRangeMode?: "within" | "outside";    
@@ -501,6 +502,7 @@ export interface RepresentationBackup {
     isCustom: boolean;
     visible: boolean;
     interfaceVisible: boolean;
+    propertyFilter: boolean;
     propertyRange: [number, number];
     propertyName: keyof moorhen.AtomInfo;
     propertyRangeMode: "within" | "outside";
@@ -521,6 +523,9 @@ export interface BuildRepresentationParams {
     sideChainOnly: boolean;
     chainName: string | null;
     sequenceResidueRange: [number, number] | null;
+    propertyFilter: boolean;
+    /** The selection before the property filter narrowed it to a list of atoms; null when not filtered. */
+    unfilteredCid: string | null;
     propertyRange: [number, number];
     propertyName: keyof moorhen.AtomInfo;
     propertyRangeMode: "within" | "outside";
@@ -543,6 +548,8 @@ export function cidBuildParams(representation: MoleculeRepresentation): BuildRep
         sideChainOnly: representation.cid?.includes("!O,C,N") ?? false,
         chainName: null,
         sequenceResidueRange: null,
+        propertyFilter: false,
+        unfilteredCid: null,
         propertyRange: [0, 100],
         propertyName: "tempFactor",
         propertyRangeMode: "within",
@@ -566,7 +573,9 @@ export function extractRepresentationParams(representation: MoleculeRepresentati
     return {
         representationStyle: representation.style,
         ruleType: snapshot.ruleType,
-        cid: representation.cid,
+        // A filtered rep's cid is the atom list the filter produced: edit and rebuild from the
+        // selection it was filtered from
+        cid: (snapshot.propertyFilter && snapshot.unfilteredCid) || representation.cid,
         chainName: snapshot.chainName,
         sequenceResidueRange: copy(snapshot.sequenceResidueRange),
         notHOH: snapshot.notHOH,
@@ -595,6 +604,7 @@ export function extractRepresentationParams(representation: MoleculeRepresentati
         isCustom: representation.isCustom,
         visible: representation.visible,
         interfaceVisible: representation.interfaceOption.visible ?? representation.visible,
+        propertyFilter: snapshot.propertyFilter ?? false,
         propertyRange: copy(snapshot.propertyRange ?? [0, 100]),
         propertyName: representation.buildParams?.propertyName ?? "tempFactor",
         propertyRangeMode: representation.buildParams?.propertyRangeMode ?? "within",
@@ -655,6 +665,7 @@ export async function createRepresentation(params: CreateRepresentationParams): 
         viewDependentTransparency = existingParams?.viewDependentTransparency ?? false,
         hbondedTo = existingParams?.hbondedTo ?? false,
         existingRepresentation,
+        propertyFilter = existingParams?.propertyFilter ?? false,
         propertyRange = existingParams?.propertyRange ?? [0, 100],
         propertyName = existingParams?.propertyName ?? "tempFactor",
         propertyRangeMode = existingParams?.propertyRangeMode ?? "within",
@@ -681,7 +692,7 @@ export async function createRepresentation(params: CreateRepresentationParams): 
     }
 
     let chainName = params.chainName ?? existingParams?.chainName ?? null;
-    if (!chainName && (ruleType === "chain" || ruleType === "residue-range" || ruleType === "property-range")) {
+    if (!chainName && (ruleType === "chain" || ruleType === "residue-range")) {
         console.log(`Impossible to create new representation: ${ruleType} requires chainName`);
         return null;
     }
@@ -714,8 +725,9 @@ export async function createRepresentation(params: CreateRepresentationParams): 
         cidSelection = withCidModel(cidSelection, model);
     }
 
-    // Resolve the property filter against that chain/model selection before drawing.
-    if (ruleType === "property-range") {
+    // Narrow the selection to the atoms passing the property filter before drawing.
+    const unfilteredCid = propertyFilter ? cidSelection : null;
+    if (propertyFilter) {
         cidSelection = await buildPropertyRangeCid(
             molecule,
             cidSelection,
@@ -728,12 +740,7 @@ export async function createRepresentation(params: CreateRepresentationParams): 
     const colourRule = params.colourRules !== undefined ? undefined : await buildColourRule({
         useDefaultColours,
         colourMode,
-        ruleType:
-            ruleType === "neighbourhood"
-                ? "molecule"
-                : ruleType === "property-range"
-                ? "cid"
-                : ruleType,
+        ruleType: ruleType !== "neighbourhood" ? ruleType : "molecule",
         cidSelection,
         colour,
         molecule,
@@ -799,9 +806,11 @@ export async function createRepresentation(params: CreateRepresentationParams): 
         sideChainOnly,
         chainName,
         sequenceResidueRange,
+        propertyFilter,
+        unfilteredCid,
         propertyRange,
         propertyName,
-        propertyRangeMode
+        propertyRangeMode,
     };
 
     const visible = params.visible ?? true;
