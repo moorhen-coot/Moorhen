@@ -5,6 +5,12 @@ import { getMultiColourRuleArgs } from "../utils";
 import { MoleculeRepresentation, RepresentationStyles, gaussianSurfSettings, m2tParameters, residueEnvironmentOptions } from "./MoorhenMoleculeRepresentation";
 import type { wormOptions } from "./wormRadii";
 
+/** The atom properties a selection can be filtered on (see buildPropertyRangeCid). */
+export type AtomProperty = "tempFactor" | "occupancy";
+
+/** Decimal places the property filter's range is shown and set to, per property. */
+export const ATOM_PROPERTY_DECIMAL_PLACES: Record<AtomProperty, number> = { tempFactor: 1, occupancy: 2 };
+
 /** The supported ways a representation selection can be built. */
 export type RepresentationRuleType = "ligands" | "cid" | "molecule" | "chain" | "residue-range" | "neighbourhood";
 
@@ -244,7 +250,7 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
 async function buildPropertyRangeCid(
     molecule: MoorhenMolecule,
     selectionCid: string,
-    propertyName: keyof moorhen.AtomInfo,
+    propertyName: AtomProperty,
     propertyRange: [number, number],
     propertyRangeMode: "within" | "outside"
 ): Promise<string> {
@@ -255,7 +261,8 @@ async function buildPropertyRangeCid(
         return "/*/*/-999999999";
     }
 
-    const atoms = await molecule.gemmiAtomsForCid(selectionCid);
+    // Excluded selections left out, as for the range limits the card shows
+    const atoms = await molecule.gemmiAtomsForCid(selectionCid, true);
 
     const matchingAtoms = atoms.filter(atom => {
         const value = atom[propertyName];
@@ -457,7 +464,7 @@ export interface CreateRepresentationParams {
      */
     propertyFilter?: boolean;
     propertyRange?: [number, number];
-    propertyName?: keyof moorhen.AtomInfo;
+    propertyName?: AtomProperty;
     propertyRangeMode?: "within" | "outside";    
 }
 
@@ -504,7 +511,7 @@ export interface RepresentationBackup {
     interfaceVisible: boolean;
     propertyFilter: boolean;
     propertyRange: [number, number];
-    propertyName: keyof moorhen.AtomInfo;
+    propertyName: AtomProperty;
     propertyRangeMode: "within" | "outside";
 }
 
@@ -527,7 +534,7 @@ export interface BuildRepresentationParams {
     /** The selection before the property filter narrowed it to a list of atoms; null when not filtered. */
     unfilteredCid: string | null;
     propertyRange: [number, number];
-    propertyName: keyof moorhen.AtomInfo;
+    propertyName: AtomProperty;
     propertyRangeMode: "within" | "outside";
 }
 
@@ -665,7 +672,7 @@ export async function createRepresentation(params: CreateRepresentationParams): 
         viewDependentTransparency = existingParams?.viewDependentTransparency ?? false,
         hbondedTo = existingParams?.hbondedTo ?? false,
         existingRepresentation,
-        propertyFilter = existingParams?.propertyFilter ?? false,
+        propertyFilter: propertyFilterInput = existingParams?.propertyFilter ?? false,
         propertyRange = existingParams?.propertyRange ?? [0, 100],
         propertyName = existingParams?.propertyName ?? "tempFactor",
         propertyRangeMode = existingParams?.propertyRangeMode ?? "within",
@@ -725,7 +732,9 @@ export async function createRepresentation(params: CreateRepresentationParams): 
         cidSelection = withCidModel(cidSelection, model);
     }
 
-    // Narrow the selection to the atoms passing the property filter before drawing.
+    // Narrow the selection to the atoms passing the property filter before drawing. Only an
+    // atom selection can be filtered: the flag is ignored with any other rule.
+    const propertyFilter = propertyFilterInput && ruleType === "cid";
     const unfilteredCid = propertyFilter ? cidSelection : null;
     if (propertyFilter) {
         cidSelection = await buildPropertyRangeCid(

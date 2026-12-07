@@ -4,9 +4,9 @@ import { MoorhenCidInputForm } from "../../../../inputs/Cid/MoorhenCidInputForm"
 import { MoorhenChainSelect } from "../../../../inputs/Selector/MoorhenChainSelect";
 import { MoorhenLigandSelect } from "../../../../inputs/Selector/MoorhenLigandSelect";
 import { ResidueRangeSelector } from "@/components/inputs/ResidueRange";
+import { ATOM_PROPERTY_DECIMAL_PLACES, AtomProperty } from "@/utils/Representation/RepresentationBuilder";
 
 export type ResidueSelectionRuleType = "ligands" | "cid" | "molecule" | "chain" | "residue-range" | "neighbourhood";
-export type AtomProperty = "tempFactor" | "occupancy";
 
 interface ResidueSelectionSectionProps {
     ruleType: ResidueSelectionRuleType;
@@ -175,7 +175,7 @@ export const ResidueSelectionSection = (props: ResidueSelectionSectionProps) => 
                         minVal={propertyLimits?.[0] ?? 0}
                         maxVal={propertyLimits?.[1] ?? 100}
                         sliderTitle={propertyName === "tempFactor" ? "B-factor range" : "Occupancy range"}
-                        decimalPlaces={propertyName === "occupancy" ? 2 : 1}
+                        decimalPlaces={ATOM_PROPERTY_DECIMAL_PLACES[propertyName]}
                         showButtons={false}
                         showLabels={false}
                         showTicks={false}

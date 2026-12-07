@@ -20,9 +20,14 @@ import { ColourSettingsSection } from "./components/ColourSettingsSection";
 import { FilterToggles } from "./components/FilterToggles";
 import { NeighbourhoodSettings } from "./components/NeighbourhoodSettings";
 import { ResidueEnvironmentStyleSelectors } from "./components/ResidueEnvironmentStyleSelectors";
-import { AtomProperty, ResidueSelectionRuleType, ResidueSelectionSection } from "./components/ResidueSelectionSection";
+import { ResidueSelectionRuleType, ResidueSelectionSection } from "./components/ResidueSelectionSection";
 import { StyleSelector } from "./components/StyleSelector";
-import { extractRepresentationParams, getNonCustomAlpha } from "../../../../utils/Representation/RepresentationBuilder";
+import {
+    ATOM_PROPERTY_DECIMAL_PLACES,
+    AtomProperty,
+    extractRepresentationParams,
+    getNonCustomAlpha,
+} from "../../../../utils/Representation/RepresentationBuilder";
 
 export const AddCustomRepresentationCard = memo(
     function AddCustomRepresentationCard(props: {
@@ -96,9 +101,7 @@ export const AddCustomRepresentationCard = memo(
         const [propertyRange, setPropertyRange] = useState<[number, number]>(
             existingParams?.propertyRange ?? [0, 100]
         );
-        const [propertyName, setPropertyName] = useState<AtomProperty>(
-            existingParams?.propertyName === "occupancy" ? "occupancy" : "tempFactor"
-        );
+        const [propertyName, setPropertyName] = useState<AtomProperty>(existingParams?.propertyName ?? "tempFactor");
 
         const [propertyRangeMode, setPropertyRangeMode] = useState<"within" | "outside">(
             existingParams?.propertyRangeMode ?? "within"
@@ -137,6 +140,9 @@ export const AddCustomRepresentationCard = memo(
             }
 
             let cancelled = false;
+            // Until the limits for this selection and property arrive, the range is the old one:
+            // no limits keeps Apply disabled
+            setPropertyLimits(null);
 
             const retrievePropertyLimits = async () => {
                 const atoms = await props.molecule.gemmiAtomsForCid(cid, true);
@@ -154,13 +160,14 @@ export const AddCustomRepresentationCard = memo(
                     return;
                 }
 
-                const limits: [number, number] = values.reduce<[number, number]>(
-                        ([min, max], value): [number, number] => [
-                        Math.min(min, value),
-                        Math.max(max, value),
-                    ], 
+                const [min, max] = values.reduce<[number, number]>(
+                    ([min, max], value): [number, number] => [Math.min(min, value), Math.max(max, value)],
                     [Infinity, -Infinity]
                 );
+                // Rounded outward to the slider's precision, so a handle at either end still
+                // includes the most extreme atoms
+                const scale = 10 ** ATOM_PROPERTY_DECIMAL_PLACES[propertyName];
+                const limits: [number, number] = [Math.floor(min * scale) / scale, Math.ceil(max * scale) / scale];
 
                 setPropertyLimits(limits);
                 if (keepPropertyRangeRef.current) {
@@ -182,6 +189,14 @@ export const AddCustomRepresentationCard = memo(
             };
         }, [props.molecule, ruleType, propertyFilter, propertyName, cid]);
 
+
+        // The switch only shows for an atom selection (see ResidueSelectionSection): a filter left
+        // on there must not apply once another rule or style is picked
+        const applyPropertyFilter =
+            propertyFilter &&
+            ruleType === "cid" &&
+            representationStyle !== "adaptativeBonds" &&
+            representationStyle !== "residue_environment";
 
         const isThereLigand: boolean = props.molecule.ligands.length > 0;
 
@@ -258,7 +273,7 @@ export const AddCustomRepresentationCard = memo(
                         nonCustomOpacity: nonCustomAlpha,
                         viewDependentTransparency,
                         hbondedTo,
-                        propertyFilter,
+                        propertyFilter: applyPropertyFilter,
                         propertyRange,
                         propertyName,  
                         propertyRangeMode,
@@ -311,7 +326,7 @@ export const AddCustomRepresentationCard = memo(
                         nonCustomOpacity: nonCustomAlpha,
                         viewDependentTransparency,
                         hbondedTo,
-                        propertyFilter,
+                        propertyFilter: applyPropertyFilter,
                         propertyRange,
                         propertyName,
                         propertyRangeMode,
@@ -477,7 +492,10 @@ export const AddCustomRepresentationCard = memo(
                     representation={props.representation}
                     ncsColourRuleRef={ncsColourRuleRef}
                 />
-                <MoorhenButton onClick={handleCreateRepresentation}>{mode === "add" ? "Create" : "Apply"}</MoorhenButton>
+                <MoorhenButton
+                    onClick={handleCreateRepresentation}
+                    disabled={applyPropertyFilter && !propertyLimits}
+                >{mode === "add" ? "Create" : "Apply"}</MoorhenButton>
             </MoorhenStack>
         );
     }
