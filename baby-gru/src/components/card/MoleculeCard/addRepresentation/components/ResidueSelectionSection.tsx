@@ -4,10 +4,9 @@ import { MoorhenCidInputForm } from "../../../../inputs/Cid/MoorhenCidInputForm"
 import { MoorhenChainSelect } from "../../../../inputs/Selector/MoorhenChainSelect";
 import { MoorhenLigandSelect } from "../../../../inputs/Selector/MoorhenLigandSelect";
 import { ResidueRangeSelector } from "@/components/inputs/ResidueRange";
-import { useEffect, useState } from "react";
+import { ATOM_PROPERTY_DECIMAL_PLACES, AtomProperty } from "@/utils/Representation/RepresentationBuilder";
 
-export type ResidueSelectionRuleType = "ligands" | "cid" | "molecule" | "chain" | "residue-range" | "neighbourhood" | "property-range";
-export type AtomProperty = "tempFactor" | "occupancy";
+export type ResidueSelectionRuleType = "ligands" | "cid" | "molecule" | "chain" | "residue-range" | "neighbourhood";
 
 interface ResidueSelectionSectionProps {
     ruleType: ResidueSelectionRuleType;
@@ -23,6 +22,8 @@ interface ResidueSelectionSectionProps {
     setCid: (val: string) => void;
     setRestrictToNeighbours: (val: boolean) => void;
     isThereLigand: boolean;
+    propertyFilter: boolean;
+    setPropertyFilter: (val: boolean) => void;
     propertyRange: [number, number];
     setPropertyRange: React.Dispatch<React.SetStateAction<[number, number]>>;
     propertyName: AtomProperty;
@@ -49,6 +50,8 @@ export const ResidueSelectionSection = (props: ResidueSelectionSectionProps) => 
         setCid,
         setRestrictToNeighbours,
         isThereLigand,
+        propertyFilter,
+        setPropertyFilter,
         propertyRange,
         setPropertyRange,
         propertyName,
@@ -110,9 +113,16 @@ export const ResidueSelectionSection = (props: ResidueSelectionSectionProps) => 
             {ruleType === "cid" && representationStyle !== "adaptativeBonds" && (
                 <MoorhenCidInputForm setValue={setCid} label="Atom selection" defaultValue={cid} allowUseCurrentSelection={true} />
             )}
-            {(ruleType === "chain" ||
-                ruleType === "residue-range" ||
-                ruleType === "property-range") && (
+            {ruleType === "cid" && representationStyle !== "adaptativeBonds" && representationStyle !== "residue_environment" && (
+                <MoorhenToggle
+                    type="switch"
+                    label="Filter by property"
+                    checked={propertyFilter}
+                    onChange={() => setPropertyFilter(!propertyFilter)}
+                    style={{ gridColumn: "1 / -1" }}
+                />
+            )}
+            {(ruleType === "chain" || ruleType === "residue-range") && (
                 <MoorhenChainSelect
                     molecules={molecules}
                     value={selectedChain}
@@ -137,7 +147,7 @@ export const ResidueSelectionSection = (props: ResidueSelectionSectionProps) => 
                 />
  
             )}
-            {ruleType === "property-range" && (
+            {ruleType === "cid" && propertyFilter && representationStyle !== "adaptativeBonds" && representationStyle !== "residue_environment" && (
                 <>
                     <MoorhenSelect
                         label="Property"
@@ -163,21 +173,18 @@ export const ResidueSelectionSection = (props: ResidueSelectionSectionProps) => 
                         type="range"
                         value={propertyRange[0]}
                         value2={propertyRange[1]}
-                        setValue={value =>
-                            setPropertyRange([value, propertyRange[1]])
-                        }
-                        setValue2={value =>
-                            setPropertyRange([propertyRange[0], value])
-                        }
+                        setValue={value => setPropertyRange(([, max]) => [value, max])}
+                        setValue2={value => setPropertyRange(([min]) => [min, value])}
                         minVal={propertyLimits?.[0] ?? 0}
                         maxVal={propertyLimits?.[1] ?? 100}
                         sliderTitle={propertyName === "tempFactor" ? "B-factor range" : "Occupancy range"}
-                        decimalPlaces={propertyName === "occupancy" ? 2 : 1}
+                        decimalPlaces={ATOM_PROPERTY_DECIMAL_PLACES[propertyName]}
                         showButtons={false}
                         showLabels={false}
                         showTicks={false}
                         usePreciseInput={true}
                         isDisabled={!propertyLimits}
+                        style={{ gridColumn: "1 / -1" }}
                     />
                 </>
             )}
