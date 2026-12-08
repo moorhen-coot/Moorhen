@@ -7,7 +7,7 @@ jest.setTimeout(60000)
 
 const fs = require('fs')
 const path = require('path')
-const createCootModule = require('../../public/MoorhenAssets/wasm/moorhen')
+const { createCootModule } = require('../wasmModules.cjs')
 
 let cootModule
 
