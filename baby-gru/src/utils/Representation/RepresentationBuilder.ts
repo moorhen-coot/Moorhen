@@ -12,7 +12,7 @@ export type AtomProperty = "tempFactor" | "occupancy";
 export const ATOM_PROPERTY_DECIMAL_PLACES: Record<AtomProperty, number> = { tempFactor: 1, occupancy: 2 };
 
 /** The supported ways a representation selection can be built. */
-export type RepresentationRuleType = "ligands" | "cid" | "molecule" | "chain" | "residue-range" | "neighbourhood";
+export type RepresentationRuleType = "ligands" | "cid" | "molecule" | "chain" | "residue-range" | "neighbourhood" ;
 
 export interface BuildCidSelectionParams {
     ruleType: RepresentationRuleType;

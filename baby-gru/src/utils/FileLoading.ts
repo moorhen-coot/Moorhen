@@ -31,6 +31,8 @@ import { gltfMaterials } from "./gltfTextures";
 import { moleculeNameFromFileName } from "./utils";
 import { readDictionary } from "./dictionaries";
 import { drawLigandBonds } from "./Representation/defaultRepresentation";
+import { addTransformation } from "@/store/conformationalChangesSlice";
+import type { ConformationalChange } from "@/utils/conformationalChange";
 // import { pdbqtToPdb } from "./pdbqtToPdb";
 
 interface MrParsePDBModelJson {
@@ -108,6 +110,22 @@ const readCoordsString = async (
     newMolecule.defaultBondOptions.smoothness = defaultBondSmoothness;
     await newMolecule.loadToCootFromString(fileString, fileName);
     return newMolecule;
+};
+
+const loadConformationalChange = async (file: File) => {
+    const json = JSON.parse(await file.text()) as ConformationalChange;
+
+    if (
+        json.format !== "moorhen-conformational-change" ||
+        json.version !== 1 ||
+        typeof json.uniqueId !== "string" ||
+        !Array.isArray(json.displacements) ||
+        !Array.isArray(json.alignmentAtomKeys)
+    ) {
+        throw new Error("Invalid or unsupported conformational transformation file");
+    }
+
+    return json;
 };
 
 export const drawModels = async (newMolecules: MoorhenMolecule[], moorhenInstance: MoorhenInstance) => {
@@ -947,6 +965,25 @@ export const autoOpenFiles = async (
                 }));
                 console.warn(e);
             }
+            } 
+            else if (lowerName.endsWith(".moorhen-transform")) {
+                try {
+                    const fileContents = await file.text();
+                    const json = JSON.parse(fileContents);
+
+                    dispatch(showModal({
+                        key: "load-conformational-change",
+                        modalProps: {
+                            transformationJson: JSON.stringify(json),
+                        },
+                    }));
+                } catch (e) {
+                    dispatch(enqueueSnackbar({
+                        message: `Failed to load conformational transformation ${file.name}`,
+                        variant: "warning",
+                    }));
+                }
+            
         } else if (lowerName.endsWith(".json")) {
             try {
                 const fileContents = await file.text();

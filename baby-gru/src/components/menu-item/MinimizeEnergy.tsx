@@ -9,7 +9,15 @@ import { MoorhenChainSelect } from "../inputs/Selector/MoorhenChainSelect";
 import { MoorhenLigandSelect } from "../inputs/Selector/MoorhenLigandSelect";
 import { MoorhenStack } from "../interface-base";
 
-export const MinimizeEnergy = () => {
+interface MinimizeEnergyProps {
+    initialMolNo?: number;
+    onComplete?: () => void | Promise<void>;
+}
+
+export const MinimizeEnergy = ({
+        initialMolNo,
+        onComplete, 
+    }: MinimizeEnergyProps) => {
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
     const menu = "minimizeEnergyMenu";
 
@@ -19,8 +27,10 @@ export const MinimizeEnergy = () => {
     const ligandSelectRef = useRef<null | HTMLSelectElement>(null);
     const cidInputRef = useRef<null | HTMLInputElement>(null);
 
-    const [selectionType, setSelectionType] = usePersistentState<string>(menu, "selectionType", "ligand", true);
-    const [selectedMolNo, setSelectedMolNo] = useState<number>(1);
+    const [selectionType, setSelectionType] = useState("molecule");
+    const [selectedMolNo, setSelectedMolNo] = useState<number | null>(
+        initialMolNo ?? 1
+    );
     const [ramaWeight, setRamaWeight] = usePersistentState<number>(menu, "ramaWeight", 1, true);
     const [torsionWeight, setTorsionWeight] = usePersistentState<number>(menu, "torsionWeight", 1, true);
     const [ncyc, setNcyc] = usePersistentState<number>(menu, "ncyc", 50, true);
@@ -33,12 +43,18 @@ export const MinimizeEnergy = () => {
     useEffect(() => {
         if (molecules.length === 0) {
             setSelectedMolNo(null);
-        } else if (selectedMolNo === null) {
-            setSelectedMolNo(molecules[0].molNo);
-        } else if (!molecules.map(molecule => molecule.molNo).includes(selectedMolNo)) {
+        } else if (
+            initialMolNo !== undefined &&
+            molecules.some(molecule => molecule.molNo === initialMolNo)
+        ) {
+            setSelectedMolNo(initialMolNo);
+        } else if (
+            selectedMolNo === null ||
+            !molecules.some(molecule => molecule.molNo === selectedMolNo)
+        ) {
             setSelectedMolNo(molecules[0].molNo);
         }
-    }, [molecules]);
+    }, [molecules, initialMolNo]);
 
     const minimizeEnergy = useCallback(async () => {
         if (!moleculeSelectRef.current.value) {
@@ -86,8 +102,19 @@ export const MinimizeEnergy = () => {
             useTorsionRestraints,
             torsionWeight
         );
-    }, [molecules, ncyc, nIterations, useRamaRestraints, ramaWeight, useTorsionRestraints, torsionWeight]);
+        await onComplete?.();
 
+        }, [
+            molecules,
+            ncyc,
+            nIterations,
+            useRamaRestraints,
+            ramaWeight,
+            useTorsionRestraints,
+            torsionWeight,
+            onComplete
+        ]);
+   
     return (
         <>
             <MoorhenStack inputGrid style={{ margin: "0.2rem" }}>
@@ -100,20 +127,17 @@ export const MinimizeEnergy = () => {
                     selectionTypeSelectRef.current.value = evt.target.value;
                 }}
             >
-                <option value={"ligand"} key={"ligand"}>
-                    By ligand
-                </option>
-                <option value={"chain"} key={"chain"}>
-                    By chain
-                </option>
-                <option value={"cid"} key={"cid"}>
-                    By atom selection
-                </option>
+                <option value="molecule">Entire molecule</option>
+                <option value="ligand">By ligand</option>
+                <option value="chain">By chain</option>
+                <option value="cid">By atom selection</option>
             </MoorhenSelect>
             <MoorhenMoleculeSelect
                 molecules={molecules}
                 allowAny={false}
                 ref={moleculeSelectRef}
+                selectedMolecule={selectedMolNo}
+                setSelectedMolecule={setSelectedMolNo}
                 onChange={evt => setSelectedMolNo(parseInt(evt.target.value))}
             />
             {selectionType === "cid" && (
@@ -196,4 +220,7 @@ export const MinimizeEnergy = () => {
             </MoorhenButton>
         </>
     );
+};
+export const MinimizeEnergyMenu = () => {
+    return <MinimizeEnergy />;
 };

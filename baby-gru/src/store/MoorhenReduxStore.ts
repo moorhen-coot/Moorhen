@@ -30,6 +30,7 @@ import userScenesReducer from "./userScenesSlice";
 import vectorsReducer from "./vectorsSlice";
 import annotationsReducer from "./annotationsSlice";
 import movieReducer from "./movieSlice";
+import conformationalChangesReducer from "./conformationalChangesSlice";
 
 export const reducers = {
     molecules: moleculesReducer,
@@ -62,6 +63,7 @@ export const reducers = {
     snackBars: snackBarsReducer,
     userScenes: userScenesReducer,
     movie: movieReducer,
+    conformationalChanges: conformationalChangesReducer,
 };
 
 // Infer RootState directly from reducers object structure (no runtime dependency)

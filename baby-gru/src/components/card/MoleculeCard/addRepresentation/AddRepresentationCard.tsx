@@ -20,13 +20,14 @@ import { ColourSettingsSection } from "./components/ColourSettingsSection";
 import { FilterToggles } from "./components/FilterToggles";
 import { NeighbourhoodSettings } from "./components/NeighbourhoodSettings";
 import { ResidueEnvironmentStyleSelectors } from "./components/ResidueEnvironmentStyleSelectors";
-import { ResidueSelectionRuleType, ResidueSelectionSection } from "./components/ResidueSelectionSection";
+// import { ResidueSelectionRuleType, ResidueSelectionSection } from "./components/ResidueSelectionSection";
 import { StyleSelector } from "./components/StyleSelector";
+import { ResidueSelectionRuleType, ResidueSelectionSection } from "./components/ResidueSelectionSection";
 import {
-    ATOM_PROPERTY_DECIMAL_PLACES,
     AtomProperty,
     extractRepresentationParams,
     getNonCustomAlpha,
+    ATOM_PROPERTY_DECIMAL_PLACES,
 } from "../../../../utils/Representation/RepresentationBuilder";
 
 export const AddCustomRepresentationCard = memo(
@@ -97,12 +98,14 @@ export const AddCustomRepresentationCard = memo(
         const [sequenceResidueRange, setSequenceResidueRange] = useState<[number, number] | null>(
             existingParams?.sequenceResidueRange ?? null
         );
+
+        const [propertyName, setPropertyName] = useState<AtomProperty>(
+            existingParams?.propertyName === "occupancy" ? "occupancy" : "tempFactor"
+        );
         const [propertyFilter, setPropertyFilter] = useState<boolean>(existingParams?.propertyFilter ?? false);
         const [propertyRange, setPropertyRange] = useState<[number, number]>(
             existingParams?.propertyRange ?? [0, 100]
         );
-        const [propertyName, setPropertyName] = useState<AtomProperty>(existingParams?.propertyName ?? "tempFactor");
-
         const [propertyRangeMode, setPropertyRangeMode] = useState<"within" | "outside">(
             existingParams?.propertyRangeMode ?? "within"
         );
