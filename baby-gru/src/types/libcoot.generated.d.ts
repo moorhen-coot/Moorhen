@@ -557,7 +557,7 @@ export interface molecules_container_js extends molecules_container_t {
   DrawGlycoBlocks(_0: number, _1: EmbindString): instanced_mesh_t;
 }
 
-export type pair_position_value = {
+export type pair_point_index_weight = {
   point_index: number,
   weight: number
 };
