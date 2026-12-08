@@ -5,7 +5,7 @@ import * as mat4 from 'gl-matrix/mat4';
 import { moorhen } from "../types/moorhen";
 import { webGL } from "../types/mgWebGL";
 import { setDisplayBuffers, setCanvasSize } from "../store/glRefSlice"
-import { setClipStart, setClipEnd, setFogStart, setFogEnd } from "../store/sceneSettingsSlice"
+import { type SlabChanges, setClipAndFog } from "../store/sceneSettingsSlice"
 
 /**
  * Where clip planes and fog go when they are turned off: far beyond anything drawn, in angstroms.
@@ -104,7 +104,7 @@ import { DisplayBuffer } from './displayBuffer'
 import { buildBuffers, appendOtherData } from './buildBuffers'
 import { Camera } from './mgWebGLParts/camera'
 import type { CameraController, CameraState, CameraTarget, MoveResult, Transition } from './cameraController'
-import { clipOffsets, fogOffsets, slabFromCamera } from './slab'
+import { type StoreSlab, clipOffsets, fogOffsets, isEchoOf, slabDifference, slabFromCamera, storeSlabFromCamera } from './slab'
 import { MAX_SHADOW_SOFTNESS, type ShadowMapRegion } from './shadowFrustum'
 import { setupStereoTransformations, setupMultiWayTransformations, setupThreeWayTransformations } from './mgWebGLParts/viewTransforms'
 import { createEdgeDetectFramebufferBuffer, createGBuffers, createSSAOFramebufferBuffer, createSimpleBlurOffScreeenBuffers, recreateDepthPeelBuffers, recreateOffScreeenBuffers, ensureOffScreeenBuffers, initTextureFramebuffer, deleteTextureFramebuffer } from './mgWebGLParts/framebuffers'
@@ -261,6 +261,8 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         rttFramebuffer: webGL.MGWebGLFrameBuffer;
         doPerspectiveProjection: boolean;
         labelsTextCanvasTexture: TextCanvasTexture;
+        annotationsInSceneTextCanvasTexture: TextCanvasTexture;
+        annotationsOnTopTextCanvasTexture: TextCanvasTexture;
         texturedShapes: any[];
         circleTex: WebGLTexture;
         clipChangedEvent: Event;
@@ -321,6 +323,18 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
          */
         releaseContextHandle: ReturnType<typeof setTimeout> | null;
         /**
+         * The outstanding requestAnimationFrame of requestDrawScene, or null when no draw is queued.
+         */
+        drawRequestHandle: number | null = null;
+        /**
+         * The timeout of a throttled requestDrawScene waiting for its turn, or null.
+         */
+        drawThrottleHandle: ReturnType<typeof setTimeout> | null = null;
+        /**
+         * When requestDrawScene last drew (performance.now()), for the throttle.
+         */
+        lastRequestedDraw: number = 0;
+        /**
          * The time, in seconds, the camera is advanced to on the next draw. Null means wall clock.
          *
          * A movie export sets it to i/fps before asking for each frame, so every frame is kept and
@@ -329,6 +343,8 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         cameraTime: number | null;
         /** Detaches the store echo on unmount. */
         unsubscribeCamera: (() => void) | null;
+        /** The slab echoSlabToStore last told the store (isOwnSlabEcho) */
+        lastEchoedSlab: StoreSlab | null;
         doDepthPeelPass: boolean;
         environmentRadius: number;
         edgeDetectFramebufferSize : number;
@@ -703,6 +719,7 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         this.cameraPumpHandle = null
         this.cameraTime = null
         this.unsubscribeCamera = null
+        this.lastEchoedSlab = null
         this.canvasRef = React.createRef();
         this.keysDown = {};
         this.atomLabelDepthMode = false;
@@ -1010,9 +1027,14 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         initGraphicsContext(this)
         attachCanvasListeners(this)
         initGraphics(this)
-        this.unsubscribeCamera = this._camera.controller.subscribe(() => {
+        this.unsubscribeCamera = this._camera.controller.subscribe((_state, arrived) => {
+            // The slab is current either way: it is derived from the camera, not a target.
             this.echoSlabToStore()
-            this.echoViewToStore()
+            // The view only when the camera is somewhere that was asked for. A move cut short
+            // leaves it at a point nobody chose, and writing that into the store would overwrite
+            // the place the view was being sent to - after which the reconciling effect sees the
+            // two agree and has no reason to try again. See CameraController.subscribe.
+            if (arrived) this.echoViewToStore()
         })
     }
 
@@ -1020,6 +1042,10 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         // The camera pump holds a requestAnimationFrame that calls drawScene. Left running, it
         // would draw into a torn-down GL context on the next frame.
         stopPumpingCamera(this)
+        if (this.drawRequestHandle !== null) cancelAnimationFrame(this.drawRequestHandle)
+        this.drawRequestHandle = null
+        if (this.drawThrottleHandle !== null) clearTimeout(this.drawThrottleHandle)
+        this.drawThrottleHandle = null
         this.unsubscribeCamera?.()
         this.unsubscribeCamera = null
         // Removes the touch recognisers and cancels a pending long-press timer, which would
@@ -1058,17 +1084,26 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
      * MoorhenWebMG that write straight back here, and converting absolute fog to an offset and back
      * is not always exact to the last bit. Comparing before dispatching means a value that differs
      * only in its last place is left alone rather than chasing itself around the loop.
+     *
+     * And in one dispatch. Four used to run one after the other, each re-rendering at once: between
+     * them MoorhenWebMG's effects saw a half-written slab (a new clip start with the old clip end),
+     * wrote it to the camera, which echoed again from inside this one, and this one went on with the
+     * values it had read before. When all four change together - a scene switch - that never settled,
+     * and React stopped it at its update limit (session-scenes.spec.ts, save and reload).
      */
     echoSlabToStore() {
-        const scene = this.store.getState().sceneSettings
-        const camera = this._camera.controller.state
-        const slab = slabFromCamera(camera)
-        const same = (a: number, b: number) => Math.abs(a - b) < 1e-9
+        const echoed = storeSlabFromCamera(this._camera.controller.state)
+        this.lastEchoedSlab = echoed
+        const changes: SlabChanges = slabDifference(echoed, this.store.getState().sceneSettings)
+        if (Object.keys(changes).length > 0) this.dispatch(setClipAndFog(changes))
+    }
 
-        if (!same(scene.clipStart, camera.clipFront)) this.dispatch(setClipStart(camera.clipFront))
-        if (!same(scene.clipEnd, camera.clipBack)) this.dispatch(setClipEnd(camera.clipBack))
-        if (!same(scene.fogStart, slab.fogStart)) this.dispatch(setFogStart(slab.fogStart))
-        if (!same(scene.fogEnd, slab.fogEnd)) this.dispatch(setFogEnd(slab.fogEnd))
+    /**
+     * Whether the store's clip / fog values are this viewer's own echo (isEchoOf): MoorhenWebMG's
+     * slab effects then leave the camera alone.
+     */
+    isOwnSlabEcho(values: Partial<StoreSlab>): boolean {
+        return isEchoOf(values, this.lastEchoedSlab)
     }
 
     /**
@@ -1457,14 +1492,14 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
                 }
             })
             this.environmentAtoms = []
-            const spacing = " ".repeat(400)
             near_atoms.forEach(atom => {
                 const atomLabel = parseAtomInfoLabel(atom);
                 if (this.environmentAtoms.length === 0 || (this.environmentAtoms[this.environmentAtoms.length - 1].length > 1)) {
                     this.environmentAtoms.push([]);
                 }
-                // The spacing + ")" adjusts the height/baseline so that they are same as click atom labels.
-                const label = atom.tempFactor.toFixed(2) + " " + atom.occupancy.toFixed(2) + spacing + ")"
+                // No padding: the atlas gives every string in a font the same height and baseline
+                // (TextCanvasTexture.lineBox), so these line up with clicked-atom labels as they are.
+                const label = atom.tempFactor.toFixed(2) + " " + atom.occupancy.toFixed(2)
                 //atom.label = atom.tempFactor.toFixed(2) + " " + atom.occupancy.toFixed(2) + spacing + ")"
                 //atom.label = atom.tempFactor.toFixed(2) + " " + atom.occupancy.toFixed(2) + " " + atomLabel
                 this.environmentAtoms[this.environmentAtoms.length - 1].push({atom:atom,label:label})
@@ -1497,8 +1532,8 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         setViewAnimated(this, o, q, z)
     }
 
-    setOriginOrientationAndZoomAnimated(o: number[],q: quat4,z: number) : void {
-        setOriginOrientationAndZoomAnimated(this, o, q, z)
+    setOriginOrientationAndZoomAnimated(o: number[],q: quat4,z: number, options: { instant?: boolean } = {}) : void {
+        setOriginOrientationAndZoomAnimated(this, o, q, z, options)
     }
 
     calculateOriginDelta(newOrigin: [number, number, number], oldOrigin: [number, number, number], nFrames: number): [number, number, number] {
@@ -1830,6 +1865,41 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         drawScene(this)
     }
 
+    /**
+     * Draw the scene on the next animation frame, once however many times it is asked for before then.
+     *
+     * For redraws triggered by store changes (new buffers, labels, visibility): loading many
+     * molecules changes the store once per molecule, and drawing every molecule on each change
+     * made loading N molecules cost N full draws. Use drawScene when the frame must be drawn now
+     * (a screenshot, a movie frame).
+     */
+    requestDrawScene() : void {
+        if (this.drawRequestHandle !== null || this.drawThrottleHandle !== null) return
+        const draw = () => {
+            this.drawRequestHandle = requestAnimationFrame(() => {
+                this.drawRequestHandle = null
+                this.lastRequestedDraw = performance.now()
+                this.drawScene()
+            })
+        }
+        // While a task asks for it (glRef.drawsThrottled), at most one draw per THROTTLED_DRAW_MS:
+        // a batch of ligands asks after every one, and each draw costs more as the scene grows.
+        // Moving the camera draws directly, so the view still responds.
+        const wait = this.store?.getState().glRef.drawsThrottled > 0
+            ? this.lastRequestedDraw + MGWebGL.THROTTLED_DRAW_MS - performance.now()
+            : 0
+        if (wait > 0) {
+            this.drawThrottleHandle = setTimeout(() => {
+                this.drawThrottleHandle = null
+                draw()
+            }, wait)
+        } else {
+            draw()
+        }
+    }
+
+    static readonly THROTTLED_DRAW_MS = 100
+
     bindFramebufferDrawBuffers() {
         bindFramebufferDrawBuffers(this)
     }
@@ -1863,8 +1933,8 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         return this.WEBGL2;
     }
 
-    drawDistancesAndLabels() {
-        drawDistancesAndLabels(this)
+    drawDistancesAndLabels(pass: "inScene" | "onTop") {
+        drawDistancesAndLabels(this, pass)
     }
 
     drawCircles(up, right) {

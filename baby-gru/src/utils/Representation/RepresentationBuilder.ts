@@ -3,12 +3,19 @@ import { ColourRule, ColourRuleType } from "../MoorhenColourRule";
 import type { MoorhenMolecule } from "../MoorhenMolecule";
 import { getMultiColourRuleArgs } from "../utils";
 import { MoleculeRepresentation, RepresentationStyles, gaussianSurfSettings, m2tParameters, residueEnvironmentOptions } from "./MoorhenMoleculeRepresentation";
+import type { wormOptions } from "./wormRadii";
+
+/** The atom properties a selection can be filtered on (see buildPropertyRangeCid). */
+export type AtomProperty = "tempFactor" | "occupancy";
+
+/** Decimal places the property filter's range is shown and set to, per property. */
+export const ATOM_PROPERTY_DECIMAL_PLACES: Record<AtomProperty, number> = { tempFactor: 1, occupancy: 2 };
 
 /** The supported ways a representation selection can be built. */
 export type RepresentationRuleType = "ligands" | "cid" | "molecule" | "chain" | "residue-range" | "neighbourhood";
 
 export interface BuildCidSelectionParams {
-    ruleType: "ligands" | "cid" | "molecule" | "chain" | "residue-range" | "neighbourhood";
+    ruleType: RepresentationRuleType;
     representationStyle: RepresentationStyles;
     molecule: MoorhenMolecule;
     chainName: string | null;
@@ -21,7 +28,47 @@ export interface BuildCidSelectionParams {
     neighboursDistance: number;
     sequenceResidueRange: [number, number] | null;
     cid: string;
+    /** The molecule the neighbours (neighboursCid) are in, by uniqueId; this molecule if empty */
+    neighboursMoleculeUid?: string;
 }
+
+/**
+ * The residues of `selection` in the molecule with an atom within `distance` of the atoms of
+ * `neighboursCid` (or, with `exclude`, those without), as "A/12||A/45".
+ *
+ * The neighbours are in `neighboursMoleculeUid`'s structure when it is given, else in the molecule's own:
+ * a pocket on a protein around a ligand that is a molecule of its own (a docked pose). When it is given,
+ * the neighbours' own residues are left out even if they are in the same molecule: a pocket around a
+ * ligand of the model is the residues around it, not the ligand itself.
+ */
+export const neighbourResidues = (
+    molecule: MoorhenMolecule,
+    selection: string,
+    neighboursCid: string,
+    distance: number,
+    exclude: boolean,
+    neighboursMoleculeUid?: string
+): string => {
+    if (!neighboursMoleculeUid) {
+        return window.gemmiModule.cidToNeighboursCid(molecule.gemmiStructure, selection, neighboursCid, distance, exclude);
+    }
+    const other = molecule.store.getState().molecules.moleculeList.find(item => item.uniqueId === neighboursMoleculeUid);
+    if (!other?.gemmiStructure || other.gemmiStructure.isDeleted()) return "";
+    const residues = window.gemmiModule
+        .cidToNeighboursCidAcross(molecule.gemmiStructure, selection, other.gemmiStructure, neighboursCid, distance, exclude)
+        .split("||")
+        .filter(Boolean);
+    if (other !== molecule) return residues.join("||");
+    // The neighbours' own residues ("/1/A/301(ATP)" -> "A/301"), as cidToNeighboursCid writes residues
+    const own = new Set(
+        neighboursCid
+            .split("||")
+            .map(part => /^\/[^/]*\/([^/]+)\/(-?\d+)/.exec(part.trim()))
+            .filter(Boolean)
+            .map(match => `${match[1]}/${match[2]}`)
+    );
+    return residues.filter(residue => !own.has(residue)).join("||");
+};
 
 /**
  * The model a CID selects, from its first component ("/2/A/..." -> 2), or null for all models (a
@@ -60,6 +107,7 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
         neighboursDistance,
         sequenceResidueRange,
         cid,
+        neighboursMoleculeUid,
     } = params;
 
     let cidSelection: string;
@@ -68,8 +116,8 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
     switch (ruleType) {
         case "molecule":
         case "neighbourhood":
-        case "residue-range":
         case "chain":
+        case "residue-range": {
             if (ruleType === "chain") {
                 cidSelection = `//${chainName}/`;
             } else if (ruleType === "residue-range") {
@@ -80,73 +128,99 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
             } else {
                 cidSelection = "/*/*/";
             }
-            if ((representationStyle === "MetaBalls" || representationStyle === "VdwSpheres" || representationStyle === "CBs") && notHOH) {
+
+            if (
+                (representationStyle === "MetaBalls" ||
+                    representationStyle === "VdwSpheres" ||
+                    representationStyle === "CBs") &&
+                notHOH
+            ) {
                 cidSelection += "(!HOH)";
             } else {
                 cidSelection += "*";
             }
+
             cidSelection += "/";
             unRestrictedCidSelection = cidSelection;
+
             if (
-                (representationStyle === "MetaBalls" || representationStyle === "VdwSpheres" || representationStyle === "CBs") &&
+                (representationStyle === "MetaBalls" ||
+                    representationStyle === "VdwSpheres" ||
+                    representationStyle === "CBs") &&
                 sideChainOnly
             ) {
                 cidSelection += "!O,C,N,H";
             }
 
-            if ((representationStyle === "MetaBalls" || representationStyle === "VdwSpheres" || representationStyle === "CBs") && notH) {
+            if (
+                (representationStyle === "MetaBalls" ||
+                    representationStyle === "VdwSpheres" ||
+                    representationStyle === "CBs") &&
+                notH
+            ) {
                 cidSelection += "[!H]";
             }
 
             if (
-                (representationStyle === "MetaBalls" || representationStyle === "VdwSpheres" || representationStyle === "CBs") &&
+                (representationStyle === "MetaBalls" ||
+                    representationStyle === "VdwSpheres" ||
+                    representationStyle === "CBs") &&
                 restrictToNeighbours
             ) {
-                const restrictedCid = window.gemmiModule.cidToNeighboursCid(
-                    theMolecule.gemmiStructure,
+                const restrictedCid = neighbourResidues(
+                    theMolecule,
                     unRestrictedCidSelection,
                     neighboursCid,
                     neighboursDistance,
-                    excludeNeighbours
+                    excludeNeighbours,
+                    neighboursMoleculeUid
                 );
+
                 let extraRestrict = "";
                 if (sideChainOnly) extraRestrict += "/!O,C,N,H";
                 if (notH && !sideChainOnly) extraRestrict += "/*[!H]";
                 if (notH && sideChainOnly) extraRestrict += "[!H]";
                 if (!notH && !sideChainOnly) extraRestrict += "/";
                 extraRestrict += ":*";
+
                 cidSelection = restrictedCid
                     .split("||")
                     .map(r => r + extraRestrict)
                     .join("||");
             } else if (representationStyle === "CAs" && restrictToNeighbours) {
-                const restrictedCid = window.gemmiModule.cidToNeighboursCid(
-                    theMolecule.gemmiStructure,
+                cidSelection = neighbourResidues(
+                    theMolecule,
                     unRestrictedCidSelection,
                     neighboursCid,
                     neighboursDistance,
-                    excludeNeighbours
+                    excludeNeighbours,
+                    neighboursMoleculeUid
                 );
-                cidSelection = restrictedCid;
             } else {
                 cidSelection += ":*";
             }
+
             if (
-                (representationStyle === "MetaBalls" || representationStyle === "VdwSpheres" || representationStyle === "CBs") &&
+                (representationStyle === "MetaBalls" ||
+                    representationStyle === "VdwSpheres" ||
+                    representationStyle === "CBs") &&
                 !notHOH &&
                 sideChainOnly
             ) {
                 if (
-                    (representationStyle === "MetaBalls" || representationStyle === "VdwSpheres" || representationStyle === "CBs") &&
+                    (representationStyle === "MetaBalls" ||
+                        representationStyle === "VdwSpheres" ||
+                        representationStyle === "CBs") &&
                     restrictToNeighbours
                 ) {
                     const waterSelection = "/*/*/(HOH)";
-                    const restrictedWaterCid = window.gemmiModule.cidToNeighboursCid(
-                        theMolecule.gemmiStructure,
+                    const restrictedWaterCid = neighbourResidues(
+                        theMolecule,
                         waterSelection,
                         neighboursCid,
                         neighboursDistance,
-                        excludeNeighbours
+                        excludeNeighbours,
+                        neighboursMoleculeUid
                     );
                     if (restrictedWaterCid.length > 2) cidSelection += "||" + restrictedWaterCid;
                 } else {
@@ -154,11 +228,13 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
                 }
             }
             break;
+        }
 
         case "cid":
         case "ligands":
             cidSelection = cid;
             break;
+
         default:
             console.warn("Unrecognised residue selection for the custom representation");
             return null;
@@ -167,6 +243,46 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
     return cidSelection;
 }
 
+/**
+ * Narrow a selection to the atoms whose atomInfo property is within (or outside) a range,
+ * as an atom-level CID selection. Both endpoints are inclusive.
+ */
+async function buildPropertyRangeCid(
+    molecule: MoorhenMolecule,
+    selectionCid: string,
+    propertyName: AtomProperty,
+    propertyRange: [number, number],
+    propertyRangeMode: "within" | "outside"
+): Promise<string> {
+    const [min, max] = propertyRange;
+
+    if (!Number.isFinite(min) || !Number.isFinite(max) || min > max) {
+        console.warn("Invalid property range");
+        return "/*/*/-999999999";
+    }
+
+    // Excluded selections left out, as for the range limits the card shows
+    const atoms = await molecule.gemmiAtomsForCid(selectionCid, true);
+
+    const matchingAtoms = atoms.filter(atom => {
+        const value = atom[propertyName];
+
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+            return false;
+        }
+
+        return propertyRangeMode === "within"
+            ? value >= min && value <= max
+            : value < min || value > max;
+    });
+
+    return matchingAtoms.map(atom => {
+        const altLoc = atom.alt_loc ? `:${atom.alt_loc}` : "";
+        const residueName = atom.res_name ? `(${atom.res_name})` : "";
+
+        return `/${atom.mol_name}/${atom.chain_id}/${atom.res_no}${residueName}/${atom.name.trim()}${altLoc}`;
+    }).join("||") || "/*/*/-999999999";
+}
 export interface BuildColourRuleParams {
     useDefaultColours: boolean;
     colourMode: string;
@@ -278,7 +394,7 @@ export function getNonCustomAlpha(colourMode: string, nonCustomOpacity: number):
 
 export interface CreateRepresentationParams {
     representationStyle: RepresentationStyles;
-    ruleType?: "ligands" | "cid" | "molecule" | "chain" | "residue-range" | "neighbourhood";
+    ruleType?: RepresentationRuleType;
     molecule: MoorhenMolecule;
     /**
      * When provided, the existing representation is updated in place (edit mode)
@@ -294,6 +410,8 @@ export interface CreateRepresentationParams {
     excludeNeighbours?: boolean;
     neighboursCid?: string;
     neighboursDistance?: number;
+    /** The molecule neighboursCid is in (uniqueId), if not this one: a pocket around a docked ligand */
+    neighboursMoleculeUid?: string;
     sequenceResidueRange?: [number, number] | null ;
     cid?: string;
     /** Colour-related options (default to default colours) */
@@ -314,7 +432,21 @@ export interface CreateRepresentationParams {
     m2tParams?: m2tParameters | null;
     residueEnvironmentOptions?: residueEnvironmentOptions | null;
     gaussianSurfaceSettings?: gaussianSurfSettings | null;
+    /**
+     * A "Worm"'s own options (any not given keep their defaults; null: the general ones). Where its
+     * radii come from: each residue's B-factor (the default), one radius, or a radius per residue in
+     * angstroms, e.g.
+     * `{ radiusSource: "custom", residueRadii: [{ chainId: "A", resNo: 34, radius: 2.5 }] }`
+     * (`radiusAniso: [x, y, z]` in place of `radius` for different radii along x, y and z).
+     */
+    wormOptions?: Partial<wormOptions> | null;
     nonCustomOpacity?: number | null;
+    /**
+     * Whether the surface thickens where it is seen edge-on. The companion to nonCustomOpacity
+     * and carried beside it for the same reason: a scene rebuilds its representations from
+     * these params, so anything missing here is dropped when a scene is shown.
+     */
+    viewDependentTransparency?: boolean;
     hbondedTo?: boolean;
     /**
      * Unique ID for the new representation (e.g. to restore one from MoleculeRepresentation.backup()).
@@ -325,6 +457,15 @@ export interface CreateRepresentationParams {
     visible?: boolean;
     /** The visibility toggle shown in the UI, which can differ from `visible` when the whole molecule is hidden (default true). */
     interfaceVisible?: boolean;
+
+    /**
+     * Narrow the selection to the atoms whose `propertyName` (from atomInfo) is within, or
+     * outside (`propertyRangeMode`), `propertyRange`. Off by default.
+     */
+    propertyFilter?: boolean;
+    propertyRange?: [number, number];
+    propertyName?: AtomProperty;
+    propertyRangeMode?: "within" | "outside";    
 }
 
 /**
@@ -346,6 +487,8 @@ export interface RepresentationBackup {
     excludeNeighbours: boolean;
     neighboursCid: string;
     neighboursDistance: number;
+    /** Absent in backups written before it existed */
+    neighboursMoleculeUid?: string;
     hbondedTo: boolean;
     useDefaultColours: boolean;
     colourMode: string;
@@ -357,11 +500,19 @@ export interface RepresentationBackup {
     m2tParams: m2tParameters | null;
     residueEnvironmentOptions: residueEnvironmentOptions | null;
     gaussianSurfaceSettings: gaussianSurfSettings | null;
+    /** A "Worm"'s own; null for a worm with the general ones, and for other styles */
+    wormOptions: wormOptions | null;
     nonCustomOpacity: number | null;
+    /** Whether the surface thickens where it is seen edge-on. */
+    viewDependentTransparency: boolean;
     uniqueId: string;
     isCustom: boolean;
     visible: boolean;
     interfaceVisible: boolean;
+    propertyFilter: boolean;
+    propertyRange: [number, number];
+    propertyName: AtomProperty;
+    propertyRangeMode: "within" | "outside";
 }
 
 /**
@@ -379,6 +530,12 @@ export interface BuildRepresentationParams {
     sideChainOnly: boolean;
     chainName: string | null;
     sequenceResidueRange: [number, number] | null;
+    propertyFilter: boolean;
+    /** The selection before the property filter narrowed it to a list of atoms; null when not filtered. */
+    unfilteredCid: string | null;
+    propertyRange: [number, number];
+    propertyName: AtomProperty;
+    propertyRangeMode: "within" | "outside";
 }
 
 /**
@@ -398,6 +555,11 @@ export function cidBuildParams(representation: MoleculeRepresentation): BuildRep
         sideChainOnly: representation.cid?.includes("!O,C,N") ?? false,
         chainName: null,
         sequenceResidueRange: null,
+        propertyFilter: false,
+        unfilteredCid: null,
+        propertyRange: [0, 100],
+        propertyName: "tempFactor",
+        propertyRangeMode: "within",
     };
 }
 
@@ -418,7 +580,9 @@ export function extractRepresentationParams(representation: MoleculeRepresentati
     return {
         representationStyle: representation.style,
         ruleType: snapshot.ruleType,
-        cid: representation.cid,
+        // A filtered rep's cid is the atom list the filter produced: edit and rebuild from the
+        // selection it was filtered from
+        cid: (snapshot.propertyFilter && snapshot.unfilteredCid) || representation.cid,
         chainName: snapshot.chainName,
         sequenceResidueRange: copy(snapshot.sequenceResidueRange),
         notHOH: snapshot.notHOH,
@@ -428,6 +592,7 @@ export function extractRepresentationParams(representation: MoleculeRepresentati
         excludeNeighbours: representation.excludeNeighbours,
         neighboursCid: representation.neighboursCid,
         neighboursDistance: representation.neighboursDistance,
+        neighboursMoleculeUid: representation.neighboursMoleculeUid ?? "",
         hbondedTo: representation.hbondedTo,
         useDefaultColours: representation.useDefaultColourRules,
         colourMode: snapshot.colourMode,
@@ -439,11 +604,17 @@ export function extractRepresentationParams(representation: MoleculeRepresentati
         m2tParams: representation.useDefaultM2tParams ? null : copy(representation.m2tParams),
         residueEnvironmentOptions: representation.useDefaultResidueEnvironmentOptions ? null : copy(representation.residueEnvironmentOptions),
         gaussianSurfaceSettings: representation.useDefaultGaussianSurfaceSettings ? null : copy(representation.gaussianSurfaceSettings),
+        wormOptions: representation.style === "Worm" && !representation.useDefaultWormOptions ? copy(representation.wormOptions) : null,
         nonCustomOpacity: representation.nonCustomOpacity,
+        viewDependentTransparency: representation.viewDependentTransparency,
         uniqueId: representation.uniqueId,
         isCustom: representation.isCustom,
         visible: representation.visible,
         interfaceVisible: representation.interfaceOption.visible ?? representation.visible,
+        propertyFilter: snapshot.propertyFilter ?? false,
+        propertyRange: copy(snapshot.propertyRange ?? [0, 100]),
+        propertyName: representation.buildParams?.propertyName ?? "tempFactor",
+        propertyRangeMode: representation.buildParams?.propertyRangeMode ?? "within",
     };
 }
 
@@ -484,6 +655,7 @@ export async function createRepresentation(params: CreateRepresentationParams): 
         excludeNeighbours = existingParams?.excludeNeighbours ?? false,
         neighboursCid = existingParams?.neighboursCid ?? "",
         neighboursDistance = existingParams?.neighboursDistance ?? 6.0,
+        neighboursMoleculeUid = existingParams?.neighboursMoleculeUid ?? "",
         sequenceResidueRange = existingParams?.sequenceResidueRange ?? null,
         cid = existingParams?.cid ?? "/*/*/*/*:*",
         colourMode = existingParams?.colourMode ?? "custom",
@@ -495,9 +667,15 @@ export async function createRepresentation(params: CreateRepresentationParams): 
         bondOptions = existingParams?.bondOptions ?? undefined,
         m2tParams = existingParams?.m2tParams ?? undefined,
         residueEnvironmentOptions = existingParams?.residueEnvironmentOptions ?? undefined,
+        wormOptions = existingParams?.wormOptions ?? undefined,
         nonCustomOpacity = existingParams?.nonCustomOpacity ?? undefined,
+        viewDependentTransparency = existingParams?.viewDependentTransparency ?? false,
         hbondedTo = existingParams?.hbondedTo ?? false,
         existingRepresentation,
+        propertyFilter: propertyFilterInput = existingParams?.propertyFilter ?? false,
+        propertyRange = existingParams?.propertyRange ?? [0, 100],
+        propertyName = existingParams?.propertyName ?? "tempFactor",
+        propertyRangeMode = existingParams?.propertyRangeMode ?? "within",
     } = params;
     // ncsColourRule may come in serialised form (e.g. from a backup)
     let ncsColourRule: ColourRule | null = null;
@@ -522,8 +700,8 @@ export async function createRepresentation(params: CreateRepresentationParams): 
 
     let chainName = params.chainName ?? existingParams?.chainName ?? null;
     if (!chainName && (ruleType === "chain" || ruleType === "residue-range")) {
-        console.log(`Impossible to create new representation: ${ruleType} require chainName`);
-        return;
+        console.log(`Impossible to create new representation: ${ruleType} requires chainName`);
+        return null;
     }
 
     let cidSelection = buildCidSelection({
@@ -540,16 +718,32 @@ export async function createRepresentation(params: CreateRepresentationParams): 
         neighboursDistance,
         sequenceResidueRange,
         cid,
+        neighboursMoleculeUid,
     });
+
     if (!cidSelection) {
         console.warn("Invalid CID selection to create a custom representation");
         return null;
     }
-    // A selection rebuilt from its rule shows all models: keep the model of the given CID (a
-    // multi-model molecule showing one model, restored from a backup or edited)
+
+    // Rebuilt selections should retain the model selected by the original representation.
     const model = cidModel(cid);
     if (model !== null && ruleType !== "cid" && ruleType !== "ligands") {
         cidSelection = withCidModel(cidSelection, model);
+    }
+
+    // Narrow the selection to the atoms passing the property filter before drawing. Only an
+    // atom selection can be filtered: the flag is ignored with any other rule.
+    const propertyFilter = propertyFilterInput && ruleType === "cid";
+    const unfilteredCid = propertyFilter ? cidSelection : null;
+    if (propertyFilter) {
+        cidSelection = await buildPropertyRangeCid(
+            molecule,
+            cidSelection,
+            propertyName,
+            propertyRange,
+            propertyRangeMode
+        );
     }
 
     const colourRule = params.colourRules !== undefined ? undefined : await buildColourRule({
@@ -590,6 +784,7 @@ export async function createRepresentation(params: CreateRepresentationParams): 
     representation.neighboursDistance = neighboursDistance;
     representation.excludeNeighbours = excludeNeighbours;
     representation.neighboursCid = neighboursCid;
+    representation.neighboursMoleculeUid = neighboursMoleculeUid;
     representation.hbondedTo = hbondedTo;
     representation.hbondedToCid = neighboursCid;
     representation.colourRules =
@@ -604,7 +799,9 @@ export async function createRepresentation(params: CreateRepresentationParams): 
     representation.setBondOptions(bondOptions);
     representation.setM2tParams(m2tParams);
     representation.setResidueEnvOptions(residueEnvironmentOptions);
+    representation.setWormOptions(wormOptions);
     representation.setNonCustomOpacity(nonCustomOpacity);
+    representation.setViewDependentTransparency(!!viewDependentTransparency);
     representation.interfaceOption.selectionType = ruleType !== "neighbourhood" ? ruleType : "molecule";
     representation.interfaceOption.visible = params.interfaceVisible ?? true;
     // Snapshot the params that would be lossy to reconstruct later, so edit mode
@@ -618,6 +815,11 @@ export async function createRepresentation(params: CreateRepresentationParams): 
         sideChainOnly,
         chainName,
         sequenceResidueRange,
+        propertyFilter,
+        unfilteredCid,
+        propertyRange,
+        propertyName,
+        propertyRangeMode,
     };
 
     const visible = params.visible ?? true;

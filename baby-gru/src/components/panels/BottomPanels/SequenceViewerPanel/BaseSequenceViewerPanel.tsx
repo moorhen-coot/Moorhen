@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { MoorhenSequenceViewer, MoorhenSequenceViewerSequence } from "@/components/sequence-viewer";
+import type { GradientColourTable, GradientPreset } from "@/components/inputs/MoorhenGradientPicker/gradientPresets";
 import { MoorhenSelectionToSeqViewer, handleResiduesSelection, useHoveredResidueSubscription } from "@/components/sequence-viewer/utils";
 import { RootState, setHoveredAtom } from "@/store";
 import type { MoorhenMolecule } from "@/utils/MoorhenMolecule";
@@ -12,6 +13,7 @@ export interface BaseSequenceViewerPanelProps {
     showValidationData?: boolean;
     nameColumnWidth?: number;
     validationTracks?: string[];
+    validationGradient?: GradientPreset | GradientColourTable;
     showTitleBar?: boolean;
     columnWidth?: number;
 }
@@ -27,12 +29,14 @@ export const BaseSequenceViewerPanel = ({
     showValidationData = false,
     nameColumnWidth,
     validationTracks,
+    validationGradient,
     showTitleBar = false,
     columnWidth = 1,
 }: BaseSequenceViewerPanelProps) => {
     const dispatch = useDispatch();
     const moleculeList = useSelector((state: RootState) => state.molecules.moleculeList);
     const residueSelection = useSelector((state: RootState) => state.generalStates.residueSelection);
+    const viewOnly = useSelector((state: RootState) => state.generalStates.viewOnly);
 
     const molecule: MoorhenMolecule | null = useMemo(() => {
         return moleculeList.length > 0
@@ -53,10 +57,10 @@ export const BaseSequenceViewerPanel = ({
 
     const residueSelectionCallback = useCallback(
         (selection) => {
-            if (!molecule) return;
+            if (!molecule || viewOnly) return;
             handleResiduesSelection(selection, molecule, dispatch);
         },
-        [molecule, dispatch]
+        [molecule, dispatch, viewOnly]
     );
 
     const handleHoverResidue = useCallback(
@@ -85,6 +89,7 @@ export const BaseSequenceViewerPanel = ({
             showValidationData={showValidationData}
             nameColumnWidth={nameColumnWidth}
             validationTracks={validationTracks}
+            validationGradient={validationGradient}
             columnWidth={columnWidth}
         />
     );

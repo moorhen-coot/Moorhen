@@ -41,11 +41,11 @@ const updateValidationData = async (moorhenInstance: MoorhenInstance, molecule: 
 
 
             const geoValidationData = await moorhenInstance.cootCommand.getGeoValidationData(molecule.molNo);
-            addValidationDataToSeqViewerSequences(sequences, geoValidationData, "Geometry", undefined, undefined, scaleRMSZ);
+            addValidationDataToSeqViewerSequences(sequences, geoValidationData, "Geometry", undefined, scaleRMSZ);
             // console.log(geoValidationData);
 
             const BValidationData = await moorhenInstance.cootCommand.getBValidationData(molecule.molNo);
-            addValidationDataToSeqViewerSequences(sequences, BValidationData, "B Factor", "mpl Viridis", undefined, (value) => { return Math.min(value / 100 , 1); });
+            addValidationDataToSeqViewerSequences(sequences, BValidationData, "B Factor", undefined, (value) => { return Math.min(value / 100 , 1); });
 
             if (!skipDensity) {
                 // const MMRRCC = (await moorhenInstance.commandCentre.cootCommand(
@@ -62,7 +62,6 @@ const updateValidationData = async (moorhenInstance: MoorhenInstance, molecule: 
                 //     sequences,
                 //     cootMMRCCToSeqViewer(MMRRCC.data.result.result),
                 //     "Density",
-                //     undefined,
                 //     true,              
                 // );
 
@@ -74,9 +73,7 @@ const updateValidationData = async (moorhenInstance: MoorhenInstance, molecule: 
                     sequences,
                     cootValidationDataToSeqViewer(newCootDensityCorrelationData, "Density Correlation"),
                     "Density",
-                    "mpl Viridis",
                     true,
-                    
                 );
 
                 const qScore = await moorhenInstance.cootCommand.getQScore(molecule.molNo, map);
@@ -84,9 +81,7 @@ const updateValidationData = async (moorhenInstance: MoorhenInstance, molecule: 
                     sequences,
                     cootValidationDataToSeqViewer(qScore, "Q Score"),
                     "Density",
-                    "mpl Viridis",
                     true,
-                    
                 );
             }
             molecule.seqViewerData = sequences;
@@ -97,7 +92,9 @@ export const ValidationPanel = () => {
     const moorhenInstance = useMoorhenInstance();
 
     const validationOption = useSelector((state: RootState) => state.bottomPanels.validationOption);
+    const validationGradient = useSelector((state: RootState) => state.bottomPanels.validationGradient);
     const dispatch = useDispatch();
+    const store = useStore<RootState>();
     const [isLoading, setIsLoading] = useState<boolean>(false);
 
     const moleculeList = useSelector((state: RootState) => state.molecules.moleculeList);
@@ -120,7 +117,17 @@ export const ValidationPanel = () => {
         }
         const sequences = await updateValidationData(moorhenInstance, molecule, mapNo);
         if (sequences) {
-            dispatch(setValidationOption({ ...validationOption, availableData: sequences[0]?.validationTracks?.map(track => track.name) ?? [] }));
+            // Only availableData, merged into the options as they are now: the user may have changed them (the
+            // selection included) while this ran, and writing back the ones this render saw would undo that,
+            // and refetch the old selection, whose update would undo the new one, and so on.
+            const availableData = sequences[0]?.validationTracks?.map(track => track.name) ?? [];
+            const current = store.getState().bottomPanels.validationOption;
+            const unchanged =
+                current.availableData?.length === availableData.length &&
+                current.availableData.every((name, index) => name === availableData[index]);
+            if (!unchanged) {
+                dispatch(setValidationOption({ ...current, availableData }));
+            }
             // setValidationState({ molUID: molecule.uniqueId, mapUID: validationOption.selectedMap, sequences });
         }
     };
@@ -160,6 +167,7 @@ export const ValidationPanel = () => {
             showValidationData={true}
             nameColumnWidth={4}
             validationTracks={validationOption.shownData ?? []}
+            validationGradient={validationGradient}
             columnWidth={validationOption.columnWidth}
         /></OverlayModal>
         </div>
