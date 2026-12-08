@@ -6,10 +6,10 @@ index e8b57d844f..62f0bf26a1 100644
  
  #ifdef HAVE_CXX_THREAD
  #include <thread>
-+#include <set>
-+#include <algorithm>
  #include <future>
  #endif
++#include <set>
++#include <algorithm>
  
 @@ -1276,6 +1278,31 @@ coot::atom_overlaps_container_t::is_inside_another_ligand_atom(int idx,
  }
