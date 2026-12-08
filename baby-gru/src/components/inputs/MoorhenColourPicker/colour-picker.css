@@ -28,3 +28,14 @@
     font: inherit;
     text-transform: uppercase;
 }
+
+/* The swatch and its "(Opacity n)" note (showOpacity), kept together as one item. */
+.moorhen__colour-picker-with-opacity {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+.moorhen__colour-picker-opacity {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
