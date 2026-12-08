@@ -17,6 +17,8 @@ import { ColourRule, ColourRuleType } from "./MoorhenColourRule";
 import { MoleculeRepresentation, RepresentationStyles, gaussianSurfSettings, m2tParameters, residueEnvironmentOptions } from "./Representation/MoorhenMoleculeRepresentation";
 import type { wormOptions } from "./Representation/wormRadii";
 import { cidBuildParams } from "./Representation/RepresentationBuilder";
+import { groupLinksForCoot, planCrossRepresentationLinks, readConnections } from "./Representation/crossRepresentationLinks";
+import type { PlannedLink } from "./Representation/crossRepresentationLinks";
 import {
     centreOnGemmiAtoms,
     doDownload,
@@ -206,6 +208,22 @@ export class MoorhenMolecule {
     moleculeCardState: { showXpidList: boolean };
     private _seqViewerData: SeqElement[]
     moleculeChangedCallbacks: ((molecule: string, changeType: string) => void)[];
+    /**
+     * Links drawn between two bond representations, one internal layer per representation whose
+     * style they take (see crossRepresentationLinks.ts). Not in `representations`: they are not
+     * something to list, edit or delete, and follow the representations they join.
+     */
+    crossRepresentationLinkLayers: Map<string, { layer: moorhen.MoleculeRepresentation; signature: string }> = new Map();
+    /**
+     * The representations that held an end of a link at the last look. They are asked to report
+     * their changes whatever their style now is (see notifyCrossRepresentationLinks).
+     */
+    crossRepresentationLinkParticipants: Set<string> = new Set();
+    private crossLinksTimer: ReturnType<typeof setTimeout> | null = null;
+    private crossLinksRunning: Promise<void> | null = null;
+    private crossLinksAgain = false;
+    private crossLinksDisposed = false;
+    private cootColourStateQueue: Promise<unknown> = Promise.resolve();
 
     constructor(moorhenInstance: MoorhenInstance) {
         this.type = "molecule";
@@ -756,6 +774,10 @@ export class MoorhenMolecule {
      * @param {boolean} [doJournal=true] - Record the deletion in the command history (false for a molecule that never made it into the session, e.g. a file a batch failed to load)
      */
     async delete(popBackImol: boolean = false, doJournal: boolean = true): Promise<moorhen.WorkerResponse> {
+        this.crossLinksDisposed = true;
+        if (this.crossLinksTimer) clearTimeout(this.crossLinksTimer);
+        this.crossRepresentationLinkLayers.forEach(({ layer }) => layer.deleteBuffers());
+        this.crossRepresentationLinkLayers.clear();
         this.hoverRepresentation?.deleteBuffers();
         this.unitCellRepresentation?.deleteBuffers();
         this.environmentRepresentation?.deleteBuffers();
@@ -1770,6 +1792,143 @@ export class MoorhenMolecule {
             this.representations.forEach(representation => (representation.style === style ? representation.deleteBuffers() : null));
             this.representations = this.representations.filter(representation => representation.style !== style);
         }
+    }
+
+    /**
+     * Run `work` with this molecule's colour state in Coot to itself.
+     *
+     * Coot keeps one set of user colour rules per molecule, and a representation sets its own just
+     * before asking for its mesh (applyColourRules, then getBufferObjects). Two of those running at
+     * once can each set their rules and then build with the other's. Taking turns here keeps each
+     * set of rules with the mesh it was set for.
+     */
+    withCootColourState<T>(work: () => Promise<T>): Promise<T> {
+        const run = this.cootColourStateQueue.then(work, work);
+        this.cootColourStateQueue = run.catch(() => undefined);
+        return run;
+    }
+
+    /**
+     * Look again, shortly, at which links need drawing between bond representations. Called by a
+     * bond representation whenever it is drawn, shown, hidden or cleared; the short wait turns the
+     * several calls of one change (a redraw clears, then builds) into one look.
+     */
+    scheduleCrossRepresentationLinksUpdate(): void {
+        if (this.crossLinksDisposed) return;
+        if (this.crossLinksTimer) clearTimeout(this.crossLinksTimer);
+        this.crossLinksTimer = setTimeout(() => {
+            this.crossLinksTimer = null;
+            if (this.crossLinksRunning) {
+                this.crossLinksAgain = true;
+                return;
+            }
+            this.crossLinksRunning = this.updateCrossRepresentationLinks()
+                .catch(err => console.warn("Drawing links between representations failed", err))
+                .finally(() => {
+                    this.crossLinksRunning = null;
+                    if (this.crossLinksAgain) {
+                        this.crossLinksAgain = false;
+                        this.scheduleCrossRepresentationLinksUpdate();
+                    }
+                });
+        }, 30);
+    }
+
+    /**
+     * Draw the links whose two atoms are in different visible bond representations and in no one
+     * of them, each in the style of the representation that owns it (see crossRepresentationLinks.ts),
+     * and take away those that no longer qualify.
+     */
+    async updateCrossRepresentationLinks(): Promise<void> {
+        if (this.crossLinksDisposed) return;
+        if (this.atomsDirty) await this.updateAtoms();
+        if (!this.gemmiStructure || this.gemmiStructure.isDeleted()) return;
+
+        const participants = new Set<string>();
+        const plan = planCrossRepresentationLinks(
+            readConnections(this.gemmiStructure),
+            this.representations.map(representation => ({
+                uniqueId: representation.uniqueId,
+                style: representation.style,
+                visible: representation.visible,
+                restrictToNeighbours: representation.restrictToNeighbours,
+                hbondedTo: representation.hbondedTo,
+                atoms: representation.buffers?.[0]?.atoms,
+            })),
+            participants
+        );
+        this.crossRepresentationLinkParticipants = participants;
+
+        const byOwner = new Map<string, PlannedLink[]>();
+        for (const planned of plan) {
+            if (!byOwner.has(planned.ownerId)) byOwner.set(planned.ownerId, []);
+            byOwner.get(planned.ownerId).push(planned);
+        }
+
+        let changed = false;
+        for (const [ownerId, { layer }] of this.crossRepresentationLinkLayers) {
+            if (!byOwner.has(ownerId)) {
+                layer.deleteBuffers();
+                this.crossRepresentationLinkLayers.delete(ownerId);
+                changed = true;
+            }
+        }
+
+        for (const [ownerId, links] of byOwner) {
+            const owner = this.representations.find(representation => representation.uniqueId === ownerId);
+            if (!owner) continue;
+            const selections = groupLinksForCoot(links);
+            // The owner's last build stands for its colours and bond options: when it is rebuilt,
+            // its links are too.
+            const signature = `${owner.buildCount}|${selections.join(" ")}`;
+            let entry = this.crossRepresentationLinkLayers.get(ownerId);
+            let rebuilt = false;
+
+            if (!entry || entry.signature !== signature) {
+                const objects = await this.withCootColourState(async () => {
+                    await owner.applyColourRules();
+                    const bondArgs = owner.getBondArgs(owner.style);
+                    const meshes = [];
+                    for (const cid of selections) {
+                        const response = (await this.commandCentre.cootCommand(
+                            {
+                                returnType: "instanced_mesh_bonds_only",
+                                command: "get_bonds_mesh_for_selection_instanced",
+                                commandArgs: [this.molNo, cid, ...bondArgs],
+                            },
+                            false
+                        )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
+                        const mesh = response.data.result.result;
+                        if (mesh?.instance_origins?.[0]?.some((origins: number[]) => origins.length > 0)) {
+                            meshes.push({ ...mesh, pick_info: {} });
+                        }
+                    }
+                    return meshes;
+                });
+                if (this.crossLinksDisposed) return;
+                if (!entry) {
+                    const layer = new MoleculeRepresentation("crossRepresentationLinks", null, this.commandCentre);
+                    layer.setParentMolecule(this);
+                    entry = { layer, signature };
+                    this.crossRepresentationLinkLayers.set(ownerId, entry);
+                }
+                entry.signature = signature;
+                entry.layer.deleteBuffers();
+                entry.layer.buildBuffers(objects);
+                entry.layer.visible = true;
+                changed = rebuilt = true;
+            }
+            // Like the representation it belongs to. Fresh buffers are opaque, whatever the layer
+            // was set to before.
+            if ((rebuilt && owner.nonCustomOpacity < 0.99) || entry.layer.nonCustomOpacity !== owner.nonCustomOpacity) {
+                entry.layer.setNonCustomOpacity(owner.nonCustomOpacity);
+            }
+            if (owner.viewDependentTransparency !== entry.layer.viewDependentTransparency) {
+                entry.layer.setViewDependentTransparency(owner.viewDependentTransparency);
+            }
+        }
+
+        if (changed) this.store.dispatch(setRequestDrawScene(true));
     }
 
     /**
