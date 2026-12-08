@@ -374,6 +374,13 @@ getgsl() {
 #                                         hydrogens out of the heavy-atom analysis, whose
 #                                         neighbour-angle test rejected bonds whose H pointed
 #                                         at the acceptor (5a90 A215 OG1 - A128 O)
+#   coot-contact-dots-env-atoms.patch     not yet sent upstream: contact_dots_for_ligand()
+#                                         took its environment atoms from an atom selection
+#                                         (a pass over the whole molecule per call), so the
+#                                         hydroxyl spin search added to reduce in d7ed7e5187
+#                                         was O(n_atoms^2): add_hydrogen_atoms() on 5fjj took
+#                                         ~160 s. Also skip non-matching links cheaply in
+#                                         is_linked() and is_angle_related_via_link().
 #
 # Each patch is the diff of the pull request named beside it, less the files that
 # the pull request adds (#439 adds a test program, api/test-thread-limits.cc). A
@@ -387,7 +394,7 @@ getgsl() {
 # patch whose changes are already upstream is reported as "already applied", but
 # unapplycootpatches would then reverse those upstream changes whenever another
 # patch has left the tree modified.
-coot_patches="coot-thread-limits.patch coot-fit-ligand-map-reference.patch coot-carbohydrate-bonds.patch coot-hbonds-ignore-hydrogens.patch"
+coot_patches="coot-thread-limits.patch coot-fit-ligand-map-reference.patch coot-carbohydrate-bonds.patch coot-hbonds-ignore-hydrogens.patch coot-contact-dots-env-atoms.patch"
 
 applycootpatches() {
     for p in $coot_patches; do
