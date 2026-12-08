@@ -39,6 +39,7 @@ import { CommandCentre } from "@/InstanceManager/CommandCentre/index";
 import { fetchMonomerDictionary } from "./monomerLibrary";
 import { queueMoleculeRecord, queuedMoleculeRecord } from "./moleculeRecords";
 import { ALL_MOLECULES, readDictionary, splitDictionary } from "./dictionaries";
+import { SymmetryOperatorInfo, symmetryOperatorCode } from "./symmetryOperatorCode";
 
 export type ResidueInfo = {
     resCode: string;
@@ -172,6 +173,8 @@ export class MoorhenMolecule {
     biomolOn: boolean;
     symmetryRadius: number;
     symmetryMatrices: number[][][];
+    /** PDB-style n_klm name of each of symmetryMatrices ("" where there is none, e.g. assemblies). */
+    symmetryOperators: string[];
     gaussianSurfaceSettings: gaussianSurfSettings;
     isDarkBackground: boolean;
     defaultBondOptions: moorhen.cootBondOptions;
@@ -235,6 +238,7 @@ export class MoorhenMolecule {
         this.biomolOn = false;
         this.symmetryRadius = 25;
         this.symmetryMatrices = [];
+        this.symmetryOperators = [];
         this.isDarkBackground = false;
         this.atomCount = null;
         this.gaussianSurfaceSettings = {
@@ -403,6 +407,7 @@ export class MoorhenMolecule {
      */
     fetchBiomoleculeMatrix(): void {
         this.symmetryMatrices = [];
+        this.symmetryOperators = [];
         if (this.biomolOn) {
             const assemblies = this.gemmiStructure.assemblies;
             const n_assembly = assemblies.size();
@@ -482,6 +487,7 @@ export class MoorhenMolecule {
                         mat16.push(matrot[15]);
 
                         this.symmetryMatrices.push(mat16);
+                        this.symmetryOperators.push("");
                         transform.delete();
                         vec.delete();
                         mat.delete();
@@ -506,6 +512,7 @@ export class MoorhenMolecule {
     async fetchSymmetryMatrix(): Promise<void> {
         if (!this.symmetryOn) {
             this.symmetryMatrices = [];
+            this.symmetryOperators = [];
         } else {
             const originState = this.store.getState().sceneSettings.origin;
             const selectionCentre: number[] = originState.map(coord => -coord);
@@ -516,8 +523,9 @@ export class MoorhenMolecule {
                     commandArgs: [this.molNo, this.symmetryRadius, ...selectionCentre],
                 },
                 false
-            )) as moorhen.WorkerResponse<{ matrix: number[][] }[]>;
+            )) as moorhen.WorkerResponse<({ matrix: number[][] } & SymmetryOperatorInfo)[]>;
             this.symmetryMatrices = response.data.result.result.map(symm => symm.matrix);
+            this.symmetryOperators = response.data.result.result.map(symm => symmetryOperatorCode(symm) ?? "");
         }
     }
 

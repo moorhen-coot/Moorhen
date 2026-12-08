@@ -68,6 +68,8 @@ export class DisplayBuffer {
     atoms: moorhen.AtomInfo[];
     symmetryAtoms: {chain_id: string, has_altloc: boolean, mol_name: string, serial: number, res_no:string, res_name:string, name: string, charge: number, tempFactor: number, pos: vec3, element: string}[][];
     symmetryMatrices: number[];
+    /** PDB-style n_klm name of each of symmetryMatrices, "" where unknown. */
+    symmetryOperators: string[];
     changeColourWithSymmetry: boolean;
     triangleVertexRealNormalBuffer: MGWebGLBuffer[];
     triangleVertexNormalBuffer: MGWebGLBuffer[];
@@ -159,6 +161,7 @@ export class DisplayBuffer {
         this.alphaChanged = false;
         this.atoms = [];
         this.symmetryMatrices = [];
+        this.symmetryOperators = [];
         this.clearBuffers(null); // nothing has been created yet
         this.symmetryAtoms = []
         this.changeColourWithSymmetry = true;

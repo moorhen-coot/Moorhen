@@ -1895,6 +1895,7 @@ export class MoleculeRepresentation {
                 // Only meshes: text-label and image records ride along in buffers, frozen by the store.
                 if (!("bufferTypes" in displayObject)) return;
                 displayObject.symmetryMatrices = this.parentMolecule.symmetryMatrices;
+                displayObject.symmetryOperators = this.parentMolecule.symmetryOperators ?? [];
                 displayObject.updateSymmetryAtoms();
             });
         }
