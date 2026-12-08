@@ -1013,7 +1013,9 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
     }, [zoom,quat,originState,cameraSnap])
 
     return  <>
-                <figure style={{position: "absolute", top: 0, left: 0, width: `${width}px`, height: `${height}px`, margin: "0px"}}>
+                {/* Isolated, so that the 2D objects drawn behind the scene (z-index -1, Moorhen2DOverlay) go
+                    under the 3D view but stay above whatever is behind the figure. */}
+                <figure style={{position: "absolute", top: 0, left: 0, width: `${width}px`, height: `${height}px`, margin: "0px", isolation: "isolate"}}>
                 <MGWebGL
                     ref={glRef}
                     onAtomHovered={(enableAtomHovering && !isRotatingAtoms && !isDraggingAtoms && !isChangingRotamers) ? props.onAtomHovered : null}

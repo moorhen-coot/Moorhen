@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useDispatch, useSelector, useStore } from "react-redux";
 import type { RootState } from "../../store/MoorhenReduxStore";
-import { setSelected2DObject } from "../../store/generalStatesSlice";
+import { setEdit2DPoints, setSelected2DObject } from "../../store/generalStatesSlice";
 import { updateOverlay } from "../../store/overlaysSlice";
 import type { Overlay2DObject, Overlay2DSvgPath, Overlay2DTextFrac } from "../../store/overlaysSlice";
 import {
@@ -113,6 +113,7 @@ export const Overlay2DHandles = () => {
     const store = useStore<RootState>();
     const overlays = useSelector((state: RootState) => state.overlays);
     const selectedId = useSelector((state: RootState) => state.generalStates.selected2DObjectId);
+    const editPoints = useSelector((state: RootState) => state.generalStates.edit2DPoints);
     const width = useSelector((state: RootState) => state.sceneSettings.GlViewportWidth);
     const height = useSelector((state: RootState) => state.sceneSettings.GlViewportHeight);
     const editing = useSelector(
@@ -188,7 +189,11 @@ export const Overlay2DHandles = () => {
             dispatch(setSelected2DObject(hit ? hit.uniqueId : null));
         };
         const onKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape" && store.getState().generalStates.selected2DObjectId) dispatch(setSelected2DObject(null));
+            if (event.key !== "Escape") return;
+            // Out of editing the points first, then deselected.
+            const general = store.getState().generalStates;
+            if (general.edit2DPoints) dispatch(setEdit2DPoints(false));
+            else if (general.selected2DObjectId) dispatch(setSelected2DObject(null));
         };
         figure.addEventListener("mousedown", onDown, true);
         figure.addEventListener("mouseup", onUp, true);
@@ -256,6 +261,14 @@ export const Overlay2DHandles = () => {
     };
 
     const stopListening = useRef<(() => void) | null>(null);
+
+    /** A double-click on a polygon's handles switches between moving it and editing its points. */
+    const onDoubleClick = (event: React.MouseEvent) => {
+        const { selected } = latest.current;
+        if (!selected || selected.type !== "Polygon") return;
+        event.stopPropagation();
+        dispatch(setEdit2DPoints(!store.getState().generalStates.edit2DPoints));
+    };
 
     const endDrag = () => {
         stopListening.current?.();
@@ -400,6 +413,27 @@ export const Overlay2DHandles = () => {
                     />
                 );
             handles.push(outline);
+        } else if (frame && selected.type === "Polygon" && editPoints) {
+            // Editing the points: the corners alone, so that none of them sits under a resize
+            // handle. (On a square each corner was 6 px inside a box corner, and a resize often
+            // took the corner point instead.) Dragging inside the outline still moves it.
+            handles.push(
+                <polygon
+                    key="outline"
+                    points={pairsOf(selected.points)
+                        .map(p => localToScreen(frame, p).join(","))
+                        .join(" ")}
+                    fill={HANDLE_COLOUR}
+                    fillOpacity={0.04}
+                    stroke={HANDLE_COLOUR}
+                    strokeOpacity={0.7}
+                    strokeDasharray="4 3"
+                    strokeWidth={1}
+                    style={{ cursor: moveCursor, pointerEvents: "all" }}
+                    data-drag={JSON.stringify({ kind: "move" })}
+                />
+            );
+            pairsOf(selected.points).forEach((p, i) => dot(`vertex${i}`, localToScreen(frame, p), "move", { kind: "vertex", index: i }, 5.5));
         } else if (frame) {
             const corners = boxCorners(frame);
             const pivot = pivotOnScreen(frame);
@@ -449,7 +483,7 @@ export const Overlay2DHandles = () => {
                         square(`edge${i}`, p, resizeCursor(pivot, p), { kind: "rectEdge", index: i }, 7)
                     );
                 }
-                pairsOf(selected.points).forEach((p, i) => dot(`vertex${i}`, localToScreen(frame, p), "move", { kind: "vertex", index: i }, 4.5));
+                // The corner points are reshaped in Edit points (double-click, or the panel).
             }
         }
     }
@@ -461,6 +495,7 @@ export const Overlay2DHandles = () => {
             height={height}
             style={{ position: "absolute", top: 0, left: 0, zIndex: 10, pointerEvents: "none", overflow: "visible" }}
             onPointerDown={onPointerDown}
+            onDoubleClick={onDoubleClick}
             data-testid="overlay-2d-handles"
         >
             {handles}
