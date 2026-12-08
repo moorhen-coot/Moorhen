@@ -1492,14 +1492,14 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
                 }
             })
             this.environmentAtoms = []
-            const spacing = " ".repeat(400)
             near_atoms.forEach(atom => {
                 const atomLabel = parseAtomInfoLabel(atom);
                 if (this.environmentAtoms.length === 0 || (this.environmentAtoms[this.environmentAtoms.length - 1].length > 1)) {
                     this.environmentAtoms.push([]);
                 }
-                // The spacing + ")" adjusts the height/baseline so that they are same as click atom labels.
-                const label = atom.tempFactor.toFixed(2) + " " + atom.occupancy.toFixed(2) + spacing + ")"
+                // No padding: the atlas gives every string in a font the same height and baseline
+                // (TextCanvasTexture.lineBox), so these line up with clicked-atom labels as they are.
+                const label = atom.tempFactor.toFixed(2) + " " + atom.occupancy.toFixed(2)
                 //atom.label = atom.tempFactor.toFixed(2) + " " + atom.occupancy.toFixed(2) + spacing + ")"
                 //atom.label = atom.tempFactor.toFixed(2) + " " + atom.occupancy.toFixed(2) + " " + atomLabel
                 this.environmentAtoms[this.environmentAtoms.length - 1].push({atom:atom,label:label})
