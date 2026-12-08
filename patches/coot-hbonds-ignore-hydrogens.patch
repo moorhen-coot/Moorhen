@@ -1,0 +1,29 @@
+diff --git api/moorhen-h-bonds.cc api/moorhen-h-bonds.cc
+index dd39f0d386..68e5d573f7 100644
+--- api/moorhen-h-bonds.cc
++++ api/moorhen-h-bonds.cc
+@@ -21,6 +21,24 @@ molecules_container_t::get_h_bonds(int imol, const std::string &cid_str, bool mc
+    mol->SelectAtoms(SelHnd_all, 0, "*", mmdb::ANY_RES, "*", mmdb::ANY_RES, "*", "*", "*", "*", "*");
+    mol->Select(SelHnd_lig, mmdb::STYPE_ATOM, cid_str.c_str(), mmdb::SKEY_NEW);
+ 
++   // Leave hydrogens out of the heavy-atom analysis (h_bonds::get()). It never uses them as
++   // donors or acceptors, but it does take them as neighbours of the donor and acceptor, and
++   // rejects a bond when any neighbour-donor-acceptor angle is under 90 degrees - a test meant
++   // for the donor's heavy-atom antecedent (CB-OG1...O). A hydrogen pointing at its acceptor
++   // makes that angle near zero, so with hydrogens present the bonds that were best formed
++   // were the ones thrown out (5a90: Thr A215 OG1 to Gln A128 O vanished once hydrogens were
++   // added). Without them the result no longer depends on whether a model has hydrogens.
++   // Both selections, because the neighbour search runs over each.
++   //
++   // McDonald & Thornton mode measures from the hydrogens, so it keeps them.
++   //
++   if (! mcdonald_and_thornton) {
++      mol->SelectAtoms(SelHnd_all, 0, "*", mmdb::ANY_RES, "*", mmdb::ANY_RES, "*", "*", "*", "!H,D", "*",
++                       mmdb::SKEY_AND);
++      mol->SelectAtoms(SelHnd_lig, 0, "*", mmdb::ANY_RES, "*", mmdb::ANY_RES, "*", "*", "*", "!H,D", "*",
++                       mmdb::SKEY_AND);
++   }
++
+    if (debug) { // debug
+       int nSelAtoms;
+       mmdb::PPAtom local_SelAtom;
