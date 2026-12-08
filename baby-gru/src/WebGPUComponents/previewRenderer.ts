@@ -42,7 +42,7 @@ import { SkyboxLayer } from './skyboxLayer';
 import { DEFAULT_SKYBOX_FIELD_OF_VIEW, skyboxUniforms } from '../WebGLgComponents/skybox';
 import { SurfaceTextures } from './surfaceTextures';
 import { EffectMaps, EffectPasses, GBUFFER_DEPTH_FORMAT, GBUFFER_NORMAL_FORMAT, effectMargin, gbufferScale } from './effectPasses';
-import { DepthPeel, PEEL_COLOUR_FORMAT, PEEL_DEPTH_FORMAT, type PeelTargets, transparentLayers } from './depthPeel';
+import { DepthPeel, PEEL_COLOUR_FORMAT, PEEL_DEPTH_FORMAT, PEEL_OFFSET_FORMAT, type PeelTargets, transparentLayers } from './depthPeel';
 import { DepthBlur, depthBlurMargin } from './depthBlur';
 import { AnaglyphCombine, anaglyphUniforms } from './anaglyphCombine';
 import { type HoverHighlight, type HoverOverlay, NO_HIGHLIGHT, NO_HOVER, type SubBufferHighlight, hoverHighlight } from './hoverHighlight';
@@ -665,8 +665,8 @@ export class WebGPUPreviewRenderer {
         }
 
         const uniforms = frameUniforms(camera, target.width, target.height, this.frameData);
-        // Nothing to reflect if the sky could not be uploaded.
-        if (!skyReady) uniforms.fill(0, 108, 112);
+        // Nothing to reflect if the sky could not be uploaded (refraction does not need it).
+        if (!skyReady) uniforms.fill(0, 108, 110);
         const whole = uniforms.slice();
         // The projection is the frame's first 16 floats (Frame in previewShaders.ts).
         if (target.tile) narrowToTile(uniforms, target.tile, target.width, target.height);
@@ -767,13 +767,22 @@ export class WebGPUPreviewRenderer {
         const peelLayers = transparentLayers(camera, anyTransparent);
         let pass: GPURenderPassEncoder | null = null;
         let peel: PeelTargets | null = null;
+        // Peeled, the sky goes under the opaque scene at the end of its pass, so that refraction
+        // can see it; the transparent layers go over both. (Under, then over, is the same
+        // picture as over, then under.)
+        let skyDrawn = false;
         if (peelLayers > 0) {
             peel = this.depthPeel.ensure(target.colour.width, target.colour.height, peelLayers);
+            // Refraction reads the opaque picture back (depthPeel.ts): resolved as the pass ends.
+            const refracting = uniforms[110] > 0;
             // The opaque scene, multisampled, its depth kept to peel and composite against.
             const opaque = encoder.beginRenderPass({
                 label: "opaque",
                 timestampWrites: startTiming(),
-                colorAttachments: [{ view: target.colour.createView(), clearValue: clearColour, loadOp: "clear", storeOp: "store" }],
+                colorAttachments: [{
+                    view: target.colour.createView(), clearValue: clearColour, loadOp: "clear", storeOp: "store",
+                    resolveTarget: refracting ? peel.opaqueColourView : undefined,
+                }],
                 depthStencilAttachment: { view: peel.opaqueDepthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
             });
             opaque.setBindGroup(0, frameGroup);
@@ -782,6 +791,11 @@ export class WebGPUPreviewRenderer {
             // Textured shapes after the meshes, as GLrender draws them after drawTriangles; they are
             // opaque, so they hide what is behind them.
             const shapeCount = this.texturedShapes.draw(opaque, camera.store?.getState().glRef?.texturedShapes ?? []);
+            if (sky) {
+                this.skybox.draw(opaque, skyboxUniforms(camera.myQuat, camera.skyboxFieldOfView ?? DEFAULT_SKYBOX_FIELD_OF_VIEW,
+                    sky.layout, target.width, target.height, target.tile));
+                skyDrawn = true;
+            }
             opaque.end();
 
             this.depthPeel.clearZeroLayer(encoder, peel);
@@ -801,7 +815,8 @@ export class WebGPUPreviewRenderer {
                     view: target.colour.createView(), resolveTarget: blur?.sharpView, loadOp: "load", storeOp: blur ? "discard" : "store",
                 }],
             });
-            this.depthPeel.composite(composite, peel);
+            if (refracting) this.depthPeel.writeRefraction(uniforms[110]);
+            this.depthPeel.composite(composite, peel, refracting);
             composite.end();
 
             if (!blur) {
@@ -871,7 +886,7 @@ export class WebGPUPreviewRenderer {
         }
         if (!pass) throw new Error("No pass for the overlays");
         // The sky under everything drawn so far, before the overlays and labels go over it.
-        if (sky) {
+        if (sky && !skyDrawn) {
             this.skybox.draw(pass, skyboxUniforms(camera.myQuat, camera.skyboxFieldOfView ?? DEFAULT_SKYBOX_FIELD_OF_VIEW,
                 sky.layout, target.width, target.height, target.tile));
         }
@@ -1708,9 +1723,10 @@ export class WebGPUPreviewRenderer {
             };
         }
         if (pass === "peel") {
-            // Straight colour and alpha, blending off, as WebGL's peel layers are drawn.
+            // Straight colour and alpha, blending off, as WebGL's peel layers are drawn; and where
+            // what is behind is seen from, for refraction (depthPeel.ts).
             return {
-                targets: [{ format: PEEL_COLOUR_FORMAT }],
+                targets: [{ format: PEEL_COLOUR_FORMAT }, { format: PEEL_OFFSET_FORMAT }],
                 depthStencil: { format: PEEL_DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: "less" },
                 multisample: { count: 1 },
             };

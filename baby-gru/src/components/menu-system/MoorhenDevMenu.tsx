@@ -41,7 +41,7 @@ import { MoorhenLinearProgress } from "../icons";
 import { MoorhenFileInput, MoorhenNumberInput, MoorhenSlider, MoorhenToggle } from "../inputs";
 import { MoorhenButton } from "../inputs/MoorhenButton/MoorhenButton";
 import { MoorhenAccordion, MoorhenMenuItem, MoorhenStack } from "../interface-base";
-import { DEFAULT_SKYBOX_REFLECTIVITY } from "../../WebGLgComponents/skybox";
+import { DEFAULT_REFRACTION_THICKNESS, DEFAULT_REFRACTIVE_INDEX, DEFAULT_SKYBOX_REFLECTIVITY } from "../../WebGLgComponents/skybox";
 
 /**
  * A flat square carrying the test checkerboard, for checking the texture path by eye.
@@ -205,10 +205,21 @@ export const MoorhenDevMenu = () => {
     // Sky reflections live on the main view (MGWebGL), as the skybox itself does.
     const skyView = () =>
         (moorhenInstance.getVideoRecorderRef()?.current?.glRef?.current as unknown as
-            | { skyboxReflections?: boolean; skyboxReflectivity?: number; setSkyboxReflections(on: boolean, reflectivity?: number): void }
+            | {
+                  skyboxReflections?: boolean;
+                  skyboxReflectivity?: number;
+                  setSkyboxReflections(on: boolean, reflectivity?: number): void;
+                  refraction?: boolean;
+                  refractiveIndex?: number;
+                  refractionThickness?: number;
+                  setRefraction(on: boolean, refractiveIndex?: number, thickness?: number): void;
+              }
             | undefined) ?? null;
     const [skyReflections, setSkyReflections] = useState<boolean>(() => !!skyView()?.skyboxReflections);
     const [skyReflectivity, setSkyReflectivity] = useState<number>(() => skyView()?.skyboxReflectivity ?? DEFAULT_SKYBOX_REFLECTIVITY);
+    const [refraction, setRefraction] = useState<boolean>(() => !!skyView()?.refraction);
+    const [refractiveIndex, setRefractiveIndex] = useState<number>(() => skyView()?.refractiveIndex ?? DEFAULT_REFRACTIVE_INDEX);
+    const [refractionThickness, setRefractionThickness] = useState<number>(() => skyView()?.refractionThickness ?? DEFAULT_REFRACTION_THICKNESS);
     // Why there is no WebGPU here, or null: no navigator.gpu at once, no adapter once asked. Then
     // every WebGPU switch shows off and cannot be changed, whatever it is set to.
     const [noWebGPU, setNoWebGPU] = useState<string | null>(webGPUUnavailableReason());
@@ -637,6 +648,46 @@ export const MoorhenDevMenu = () => {
                         }}
                         stepButtons={0.05}
                         decimalPlaces={2}
+                    />
+                    <MoorhenToggle
+                        type="switch"
+                        checked={noWebGPU === null && refraction}
+                        disabled={noWebGPU !== null}
+                        label="Refraction"
+                        tooltip={`Transparent surfaces bend what is seen through them - the opaque scene and the sky - by their nearest surface, as a lens; their own colour stays as it is. Strength: how far the bend carries, in Å (about 1 is subtle; more is a fisheye). WebGPU only, and only with order-independent transparency (depth peeling) on. Lines do not refract.${noWebGPU ? " No WebGPU here." : ""}`}
+                        onChange={() => {
+                            const on = !refraction;
+                            setRefraction(on);
+                            skyView()?.setRefraction(on, refractiveIndex, refractionThickness);
+                        }}
+                    />
+                    <MoorhenSlider
+                        minVal={1}
+                        maxVal={2.5}
+                        scale="linear"
+                        isDisabled={noWebGPU !== null || !refraction}
+                        sliderTitle="Refractive index"
+                        value={refractiveIndex}
+                        setValue={val => {
+                            setRefractiveIndex(val);
+                            skyView()?.setRefraction(refraction, val, refractionThickness);
+                        }}
+                        stepButtons={0.05}
+                        decimalPlaces={2}
+                    />
+                    <MoorhenSlider
+                        minVal={0}
+                        maxVal={10}
+                        scale="linear"
+                        isDisabled={noWebGPU !== null || !refraction}
+                        sliderTitle="Refraction strength (Å)"
+                        value={refractionThickness}
+                        setValue={val => {
+                            setRefractionThickness(val);
+                            skyView()?.setRefraction(refraction, refractiveIndex, val);
+                        }}
+                        stepButtons={0.5}
+                        decimalPlaces={1}
                     />
                 </MoorhenStack>
             </MoorhenAccordion>

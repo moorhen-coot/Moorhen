@@ -43,6 +43,9 @@ export const MIN_SKYBOX_FIELD_OF_VIEW = 20;
 export const MAX_SKYBOX_FIELD_OF_VIEW = 140;
 /** How much surfaces reflect the sky face-on when reflections are on (Schlick's F0). */
 export const DEFAULT_SKYBOX_REFLECTIVITY = 0.3;
+/** Refraction through transparent surfaces (WebGPU, depth peeled): defaults. */
+export const DEFAULT_REFRACTIVE_INDEX = 1.33;
+export const DEFAULT_REFRACTION_THICKNESS = 1;
 /** Floats in the skybox uniform block (skyboxUniforms). */
 export const SKYBOX_FLOATS = 24;
 

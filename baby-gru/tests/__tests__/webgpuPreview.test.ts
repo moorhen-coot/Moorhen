@@ -270,11 +270,23 @@ const camera = (over: Partial<PreviewCameraSource> = {}): PreviewCameraSource =>
 describe("frameUniforms", () => {
     it("carries the skybox reflectivity, and the cross's layout, only with a sky and reflections on", () => {
         const sky = { name: "sky", image: {} as ImageBitmap, width: 300, height: 400, layout: "vertical-cross" as const, revision: 1 };
-        expect(Array.from(frameUniforms(camera(), 800, 400).slice(108, 112))).toEqual([0, 0, 0, 0]);
-        expect(Array.from(frameUniforms(camera({ skybox: sky, skyboxReflections: false, skyboxReflectivity: 0.5 }), 800, 400).slice(108, 112))).toEqual([0, 0, 0, 0]);
-        expect(Array.from(frameUniforms(camera({ skyboxReflections: true, skyboxReflectivity: 0.5 }), 800, 400).slice(108, 112))).toEqual([0, 0, 0, 0]);
-        expect(Array.from(frameUniforms(camera({ skybox: sky, skyboxReflections: true, skyboxReflectivity: 0.5 }), 800, 400).slice(108, 112))).toEqual([0.5, 1, 0, 0]);
+        const reflection = (over: Partial<PreviewCameraSource>) => Array.from(frameUniforms(camera(over), 800, 400).slice(108, 110));
+        expect(reflection({})).toEqual([0, 0]);
+        expect(reflection({ skybox: sky, skyboxReflections: false, skyboxReflectivity: 0.5 })).toEqual([0, 0]);
+        expect(reflection({ skyboxReflections: true, skyboxReflectivity: 0.5 })).toEqual([0, 0]);
+        expect(reflection({ skybox: sky, skyboxReflections: true, skyboxReflectivity: 0.5 })).toEqual([0.5, 1]);
         expect(frameUniforms(camera({ skybox: sky, skyboxReflections: true, skyboxReflectivity: 3 }), 800, 400)[108]).toBe(1);
+    });
+
+    it("carries refraction's thickness and inverse index, with or without a sky", () => {
+        const refraction = (over: Partial<PreviewCameraSource>) => Array.from(frameUniforms(camera(over), 800, 400).slice(110, 112));
+        expect(refraction({})[0]).toBe(0);
+        expect(refraction({ refraction: false, refractionThickness: 4 })[0]).toBe(0);
+        const [thickness, inverse] = refraction({ refraction: true, refractiveIndex: 1.5, refractionThickness: 4 });
+        expect(thickness).toBe(4);
+        expect(inverse).toBeCloseTo(1 / 1.5);
+        // An index below 1 would make refract() bend the wrong way: kept at 1.
+        expect(refraction({ refraction: true, refractiveIndex: 0.5, refractionThickness: 4 })[1]).toBe(1);
     });
 
     it("carries the WebGPU-depth camera for the image's own shape", () => {

@@ -253,6 +253,10 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         /** Whether surfaces reflect the sky (WebGPU only for now), and how much face-on (0 to 1). */
         skyboxReflections: boolean;
         skyboxReflectivity: number;
+        /** Whether transparent surfaces refract (WebGPU, depth peeled), and how: see setRefraction. */
+        refraction: boolean;
+        refractiveIndex: number;
+        refractionThickness: number;
         drawEnvBOcc: boolean;
         environmentAtoms: {atom:webGL.clickAtom,label:string}[][];
         labelledAtoms: webGL.clickAtom[][];
@@ -1470,6 +1474,18 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
     setSkyboxReflections(on: boolean, reflectivity: number = this.skyboxReflectivity) : void {
         this.skyboxReflections = on;
         this.skyboxReflectivity = Math.min(Math.max(reflectivity, 0), 1);
+        this.drawScene();
+    }
+
+    /**
+     * Transparent surfaces bend what is seen through them, or not: as glass of `refractiveIndex`
+     * (1 to 3), the bend carried on for `thickness` A (the strength, 0 to 50). WebGPU only, and only
+     * while depth peeling draws them.
+     */
+    setRefraction(on: boolean, refractiveIndex: number = this.refractiveIndex, thickness: number = this.refractionThickness) : void {
+        this.refraction = on;
+        this.refractiveIndex = Math.min(Math.max(refractiveIndex, 1), 3);
+        this.refractionThickness = Math.min(Math.max(thickness, 0), 50);
         this.drawScene();
     }
 

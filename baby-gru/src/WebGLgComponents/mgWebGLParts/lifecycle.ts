@@ -6,7 +6,7 @@ import { TextCanvasTexture } from '../textCanvasTexture';
 import { initGL, MGWebGL } from '../mgWebGL';
 import { attachTouchGestures } from './touchGestures';
 import { DEFAULT_ANAGLYPH_COLOURS } from '../anaglyph';
-import { DEFAULT_SKYBOX_FIELD_OF_VIEW, DEFAULT_SKYBOX_REFLECTIVITY } from '../skybox';
+import { DEFAULT_REFRACTION_THICKNESS, DEFAULT_REFRACTIVE_INDEX, DEFAULT_SKYBOX_FIELD_OF_VIEW, DEFAULT_SKYBOX_REFLECTIVITY } from '../skybox';
 
 /**
  * componentDidMount, decomposed into ordered phases. The mount used to be one
@@ -109,6 +109,9 @@ export function initInstanceState(self: MGWebGL): void {
     self.skyboxFieldOfView = DEFAULT_SKYBOX_FIELD_OF_VIEW;
     self.skyboxReflections = false;
     self.skyboxReflectivity = DEFAULT_SKYBOX_REFLECTIVITY;
+    self.refraction = false;
+    self.refractiveIndex = DEFAULT_REFRACTIVE_INDEX;
+    self.refractionThickness = DEFAULT_REFRACTION_THICKNESS;
 
     /*
         Suitable(?) Edge detect settings:

@@ -52,6 +52,14 @@ export interface PreviewCameraSource extends TextSource, OverlayLinesSource {
     skyboxReflections?: boolean;
     skyboxReflectivity?: number;
     /**
+     * Whether transparent surfaces bend what is seen through them (screen-space, while depth
+     * peeling draws them: depthPeel.ts), with this refractive index and as if this many A thick.
+     * WebGPU only.
+     */
+    refraction?: boolean;
+    refractiveIndex?: number;
+    refractionThickness?: number;
+    /**
      * Whether spheres cut by the front clip plane show a flat cap where they are cut, rather
      * than vanishing whole (the scene's clipCap setting; MoorhenWebMG copies it here).
      */
@@ -673,9 +681,12 @@ export function frameUniforms(source: PreviewCameraSource, width: number, height
     out.set([0, 0, 0, 0], 100);
     // Fog into the fog colour; the renderer sets x for a transparent snapshot's fading.
     out.set([0, 0, 0, 0], 104);
-    // The sky reflected in surfaces (reflected in previewShaders.ts): reflectivity, vertical cross.
+    // The sky reflected in surfaces (reflected in previewShaders.ts): reflectivity, vertical cross;
+    // and refraction through transparent ones (refractionOffset): thickness, 1 / refractive index.
     const reflectivity = source.skybox && source.skyboxReflections ? Math.max(0, Math.min(1, source.skyboxReflectivity ?? 0)) : 0;
-    out.set([reflectivity, reflectivity > 0 && source.skybox?.layout === "vertical-cross" ? 1 : 0, 0, 0], 108);
+    const thickness = source.refraction ? Math.max(0, source.refractionThickness ?? 0) : 0;
+    const index = Math.max(1, source.refractiveIndex ?? 1.33);
+    out.set([reflectivity, reflectivity > 0 && source.skybox?.layout === "vertical-cross" ? 1 : 0, thickness, 1 / index], 108);
     return out;
 }
 

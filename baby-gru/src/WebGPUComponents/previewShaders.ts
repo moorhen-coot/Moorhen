@@ -51,7 +51,8 @@ struct Frame {
     fog: vec4f,          // x: 1 to fade into nothing with distance rather than into fogColour (a
                          // transparent snapshot: the picture is premultiplied, on nothing)
     reflection: vec4f,   // x: reflectivity of the sky at normal incidence (0: no reflections);
-                         // y: 1 for a vertical cross (skybox.ts)
+                         // y: 1 for a vertical cross (skybox.ts); z: refraction's thickness in A
+                         // (0: none); w: 1 / the refractive index
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -98,11 +99,14 @@ fn ambientLight() -> vec4f {
 ${SKY_CROSS_WGSL}
 // The lit colour with the sky reflected in the surface: the view's ray (from the eye along
 // -eyeDir: one direction for the whole frame, as the specular uses) reflected about the normal,
-// in model space, where the sky is too. Mixed in by Schlick's Fresnel, so a surface seen edge-on
-// is more mirror than one seen face-on. Alpha untouched.
-fn reflected(colour: vec4f, normal: vec3f) -> vec4f {
+// in model space, where the sky is too. Schlick's Fresnel F splits the light: F of it is the
+// reflection, the rest comes through the surface - of which \`alpha\` is the surface's own colour
+// and the rest what is behind it. Premultiplied that is F sky + (1 - F) alpha colour, with alpha
+// F + (1 - F) alpha; returned straight, as the pipelines take it. So a transparent surface turns
+// glassy: more reflective, and more opaque, edge-on. An opaque one (alpha 1) just mixes in the sky.
+fn reflected(colour: vec4f, alpha: f32, normal: vec3f) -> vec4f {
     let f0 = frame.reflection.x;
-    if (f0 <= 0.0) { return colour; }
+    if (f0 <= 0.0) { return vec4f(colour.rgb, alpha); }
     let n = normalize(normal);
     let E = normalize(frame.eyeDir.xyz);
     let r = reflect(-E, n);
@@ -112,8 +116,37 @@ fn reflected(colour: vec4f, normal: vec3f) -> vec4f {
     let sky = textureSampleLevel(reflectionSky, reflectionSampler, crossCoord(r, vertical, cells, faceTexels), 0.0).rgb;
     let facing = clamp(abs(dot(n, E)), 0.0, 1.0);
     let fresnel = f0 + (1.0 - f0) * pow(1.0 - facing, 5.0);
-    return vec4f(mix(colour.rgb, sky, fresnel), colour.a);
+    let a = fresnel + (1.0 - fresnel) * alpha;
+    if (a <= 0.0) { return vec4f(colour.rgb, 0.0); }
+    return vec4f((fresnel * sky + (1.0 - fresnel) * alpha * colour.rgb) / a, a);
 }
+
+// How far a transparent surface's bend moves what is seen through it, sideways, in normalised
+// device coordinates, for depth peeling's refracting composite (depthPeel.ts): the view's ray
+// (straight in, as the lighting has it) bent at the surface by the refractive index, carried on
+// for frame.reflection.z A (the strength). Nothing face-on, most on the slopes, and fading to
+// nothing towards the silhouette, where a ray crosses only a sliver of the surface before it is
+// out again (bent harder there, as the earlier version was, the rims of bulges showed big
+// displaced copies of what was near them). 0 without refraction.
+// eyeDistance: how far in front of the eye the surface is, for the perspective divide.
+fn refractionOffset(normal: vec3f, eyeDistance: f32) -> vec2f {
+    let thickness = frame.reflection.z;
+    if (thickness <= 0.0 || dot(normal, normal) <= 0.0) { return vec2f(0.0); }
+    var n = normalize((frame.view * vec4f(normalize(normal), 0.0)).xyz);
+    if (n.z < 0.0) { n = -n; }
+    let t = refract(vec3f(0.0, 0.0, -1.0), n, frame.reflection.w);
+    if (dot(t, t) < 1e-6) { return vec2f(0.0); }
+    let sideways = t.xy * smoothstep(0.05, 0.6, n.z) * thickness;
+    // Clip w at this depth: 1 for orthographic, the distance for perspective.
+    let w = max(frame.projection[3][3] - frame.projection[2][3] * eyeDistance, 1e-4);
+    return (frame.projection * vec4f(sideways, 0.0, 0.0)).xy / w;
+}
+
+// A peel layer's two targets: the colour, and the refraction offset (depthPeel.ts).
+struct PeelOut {
+    @location(0) colour: vec4f,
+    @location(1) refraction: vec2f,
+};
 
 // How lit a point is by the light, 0 to 1, from where it lands in the shadow map: the lookup in
 // triangle-fragment-shader.js. 1 without shadows.
@@ -215,14 +248,20 @@ fn backShade(shadow: f32) -> f32 {
 // triangle-fragment-shader.js decides it: not behind the opaque scene - here, not behind it at
 // every one of its samples, so a fragment at an opaque silhouette is kept for the samples it shows
 // in, and the composite sorts out which - and not at or in front of the previous layer.
+//
+// With refraction (frame.reflection.z), what is behind the opaque scene here is kept too: a bend
+// from elsewhere may see it (depthPeel.ts, fs_composite_refract). The composites leave it out
+// wherever it is behind what they show. It only ever takes the layers after those in front.
 fn peelKeep(fragCoord: vec4f, depth: f32) -> bool {
     let p = vec2i(fragCoord.xy);
     let z = clamp(depth, 0.0, 1.0);
-    var farthest = 0.0;
-    for (var i = 0u; i < textureNumSamples(opaqueDepth); i++) {
-        farthest = max(farthest, textureLoad(opaqueDepth, p, i));
+    if (frame.reflection.z <= 0.0) {
+        var farthest = 0.0;
+        for (var i = 0u; i < textureNumSamples(opaqueDepth); i++) {
+            farthest = max(farthest, textureLoad(opaqueDepth, p, i));
+        }
+        if (z >= farthest) { return false; }
     }
-    if (z >= farthest) { return false; }
     let previous = textureLoad(previousLayer, p, 0);
     return !(z <= previous || abs(z - previous) < 1e-6);
 }
@@ -445,11 +484,10 @@ fn withHighlight(colour: vec4f, h: f32) -> vec4f {
 fn meshColour(in: VOut, frontFacing: bool) -> vec4f {
     // Back faces are drawn flat in their own colour, as in WebGL.
     let shadow = shadowAt(in.shadowPos);
-    let colour = select(in.colour * backShade(shadow), reflected(lit(in.colour, in.normal, occlusionAt(in.position), shadow), in.normal), frontFacing);
-    return withHighlight(
-        fogged(colour * edgeAt(in.position),
-               viewDependentAlpha(in.colour.a, in.normal), in.eyeDistance),
-        in.highlight);
+    let alpha = viewDependentAlpha(in.colour.a, in.normal);
+    let colour = select(vec4f(in.colour.rgb * backShade(shadow), alpha),
+        reflected(lit(in.colour, in.normal, occlusionAt(in.position), shadow), alpha, in.normal), frontFacing);
+    return withHighlight(fogged(colour * edgeAt(in.position), colour.a, in.eyeDistance), in.highlight);
 }
 
 @fragment
@@ -460,10 +498,10 @@ fn fs_main(in: VOut, @builtin(front_facing) frontFacing: bool) -> @location(0) v
 // The peel entry points shade first and discard after, so that anything taking derivatives does
 // so in uniform control flow.
 @fragment
-fn fs_main_peel(in: VOut, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4f {
+fn fs_main_peel(in: VOut, @builtin(front_facing) frontFacing: bool) -> PeelOut {
     let colour = meshColour(in, frontFacing);
     if (!peelKeep(in.position, in.position.z)) { discard; }
-    return colour;
+    return PeelOut(colour, refractionOffset(in.normal, in.eyeDistance));
 }
 
 // The hover overlay on a smooth mesh (MetaBalls, molecular surfaces), as drawCore draws it after
@@ -658,15 +696,13 @@ fn texturedColour(in: TexturedOut, frontFacing: bool) -> vec4f {
     }
     // Back faces flat in their (textured) colour, as fs_main.
     let shadow = shadowAt(in.shadowPos);
-    let surface = select(colour * backShade(shadow),
-        reflected(litSurface(colour, n, shininess, specularTint, metallic, roughness, occlusionAt(in.position), shadow), n), frontFacing);
+    let alpha = viewDependentAlpha(in.colour.a, n);
+    let surface = select(vec4f(colour.rgb * backShade(shadow), alpha),
+        reflected(litSurface(colour, n, shininess, specularTint, metallic, roughness, occlusionAt(in.position), shadow), alpha, n), frontFacing);
     // n, not in.normal: where there is a normal map the shell follows the mapped normal, as
     // triangle-fragment-shader.js does - it takes the alpha from norm, after mappedNormal has had
     // it. A bumped surface should thicken along the bumps.
-    return withHighlight(
-        fogged(surface * edgeAt(in.position),
-               viewDependentAlpha(in.colour.a, n), in.eyeDistance),
-        in.highlight);
+    return withHighlight(fogged(surface * edgeAt(in.position), surface.a, in.eyeDistance), in.highlight);
 }
 
 @fragment
@@ -675,10 +711,10 @@ fn fs_textured(in: TexturedOut, @builtin(front_facing) frontFacing: bool) -> @lo
 }
 
 @fragment
-fn fs_textured_peel(in: TexturedOut, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4f {
+fn fs_textured_peel(in: TexturedOut, @builtin(front_facing) frontFacing: bool) -> PeelOut {
     let colour = texturedColour(in, frontFacing);
     if (!peelKeep(in.position, in.position.z)) { discard; }
-    return colour;
+    return PeelOut(colour, refractionOffset(in.normal, in.eyeDistance));
 }
 
 // Thick lines, drawn from a mesh's own vertex buffers and a list of its edges as pairs of vertex
@@ -780,9 +816,10 @@ fn fs_line(in: VOut) -> @location(0) vec4f {
 }
 
 @fragment
-fn fs_line_peel(in: VOut) -> @location(0) vec4f {
+fn fs_line_peel(in: VOut) -> PeelOut {
     if (!peelKeep(in.position, in.position.z)) { discard; }
-    return fogged(in.colour, in.colour.a, in.eyeDistance);
+    // Lines are too thin to refract anything.
+    return PeelOut(fogged(in.colour, in.colour.a, in.eyeDistance), vec2f(0.0));
 }
 
 // Lit lines are drawn with the triangle shader in WebGL, so occlusion and edges darken them too.
@@ -792,8 +829,8 @@ fn litLineColour(in: VOut) -> vec4f {
     // Edge-dense too, because in WebGL lit lines are drawn by the triangle program and so share
     // its uniform - see the note above litLineColour's WebGL counterpart. Plain lines are not:
     // they have their own fragment shader there, which knows nothing about this.
-    return fogged(reflected(lit(in.colour, in.normal, occlusionAt(in.position), 1.0), in.normal) * edgeAt(in.position),
-                  viewDependentAlpha(in.colour.a, in.normal), in.eyeDistance);
+    let colour = reflected(lit(in.colour, in.normal, occlusionAt(in.position), 1.0), viewDependentAlpha(in.colour.a, in.normal), in.normal);
+    return fogged(colour * edgeAt(in.position), colour.a, in.eyeDistance);
 }
 
 @fragment
@@ -802,10 +839,10 @@ fn fs_lit_line(in: VOut) -> @location(0) vec4f {
 }
 
 @fragment
-fn fs_lit_line_peel(in: VOut) -> @location(0) vec4f {
+fn fs_lit_line_peel(in: VOut) -> PeelOut {
     let colour = litLineColour(in);
     if (!peelKeep(in.position, in.position.z)) { discard; }
-    return colour;
+    return PeelOut(colour, vec2f(0.0));
 }
 
 // Perfect spheres: impostors. Each sphere is a square of side 2r centred on it, facing the
@@ -882,9 +919,9 @@ fn sphereFragment(in: SphereOut) -> SphereFragment {
     // Shadowed at the surface point itself, where WebGL looks up the square's point: the same away
     // from the sphere's own edge, and it does not shadow itself.
     let shadow = shadowAtNormal(frame.shadowMatrix * vec4f(in.centre + in.radius * n, 1.0), n);
-    let lit = reflected(shaded((1.5 * base * ambientLight() + 1.2 * base * (frame.diffuse * nl)) * occ, frame.specular * pow(nl, frame.params.z), shadow), n);
+    let lit = reflected(shaded((1.5 * base * ambientLight() + 1.2 * base * (frame.diffuse * nl)) * occ, frame.specular * pow(nl, frame.params.z), shadow), base.a, n);
     let eyeDistance = abs(in.eye.z / in.eye.w);
-    out.colour = fogged(lit * edgeAt(in.position), base.a, eyeDistance);
+    out.colour = fogged(lit * edgeAt(in.position), lit.a, eyeDistance);
 
     // Clip caps, as perfect-sphere-fragment-shader.js fakes them: where the front surface is
     // beyond the front plane, the sphere shows its flat, unlit colour, as if cut there; where the
@@ -906,12 +943,22 @@ fn fs_sphere(in: SphereOut) -> SphereFragment {
     return sphereFragment(in);
 }
 
+struct SpherePeelFragment {
+    @location(0) colour: vec4f,
+    @location(1) refraction: vec2f,
+    @builtin(frag_depth) depth: f32,
+};
+
 // Peeled at the depth the sphere gives itself, not the square's.
 @fragment
-fn fs_sphere_peel(in: SphereOut) -> SphereFragment {
+fn fs_sphere_peel(in: SphereOut) -> SpherePeelFragment {
     let out = sphereFragment(in);
     if (!peelKeep(in.position, out.depth)) { discard; }
-    return out;
+    // The normal again, as sphereFragment has it (it is inside the sphere's square: not discarded).
+    let x = in.quad.x;
+    let y = in.quad.y;
+    let n = x * frame.rightDir.xyz + y * frame.upDir.xyz + sqrt(max(1.0 - x * x - y * y, 0.0)) * frame.eyeDir.xyz;
+    return SpherePeelFragment(out.colour, refractionOffset(n, abs(in.eye.z / in.eye.w)), out.depth);
 }
 
 // A sphere in the shadow map: the light's camera is the frame's, so the square faces the light and
