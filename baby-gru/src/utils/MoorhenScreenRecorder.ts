@@ -1,6 +1,8 @@
 import { webGL } from "../types/mgWebGL";
 import { drawOn2DContext, latexOverlayImages } from "../components/webMG/Moorhen2DOverlay"
 import { RootState } from "../store/MoorhenReduxStore";
+import { anyOverlayBehindScene } from "../store/overlaysSlice";
+import { straightenAlpha } from "./straightenAlpha";
 import { Store } from "redux";
 import { doDownload, downloadUrl } from "./utils";
 import { DEFAULT_QUALITY, bitrateFor } from "./videoBitrate";
@@ -8,12 +10,13 @@ import type { VideoQuality } from "./videoBitrate";
 import { SCREENSHOT_SIDE, screenshotSize } from "./screenshotSize";
 
 export interface ImageFrac2D {
+    uniqueId?: string
     x: number
     y: number
     width: number
     height: number
     img: HTMLImageElement
-    zIndex: number;
+    zIndex?: number;
     /** Pixels from the top of the image to its baseline, which is what sits at y. 0 puts the top at y. */
     ascent?: number;
 }
@@ -206,19 +209,22 @@ export class ScreenRecorder  {
         const canvasWidth = canvasSize[0]
         const canvasHeight = canvasSize[1]
 
+        // With 2D objects behind the scene, the scene is rendered see-through and drawn over them.
+        const sceneTransparent = doTransparentBackground || anyOverlayBehindScene(this.store.getState().overlays)
+
         // Drawn by WebGPU when that is what shows the view (externalRenderer.ts): offscreen, at the size
         // WebGL's screenshot would be, with its soft shadows, and transparent if asked.
         const external = this.glRef.current?.externalRenderer;
         if (external?.isShowing()) {
             const { width, height } = screenshotSize(canvasWidth, canvasHeight, SCREENSHOT_SIDE);
-            const rgba = await external.snapshot(width, height, { transparentBackground: doTransparentBackground });
+            const rgba = await external.snapshot(width, height, { transparentBackground: sceneTransparent });
             saveCanvas.width = width;
             saveCanvas.height = height;
             imgData = ctx.createImageData(width, height);
             imgData.data.set(rgba);
         } else if(!isWebGL2){
             //Transparent backgound currently only works with WebGL2
-            pixels = this.glRef.current.getPixelData(doTransparentBackground)
+            pixels = this.glRef.current.getPixelData(sceneTransparent)
 
             saveCanvas.width = canvasWidth
             saveCanvas.height = canvasHeight
@@ -233,7 +239,7 @@ export class ScreenRecorder  {
             }
         } else {
 
-            pixels = this.glRef.current.getPixelData(doTransparentBackground)
+            pixels = this.glRef.current.getPixelData(sceneTransparent)
             const fbSize = this.store.getState().glRef.rttFramebufferSize
             const w = fbSize[0]
             const h = fbSize[1]
@@ -264,6 +270,11 @@ export class ScreenRecorder  {
             }
         }
 
+        // WebGL's see-through frames are premultiplied (cleared to nothing, then blended: see
+        // backgroundClearColour in drawCore.ts), and ImageData is straight, so straightened here.
+        // WebGPU's snapshot comes back straight already.
+        if (sceneTransparent && !external?.isShowing()) straightenAlpha(imgData.data)
+
         ctx.putImageData(imgData, 0,0);
         const imageOverlays = this.store.getState().overlays.imageOverlayList
 
@@ -281,15 +292,24 @@ export class ScreenRecorder  {
 
         Promise.all(promises).then(images => {
             for(let i_img=0;i_img<images.length;i_img++){
-                const img_frac = {x:imageOverlays[i_img].x,y:imageOverlays[i_img].y,img:images[i_img],width:imageOverlays[i_img].width,height:imageOverlays[i_img].height,zIndex:imageOverlays[i_img].zIndex,rotation:imageOverlays[i_img].rotation}
+                const img_frac = {uniqueId:imageOverlays[i_img].uniqueId,x:imageOverlays[i_img].x,y:imageOverlays[i_img].y,img:images[i_img],width:imageOverlays[i_img].width,height:imageOverlays[i_img].height,zIndex:imageOverlays[i_img].zIndex,rotation:imageOverlays[i_img].rotation}
                 imgFracs.push(img_frac)
             }
 
-            drawOn2DContext(ctx,saveCanvas.width,saveCanvas.height,saveCanvas.width/window.visualViewport.width,[],imgFracs,quat,0, this.store)
-            drawOn2DContext(ctx,saveCanvas.width,saveCanvas.height,saveCanvas.width/window.visualViewport.width,[],imgFracs,quat,1, this.store)
-            drawOn2DContext(ctx,saveCanvas.width,saveCanvas.height,saveCanvas.width/window.visualViewport.width,[],imgFracs,quat,2, this.store)
-            drawOn2DContext(ctx,saveCanvas.width,saveCanvas.height,saveCanvas.width/window.visualViewport.width,[],imgFracs,quat,3, this.store)
-            drawOn2DContext(ctx,saveCanvas.width,saveCanvas.height,saveCanvas.width/window.visualViewport.width,[],imgFracs,quat,4, this.store)
+            const scale = saveCanvas.width/window.visualViewport.width
+            // Objects behind the scene go under the rendered picture: drawn on a canvas of their
+            // own, which the picture (see-through where there is nothing of the scene) is drawn
+            // over. With a transparent background they are still drawn, but not the colour.
+            if (anyOverlayBehindScene(this.store.getState().overlays)) {
+                const scene = document.createElement("canvas")
+                scene.width = saveCanvas.width
+                scene.height = saveCanvas.height
+                scene.getContext("2d").drawImage(saveCanvas, 0, 0)
+                ctx.clearRect(0, 0, saveCanvas.width, saveCanvas.height)
+                drawOn2DContext(ctx,saveCanvas.width,saveCanvas.height,scale,[],imgFracs,quat,"behind", this.store, { background: !doTransparentBackground })
+                ctx.drawImage(scene, 0, 0)
+            }
+            drawOn2DContext(ctx,saveCanvas.width,saveCanvas.height,scale,[],imgFracs,quat,"front", this.store)
 
             downloadUrl(saveCanvas.toDataURL("image/png").replace("image/png", "image/octet-stream"), filename);
         })

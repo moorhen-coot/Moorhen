@@ -257,6 +257,10 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         save_pixel_data: boolean;
         renderToTexture: boolean;
         transparentScreenshotBackground: boolean;
+        /** The canvas cleared see-through, for 2D objects drawn behind the scene. Set each frame. */
+        transparentLiveBackground: boolean;
+        /** Set by GLrender round drawTriangles: solid draws replace rather than blend (setTriangleFragmentUniforms). */
+        fadeReplaceSolid: boolean;
         showShortCutHelp: string[];
         WEBGL2: boolean;
         currentlyDraggedAtom: null | {atom: moorhen.AtomInfo; buffer: DisplayBuffer};
