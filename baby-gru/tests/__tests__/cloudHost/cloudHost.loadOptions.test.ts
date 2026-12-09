@@ -7,6 +7,8 @@
  */
 import pako from "pako";
 import { selectIsMapVisible, selectMapRepresentationsOfMap } from "../../../src/store/mapRepresentationsSlice";
+import { addMap } from "../../../src/store/mapsSlice";
+import { loadCubeFile } from "../../../src/utils/loadCubeFile";
 import { createCloudInstance, jobUrl, loadCootModules, readTestData, resetFetch, type CloudInstance } from "./cloudHostHarness";
 
 jest.setTimeout(120_000);
@@ -97,6 +99,54 @@ describe("loadFiles options", () => {
     test("an array may mix plain URLs and sources", async () => {
         const result = await cloud.instance.files.loadFiles([jobUrl("5a3h.pdb"), { url: jobUrl("4dfr.pdb"), name: "second" }]);
         expect(result.map(item => cloud.instance.getMolecule(item.uniqueID).name)).toEqual(["5a3h", "second"]);
+    });
+});
+
+describe("maps drawn whole", () => {
+    // The origin lock is a representation's (map-display.md): the map has no isOriginLocked / drawOrigin of its own,
+    // and a session never held either. A map that is drawn whole gets its lock from what it is, in its first record.
+    const lockOf = (mapUid: string) => recordsOf(mapUid)[0].originLock;
+    const negated = (point: number[]) => point.map(coord => -coord);
+
+    test("an EM map is locked at its centre", async () => {
+        const [loaded] = await cloud.instance.files.loadFiles({ data: bytesOf("low-res-emd-32143.map") });
+        const map = cloud.instance.getMap(loaded.uniqueID);
+        expect(map.isEM).toBe(true);
+        expect(lockOf(loaded.uniqueID)).not.toBeNull();
+        lockOf(loaded.uniqueID).centre.forEach((coord, i) => expect(coord).toBeCloseTo(negated(map.mapCentre)[i], 5));
+    });
+
+    test("a crystallographic map follows the view", async () => {
+        const result = await cloud.instance.files.loadFiles(jobUrl("5a3h_sigmaa.mtz"));
+        expect(result.length).toBeGreaterThan(0);
+        expect(result.map(item => lockOf(item.uniqueID))).toEqual(result.map(() => null));
+    });
+
+    test("a Gaussian cube is locked at the centre of its grid, though Coot does not call it an EM map", async () => {
+        const n = 12;
+        const step = 0.5;
+        const values = Array.from({ length: n * n * n }, (_, i) => Math.sin(i / 7) * Math.exp(-i / 900));
+        const cube = [
+            "orbital",
+            "Isocontour range for 85% of the density: (0.3,-0.3)",
+            "    1   -3.0  -3.0  -3.0",
+            `   -${n}   ${step}  0.0  0.0`,
+            `   -${n}   0.0  ${step}  0.0`,
+            `   -${n}   0.0  0.0  ${step}`,
+            "    8   0.0   0.0  0.0  0.0",
+            ...values.map(value => ` ${value.toExponential(6)}`),
+            "",
+        ].join("\n");
+        // As files.loadFiles does for a cube, whose branch ends with a document click (no document here)
+        const [map] = await loadCubeFile(new File([cube], "orbital.cube"), cloud.instance);
+        cloud.instance.dispatch(addMap(map));
+        expect(map.isCube).toBe(true);
+        expect(map.isEM).toBe(false);
+        expect(lockOf(map.uniqueId)).not.toBeNull();
+        lockOf(map.uniqueId).centre.forEach((coord, i) => expect(coord).toBeCloseTo(negated(map.mapCentre)[i], 5));
+        // And that is where "centre on map" goes
+        await map.centreOnMap();
+        cloud.store.getState().sceneSettings.origin.forEach((coord, i) => expect(coord).toBeCloseTo(map.mapCentre[i], 5));
     });
 });
 

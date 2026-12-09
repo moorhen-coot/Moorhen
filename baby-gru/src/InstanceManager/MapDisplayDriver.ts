@@ -10,7 +10,7 @@ import { MapRepresentation } from "../utils/Representation/MapRepresentation";
 import { type MapRepresentationData, createDefaultMapRepresentationData } from "../utils/Representation/mapRepresentationData";
 import { guid } from "../utils/utils";
 import { onGpuMapContoursChanged } from "../WebGPUComponents/mapContour/setting";
-import { ensureLockedDrawOrigin, followViewWithLockedCell, initialMapRepresentationData } from "./mapDisplayRecords";
+import { initialMapRepresentationData, lockedCentreFollowingView } from "./mapDisplayRecords";
 import type { MoorhenInstance } from "./MoorhenInstance";
 
 /**
@@ -141,6 +141,22 @@ export class MapDisplayDriver {
         }
     }
 
+    /**
+     * EM maps read from an MTZ repeat: each of their locked representations draws the cell the view is in. Writes the
+     * records that move (re-entrant dispatch: handled in the next loop).
+     */
+    private followViewWithLockedCells(state: RootState, origin: RootState["sceneSettings"]["origin"]): void {
+        const maps = state.maps.filter(map => map.isEM && map.dataOrigin === "mtz");
+        if (maps.length === 0) return;
+        Object.values(state.mapRepresentations.representations).forEach(record => {
+            const map = record.originLock ? maps.find(item => item.uniqueId === record.mapUid) : undefined;
+            const centre = map ? lockedCentreFollowingView(map, record, origin) : null;
+            if (centre) {
+                this.instance.dispatch(setMapRepresentation({ id: record.id, changes: { originLock: { centre } } }));
+            }
+        });
+    }
+
     private process(): void {
         const store = this.instance.store;
         let state = store.getState();
@@ -157,8 +173,7 @@ export class MapDisplayDriver {
         }
 
         if (viewMoved) {
-            // Moves `drawOrigin`, which writes the record (re-entrant dispatch: handled in the next loop)
-            state.maps.forEach(map => followViewWithLockedCell(map, origin));
+            this.followViewWithLockedCells(state, origin);
             state = store.getState();
         }
 
@@ -195,10 +210,6 @@ export class MapDisplayDriver {
         const uids = new Set(maps.map(map => map.uniqueId));
         maps.forEach(map => {
             const isNew = !this.knownMapUids.has(map.uniqueId);
-            if (isNew) {
-                // Before the record exists the map fields are the map's own; the record takes them from here on
-                ensureLockedDrawOrigin(map, this.instance.store.getState().sceneSettings.origin);
-            }
             const state = this.instance.store.getState();
             if (selectPrimaryMapRepresentation(state, map.uniqueId)) return;
             if (isNew) {

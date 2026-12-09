@@ -31,8 +31,6 @@ const fakeMap = (molNo: number) => ({
     isDifference: false,
     mapRmsd: 0.2,
     suggestedRadius: 15,
-    isOriginLocked: false,
-    drawOrigin: null,
     mapCentre: [0, 0, 0],
     defaultMapColour: { r: 0.3, g: 0.3, b: 0.7 },
     defaultPositiveMapColour: { r: 0.4, g: 0.8, b: 0.4 },

@@ -34,6 +34,15 @@ describe("a scene's maps section, read from a file", () => {
         expect(scene.content.objects.maps).toEqual({ "map-1": "map.mtz" });
     });
 
+    test("keeps the centre an unlocked record remembers, if it is a point and the record is unlocked", () => {
+        const read = (maps: unknown[]) =>
+            fromFileEntry({ id: "custom-1", name: "Figure", objects: { molecules: {}, maps: {} }, sections: { maps } as never }).content.sections.maps;
+        expect(read([{ ...record, unlockedCentre: [1, 2, 3] }])).toStrictEqual([{ ...record, unlockedCentre: [1, 2, 3] }]);
+        expect(read([{ ...record, unlockedCentre: "here" }])).toStrictEqual([record]);
+        const locked = { ...record, originLock: { centre: [4, 5, 6] } };
+        expect(read([{ ...locked, unlockedCentre: [1, 2, 3] }])).toStrictEqual([locked]);
+    });
+
     test("drops records that cannot be drawn, and gives the others the fields they were saved without", () => {
         const { colourByMap, originLock, slice, positiveColour, negativeColour, ...older } = record;
         const scene = fromFileEntry({

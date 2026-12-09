@@ -10,7 +10,7 @@ import {
     setMapRepresentationRadius,
     setMapRepresentationSlice,
 } from "../../../store/mapRepresentationsSlice";
-import { currentAlpha } from "../../../utils/Representation/mapRepresentationData";
+import { currentAlpha, originLockFor } from "../../../utils/Representation/mapRepresentationData";
 import { setMovingMapSlice } from "../../../store/generalStatesSlice";
 import { setQuat } from "../../../store/glRefSlice";
 import { setOrigin } from "../../../store/sceneSettingsSlice";
@@ -71,17 +71,12 @@ export const MapSettingsAccordion = (props: MoorhenMapCardSettings) => {
 
     /**
      * Draw the full map (origin locked) or the map around the view. Each draw mode keeps its own radius in the record
-     * (map-display.md), so switching only flips the lock; the record change redraws the map. Locked around the map's
-     * drawing centre (its first representation's, kept while unlocked), else the view.
+     * (map-display.md), so switching only flips the lock; the record change redraws the map. Locked around the
+     * centre this representation was last locked at (the record keeps it), else the map's, else the view.
      */
     const setOriginLocked = (locked: boolean) => {
         if (!record || locked === isOriginLocked) return;
-        if (!locked && record.originLock) {
-            // Kept for locking again: the centre the record had (a scene's or a session's, not only one set here)
-            props.map.drawOrigin = record.originLock.centre.map(coord => -coord) as [number, number, number];
-        }
-        const sceneOrigin = props.map.drawOrigin ?? store.getState().sceneSettings.origin;
-        change({ originLock: locked ? { centre: sceneOrigin.map(coord => -coord) as [number, number, number] } : null });
+        change({ originLock: locked ? originLockFor(record, props.map, store.getState().sceneSettings.origin) : null });
     };
 
     const maxRadius = useMemo(() => {
