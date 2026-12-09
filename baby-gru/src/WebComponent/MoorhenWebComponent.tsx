@@ -3,6 +3,7 @@ import React from "react";
 import type { MoorhenInstance } from "@/InstanceManager";
 import { MoorhenProvider } from "@/components/MoorhenProvider";
 import { MoorhenContainer } from "@/components/container";
+import { versionedStyleUrl } from "@/utils/versionedUrl";
 import type { LocalStorageInstance } from "@/InstanceManager/Preferences/MoorhenPreferences";
 import { registerMoorhenUIElements } from "./elements";
 
@@ -235,7 +236,7 @@ export class MoorhenWebComponent extends HTMLElement {
 
     private async loadStylesheets() {
         const shadow = this.shadowRoot!;
-        const moorhenRes = await fetch(new URL(`${this.urlPrefix}/moorhen.css`, window.location.href).href);
+        const moorhenRes = await fetch(versionedStyleUrl(new URL(`${this.urlPrefix}/moorhen.css`, window.location.href).href));
         const moorhenCss = await moorhenRes.text();
 
         if ("adoptedStyleSheets" in shadow) {
