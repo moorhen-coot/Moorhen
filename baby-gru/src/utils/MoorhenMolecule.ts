@@ -1484,7 +1484,8 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Download the molecule in its current state, as an mmCIF file with its dictionaries ({@link writeStructure})
+     * Download the molecule in its current state, as an mmCIF file with its dictionaries ({@link writeStructure}),
+     * named `.mmcif`: the file is mmCIF (the PDBx/mmCIF dictionary), of which CIF is only the syntax
      * @param format - "pdb" for a PDB file of the atoms instead, as the worker writes it: without what the
      * file said beside the atoms, and without dictionaries
      * @param fileName - The name of the file, without extension; the molecule's name if omitted
@@ -1494,7 +1495,7 @@ export class MoorhenMolecule {
             doDownload([await this.getAtoms("pdb")], `${fileName ?? this.name}.pdb`);
             return;
         }
-        doDownload([await this.writeStructure()], `${fileName ?? this.name}.cif`);
+        doDownload([await this.writeStructure()], `${fileName ?? this.name}.mmcif`);
     }
 
     /**
