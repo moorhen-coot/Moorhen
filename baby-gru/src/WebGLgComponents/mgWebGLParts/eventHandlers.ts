@@ -417,11 +417,21 @@ export function doMouseUp(self: MGWebGL, event) {
         // apart. A press on a manipulation handle never reaches here at all - the claim at the
         // top of this function has already returned.
         if (Math.abs(event_x - self.mouseDown_x) < 5 && Math.abs(event_y - self.mouseDown_y) < 5) {
-            const [minidx, , , , , , , minidx_pi, minj_pi] = self.getAtomFomMouseXY(event, self)
+            const [minidx, , , , , , , minidx_pi, minj_pi, , , , , , onMesh] = self.getAtomFomMouseXY(event, self)
+            const picked = pickedInstanceTag(displayBuffers, minidx_pi, minj_pi)
             // Atoms take precedence, as they do when hovering and when centring: where both are
             // under the pointer, the atom is the finer thing to have been aiming at.
-            if (minidx < 0) {
-                const picked = pickedInstanceTag(displayBuffers, minidx_pi, minj_pi)
+            //
+            // Except over a labelled object the pointer is genuinely on (an exact hit, not a
+            // near miss). An atom counts as under the pointer anywhere within a few ångströms of
+            // the ray at any depth - 3.65 x zoom, so more the further out - and a ribbon carries
+            // its atoms for picking. A sphere drawn round a molecule could then only be clicked
+            // where no atom was anywhere along the ray behind it: almost nowhere. A plain click
+            // on an atom does nothing here anyway, so nothing is lost by letting the object
+            // speak; and an atom drawn in front of the object's face has already taken the pick
+            // from it (getAtomFomMouseXY), as has anything genuinely under the pointer inside a
+            // see-through one.
+            if (minidx < 0 || (onMesh && picked)) {
                 document.dispatchEvent(new CustomEvent("meshClicked", {
                     // Null for empty space, and null too for a mesh carrying no label of its
                     // own. Both say the same thing to a listener: nothing of yours was clicked.

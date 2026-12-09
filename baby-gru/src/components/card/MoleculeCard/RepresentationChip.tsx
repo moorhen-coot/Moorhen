@@ -9,6 +9,7 @@ import { ColourRule } from "../../../utils/MoorhenColourRule";
 import type { MoorhenMolecule } from "../../../utils/MoorhenMolecule";
 import type { MoleculeRepresentation } from "../../../utils/Representation/MoorhenMoleculeRepresentation";
 import { representationLabelMapping } from "../../../utils/enums";
+import { ATOM_PROPERTY_DECIMAL_PLACES } from "../../../utils/Representation/RepresentationBuilder";
 import { AddCustomRepresentationCard } from "./addRepresentation/AddRepresentationCard";
 import "./representation.css";
 import { parseCid } from "@/utils/utils";
@@ -83,12 +84,17 @@ export const CustomRepresentationChip = (props: {
     if (representation.style === "adaptativeBonds") {
         selectionName = "Adaptative Bonds";
     } else {
-        const nameParts: React.ReactNode[] = [representation.cid];
+        // A property-filtered rep's cid is the list of atoms that passed: name it by the
+        // selection it was filtered from, and the filter
+        const buildParams = representation.buildParams;
+        const propertyFilter = buildParams?.propertyFilter ? buildParams : null;
+        const selectionCid = propertyFilter?.unfilteredCid ?? representation.cid;
+        const nameParts: React.ReactNode[] = [selectionCid];
         const allLigCID = props.molecule.ligands?.map(ligand => ligand.cid).join("||");
 
         if (
-            representation.cid === "//*//:*" ||
-            representation.cid === "/*/*/*/*:*" ||
+            selectionCid === "//*//:*" ||
+            selectionCid === "/*/*/*/*:*" ||
             representation.interfaceOption.selectionType === "molecule"
         ) {
             nameParts[0] = "All Chains";
@@ -108,6 +114,17 @@ export const CustomRepresentationChip = (props: {
                 nameParts[0] = "Neighb. of Ligands";
             } else {
             nameParts[0] = (<>Neighb. of {representation.neighboursCid}</>);}
+        }
+
+        if (propertyFilter) {
+            const { propertyName, propertyRange, propertyRangeMode } = propertyFilter;
+            const decimals = ATOM_PROPERTY_DECIMAL_PLACES[propertyName] ?? 1;
+            const [min, max] = propertyRange.map(value => value.toFixed(decimals));
+            nameParts.push(
+                <>
+                    {propertyName === "occupancy" ? "Occ" : "B"} {propertyRangeMode === "outside" ? "outside" : "in"} {min}–{max}
+                </>
+            );
         }
 
         if (representation.cid.includes("!O,C,N")) {

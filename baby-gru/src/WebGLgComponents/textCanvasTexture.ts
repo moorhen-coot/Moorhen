@@ -327,10 +327,12 @@ export class TextCanvasTexture {
 
         let textMetric = this.contextBig.measureText(t);
 
-        let actualHeight = textMetric.actualBoundingBoxAscent + textMetric.actualBoundingBoxDescent + 2;
+        let { height: actualHeight, descent: actualBoundingBoxDescent } = this.lineBox(textMetric);
         let actualBoundingBoxRight = textMetric.actualBoundingBoxRight
-        let actualBoundingBoxDescent = textMetric.actualBoundingBoxDescent
         let width = textMetric.width
+        // How much bigger than its pixels the label must be drawn. 1 unless the font was shrunk
+        // below to fit the atlas, in which case the quad makes the difference back up.
+        let magnify = 1.0;
 
         if(!(textColour in this.textureCache)){
             this.textureCache[textColour] = {};
@@ -346,19 +348,23 @@ export class TextCanvasTexture {
 
         // A single string wider than the atlas cannot be laid out: fillText would run past the
         // right edge and the texture coordinates below would exceed 1.0, which CLAMP_TO_EDGE
-        // turns into a smear of the last column rather than into anything readable. Shrinking the
-        // font to fit keeps it legible and, more to the point, keeps it obviously a string.
+        // turns into a smear of the last column rather than into anything readable. So it is
+        // rasterised at a smaller font, and the quad is magnified by the same factor so that it
+        // still comes out at the size its font asks for. Softer, but the same height as every
+        // other label in that font - shrinking it on screen as well made a label that claims
+        // 20px look like 8px.
         if(width > this.canvasBig.width){
-            const shrunk = Math.max(1, Math.floor(parseInt(font) * this.canvasBig.width / width * 0.98));
+            const requested = parseInt(font);
+            const shrunk = Math.max(1, Math.floor(requested * this.canvasBig.width / width * 0.98));
             const smallerFont = font.replace(/^\s*\d+/, String(shrunk));
             console.warn(`text too wide for the glyph atlas (${Math.round(width)} > ${this.canvasBig.width}); `
-                         + `drawn at ${shrunk}px instead`);
+                         + `rasterised at ${shrunk}px and magnified to ${requested}px`);
             this.contextBig.font = smallerFont;
             textMetric = this.contextBig.measureText(t);
-            actualHeight = textMetric.actualBoundingBoxAscent + textMetric.actualBoundingBoxDescent + 2;
+            ({ height: actualHeight, descent: actualBoundingBoxDescent } = this.lineBox(textMetric));
             actualBoundingBoxRight = textMetric.actualBoundingBoxRight;
-            actualBoundingBoxDescent = textMetric.actualBoundingBoxDescent;
             width = textMetric.width;
+            magnify = requested / shrunk;
         }
 
         const placed = this.packer.place(width, actualHeight, actualBoundingBoxRight, 1);
@@ -371,8 +377,35 @@ export class TextCanvasTexture {
         this.contextBig.fillText(t, placed.x, placed.baseline-actualBoundingBoxDescent, width);
         this.revision++;
 
-        this.textureCache[textColour][font.toLowerCase()][t] = placed.texCoords;
-        return placed.texCoords
+        // A fifth element only when there is something to say: addBigTextureTextImage reads it as
+        // the quad's magnification and treats its absence as 1.
+        const texCoords = magnify === 1.0 ? placed.texCoords : [...placed.texCoords, magnify];
+        this.textureCache[textColour][font.toLowerCase()][t] = texCoords;
+        return texCoords
+    }
+
+    /**
+     * The height a string gets in the atlas, and where its baseline sits in it: the font's, not
+     * the string's.
+     *
+     * Every label is drawn as a quad standing on its anchor, and the quad is as tall as the
+     * string's box. With a box cut to the string's own ink, "2.96" (no descenders) stood on its
+     * baseline while "/A/128(GLN)/O" stood on the bottom of its brackets, so labels in one font
+     * sat at different heights - which the environment B/occupancy labels used to fake their way
+     * round by padding with 400 spaces and a ")", until that padding overflowed the atlas and got
+     * the whole label shrunk. The font's ascent and descent are the same for every string in it,
+     * so every label gets the same box and the same baseline.
+     *
+     * The larger of font and ink, per side, because some glyphs reach outside the font's box and
+     * clipping them would be worse than one label standing a pixel off. The ink alone if the
+     * browser gives no font metrics.
+     */
+    private lineBox(m: TextMetrics): { height: number, descent: number } {
+        const ascent = Math.max(m.actualBoundingBoxAscent,
+                                Number.isFinite(m.fontBoundingBoxAscent) ? m.fontBoundingBoxAscent : 0);
+        const descent = Math.max(m.actualBoundingBoxDescent,
+                                 Number.isFinite(m.fontBoundingBoxDescent) ? m.fontBoundingBoxDescent : 0);
+        return { height: ascent + descent + 2, descent };
     }
 
     clearBigTexture() {
@@ -535,7 +568,11 @@ export class TextCanvasTexture {
         // for one frame rather than drawn with somebody else's texture coordinates.
         if(t === null) return;
 
-        const s = [48 * (t[2]-t[0]) * (this.canvasBig.width / this.canvasBig.height), 48 * (t[3]-t[1]), 1.0];
+        // The quad is sized from the pixels the string occupies, so the same font gives the same
+        // height. t[4], when present, is how much smaller than its font the string had to be
+        // rasterised (addTextToBigTexture), made up here.
+        const magnify = t[4] ?? 1.0;
+        const s = [48 * (t[2]-t[0]) * (this.canvasBig.width / this.canvasBig.height) * magnify, 48 * (t[3]-t[1]) * magnify, 1.0];
         this.bigTextureTexOrigins.push(o);
         this.bigTextureTexOffsets.push([t[0], t[2]-t[0], t[1], t[3]-t[1]]);
         this.bigTextureScalings.push(s)

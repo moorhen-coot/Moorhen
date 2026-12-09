@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useStore } from "react-redux";
 import { useMoorhenInstance } from "../../InstanceManager";
 import type { RootState } from "../../store/MoorhenReduxStore";
+import { anyOverlayBehindScene } from "../../store/overlaysSlice";
 import type { MGWebGL } from "../../WebGLgComponents/mgWebGL";
 import type { MoorhenMap } from "../../utils/MoorhenMap";
 import { deferWebGLUploads } from "../../WebGLgComponents/webGLUploads";
@@ -132,6 +133,22 @@ export const MoorhenWebGPUMainView = (props: { glRef: React.RefObject<MGWebGL> }
         const show = (visible: boolean) => {
             const visibility = visible ? "visible" : "hidden";
             if (canvas.style.visibility !== visibility) canvas.style.visibility = visibility;
+            if (!visible) hideWebGLCanvas(false);
+        };
+        /**
+         * The WebGL canvas, under this one, keeps the last frame WebGL drew. Normally this canvas
+         * covers it; while it is see-through (2D objects behind the scene) that frame would show,
+         * so the WebGL canvas is made fully transparent then.
+         *
+         * Transparent, not hidden: the WebGL canvas is what takes the mouse for the whole view
+         * (this canvas passes it through), and a hidden element gets no pointer events, so hiding
+         * it stopped the view turning and moving.
+         */
+        const hideWebGLCanvas = (hide: boolean) => {
+            const glCanvas = props.glRef.current?.canvas as HTMLCanvasElement | undefined;
+            if (!glCanvas) return;
+            const opacity = hide ? "0" : "";
+            if (glCanvas.style.opacity !== opacity) glCanvas.style.opacity = opacity;
         };
         // Maps on the GPU exactly while WebGPU draws with a working map layer; Coot's otherwise.
         const setGpuMaps = (active: boolean) => {
@@ -248,7 +265,10 @@ export const MoorhenWebGPUMainView = (props: { glRef: React.RefObject<MGWebGL> }
                     // told where the camera settles, not where it is passing through, and a map
                     // contoured to that stays where the movie started.
                     const gpuDraws = maps?.frame(state, view.cameraController.state.origin) ?? [];
-                    lastReport = renderer.render(state.glRef.displayBuffers ?? [], view, gpuDraws);
+                    // See-through while 2D objects are drawn behind the scene (Moorhen2DOverlay).
+                    const transparentBackground = anyOverlayBehindScene(state.overlays);
+                    lastReport = renderer.render(state.glRef.displayBuffers ?? [], view, gpuDraws, { transparentBackground });
+                    hideWebGLCanvas(transparentBackground);
                     (external as { framesDrawn: number }).framesDrawn++;
                 } catch (err) {
                     fail(err instanceof Error ? err.message : String(err));
