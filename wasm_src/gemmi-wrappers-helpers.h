@@ -1236,14 +1236,21 @@ inline std::vector<std::string> get_non_selected_cids(const gemmi::Structure &St
     for (const auto& selection : selections_vec) structure_copy = remove_selected_residues(structure_copy, selection);
     for (const auto& model : structure_copy.models) {
         if (!selection_vector_matches_model(selections_vec, model)) { result.push_back("/" + std::to_string(model.num) + "//"); continue; }
-        for (const auto& chain : model.chains) {
-            if (!selection_vector_matches_chain(selections_vec, chain)) { result.push_back("/" + std::to_string(model.num) + "/" + chain.name + "/"); continue; }
+        // One answer per chain name. A chain is often in several parts (gemmi reads a file's polymer, ligands and
+        // waters of one chain as separate chains of the same name): the answer must not depend on that.
+        std::vector<std::string> chain_names;
+        for (const auto& chain : model.chains)
+            if (std::find(chain_names.begin(), chain_names.end(), chain.name) == chain_names.end()) chain_names.push_back(chain.name);
+        for (const auto& chain_name : chain_names) {
+            bool selected = false;
             std::vector<int> resNums;
-            for (const auto& residue : chain.residues) resNums.push_back(*residue.seqid.num);
-            if (resNums.size() > 0) {
-                auto residue_ranges = get_consecutive_ranges_gemmi(resNums);
-                for (const auto& r : residue_ranges) result.push_back("/" + std::to_string(model.num) + "/" + chain.name + "/" + std::to_string(r.first) + "-" + std::to_string(r.second));
+            for (const auto& chain : model.chains) {
+                if (chain.name != chain_name) continue;
+                if (selection_vector_matches_chain(selections_vec, chain)) selected = true;
+                for (const auto& residue : chain.residues) resNums.push_back(*residue.seqid.num);
             }
+            if (!selected) { result.push_back("/" + std::to_string(model.num) + "/" + chain_name + "/"); continue; }
+            for (const auto& r : get_consecutive_ranges_gemmi(resNums)) result.push_back("/" + std::to_string(model.num) + "/" + chain_name + "/" + std::to_string(r.first) + "-" + std::to_string(r.second));
         }
     }
     return result;
