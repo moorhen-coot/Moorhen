@@ -1036,21 +1036,33 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Copy molecule into a new instance
+     * Copy molecule into a new instance. The copy is read from the file {@link writeStructureForSession} gives,
+     * so it has what this molecule's file said beside the atoms, and is written with it in turn.
      * @returns {moorhen.Molecule} New molecule instance
      */
     async copyMolecule(doRedraw: boolean = true): Promise<moorhen.Molecule> {
         const state = this.store.getState();
         const useGemmi = state.generalStates.useGemmi;
         await this.workerCommand.set_use_gemmi(useGemmi);
-        const coordString = await this.getAtoms();
+        const { text: coordString, written } = await this.writeStructureForSession();
         const newMolecule = new MoorhenMolecule(this.moorhenInstance);
         newMolecule.name = `${this.name}-copy`;
 
+        if (written) {
+            // The copy's own structure and document, from the text the worker is given: as when a file is loaded
+            try {
+                await newMolecule.updateGemmiStructure(coordString);
+                newMolecule.markGemmiStructureCurrent();
+            } catch (err) {
+                console.warn(`Copy of ${this.name}: its structure will be read from the worker`, err);
+            }
+        }
         const readResult = await this.workerCommand.read_coords_string(coordString, newMolecule.name);
         newMolecule.molNo = readResult.first;
 
         await this.transferMetaData(newMolecule);
+        // The format of the text the copy was read from, not of the file this molecule was
+        newMolecule.coordsFormat = readResult.second as moorhen.coorFormats;
         await newMolecule.fetchDefaultColourRules();
         if (doRedraw) {
             await newMolecule.fetchIfDirtyAndDraw("CBs");
@@ -1284,9 +1296,16 @@ export class MoorhenMolecule {
      * Load a new molecule from a string: PDB, mmCIF, or a small-molecule CIF (made into mmCIF first)
      * @param {string} coordData - The molecule data
      * @param {string} name - The new molecule name
+     * @param options.readDictionaries - false to leave the dictionaries the file carries unread
+     * ({@link readDictionariesOfFile}): for a caller that restores the instance's dictionaries itself, as a
+     * session does
      * @returns {Promise<moorhen.Molecule>} The new molecule
      */
-    async loadToCootFromString(coordData: ArrayBuffer | string, name: string): Promise<moorhen.Molecule> {
+    async loadToCootFromString(
+        coordData: ArrayBuffer | string,
+        name: string,
+        options: { readDictionaries?: boolean } = {}
+    ): Promise<moorhen.Molecule> {
         this.freeGemmiStructure();
 
         if (MoorhenMolecule.isSmallMoleculeCif(coordData)) {
@@ -1311,7 +1330,7 @@ export class MoorhenMolecule {
                 gemmiParseError = err;
             }
             this.markGemmiStructureCurrent();
-            await this.readDictionariesOfFile();
+            if (options.readDictionaries !== false) await this.readDictionariesOfFile();
             const readResult = await this.workerCommand.read_coords_string(coordData as string, this.name);
             this.molNo = readResult.first;
             this.coordsFormat = readResult.second as moorhen.coorFormats;
@@ -1440,6 +1459,25 @@ export class MoorhenMolecule {
             return window.gemmiModule.write_structure(this.gemmiStructure, document, this.revision > 0, "Moorhen", moorhenVersion, dictionaries);
         } finally {
             dictionaries.delete();
+        }
+    }
+
+    /**
+     * The molecule as text for what Moorhen itself reads back: a session, a backup, a copy. The file
+     * {@link writeStructure} gives, so that the molecule read back has what the file said beside the atoms, without
+     * the dictionaries of the instance's list: a session saves that list, with which molecule each dictionary was
+     * read for (which a file cannot say), and a copy is given its dictionaries.
+     *
+     * A molecule gemmi has no structure of (or cannot write) is given as the worker writes it, as before, so that
+     * a backup never fails on one molecule.
+     * @returns The text, its format, and whether the writer wrote it
+     */
+    async writeStructureForSession(): Promise<{ text: string; format: MoorhenMolecule["coordsFormat"]; written: boolean }> {
+        try {
+            return { text: await this.writeStructure({ dictionaries: false }), format: "mmcif", written: true };
+        } catch (err) {
+            console.warn(`Molecule ${this.name} is saved as the worker writes it, without what its file said beside the atoms`, err);
+            return { text: await this.getAtoms(), format: this.coordsFormat, written: false };
         }
     }
 

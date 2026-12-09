@@ -247,16 +247,12 @@ describe("BAK: backups", () => {
             expect(before.has(11)).toBe(true);
             save.mockClear();
 
-            const deleteResidue = (resNo: number) =>
-                cloud.commandCentre.cootCommand(
-                    {
-                        returnType: "status",
-                        command: "delete_using_cid",
-                        commandArgs: [molecule.molNo, `//A/${resNo}`, "LITERAL"],
-                        changesMolecules: [molecule.molNo],
-                    },
-                    true
-                );
+            // Through the worker queue, as the app sends every command: the queue is what records that the
+            // molecule's atoms changed, on the worker's reply, so before the journal takes its backup. The backup
+            // is the file written from the molecule's structure (structure-record.md, phase 6), read again from
+            // the worker when it is known to be older; a command sent around the queue (commandCentre.cootCommand)
+            // is not known to have changed anything until molecule.markAtomsChanged() says so
+            const deleteResidue = (resNo: number) => cloud.instance.workerCommand.delete_using_cid(molecule.molNo, `//A/${resNo}`, "LITERAL");
 
             await deleteResidue(10);
             expect(save.mock.calls.filter(call => call[0].type === "automatic")).toHaveLength(0);
@@ -283,7 +279,9 @@ describe("BAK: backups", () => {
 
             const molecules = cloud.instance.getMoleculeList();
             expect(molecules.map(molecule => molecule.name)).toEqual(["molecule"]);
-            const restored = residuesInChain(await molecules[0].getAtoms(), "A");
+            // Asked for as PDB: the backup holds the molecule as mmCIF, which is then the format it has
+            expect(molecules[0].coordsFormat).toBe("mmcif");
+            const restored = residuesInChain(await molecules[0].getAtoms("pdb"), "A");
             expect(restored.size).toBeGreaterThan(0);
             // Both edits are in the backup: commands are journalled after they run, as in MoorhenCommandCentre,
             // so the edit that triggers the backup is included

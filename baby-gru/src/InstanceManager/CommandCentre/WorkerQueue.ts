@@ -32,7 +32,9 @@
  * has not been given yet (a molecule edited on the main thread) is queued ahead of it.
  *
  * Calling the command centre directly (`commandCentre.cootCommand`, `postMessage`...) bypasses the queue: use the
- * bindings, or the generic {@link WorkerQueue.command} for commands that have none.
+ * bindings, or the generic {@link WorkerQueue.command} for commands that have none. A direct call that changes atoms
+ * is not reported here, so backups and saved files are written without the change until
+ * `molecule.markAtomsChanged()` is called (see CommandCentre.cootCommand).
  */
 import { CommandSquashedError, CootCommandError, commandName, throwIfCootFailed } from "./CootCommandError";
 import type { molecules_container_js } from "@/types/libcoot.generated";

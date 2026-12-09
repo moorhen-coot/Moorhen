@@ -53,7 +53,15 @@ const questions: [name: string, ask: (instance: MoorhenInstance) => Promise<unkn
     ["molecules", async instance => instance.getMoleculeList().map(molecule => molecule.name)],
     ["maps", async instance => instance.store.getState().maps.map(map => [map.name, map.isDifference, map.hasReflectionData])],
     ["active map", async instance => instance.store.getState().generalStates.activeMap?.name ?? null],
-    ["coordinates", async instance => atomLines(await instance.workerCommand.molecule_to_PDB_string(instance.getMoleculeList()[0].molNo))],
+    // Which atoms, where, in which order. Not their serial numbers, which number the lines of a file and are not
+    // kept: a PDB file counts its TER lines, and a session holds the molecule as mmCIF (structure-record.md, phase 6)
+    [
+        "coordinates",
+        async instance =>
+            atomLines(await instance.workerCommand.molecule_to_PDB_string(instance.getMoleculeList()[0].molNo)).map(
+                line => line.slice(0, 6) + line.slice(11)
+            ),
+    ],
     [
         "map statistics",
         async instance =>
