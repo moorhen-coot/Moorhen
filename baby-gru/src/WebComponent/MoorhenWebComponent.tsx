@@ -125,7 +125,7 @@ export class MoorhenWebComponent extends HTMLElement {
     // Start-up settings: read once when the element is connected, so set them before appending it
     private _monomerLibraryPath: string | undefined = undefined;
     private _allowScripting: boolean | undefined = undefined;
-    private _startupScene: string | undefined = undefined;
+    private _startupScene: "General" | "Model Building" | undefined = undefined;
     private _backupStorage: LocalStorageInstance | undefined = undefined;
 
     /** Set by the first render, which reads the start-up settings. */
@@ -161,11 +161,11 @@ export class MoorhenWebComponent extends HTMLElement {
      * The built-in scene Moorhen opens on: "General" (default) or "Model Building". Read at
      * start-up; afterwards use `instance.userScene.setStartupScene()`.
      */
-    get startupScene(): string | undefined {
+    get startupScene(): "General" | "Model Building" | undefined {
         return this._startupScene;
     }
 
-    set startupScene(value: string | undefined) {
+    set startupScene(value: "General" | "Model Building" | undefined) {
         if (this._canSetStartupProperty("startupScene")) this._startupScene = value;
     }
 
@@ -186,7 +186,8 @@ export class MoorhenWebComponent extends HTMLElement {
         if (name === "view-only") this.viewOnly = newValue === "true";
         if (name === "monomer-library") this.monomerLibraryPath = newValue ?? undefined;
         if (name === "allow-scripting") this.allowScripting = newValue === "true";
-        if (name === "startup-scene") this.startupScene = newValue ?? undefined;
+        // An HTML attribute can be any string: setStartupScene() rejects the others at start-up
+        if (name === "startup-scene") this.startupScene = (newValue ?? undefined) as "General" | "Model Building" | undefined;
     }
     // --------------------------------
     private _triggerUpdate(name: string, newValue: string, oldValue: string) {

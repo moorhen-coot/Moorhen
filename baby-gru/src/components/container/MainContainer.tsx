@@ -95,7 +95,7 @@ interface ContainerOptionalProps {
     webComponentMode?: boolean;
     size?: [number, number];
     /** The built-in scene Moorhen opens on: "General" (default) or "Model Building" */
-    startupScene?: string;
+    startupScene?: "General" | "Model Building";
 }
 
 export interface ContainerProps extends Partial<ContainerRefs>, Partial<ContainerOptionalProps> {}
