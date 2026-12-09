@@ -32,7 +32,6 @@ export const flipPeptide = async (
         await moorhenInstance.workerCommand.refine_residues_using_atom_cid(selectedMolecule.molNo, `//${chainId}/${seqNum}`, "TRIPLE", 4000);
     }
 
-    selectedMolecule.setAtomsDirty(true);
     await selectedMolecule.redraw();
     dispatch(triggerUpdate(selectedMolecule.molNo));
     moorhenInstance.triggerMoleculeChanged(selectedMolecule.uniqueId, "refine");

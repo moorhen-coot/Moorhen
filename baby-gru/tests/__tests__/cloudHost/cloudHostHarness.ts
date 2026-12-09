@@ -296,6 +296,60 @@ export async function createCloudInstance(
 }
 
 // ------------------------------------------------------------------
+// Audit: what each command says it changes, against what it changed
+// ------------------------------------------------------------------
+
+export type ChangedMoleculesAudit = {
+    /** Commands that changed the atoms of a molecule they did not name in `changesMolecules`, once per command and molecule */
+    undeclared: { command: string; molNo: number }[];
+    /** Names of the commands seen changing the atoms of a molecule (declared or not) */
+    changing: Set<string>;
+    /** Names of all the commands seen */
+    seen: Set<string>;
+    stop: () => void;
+};
+
+/**
+ * Compare the atoms of every model molecule in Coot before and after each command sent to this instance's
+ * worker, and record the commands that change a molecule without saying so (`changesMolecules`): those would
+ * leave the molecule's revision, and with it its gemmi structure, behind (.roadmaps/worker-state.md, phase 1).
+ * Molecules a command makes or closes are not compared.
+ */
+export function auditChangedMolecules(cloud: CloudInstance): ChangedMoleculesAudit {
+    const commandCentre = cloud.commandCentre as any;
+    const container = commandCentre.moleculesContainer;
+    const atomTexts = () => {
+        const texts = new Map<number, string>();
+        const count = container.get_number_of_molecules();
+        for (let molNo = 0; molNo < count; molNo++) {
+            if (container.is_valid_model_molecule(molNo)) texts.set(molNo, container.molecule_to_PDB_string(molNo));
+        }
+        return texts;
+    };
+    const audit: ChangedMoleculesAudit = { undeclared: [], changing: new Set(), seen: new Set(), stop: () => {} };
+    // runOnly: what runs one command in the worker, for single commands and for each command of a list
+    const runOnly = commandCentre.runOnly;
+    commandCentre.runOnly = function (kwargs: any, doJournal: boolean) {
+        const before = atomTexts();
+        const data = runOnly.call(this, kwargs, doJournal);
+        const after = atomTexts();
+        audit.seen.add(kwargs.command);
+        before.forEach((text, molNo) => {
+            if (!after.has(molNo) || after.get(molNo) === text) return;
+            audit.changing.add(kwargs.command);
+            const declared = kwargs.changesMolecules?.includes(molNo);
+            const known = audit.undeclared.some(item => item.command === kwargs.command && item.molNo === molNo);
+            if (!declared && !known) audit.undeclared.push({ command: kwargs.command, molNo });
+        });
+        return data;
+    };
+    audit.stop = () => {
+        commandCentre.runOnly = runOnly;
+    };
+    return audit;
+}
+
+// ------------------------------------------------------------------
 // Fake CCP4 Cloud host
 // ------------------------------------------------------------------
 

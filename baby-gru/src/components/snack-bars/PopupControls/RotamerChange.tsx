@@ -127,7 +127,6 @@ export const RotamerChange = () => {
             rotamerInfo = await workerCommand.change_to_first_rotamer(...args);
         }
 
-        fragmentMolecule.current.atomsDirty = true;
         await fragmentMolecule.current.redraw();
 
         setRotamerName(rotamerInfo.name);
@@ -143,7 +142,6 @@ export const RotamerChange = () => {
         );
 
         await fragmentMolecule.current.delete(true);
-        chosenMolecule.current.atomsDirty = true;
         await chosenMolecule.current.unhideAll();
 
         dispatch(triggerUpdate(chosenMolecule.current.molNo));

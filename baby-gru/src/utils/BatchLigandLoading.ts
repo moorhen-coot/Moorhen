@@ -279,7 +279,7 @@ export const batchLoadLigands = async (
             molecule.metadata = sourceMetadata(sources[index]);
             try {
                 await molecule.updateGemmiStructure(text);
-                molecule.atomsDirty = false;
+                molecule.markGemmiStructureCurrent();
             } catch {
                 fail(index, fileName, "could not be parsed as coordinates");
                 await discard([molecule]);

@@ -689,7 +689,11 @@ export class MoorhenTimeCapsule {
             moleculeData: moleculeData,
             mapData: mapData,
             viewData: viewData,
-            activeMapIndex: this.mapsRef.current.findIndex(map => map.molNo === this.activeMapRef.current?.molNo),
+            // The store's active map: the ref this was read from is one MoorhenInstance makes and nothing writes to,
+            // so every session was saved without its active map
+            activeMapIndex: this.mapsRef.current.findIndex(
+                map => map.molNo === (state.generalStates.activeMap ?? this.activeMapRef.current)?.molNo
+            ),
             version: this.version,
             dataIsEmbedded: embedData,
             overlay2dData: overlay2dData,

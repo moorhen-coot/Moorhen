@@ -189,7 +189,6 @@ export const MoorhenSliceNDiceModal = () => {
             prevSelectedMoleculeRef.current = molecule;
             selectedMoleculeCopyRef.current = await molecule.copyFragmentUsingCid("//", false);
             selectedMoleculeCopyRef.current.name = molecule.name;
-            selectedMoleculeCopyRef.current.setAtomsDirty(true);
             await selectedMoleculeCopyRef.current.updateAtoms();
             await setColourRule(selectedMoleculeCopyRef.current, thresholdTypeRef.current);
             dispatch(hideMolecule(molecule));
@@ -352,7 +351,6 @@ export const MoorhenSliceNDiceModal = () => {
                 const newColourRule = new ColourRule("cid", "/*/*/*/*", selectedColour, commandCentre.current);
                 newColourRule.setParentMolecule(newMolecule);
                 newMolecule.defaultColourRules = [newColourRule];
-                newMolecule.setAtomsDirty(true);
                 if (clusteringTypeSelectRef.current.value === "pae") {
                     await newMolecule.updateAtoms();
                     const bFactors = newMolecule.getResidueBFactors();
@@ -372,7 +370,6 @@ export const MoorhenSliceNDiceModal = () => {
                             await newMolecule.delete();
                             return;
                         }
-                        newMolecule.setAtomsDirty(true);
                     }
                 }
                 await newMolecule.fetchIfDirtyAndDraw("CRs");

@@ -35,7 +35,6 @@ export const MoorhenJsonValidation = (props: {isDocked?: boolean}) => {
 
         await selectedMolecule.refineResiduesUsingAtomCidAnimated(`//${chainId}/${seqNum}`, activeMap, 2, true, false);
 
-        selectedMolecule.setAtomsDirty(true);
         await selectedMolecule.redraw();
         dispatch(triggerUpdate(selectedMolecule.molNo));
         moorhenInstance.triggerMoleculeChanged(selectedMolecule.uniqueId, "modify");
@@ -60,7 +59,6 @@ export const MoorhenJsonValidation = (props: {isDocked?: boolean}) => {
             await moorhenInstance.workerCommand.set_use_rama_plot_restraints(useRamaRestraints);
         }
 
-        selectedMolecule.setAtomsDirty(true);
         await selectedMolecule.redraw();
         dispatch(triggerUpdate(selectedMolecule.molNo));
     };
@@ -70,7 +68,6 @@ export const MoorhenJsonValidation = (props: {isDocked?: boolean}) => {
 
         await selectedMolecule.refineResiduesUsingAtomCidAnimated(`//${chainId}/${seqNum}`, activeMap, 2, true, false);
 
-        selectedMolecule.setAtomsDirty(true);
         await selectedMolecule.redraw();
         dispatch(triggerUpdate(selectedMolecule.molNo));
         moorhenInstance.triggerMoleculeChanged(selectedMolecule.uniqueId, "refine");

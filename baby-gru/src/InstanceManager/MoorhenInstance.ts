@@ -58,6 +58,7 @@ import { guid } from "@/utils/utils";
 import { moorhen } from "../types/moorhen";
 import { CommandCentre } from "./CommandCentre";
 import { WorkerWrapper } from "./CommandCentre/WorkerWrapper";
+import { MoleculeRevisions } from "./MoleculeRevisions";
 import { StoreExtension } from "./StoreExtension";
 import { startStoreSyncs } from "./StoreSync";
 import { MapDisplayDriver } from "./MapDisplayDriver";
@@ -185,6 +186,12 @@ export class MoorhenInstance extends StoreExtension {
     private moleculesRef: React.RefObject<MoorhenMolecule[] | null>;
     private mapsRef: React.RefObject<MoorhenMap[] | null>;
     private _workerCommand: WorkerWrapper;
+    /**
+     * The revision of each molecule's atoms, and which of its two copies (the worker's, the gemmi structure) is at
+     * it: see {@link MoleculeRevisions}. Every change to a molecule's atoms is recorded here: worker commands
+     * through the worker queue, edits of the gemmi structure through `molecule.editGemmiStructure`.
+     */
+    public readonly moleculeRevisions = new MoleculeRevisions<MoorhenMolecule>();
     private _menuSystem: MoorhenMenuSystem;
     private _uiExtensions = new MoorhenUiExtensions();
     private ready: boolean = false;
@@ -286,6 +293,11 @@ export class MoorhenInstance extends StoreExtension {
         this._commandCentre = commandCentre;
         this.commandCentreRef.current = commandCentre;
         this._workerCommand = new WorkerWrapper(this.commandCentre);
+        this._workerCommand.onMoleculesChanged = molNos => this.moleculeRevisions.changedInWorker(molNos);
+        // A molecule whose gemmi structure was edited is sent to the worker ahead of the next command, whatever
+        // the command: the worker then never answers from atoms older than the molecule's
+        this._workerCommand.beforeCommand = () =>
+            this.moleculeRevisions.workerStale().forEach(molecule => void molecule.sendGemmiStructureToWorker());
     }
     /**
      * The typed API to send commands to the worker, queued and sent one at a time (see {@link WorkerWrapper}).

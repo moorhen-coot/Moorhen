@@ -175,7 +175,7 @@ export const MoorhenContextButtonBase = (props: {
                 console.log(`Exception raised in Refine [${err}]`);
             }
         } else {
-            props.selectedMolecule.setAtomsDirty(true);
+            props.selectedMolecule.markAtomsChanged();
             await props.selectedMolecule.redraw();
         }
 
