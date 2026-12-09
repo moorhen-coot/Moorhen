@@ -31,8 +31,9 @@ export const initialMapRepresentationData = (map: MoorhenMap, state: RootState, 
 };
 
 /**
- * An EM map read from an MTZ, drawn whole (a representation with an origin lock): when the view leaves the unit cell
- * drawn, the cell the view is in is drawn instead.
+ * An EM map read from an MTZ, drawn whole (a representation with an origin lock): its unit cell repeats, so when the
+ * view leaves the cell drawn, the cell the view is in is drawn instead. The centre moves by whole cells from where it
+ * is, whatever it was locked at.
  * @param sceneOrigin - The view as the store holds it (negated world coordinates)
  * @returns the centre to lock the representation at (world coordinates), null if it stays where it is
  */
@@ -49,15 +50,13 @@ export const lockedCentreFollowingView = (map: MoorhenMap, record: MapRepresenta
     if (!cell) {
         return null;
     }
-    // In the scene origin's terms (negated world coordinates), as the map's originShift is
-    const drawOrigin = record.originLock.centre.map(coord => -coord);
-    const sides = [cell.a, cell.b, cell.c];
-    const inCell = sides.every((side, i) => sceneOrigin[i] >= drawOrigin[i] - side / 2 && sceneOrigin[i] <= drawOrigin[i] + side / 2);
-    if (inCell) {
+    // Whole cells between the centre drawn and the view, along each side (EM cells are orthogonal). Rounded, so the
+    // cell picked is the one the view is in, on either side of the origin: truncating towards zero picked the cell
+    // already drawn for a view at negative coordinates, and the map stayed behind.
+    const { centre } = record.originLock;
+    const cells = [cell.a, cell.b, cell.c].map((side, i) => (side > 0 ? Math.round((-sceneOrigin[i] - centre[i]) / side) * side : 0));
+    if (cells.every(shift => shift === 0)) {
         return null;
     }
-    const centre = sides.map((side, i) => -(Math.trunc(sceneOrigin[i] / side) * side + map.originShift[i])) as Vec3;
-    // The cell picked can be the one drawn (the view outside it, a whole number of cells not): nothing to move, and a
-    // record written at every view move would contour the whole map each time
-    return centre.some((coord, i) => coord !== record.originLock.centre[i]) ? centre : null;
+    return centre.map((coord, i) => coord + cells[i]) as Vec3;
 };

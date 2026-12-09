@@ -138,7 +138,6 @@ describe("an EM map read from an MTZ repeats: the cell the view is in is drawn",
         isEM: true,
         dataOrigin: "mtz",
         headerInfo: { cell: { a: 100, b: 100, c: 100 } },
-        originShift: [-50, -50, -50],
     } as unknown as MoorhenMap;
 
     it("stays while the view is in the cell drawn", () => {
@@ -155,10 +154,26 @@ describe("an EM map read from an MTZ repeats: the cell the view is in is drawn",
         expect(lockedCentreFollowingView(map, record("third"), view)).toBeNull();
     });
 
-    it("does not move to the cell it is in already, though the view is outside it", () => {
-        // Negative coordinates: the cell picked for this view is the one drawn. Moving there again would write the
-        // record, and contour the whole map, at every view move
-        expect(lockedCentreFollowingView(map, record("r", { originLock: { centre: [50, 50, 50] } }), [30, -40, -50])).toBeNull();
+    it("follows the view to negative coordinates too", () => {
+        // The view (a scene origin, negated) is at x = -30: the cell from -100 to 0. Picking the cell by truncating
+        // gave the cell already drawn, and the map stayed behind
+        expect(lockedCentreFollowingView(map, record("r", { originLock: { centre: [50, 50, 50] } }), [30, -40, -50])).toEqual([-50, 50, 50]);
+        // Several cells away, on several axes at once
+        expect(lockedCentreFollowingView(map, record("r", { originLock: { centre: [50, 50, 50] } }), [260, -40, -380])).toEqual([-250, 50, 350]);
+    });
+
+    it("where it lands, the view is in the cell drawn: it does not move again", () => {
+        const views = [[30, -40, -50], [260, -40, -380], [-160, -40, -50], [-99.9, 149.9, 0.1]];
+        views.forEach(view => {
+            const moved = lockedCentreFollowingView(map, record("r", { originLock: { centre: [50, 50, 50] } }), view);
+            expect(moved).not.toBeNull();
+            expect(lockedCentreFollowingView(map, record("r", { originLock: { centre: moved } }), view)).toBeNull();
+        });
+    });
+
+    it("moves by whole cells from where it is locked, not back to the map's own centre", () => {
+        // Locked off the map's centre (a scene, a host): the offset is kept
+        expect(lockedCentreFollowingView(map, record("r", { originLock: { centre: [40, 55, 50] } }), [-160, -40, -50])).toEqual([140, 55, 50]);
     });
 
     it("leaves other maps alone", () => {
