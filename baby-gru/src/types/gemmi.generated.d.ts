@@ -2817,6 +2817,7 @@ interface EmbindModule {
   get_mmcif_string_from_gemmi_struct(_0: Structure): string;
   structure_record(_0: Structure): Structure;
   replace_structure_record(_0: Structure, _1: Structure): void;
+  document_dictionaries(_0: cifDocument): string;
   structure_is_ligand(_0: Structure): boolean;
   read_structure_from_string(_0: EmbindString, _1: EmbindString): Structure;
   read_string(_0: EmbindString): cifDocument;
@@ -2903,6 +2904,8 @@ interface EmbindModule {
   VectorString: {
     new(): VectorString;
   };
+  write_structure(_0: Structure, _1: cifDocument | null, _2: boolean, _3: EmbindString, _4: EmbindString, _5: VectorString): string;
+  structure_residue_names(_0: Structure): VectorString;
   parse_multi_cids(_0: Structure, _1: EmbindString): VectorString;
   get_non_selected_cids(_0: Structure, _1: EmbindString): VectorString;
   VectorVectorString: {

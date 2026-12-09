@@ -43,7 +43,9 @@ import { MoleculeRevisions } from "@/InstanceManager/MoleculeRevisions";
 import { CommandSquashedError } from "@/InstanceManager/CommandCentre/CootCommandError";
 import { fetchMonomerDictionary } from "./monomerLibrary";
 import { queueMoleculeRecord, queuedMoleculeRecord } from "./moleculeRecords";
-import { ALL_MOLECULES, readDictionary, splitDictionary } from "./dictionaries";
+import { ALL_MOLECULES, flushDictionaryRecords, isReadForEveryMolecule, readDictionary, splitDictionary } from "./dictionaries";
+import type { LoadedDictionary } from "@/store/dictionariesSlice";
+import { version as moorhenVersion } from "../version";
 
 export type ResidueInfo = {
     resCode: string;
@@ -1309,6 +1311,7 @@ export class MoorhenMolecule {
                 gemmiParseError = err;
             }
             this.markGemmiStructureCurrent();
+            await this.readDictionariesOfFile();
             const readResult = await this.workerCommand.read_coords_string(coordData as string, this.name);
             this.molNo = readResult.first;
             this.coordsFormat = readResult.second as moorhen.coorFormats;
@@ -1412,12 +1415,86 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Download the PDB file contents of the molecule in its current state
-     * @param {string} [format='pdb'] - File format will match the one of the original file unless specified here
+     * The molecule as an mmCIF file, in its current state: the one way Moorhen writes a structure
+     * (.roadmaps/structure-record.md, Phase 2). Written from the gemmi structure and the document the molecule was
+     * read from, so what the file said beside the atoms is still there:
+     *  - a molecule whose atoms have not changed is written as it was read;
+     *  - one whose atoms changed has the categories that follow from them brought up to date, the others as
+     *    they were, and a row of `_software` saying Moorhen changed it, with Moorhen's version;
+     *  - one that came from a PDB file is written by gemmi from what it read, remarks included.
+     * Then the dictionaries of its residue types, from the instance's list of them (`dictionaries.loaded`: the
+     * one read for this molecule, else the one read for every molecule), as further blocks.
+     *
+     * The gemmi structure is read from the worker first if the worker has the newer atoms.
+     * @param options.dictionaries - false for the structure alone
+     */
+    async writeStructure(options: { dictionaries?: boolean } = {}): Promise<string> {
+        if (this.gemmiStructureStale && typeof this.molNo === "number" && this.molNo >= 0) await this.updateAtoms();
+        if (!this.gemmiStructure || this.gemmiStructure.isDeleted()) {
+            throw new Error(`Molecule ${this.name} has no structure to write`);
+        }
+        const document = this.gemmiDocument && !this.gemmiDocument.isDeleted() ? this.gemmiDocument : null;
+        const dictionaries = new window.gemmiModule.VectorString();
+        try {
+            if (options.dictionaries !== false) this.dictionariesToWrite().forEach(text => dictionaries.push_back(text));
+            return window.gemmiModule.write_structure(this.gemmiStructure, document, this.revision > 0, "Moorhen", moorhenVersion, dictionaries);
+        } finally {
+            dictionaries.delete();
+        }
+    }
+
+    /**
+     * A coordinate file that carries the dictionaries of its ligands, as {@link writeStructure} writes them (the
+     * blocks after the structure): read for every molecule and recorded in the instance's list, before the
+     * worker reads the coordinates, so that the ligands are restrained from the start. Not read again when the
+     * list has the same text already (a thousand poses saved with the one dictionary). Called by what loads a
+     * molecule, after {@link updateGemmiStructure}.
+     */
+    async readDictionariesOfFile(): Promise<void> {
+        if (!this.gemmiDocument || this.gemmiDocument.isDeleted()) return;
+        const dictionaries = window.gemmiModule.document_dictionaries(this.gemmiDocument);
+        if (dictionaries && !isReadForEveryMolecule(this.store, dictionaries)) await readDictionary(this, dictionaries, null, this.name);
+    }
+
+    /**
+     * The dictionaries a file of this molecule carries: those of the instance's list for the residue types it
+     * has, the ones read for this molecule before the ones read for every molecule (the writer takes the first
+     * of each type).
+     */
+    private dictionariesToWrite(): string[] {
+        flushDictionaryRecords(this.store);
+        const loaded: LoadedDictionary[] = Object.values(this.store.getState().dictionaries?.loaded ?? {});
+        const names = window.gemmiModule.structure_residue_names(this.gemmiStructure);
+        const types = new Set<string>();
+        for (let i = 0; i < names.size(); i++) types.add(names.get(i));
+        names.delete();
+        const mine = loaded.filter(dictionary => dictionary.moleculeUid === this.uniqueId);
+        const everyones = loaded.filter(dictionary => dictionary.moleculeUid === null);
+        const chosen = [...mine, ...everyones].filter(dictionary => types.has(dictionary.compId));
+        const texts = chosen.map(dictionary => dictionary.content);
+        // The list of a dictionary file (data_comp_list: the group of each compound) is kept with the first
+        // compound of the file only: for one chosen without its list, the texts that have one are passed too,
+        // and the writer takes the rows it needs from them
+        if (chosen.some(dictionary => !dictionary.content.includes("data_comp_list"))) {
+            for (const dictionary of [...mine, ...everyones]) {
+                if (!chosen.includes(dictionary) && dictionary.content.includes("data_comp_list")) texts.push(dictionary.content);
+            }
+        }
+        return texts;
+    }
+
+    /**
+     * Download the molecule in its current state, as an mmCIF file with its dictionaries ({@link writeStructure})
+     * @param format - "pdb" for a PDB file of the atoms instead, as the worker writes it: without what the
+     * file said beside the atoms, and without dictionaries
+     * @param fileName - The name of the file, without extension; the molecule's name if omitted
      */
     async downloadAtoms(format?: moorhen.coorFormats, fileName?: string) {
-        const coordsString = await this.getAtoms(format);
-        doDownload([coordsString], `${fileName ?? this.name}.${format ? format : this.coordsFormat ? this.coordsFormat : "pdb"}`);
+        if (format === "pdb") {
+            doDownload([await this.getAtoms("pdb")], `${fileName ?? this.name}.pdb`);
+            return;
+        }
+        doDownload([await this.writeStructure()], `${fileName ?? this.name}.cif`);
     }
 
     /**

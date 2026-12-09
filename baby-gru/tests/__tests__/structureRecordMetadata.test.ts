@@ -5,16 +5,12 @@
  * thread, replace its record (models, links, cis peptides) and nothing else: the metadata stays, and residues that
  * are still there keep their entity, subchain and label_seq_id.
  *
- * The last test is about the saved file, which still comes from the worker's copy and has lost nearly all of it:
- * SAVED_TODAY is what it holds, checked both ways until the writer changes (phase 2).
+ * The file written from it is in writeStructure.test.ts.
  */
 import type { MoorhenMolecule } from "@/utils/MoorhenMolecule";
-import { createCloudInstance, flush, jobUrl, loadCootModules, readTestData, type CloudInstance } from "./cloudHost/cloudHostHarness";
+import { createCloudInstance, flush, jobUrl, loadCootModules, type CloudInstance } from "./cloudHost/cloudHostHarness";
 
 jest.setTimeout(180_000);
-
-/** The mmCIF categories a structure saved today holds (5a3h, after one edit), of the 75 the file has */
-const SAVED_TODAY = ["atom_site", "atom_type", "cell", "chem_comp", "entry", "struct_conn", "struct_mon_prot_cis", "symmetry"];
 
 let cloud: CloudInstance;
 
@@ -228,13 +224,6 @@ describe("a deposited mmCIF (5a3h)", () => {
         }
         expect(rows(written(molecule), "atom_site")).toEqual([]);
         expect(molecule.gemmiStructure.get_info("_struct.title")).toBe(title);
-    });
-
-    test("the saved file still comes from the worker's copy", async () => {
-        const molecule = await loadModel("5a3h.mmcif");
-        expect(categories(readTestData("5a3h.mmcif") as string)).toHaveLength(75);
-        await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
-        expect(categories(await molecule.getAtoms("mmcif"))).toEqual(SAVED_TODAY);
     });
 });
 

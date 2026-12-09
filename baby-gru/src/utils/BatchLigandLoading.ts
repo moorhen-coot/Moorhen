@@ -280,6 +280,8 @@ export const batchLoadLigands = async (
             try {
                 await molecule.updateGemmiStructure(text);
                 molecule.markGemmiStructureCurrent();
+                // The dictionaries a file saved by Moorhen carries, before Coot reads its coordinates
+                await molecule.readDictionariesOfFile();
             } catch {
                 fail(index, fileName, "could not be parsed as coordinates");
                 await discard([molecule]);

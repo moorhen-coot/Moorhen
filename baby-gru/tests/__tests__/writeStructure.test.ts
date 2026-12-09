@@ -1,0 +1,288 @@
+/**
+ * The one writer of structure files, molecule.writeStructure() (.roadmaps/structure-record.md, phase 2).
+ *
+ * The file is written from the gemmi structure and the document the molecule was read from: a molecule nothing
+ * changed is written as it was read; one whose atoms changed has the categories that follow from the atoms brought
+ * up to date and every other category as it was, and says Moorhen changed it (_software); a PDB file is written by
+ * gemmi with its remarks. The dictionaries of its residue types follow, from the instance's list.
+ */
+import { version } from "@/version";
+import { readDictionary } from "@/utils/dictionaries";
+import { MoorhenMolecule } from "@/utils/MoorhenMolecule";
+import { createCloudInstance, flush, jobUrl, loadCootModules, readTestData, type CloudInstance } from "./cloudHost/cloudHostHarness";
+
+jest.setTimeout(180_000);
+
+let cloud: CloudInstance;
+
+beforeAll(loadCootModules);
+beforeEach(async () => {
+    cloud = await createCloudInstance();
+});
+afterEach(() => cloud.cleanup());
+
+const loadModel = async (fileName: string) => {
+    const [entry] = await cloud.instance.files.loadFiles({ url: jobUrl(fileName), filename: fileName }, "cloud");
+    const molecule = cloud.instance.getMolecule(entry.uniqueID);
+    if (molecule.gemmiStructureStale) await molecule.updateAtoms();
+    await flush(50);
+    return molecule;
+};
+
+/** A CIF text as gemmi writes it once read: the same text for the same content, whatever the layout was */
+const normalised = (text: string) => {
+    const document = window.gemmiModule.read_string(text);
+    try {
+        return document.as_string();
+    } finally {
+        document.delete();
+    }
+};
+
+/** The blocks of a normalised CIF text: [name, lines] */
+const blocks = (text: string): [string, string[]][] => {
+    const result: [string, string[]][] = [];
+    for (const line of normalised(text).split("\n")) {
+        if (line.startsWith("data_")) result.push([line.slice(5), []]);
+        else result[result.length - 1]?.[1].push(line);
+    }
+    return result;
+};
+
+/** The categories of the first block of a CIF text, each with its text (items or loop, as gemmi writes them) */
+const categoriesOf = (text: string): Map<string, string> => {
+    const result = new Map<string, string[]>();
+    let current: string[] | null = null;
+    let pendingLoop = false;
+    for (const line of blocks(text)[0][1]) {
+        if (line === "loop_") {
+            pendingLoop = true;
+            continue;
+        }
+        const tag = /^_([A-Za-z_0-9-]+)\./.exec(line);
+        if (tag) {
+            if (!result.has(tag[1])) result.set(tag[1], pendingLoop ? ["loop_"] : []);
+            current = result.get(tag[1]);
+        }
+        pendingLoop = false;
+        if (line !== "" && !line.startsWith("#")) current?.push(line);
+    }
+    return new Map([...result].map(([category, lines]) => [category, lines.join("\n")]));
+};
+
+/** The rows of _software that name Moorhen */
+const moorhenRows = (categories: Map<string, string>) => (categories.get("software") ?? "").split("\n").filter(line => /\bMoorhen\b/.test(line));
+
+describe("a deposited mmCIF (5a3h)", () => {
+    test("a molecule nothing changed is written as it was read", async () => {
+        const molecule = await loadModel("5a3h.mmcif");
+        const file = readTestData("5a3h.mmcif") as string;
+        expect(molecule.revision).toBe(0);
+        const written = await molecule.writeStructure();
+        expect(normalised(written)).toBe(normalised(file));
+        expect(categoriesOf(written).size).toBe(75);
+    });
+
+    test("after an edit: the atoms are the new ones, the rest of the file is as it was, and Moorhen is named", async () => {
+        const molecule = await loadModel("5a3h.mmcif");
+        const before = categoriesOf(readTestData("5a3h.mmcif") as string);
+        await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
+        // Not read back from the worker yet: the writer does it
+        expect(molecule.gemmiStructureStale).toBe(true);
+        const written = await molecule.writeStructure();
+        const after = categoriesOf(written);
+
+        expect([...after.keys()].sort()).toEqual([...before.keys()].sort());
+        const changed = [...before.keys()].filter(category => after.get(category) !== before.get(category));
+        // What a deleted residue changes: its atoms, and who edited the file. Entities, subchains, residue types,
+        // links, sequences, statistics, citations... are as the file had them
+        expect(changed.sort()).toEqual(["atom_site", "software"]);
+        expect(after.get("atom_site")).not.toMatch(/ A 1 10 /);
+        expect(after.get("atom_site").split("\n").length).toBeLessThan(before.get("atom_site").split("\n").length);
+        expect(moorhenRows(after)).toEqual([`Moorhen 'model building' ${version} ? 6`]);
+        // The rows the file had are still there
+        before.get("software").split("\n").forEach(line => expect(after.get("software")).toContain(line));
+
+        // gemmi reads it as a structure, with its metadata
+        const reread = window.gemmiModule.read_structure_from_string(written, "reread");
+        expect(reread.get_info("_struct.title")).toContain("ENDOGLUCANASE");
+        reread.delete();
+    });
+
+    test("written twice, or saved and edited again by the same Moorhen: named once", async () => {
+        const molecule = await loadModel("5a3h.mmcif");
+        await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
+        const first = await molecule.writeStructure();
+        expect(await molecule.writeStructure()).toBe(first);
+
+        // The saved file, read as a new molecule: as it was saved while nothing changes, and after another edit
+        // still one row for this Moorhen
+        const saved = new MoorhenMolecule(cloud.instance);
+        await saved.loadToCootFromString(first, "saved");
+        expect(normalised(await saved.writeStructure())).toBe(normalised(first));
+        await cloud.instance.workerCommand.delete_using_cid(saved.molNo, "//A/11", "LITERAL");
+        const second = categoriesOf(await saved.writeStructure());
+        expect(moorhenRows(second)).toHaveLength(1);
+        expect(second.get("atom_site")).not.toMatch(/ A 1 1[01] /);
+        await saved.delete(true);
+    });
+
+    test("a new ligand: a row for its entity and subchain, the others untouched", async () => {
+        const molecule = await loadModel("5a3h.mmcif");
+        const before = categoriesOf(readTestData("5a3h.mmcif") as string);
+        const fragment = await molecule.copyFragmentUsingCid("//B/1", false);
+        await molecule.mergeMolecules([fragment], true);
+        await fragment.delete();
+        const after = categoriesOf(await molecule.writeStructure({ dictionaries: false }));
+
+        const added = (category: string) => after.get(category).split("\n").filter(line => !before.get(category).split("\n").includes(line));
+        const removed = (category: string) => before.get(category).split("\n").filter(line => !after.get(category).split("\n").includes(line));
+        expect(removed("entity")).toEqual([]);
+        expect(added("entity")).toHaveLength(1);
+        // Its type from gemmi, what gemmi does not know as unknown
+        expect(added("entity")[0]).toMatch(/^4 non-polymer( \?)+$/);
+        expect(removed("struct_asym")).toEqual([]);
+        expect(added("struct_asym")).toHaveLength(1);
+        // Its subchain: the chain it was put in, "x" and a number
+        expect(added("struct_asym")[0]).toMatch(/^[A-Z]x1 \? \? 4 \?$/);
+        expect(removed("chem_comp")).toEqual([]);
+        expect(added("chem_comp")).toEqual([]);
+    });
+
+    test("a molecule emptied in the worker is still a file, with its metadata and no atoms", async () => {
+        const molecule = await loadModel("5a3h.mmcif");
+        const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+        let written: string;
+        try {
+            for (const chain of molecule.getChainNames()) await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, `//${chain}`, "CHAIN");
+            expect(await cloud.instance.workerCommand.get_number_of_atoms(molecule.molNo)).toBe(0);
+            written = await molecule.writeStructure();
+        } finally {
+            warn.mockRestore();
+        }
+        const after = categoriesOf(written);
+        expect(after.get("struct")).toContain("ENDOGLUCANASE");
+        expect(after.has("citation")).toBe(true);
+        for (const category of ["atom_site", "struct_asym", "struct_conn", "struct_mon_prot_cis"]) expect([category, after.has(category)]).toEqual([category, false]);
+    });
+});
+
+describe("dictionaries", () => {
+    test("those of the residue types of the structure are written after it, from the instance's list", async () => {
+        const molecule = await loadModel("5a3h.mmcif");
+        for (const name of ["BGC.cif", "G2F.cif", "LZA.cif"]) {
+            await readDictionary(cloud.instance, readTestData(name) as string, null, name);
+        }
+        await flush();
+        expect(Object.values(cloud.store.getState().dictionaries.loaded).map(dictionary => dictionary.compId).sort()).toEqual(["BGC", "G2F", "LZA"]);
+
+        const written = await molecule.writeStructure();
+        const names = blocks(written).map(([name]) => name);
+        // The structure first; one list of the compounds; a block for each type the structure has, and no other
+        expect(names).toEqual(["5A3H", "comp_list", "comp_BGC", "comp_G2F"]);
+        const list = blocks(written)[1][1].join("\n");
+        expect(list).toMatch(/^BGC /m);
+        expect(list).toMatch(/^G2F /m);
+        expect(list).not.toMatch(/^LZA /m);
+        // The blocks are the dictionaries'
+        const bgc = blocks(readTestData("BGC.cif") as string).find(([name]) => name === "comp_BGC");
+        expect(blocks(written)[2][1]).toEqual(bgc[1]);
+
+        // Still one structure to gemmi, and the structure block is the file's
+        const reread = window.gemmiModule.read_structure_from_string(written, "reread");
+        expect(reread.get_info("_struct.title")).toContain("ENDOGLUCANASE");
+        reread.delete();
+        expect(blocks(written)[0]).toEqual(blocks(readTestData("5a3h.mmcif") as string)[0]);
+
+        // Without them when asked
+        expect(blocks(await molecule.writeStructure({ dictionaries: false })).map(([name]) => name)).toEqual(["5A3H"]);
+    });
+
+    test("a saved file read by another Moorhen: its dictionaries are read with it, and saved again", async () => {
+        const molecule = await loadModel("5a3h.mmcif");
+        for (const name of ["BGC.cif", "G2F.cif"]) await readDictionary(cloud.instance, readTestData(name) as string, null, name);
+        const written = await molecule.writeStructure();
+
+        // Its own Coot, which has read no dictionary
+        const other = await createCloudInstance();
+        try {
+            const missing = (molNo: number) => other.instance.cootCommand.get_residue_names_with_no_dictionary(molNo);
+            const [plain] = await other.instance.files.loadFiles({ url: jobUrl("5a3h.mmcif"), filename: "5a3h.mmcif" }, "cloud");
+            expect(await missing(other.instance.getMolecule(plain.uniqueID).molNo)).toEqual(expect.arrayContaining(["BGC", "G2F"]));
+            expect(other.store.getState().dictionaries.loaded).toEqual({});
+
+            const saved = new MoorhenMolecule(other.instance);
+            await saved.loadToCootFromString(written, "saved.cif");
+            await flush();
+            expect(await missing(saved.molNo)).toEqual([]);
+            expect(Object.values(other.store.getState().dictionaries.loaded)).toEqual([
+                expect.objectContaining({ compId: "BGC", moleculeUid: null, source: "saved" }),
+                expect.objectContaining({ compId: "G2F", moleculeUid: null, source: "saved" }),
+            ]);
+            expect(normalised(await saved.writeStructure())).toBe(normalised(written));
+            await saved.delete(true);
+        } finally {
+            await other.cleanup();
+        }
+    });
+
+    test("a ligand deleted from the structure takes its dictionary out of the file", async () => {
+        const molecule = await loadModel("5a3h.mmcif");
+        for (const name of ["BGC.cif", "G2F.cif"]) await readDictionary(cloud.instance, readTestData(name) as string, null, name);
+        await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//B/2", "LITERAL");
+        expect(blocks(await molecule.writeStructure()).map(([name]) => name)).toEqual(["5A3H", "comp_list", "comp_G2F"]);
+    });
+});
+
+describe("a PDB file (5a3h)", () => {
+    test("written as mmCIF by gemmi, with its remarks", async () => {
+        const molecule = await loadModel("5a3h.pdb");
+        const written = await molecule.writeStructure();
+        const categories = categoriesOf(written);
+        expect(categories.get("struct")).toContain("ENDOGLUCANASE");
+        for (const category of ["atom_site", "cell", "symmetry", "entity", "entity_poly_seq", "struct_conf", "struct_sheet", "struct_conn", "refine", "database_PDB_remark"]) {
+            expect([category, categories.has(category)]).toEqual([category, true]);
+        }
+        // Every REMARK line of the file, under its number
+        const remarkLines = (readTestData("5a3h.pdb") as string).split("\n").filter(line => line.startsWith("REMARK"));
+        expect(remarkLines).toHaveLength(289);
+        const document = window.gemmiModule.read_string(written);
+        const block = document.sole_block();
+        const ids = block.find_loop("_database_PDB_remark.id");
+        const texts = block.find_loop("_database_PDB_remark.text");
+        const rebuilt: string[] = [];
+        for (let i = 0; i < ids.length(); i++) {
+            for (const line of texts.str(i).split("\n")) rebuilt.push(`REMARK ${ids.str(i).padStart(3)} ${line}`.trimEnd());
+        }
+        ids.delete();
+        texts.delete();
+        block.delete();
+        document.delete();
+        expect(rebuilt).toEqual(remarkLines.map(line => line.trimEnd()));
+        // Not edited: Moorhen is not named
+        expect(written).not.toContain("Moorhen");
+    });
+
+    test("after an edit Moorhen is named, and the remarks are still there", async () => {
+        const molecule = await loadModel("5a3h.pdb");
+        await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
+        const categories = categoriesOf(await molecule.writeStructure());
+        expect(moorhenRows(categories)).toEqual([`5 'model building' Moorhen ${version} ? ? ? ?`]);
+        expect(categories.has("database_PDB_remark")).toBe(true);
+        expect(categories.get("atom_site")).not.toMatch(/ A 1 10 /);
+    });
+});
+
+test("what writing costs", async () => {
+    // Not a check: prints the time of a write on the main thread, for .roadmaps/structure-record.md
+    const molecule = await loadModel("3j2w.pdb");
+    const atoms = (await molecule.gemmiAtomsForCid("/*/*/*/*")).length;
+    let start = performance.now();
+    const unchanged = await molecule.writeStructure();
+    const unchangedMs = performance.now() - start;
+    await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
+    await molecule.updateAtoms();
+    start = performance.now();
+    const edited = await molecule.writeStructure();
+    console.info(`WRITE ${atoms} atoms: unchanged ${unchangedMs.toFixed(0)} ms (${unchanged.length} chars), edited ${(performance.now() - start).toFixed(0)} ms (${edited.length} chars)`);
+});

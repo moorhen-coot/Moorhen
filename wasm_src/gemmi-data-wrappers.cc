@@ -548,6 +548,9 @@ GlobWalk
     function("get_mmcif_string_from_gemmi_struct",&get_mmcif_string_from_gemmi_struct);
     function("structure_record",&structure_record);
     function("replace_structure_record",&replace_structure_record);
+    function("write_structure",&write_structure, allow_raw_pointers());
+    function("structure_residue_names",&structure_residue_names);
+    function("document_dictionaries",&document_dictionaries);
     function("structure_is_ligand",&structure_is_ligand);
     function("read_structure_from_string",&read_structure_from_string);
     function("read_string",&read_string);

@@ -44,6 +44,7 @@
 #include <gemmi/fstream.hpp>
 #include <gemmi/resinfo.hpp>
 #include <gemmi/cifdoc.hpp>
+#include <gemmi/cif.hpp>
 #include <gemmi/smcif.hpp>
 #include <algorithm>
 #include <climits>
@@ -354,6 +355,10 @@ inline void replace_structure_record(gemmi::Structure &kept, const gemmi::Struct
         for (const gemmi::Connection &con : kept.connections)
             if (has_atom(models[0], con.partner1) && has_atom(models[0], con.partner2)) connections.push_back(con);
         for (const gemmi::Connection &con : incoming.connections) {
+            // Between two atoms that are there. What comes back from the worker also has, for each link, a
+            // second one between the residues, without atom names: not a link to keep
+            if (con.partner1.atom_name.empty() || con.partner2.atom_name.empty()) continue;
+            if (!has_atom(models[0], con.partner1) || !has_atom(models[0], con.partner2)) continue;
             bool known = false;
             for (const gemmi::Connection &have : connections)
                 if ((same_atom(have.partner1, con.partner1) && same_atom(have.partner2, con.partner2)) ||
@@ -416,6 +421,358 @@ inline void replace_structure_record(gemmi::Structure &kept, const gemmi::Struct
             }
     gemmi::ensure_entities(kept);
     kept.setup_cell_images();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The one writer of structure files (baby-gru/src/.roadmaps/structure-record.md, Phase 2).
+
+namespace write_structure_impl {
+
+namespace cif = gemmi::cif;
+
+// Tags and program names are the same whatever their case
+inline bool same_name(const std::string &a, const std::string &b) {
+    return gemmi::to_lower(a) == gemmi::to_lower(b);
+}
+
+inline int column_of(const cif::Loop &loop, const std::string &tag) {
+    for (size_t i = 0; i < loop.tags.size(); ++i)
+        if (same_name(loop.tags[i], tag)) return (int)i;
+    return -1;
+}
+
+inline int column_of(cif::Table &table, const std::string &tag) {
+    int i = 0;
+    for (const std::string &name : table.tags()) {
+        if (same_name(name, tag)) return i;
+        ++i;
+    }
+    return -1;
+}
+
+inline std::string key_of(cif::Table &table, int row, const std::vector<int> &columns) {
+    std::string key;
+    for (int column : columns) key += cif::as_string(table[row][column]) + '\x1f';
+    return key;
+}
+
+// Bring a category of `block` in line with the one gemmi wrote for the structure in `written`,
+// row by row, the rows being told apart by the items in `keys`: rows gemmi has and the block
+// lacks are added (with "?" in the columns gemmi does not write), rows of the block gemmi no
+// longer has are removed if asked, and the others are left exactly as they are. Every column of
+// the block stays: gemmi's own writer replaces the category with the few columns it knows (an
+// _entity of id and type, without its description). A category with nothing to add or remove is
+// not touched at all. `ordinal`: an item that numbers the rows, numbered again if rows changed.
+inline void merge_category(cif::Block &block, cif::Block &written, const std::string &category,
+                           const std::vector<std::string> &keys, bool remove_missing, const std::string &ordinal = "") {
+    cif::Table fresh = written.find_mmcif_category(category);
+    cif::Table old = block.find_mmcif_category(category);
+    if (!fresh.ok()) {
+        if (remove_missing && old.ok()) old.erase();
+        return;
+    }
+    std::vector<int> fresh_keys, old_keys;
+    bool keyed = old.ok();
+    for (const std::string &key : keys) {
+        fresh_keys.push_back(column_of(fresh, category + key));
+        old_keys.push_back(old.ok() ? column_of(old, category + key) : -1);
+        if (fresh_keys.back() < 0 || old_keys.back() < 0) keyed = false;
+    }
+    fresh.ensure_loop();
+    const cif::Loop &fresh_loop = *fresh.get_loop();
+    if (!keyed) {
+        // Nothing to tell rows apart by: gemmi's category as it is
+        if (old.ok()) old.erase();
+        cif::Loop &copy = block.init_loop("", fresh_loop.tags);
+        copy.values = fresh_loop.values;
+        return;
+    }
+    std::set<std::string> have, wanted;
+    for (int row = 0; row < (int)old.length(); ++row) have.insert(key_of(old, row, old_keys));
+    std::vector<int> to_add, to_remove;
+    for (int row = 0; row < (int)fresh.length(); ++row) {
+        const std::string key = key_of(fresh, row, fresh_keys);
+        wanted.insert(key);
+        if (!have.count(key)) to_add.push_back(row);
+    }
+    if (remove_missing)
+        for (int row = 0; row < (int)old.length(); ++row)
+            if (!wanted.count(key_of(old, row, old_keys))) to_remove.push_back(row);
+    if (to_add.empty() && to_remove.empty()) return;
+
+    old.ensure_loop();
+    cif::Loop &loop = *old.get_loop();
+    const size_t width = loop.width();
+    for (auto row = to_remove.rbegin(); row != to_remove.rend(); ++row)
+        loop.values.erase(loop.values.begin() + *row * width, loop.values.begin() + (*row + 1) * width);
+    std::vector<int> column_in_old(fresh_loop.width());
+    for (size_t j = 0; j < fresh_loop.width(); ++j) column_in_old[j] = column_of(loop, fresh_loop.tags[j]);
+    for (int row : to_add) {
+        std::vector<std::string> added(width, "?");
+        for (size_t j = 0; j < fresh_loop.width(); ++j)
+            if (column_in_old[j] >= 0) added[column_in_old[j]] = fresh_loop.values[row * fresh_loop.width() + j];
+        loop.add_row(added);
+    }
+    const int numbered = ordinal.empty() ? -1 : column_of(loop, category + ordinal);
+    if (numbered >= 0)
+        for (size_t row = 0; row < loop.length(); ++row) loop.values[row * width + numbered] = std::to_string(row + 1);
+}
+
+// The categories that follow from the atoms, in a block that has the rest of the file
+inline void update_record_categories(const gemmi::Structure &st, cif::Block &block) {
+    // Nothing left. gemmi's writers read the first model, and leave the lists of a block as they are
+    // where the structure has nothing for them
+    if (st.models.empty()) {
+        for (const char *category : {"_atom_site.", "_atom_site_anisotrop.", "_struct_asym.", "_struct_conn.", "_struct_mon_prot_cis."}) {
+            cif::Table table = block.find_mmcif_category(category);
+            if (table.ok()) table.erase();
+        }
+        return;
+    }
+    bool auth_all = false;
+    cif::Table atom_site = block.find_mmcif_category("_atom_site.");
+    if (atom_site.ok())
+        for (const std::string &tag : atom_site.tags())
+            if (same_name(tag, "_atom_site.auth_atom_id")) auth_all = true;
+
+    // The atoms: written again whole
+    gemmi::MmcifOutputGroups atoms(false);
+    atoms.atoms = true;
+    atoms.group_pdb = true;
+    atoms.auth_all = auth_all;
+    gemmi::update_mmcif_block(st, block, atoms);
+
+    // The lists of what the atoms are: row by row, as they hold more than gemmi knows of
+    gemmi::MmcifOutputGroups lists(false);
+    lists.entity = true;
+    lists.entity_poly = true;
+    lists.struct_asym = true;
+    lists.chem_comp = true;
+    lists.atom_type = true;
+    lists.conn = true;
+    lists.cis = true;
+    cif::Block written;
+    gemmi::update_mmcif_block(st, written, lists);
+    merge_category(block, written, "_entity.", {"id"}, false);
+    merge_category(block, written, "_entity_poly.", {"entity_id"}, false);
+    merge_category(block, written, "_struct_asym.", {"id"}, true);
+    merge_category(block, written, "_chem_comp.", {"id"}, false);
+    merge_category(block, written, "_atom_type.", {"symbol"}, false);
+    // A link is told by its name, which the links of the file keep (replace_structure_record). Its
+    // distance is the one the file gave: gemmi does not measure it again either
+    merge_category(block, written, "_struct_conn.", {"id"}, true);
+    merge_category(block, written, "_struct_conn_type.", {"id"}, false);
+    merge_category(block, written, "_struct_mon_prot_cis.", {"pdbx_PDB_model_num", "auth_asym_id", "auth_seq_id", "pdbx_PDB_ins_code"}, true, "pdbx_id");
+}
+
+// The REMARK lines of a PDB file, which gemmi keeps as text and its mmCIF writer leaves out:
+// one row per remark number, in the dictionary's own category for them
+inline void add_pdb_remarks(const gemmi::Structure &st, cif::Block &block) {
+    std::vector<std::pair<std::string, std::string>> remarks;
+    for (const std::string &raw : st.raw_remarks) {
+        std::string line = gemmi::rtrim_str(raw);
+        if (line.size() < 10 || line.compare(0, 6, "REMARK") != 0) continue;
+        const std::string number = gemmi::trim_str(line.substr(6, 4));
+        if (number.empty()) continue;
+        std::string text = line.size() > 11 ? line.substr(11) : std::string();
+        if (!text.empty() && text[0] == ';') text.insert(text.begin(), ' ');
+        if (remarks.empty() || remarks.back().first != number) remarks.emplace_back(number, text);
+        else remarks.back().second += "\n" + text;
+    }
+    if (remarks.empty()) return;
+    cif::Loop &loop = block.init_mmcif_loop("_database_PDB_remark.", {"id", "text"});
+    // Always a text field: a remark is lines, and their indentation is part of it
+    for (const auto &remark : remarks) loop.add_row({remark.first, ";" + remark.second + "\n;"});
+}
+
+// A row of _software for the program that changed the model, once
+inline void add_software(cif::Block &block, const std::string &name, const std::string &version) {
+    if (name.empty()) return;
+    cif::Table table = block.find_mmcif_category("_software.");
+    if (!table.ok()) {
+        cif::Loop &loop = block.init_mmcif_loop("_software.", {"pdbx_ordinal", "name", "version", "classification"});
+        loop.add_row({"1", cif::quote(name), cif::quote(version), "'model building'"});
+        return;
+    }
+    table.ensure_loop();
+    cif::Loop &loop = *table.get_loop();
+    for (const char *tag : {"_software.name", "_software.version", "_software.classification"})
+        if (column_of(loop, tag) < 0) loop.add_columns({tag}, "?");
+    const int name_col = column_of(loop, "_software.name");
+    const int version_col = column_of(loop, "_software.version");
+    const int class_col = column_of(loop, "_software.classification");
+    const int ordinal_col = column_of(loop, "_software.pdbx_ordinal");
+    int highest = 0;
+    for (size_t row = 0; row < loop.length(); ++row) {
+        const std::string *values = &loop.values[row * loop.width()];
+        if (same_name(cif::as_string(values[name_col]), name) && cif::as_string(values[version_col]) == version) return;
+        if (ordinal_col >= 0) highest = std::max(highest, std::atoi(values[ordinal_col].c_str()));
+    }
+    std::vector<std::string> row(loop.width(), "?");
+    row[name_col] = cif::quote(name);
+    row[version_col] = cif::quote(version);
+    row[class_col] = "'model building'";
+    if (ordinal_col >= 0) row[ordinal_col] = std::to_string(highest + 1);
+    loop.add_row(row);
+}
+
+inline bool is_dictionary_block(const cif::Block &block) {
+    return block.name == "comp_list" || block.has_mmcif_category("_chem_comp_atom.");
+}
+
+// The dictionaries of the residue types of the structure, gathered from documents in the order
+// given (the first to define a type is the one written), with one list of them (comp_list: the
+// group of each compound, which a block of its own does not say).
+struct Dictionaries {
+    std::set<std::string> wanted;
+    std::vector<cif::Block> blocks;
+    std::set<std::string> have;
+    std::vector<std::string> list_tags;
+    std::map<std::string, std::map<std::string, std::string>> list_rows;
+
+    explicit Dictionaries(const gemmi::Structure &st) {
+        for (const gemmi::Model &model : st.models)
+            for (const gemmi::Chain &chain : model.chains)
+                for (const gemmi::Residue &res : chain.residues) wanted.insert(res.name);
+    }
+
+    static std::string compound_of(const cif::Block &block) {
+        if (const std::string *id = block.find_value("_chem_comp.id")) return cif::as_string(*id);
+        cif::Table atoms = const_cast<cif::Block &>(block).find("_chem_comp_atom.", {"comp_id"});
+        if (atoms.ok() && atoms.length() > 0) return cif::as_string(atoms[0][0]);
+        return block.name.compare(0, 5, "comp_") == 0 ? block.name.substr(5) : block.name;
+    }
+
+    void add(const cif::Document &doc, size_t first_block = 0) {
+        for (size_t n = first_block; n < doc.blocks.size(); ++n) {
+            const cif::Block &block = doc.blocks[n];
+            if (block.name == "comp_list") {
+                cif::Table list = const_cast<cif::Block &>(block).find_mmcif_category("_chem_comp.");
+                if (!list.ok()) continue;
+                std::vector<std::string> tags;
+                for (const std::string &tag : list.tags()) tags.push_back(tag);
+                int id_col = -1;
+                for (size_t i = 0; i < tags.size(); ++i)
+                    if (same_name(tags[i], "_chem_comp.id")) id_col = (int)i;
+                if (id_col < 0) continue;
+                for (cif::Table::Row row : list) {
+                    const std::string id = cif::as_string(row[id_col]);
+                    if (!wanted.count(id) || list_rows.count(id)) continue;
+                    std::map<std::string, std::string> &values = list_rows[id];
+                    for (size_t i = 0; i < tags.size(); ++i) {
+                        values[tags[i]] = row[i];
+                        if (!gemmi::in_vector(tags[i], list_tags)) list_tags.push_back(tags[i]);
+                    }
+                }
+            } else if (block.has_mmcif_category("_chem_comp_atom.")) {
+                const std::string id = compound_of(block);
+                if (wanted.count(id) && have.insert(id).second) blocks.push_back(block);
+            }
+        }
+    }
+
+    void write_to(cif::Document &out) const {
+        std::vector<std::string> listed;
+        for (const cif::Block &block : blocks) {
+            const std::string id = compound_of(block);
+            if (list_rows.count(id)) listed.push_back(id);
+        }
+        if (!listed.empty()) {
+            cif::Block &list = out.add_new_block("comp_list");
+            cif::Loop &loop = list.init_loop("", list_tags);
+            for (const std::string &id : listed) {
+                const std::map<std::string, std::string> &values = list_rows.at(id);
+                std::vector<std::string> row;
+                for (const std::string &tag : list_tags) {
+                    auto value = values.find(tag);
+                    row.push_back(value == values.end() ? "." : value->second);
+                }
+                loop.add_row(row);
+            }
+        }
+        for (const cif::Block &block : blocks) {
+            // A name of its own in the file: two blocks of one name make it unreadable
+            cif::Block copy = block;
+            while (out.find_block(copy.name)) copy.name += "_";
+            out.blocks.push_back(copy);
+        }
+    }
+};
+
+} // namespace write_structure_impl
+
+// A structure as an mmCIF file: the one place Moorhen's files are written.
+//
+// `kept` is the document the structure was read from (null, or without an mmCIF block of atoms,
+// for a structure that came from a PDB file or from nowhere). Its first block is the file:
+//  - written as it is when the record has not changed;
+//  - when it has, with the categories that follow from the atoms brought up to date
+//    (update_record_categories) and every other category as it was.
+// Without it gemmi writes what the structure holds, and the remarks of a PDB file with it.
+//
+// A structure that changed says what changed it: a row of _software (`software`, `version`).
+// The blocks of `kept` after the first that are not dictionaries follow as they are; then the
+// dictionaries of the residue types the structure has, from `dictionaries` (texts, the first to
+// define a type wins) and failing that from `kept`, with one comp_list for all of them.
+inline std::string write_structure(const gemmi::Structure &st, const gemmi::cif::Document *kept, bool record_changed,
+                                   const std::string &software, const std::string &version,
+                                   const std::vector<std::string> &dictionaries) {
+    using namespace write_structure_impl;
+    cif::Document out;
+    const bool from_document = kept && !kept->blocks.empty() && kept->blocks[0].has_mmcif_category("_atom_site.");
+    if (from_document) {
+        out.blocks.push_back(kept->blocks[0]);
+        if (record_changed) update_record_categories(st, out.blocks[0]);
+    } else {
+        gemmi::MmcifOutputGroups groups(true);
+        // gemmi reads the first model for these
+        if (st.models.empty()) groups.struct_asym = groups.conn = groups.cis = false;
+        out.blocks.push_back(gemmi::make_mmcif_block(st, groups));
+        add_pdb_remarks(st, out.blocks[0]);
+    }
+    if (record_changed) add_software(out.blocks[0], software, version);
+
+    Dictionaries wanted(st);
+    for (const std::string &text : dictionaries) {
+        try {
+            wanted.add(cif::read_string(text));
+        } catch (const std::exception &err) {
+            std::cerr << "write_structure: a dictionary that could not be read is left out: " << err.what() << std::endl;
+        }
+    }
+    if (from_document) {
+        for (size_t n = 1; n < kept->blocks.size(); ++n)
+            if (!is_dictionary_block(kept->blocks[n])) out.blocks.push_back(kept->blocks[n]);
+        wanted.add(*kept, 1);
+    }
+    wanted.write_to(out);
+
+    std::ostringstream oss;
+    cif::write_cif_to_stream(oss, out);
+    return oss.str();
+}
+
+// The dictionaries a coordinate file carries after its structure (as write_structure writes them),
+// as CIF text; empty for a document that is not a structure followed by dictionaries
+inline std::string document_dictionaries(const gemmi::cif::Document &doc) {
+    using namespace write_structure_impl;
+    if (doc.blocks.size() < 2 || !doc.blocks[0].has_mmcif_category("_atom_site.")) return std::string();
+    cif::Document dictionaries;
+    for (size_t n = 1; n < doc.blocks.size(); ++n)
+        if (is_dictionary_block(doc.blocks[n])) dictionaries.blocks.push_back(doc.blocks[n]);
+    if (dictionaries.blocks.empty()) return std::string();
+    std::ostringstream oss;
+    cif::write_cif_to_stream(oss, dictionaries);
+    return oss.str();
+}
+
+// The residue types of a structure, each once
+inline std::vector<std::string> structure_residue_names(const gemmi::Structure &st) {
+    std::set<std::string> names;
+    for (const gemmi::Model &model : st.models)
+        for (const gemmi::Chain &chain : model.chains)
+            for (const gemmi::Residue &res : chain.residues) names.insert(res.name);
+    return std::vector<std::string>(names.begin(), names.end());
 }
 
 inline std::string get_pdb_string_from_gemmi_struct(const gemmi::Structure &Structure){

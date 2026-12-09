@@ -84,7 +84,7 @@ const MoorhenSliceNDiceCard = (props: { fragmentMolecule: moorhen.Molecule; labe
 
     const handleDownload = async () => {
         await deleteHiddenResidues(props.fragmentMolecule);
-        await props.fragmentMolecule.downloadAtoms(props.fragmentMolecule.coordsFormat, props.fragmentMolecule.name.replace(" #", "_"));
+        await props.fragmentMolecule.downloadAtoms(undefined, props.fragmentMolecule.name.replace(" #", "_"));
     };
 
     return (
@@ -452,7 +452,7 @@ export const MoorhenSliceNDiceModal = () => {
                 } else {
                     await Promise.all(
                         slicingResults.map(sliceMolecule =>
-                            sliceMolecule.downloadAtoms(sliceMolecule.coordsFormat, sliceMolecule.name.replace(" #", "_"))
+                            sliceMolecule.downloadAtoms(undefined, sliceMolecule.name.replace(" #", "_"))
                         )
                     );
                 }
