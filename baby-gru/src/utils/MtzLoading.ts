@@ -17,6 +17,8 @@ type RGB = { r: number; g: number; b: number };
  * @property style - Colours (0–1): `colour` for normal maps, `positiveColour`/`negativeColour` for difference maps
  * @property visible - Show the map once loaded, defaults to true
  * @property active - Make this the active map
+ * @property uniqueId - The unique ID of the map, e.g. to restore one saved earlier. If a molecule or map
+ * already has it, or another request in the call, nothing is loaded and the call rejects
  */
 export type MtzMapRequest = {
     name?: string;
@@ -26,6 +28,7 @@ export type MtzMapRequest = {
     style?: { colour?: RGB; positiveColour?: RGB; negativeColour?: RGB };
     visible?: boolean;
     active?: boolean;
+    uniqueId?: string;
 };
 
 /**
@@ -35,7 +38,9 @@ export type MtzMapRequest = {
 export const loadMtzMaps = async (
     instance: MoorhenInstance,
     source: string | URL | File,
-    requests?: MtzMapRequest[]
+    requests?: MtzMapRequest[],
+    /** Without requests: show the maps found once loaded (default true) */
+    visible: boolean = true
 ): Promise<LoadFilesResult> => {
     let file: File;
     if (source instanceof File) {
@@ -55,6 +60,7 @@ export const loadMtzMaps = async (
             instance.dispatch(enqueueSnackbar({ message: `Failed to read mtz file ${file.name}`, variant: "warning" }));
             return [];
         }
+        newMaps.forEach(map => (map.showOnLoad = visible));
         instance.dispatch(addMapList(newMaps));
         // Difference maps are never made active by default
         const firstNonDiffMap = newMaps.find(map => !map.isDifference);
@@ -62,6 +68,17 @@ export const loadMtzMaps = async (
             instance.dispatch(setActiveMap(firstNonDiffMap));
         }
         return newMaps.map(map => ({ type: "map", uniqueID: map.uniqueId, molNo: map.molNo, fileName: file.name }));
+    }
+
+    // Unique IDs checked before anything is sent to Coot, so that a clash loads nothing
+    const requestedIds = requests.map(request => request.uniqueId).filter(Boolean);
+    const takenIds = requestedIds.filter(
+        (uid, index) => instance.getMolecule(uid) || instance.getMap(uid) || requestedIds.indexOf(uid) !== index
+    );
+    if (takenIds.length > 0) {
+        const message = `Unique ID already in use, ${file.name} not loaded: ${[...new Set(takenIds)].join(", ")}`;
+        instance.dispatch(enqueueSnackbar({ message, variant: "error" }));
+        throw new Error(message);
     }
 
     const data = new Uint8Array(await file.arrayBuffer());
@@ -111,24 +128,34 @@ export const loadMtzMaps = async (
 
     const newMaps = await instance.execWhenReady(async () => {
         const maps: MoorhenMap[] = [];
-        for (const request of requests) {
-            const selectedColumns = {
-                ...request.columns,
-                isDifference: request.isDifference ?? false,
-                calcStructFact: (request.calcStructFact ?? true) && hasReflectionColumns(request),
-            };
-            const name = request.name ?? `${file.name.replace(/\.mtz$/i, "")}-${request.columns.F}`;
-            const map = await MoorhenMap.loadToCootFromMtzData(data, name, selectedColumns, instance);
-            if (selectedColumns.calcStructFact) {
-                await map.associateToReflectionData(selectedColumns, data);
+        try {
+            for (const request of requests) {
+                const selectedColumns = {
+                    ...request.columns,
+                    isDifference: request.isDifference ?? false,
+                    calcStructFact: (request.calcStructFact ?? true) && hasReflectionColumns(request),
+                };
+                const name = request.name ?? `${file.name.replace(/\.mtz$/i, "")}-${request.columns.F}`;
+                const map = await MoorhenMap.loadToCootFromMtzData(data, name, selectedColumns, instance, request.uniqueId);
+                if (selectedColumns.calcStructFact) {
+                    await map.associateToReflectionData(selectedColumns, data);
+                }
+                // initialise() has set the default colour, so the requested colours go after it.
+                // The request's colours are 0–1, the store holds 0–255 (as the colour picker and sessions write them)
+                const { style } = request;
+                const to255 = (rgb: RGB): RGB => ({ r: rgb.r * 255, g: rgb.g * 255, b: rgb.b * 255 });
+                if (style?.colour) instance.dispatch(setMapColours({ molNo: map.molNo, rgb: to255(style.colour) }));
+                if (style?.positiveColour) instance.dispatch(setPositiveMapColours({ molNo: map.molNo, rgb: to255(style.positiveColour) }));
+                if (style?.negativeColour) instance.dispatch(setNegativeMapColours({ molNo: map.molNo, rgb: to255(style.negativeColour) }));
+                map.showOnLoad = request.visible ?? true;
+                maps.push(map);
             }
-            // initialise() has set the default colour, so the requested colours go after it
-            const { style } = request;
-            if (style?.colour) instance.dispatch(setMapColours({ molNo: map.molNo, rgb: style.colour }));
-            if (style?.positiveColour) instance.dispatch(setPositiveMapColours({ molNo: map.molNo, rgb: style.positiveColour }));
-            if (style?.negativeColour) instance.dispatch(setNegativeMapColours({ molNo: map.molNo, rgb: style.negativeColour }));
-            map.showOnLoad = request.visible ?? true;
-            maps.push(map);
+        } catch (err) {
+            // All or nothing: the maps already read are closed in Coot, never having reached the store
+            await Promise.all(maps.map(map => map.delete().catch(() => {})));
+            const message = `Failed to read maps from ${file.name}`;
+            instance.dispatch(enqueueSnackbar({ message, variant: "error" }));
+            throw err instanceof Error ? err : new Error(`${message}: ${err}`);
         }
         return maps;
     });

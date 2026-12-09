@@ -70,7 +70,6 @@ async function onExit(host: FakeHost, instance: MoorhenInstance) {
 }
 
 const mapByName = (instance: MoorhenInstance, name: string) => instance.getMapList().find(map => map.name === name);
-const mapColour = (list: { molNo: number; rgb: unknown }[], molNo: number) => list.find(item => item.molNo === molNo)?.rgb;
 
 let cloud: CloudInstance;
 let host: FakeHost;
@@ -250,13 +249,15 @@ describe("E2E: a CCP4 Cloud job from start to exit", () => {
         expect(instance.getMapList().map(map => map.name).sort()).toEqual(["anom-diff-map", "anom-map", "diff-map", "map"]);
         expect(fetchCount(jobUrl("5a3h_sigmaa.mtz"))).toBe(1);
 
-        const settings = store.getState().mapContourSettings;
+        // the colours the maps are drawn with (0–1); the store holds them as 0–255
         const anomMap = mapByName(instance, "anom-map");
         const anomDiffMap = mapByName(instance, "anom-diff-map");
         expect(anomDiffMap.isDifference).toBe(true);
-        expect(mapColour(settings.mapColours, anomMap.molNo)).toEqual(anomColour);
-        expect(mapColour(settings.positiveMapColours, anomDiffMap.molNo)).toEqual(positiveColour);
-        expect(mapColour(settings.negativeMapColours, anomDiffMap.molNo)).toEqual(negativeColour);
+        const expectColour = (actual: typeof anomColour, expected: typeof anomColour) =>
+            (["r", "g", "b"] as const).forEach(c => expect(actual[c]).toBeCloseTo(expected[c], 5));
+        expectColour(anomMap.getMapContourParams().mapColour, anomColour);
+        expectColour(anomDiffMap.getMapContourParams().positiveMapColour, positiveColour);
+        expectColour(anomDiffMap.getMapContourParams().negativeMapColour, negativeColour);
         expect(store.getState().generalStates.activeMap?.molNo).toBe(mapByName(instance, "map").molNo);
     });
 

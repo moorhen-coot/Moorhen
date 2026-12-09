@@ -1519,8 +1519,15 @@ const read_mtz = (mapData: ArrayBufferLike, name: string, selectedColumns: { F: 
 
 const associate_data_mtz_file_with_map = (iMol: number, mtzData: { data: ArrayBufferLike; fileName: string; }, F: string, SIGF: string, FREE: string) => {
     const asUint8Array = new Uint8Array(mtzData.data)
-    cootModule.FS_createDataFile(".", `${mtzData.fileName}.mtz`, asUint8Array, true, true);
     const mtzFilename = `./${mtzData.fileName}.mtz`
+    // Named after the map's unique ID: already there when the map's MTZ is replaced (files.replace) or a
+    // unique ID is reused, and FS_createDataFile refuses an existing file. Replaced with the new data.
+    try {
+        cootModule.FS_unlink(mtzFilename)
+    } catch {
+        // Not there yet
+    }
+    cootModule.FS_createDataFile(".", `${mtzData.fileName}.mtz`, asUint8Array, true, true);
     const args: [number, string, string, string, string] = [iMol, mtzFilename, F, SIGF, FREE]
     molecules_container.associate_data_mtz_file_with_map(...args)
     return mtzFilename
