@@ -2285,7 +2285,13 @@ const createModuleFrom = async (scriptName: string, memory64: boolean): Promise<
     // in the Network panel as one more download for each worker, competing with the WASM). The glue still finds
     // moorhen64.wasm next to this worker, because it locates it from self.location, not from the
     // URL it was loaded from.
-    const response = await fetch(`./${scriptName}`)
+    //
+    // The page puts ?v=<asset version> on this worker's URL (versionedAssetUrl in
+    // src/utils/versionedUrl.ts), so that a new build is not served from the browser's cache of
+    // an older one. The same query goes on the glue and the WASM, which have the same problem
+    // and belong to the same build. It is empty for a host that starts the worker without one.
+    const assetQuery = self.location.search
+    const response = await fetch(`./${scriptName}${assetQuery}`)
     if (!response.ok) {
         throw new Error(`Could not fetch ${scriptName}: ${response.status} ${response.statusText}`)
     }
@@ -2297,7 +2303,7 @@ const createModuleFrom = async (scriptName: string, memory64: boolean): Promise<
         // A host page whose Content Security Policy forbids blob: scripts: load the glue by its
         // URL, as before, and let the thread workers fetch it too.
         console.warn(`Could not run ${scriptName} from a blob: URL; loading it from the server instead`, err)
-        glueUrl = `./${scriptName}`
+        glueUrl = `./${scriptName}${assetQuery}`
         // @ts-ignore
         importScripts(glueUrl);
     }
@@ -2309,6 +2315,9 @@ const createModuleFrom = async (scriptName: string, memory64: boolean): Promise<
     const returnedModule: libcootApi.CootModule = await mod({
         onRuntimeInitialized: () => { },
         mainScriptUrlOrBlob: glueUrl,
+        // Needs locateFile in the glue's INCOMING_MODULE_JS_API (wasm_src/CMakeLists.txt). A glue
+        // built without it ignores this and asks for the WASM without the query.
+        locateFile: (path: string, scriptDirectory: string) => `${scriptDirectory}${path}${assetQuery}`,
         print: print,
         printErr: printErr,
     })
