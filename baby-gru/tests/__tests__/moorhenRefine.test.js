@@ -7,6 +7,7 @@ import { MockWebGL } from "../__mocks__/mockWebGL"
 import { getCidAltConf, parseAtomInfoLabel, residueCidForRefinement, restrictCidToAltConf } from "../../src/utils/utils"
 import { setActiveMap } from "../../src/store/generalStatesSlice"
 import moorhen_test_use_gemmi from '../MoorhenTestsSettings'
+import { refineResidueSelection } from '../../src/utils/refineResidueSelection'
 import { MockMoorhenInstance } from '../__mocks__/mockMoorhenInstance'
 
 jest.setTimeout(60000)
@@ -292,6 +293,81 @@ describe("Alternate conformation refinement (7avk)", () => {
         const moved = movedAtomsByAltConf(before, getAtoms())
         expect(moved.B).toBeGreaterThan(0)
         expect(moved.A).toBeUndefined()
+    })
+})
+
+describe("Refining a selection that spans chains (5a3h, issue #622)", () => {
+    // 5a3h: chain A is the protein (from A/4), chain B holds two sugars, B/1 G2F and B/2 BGC
+
+    const chainBAtoms = (pdbString) => pdbString.split('\n')
+        .filter(line => (line.startsWith('ATOM') || line.startsWith('HETATM')) && line.substring(21, 22) === 'B')
+        .map(line => [30, 38, 46].map(i => parseFloat(line.substring(i, i + 8))))
+
+    const maxShift = (before, after) => {
+        expect(after).toHaveLength(before.length)
+        return Math.max(...before.map((xyz, i) => Math.hypot(...xyz.map((v, j) => v - after[i][j]))))
+    }
+
+    const setupMoleculeAndMap = async () => {
+        const molecule = new MoorhenMolecule(mockMoorhenInstance)
+        await molecule.loadToCootFromURL(path.join(__dirname, '..', 'test_data', '5a3h.pdb'), '5a3h')
+        for (const dict of ['G2F.cif', 'BGC.cif']) {
+            await molecule.addDict(fs.readFileSync(path.join(__dirname, '..', 'test_data', dict), { encoding: 'utf8', flag: 'r' }))
+        }
+        const map = new MoorhenMap(mockInstance)
+        await map.loadToCootFromMtzURL(path.join(__dirname, '..', 'test_data', '5a3h_sigmaa.mtz'), '5a3h-map', {
+            F: "FWT", PHI: "PHWT", isDifference: false, useWeight: false, calcStructFact: false
+        })
+        await commandCentre.current.cootCommand({ returnType: 'status', command: 'set_imol_refinement_map', commandArgs: [map.molNo] })
+        MoorhenReduxStore.dispatch(setActiveMap(map))
+        const getChainB = () => chainBAtoms(molecules_container.molecule_to_PDB_string(molecule.molNo))
+        return { molecule, map, getChainB }
+    }
+
+    beforeEach(() => {
+        if (molecules_container !== null) {
+            molecules_container.delete?.()
+        }
+        molecules_container = new cootModule.molecules_container_js(false)
+        molecules_container.set_use_gemmi(moorhen_test_use_gemmi)
+        commandCentre = { current: new MockMoorhenCommandCentre(molecules_container, cootModule) }
+        mockInstance = new MockMoorhenInstance(commandCentre.current)
+    })
+
+    afterEach(() => {
+        MoorhenReduxStore.dispatch(setActiveMap(null))
+    })
+
+    test("The selection's first and last atoms are in different chains", async () => {
+        const { molecule } = await setupMoleculeAndMap()
+        const selection = await molecule.parseCidIntoSelection('//*/1-5')
+        expect(selection.cid).toBe('//*/1-5')
+        expect(selection.first.split('/')[2]).toBe('A')
+        expect(selection.second.split('/')[2]).toBe('B')
+    })
+
+    test("Refining the selection moves the residues in the second chain", async () => {
+        const { molecule, map, getChainB } = await setupMoleculeAndMap()
+        const before = getChainB()
+        expect(before.length).toBeGreaterThan(0)
+        const selection = await molecule.parseCidIntoSelection('//*/1-5')
+        await refineResidueSelection(selection, false, map, 4000, false)
+        expect(maxShift(before, getChainB())).toBeGreaterThan(0.001)
+    })
+
+    test("Animated refinement of the selection moves the residues in the second chain", async () => {
+        const { molecule, map, getChainB } = await setupMoleculeAndMap()
+        const before = getChainB()
+        const selection = await molecule.parseCidIntoSelection('//*/1-5')
+        await refineResidueSelection(selection, true, map, 4000, false)
+        expect(maxShift(before, getChainB())).toBeGreaterThan(0.001)
+    })
+
+    test("The first chain's residue range, as refined before the fix, leaves the second chain alone", async () => {
+        const { molecule, getChainB } = await setupMoleculeAndMap()
+        const before = getChainB()
+        await molecule.refineResidueRange('A', 2, 4, 4000, false)
+        expect(maxShift(before, getChainB())).toBe(0)
     })
 })
 
