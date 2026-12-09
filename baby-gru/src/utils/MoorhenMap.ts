@@ -298,17 +298,11 @@ export class MoorhenMap {
      * @returns {Promise<void>}
      */
     async replaceMapWithMtzData(mtzData: Uint8Array): Promise<void> {
-        const cootResponse = (await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "shim_replace_map_by_mtz_from_file",
-                commandArgs: [this.molNo, mtzData, this.selectedColumns],
-            },
-            true
-        )) as moorhen.WorkerResponse<number>;
-
-        if (cootResponse.data.result.status !== "Completed") {
-            return Promise.reject(cootResponse.data.result.consoleMessage || cootResponse.data.result.status);
+        try {
+            await this.moorhenInstance.workerCommand.replace_map_by_mtz_from_file(this.molNo, mtzData, this.selectedColumns);
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
+            return Promise.reject(err.consoleMessage || "Exception");
         }
         if (this.hasReflectionData) {
             await this.associateToReflectionData(this.selectedColumns, mtzData);
