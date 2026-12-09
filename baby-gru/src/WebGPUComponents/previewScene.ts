@@ -16,6 +16,7 @@ import { quatToMat4, quat4Inverse } from '../WebGLgComponents/quatToMat4.js';
 import { CameraFrame, focalPlaneDepth, slabNearFar, viewProjection } from '../WebGLgComponents/mgWebGLParts/projection';
 import { isFaded, shouldDraw } from '../WebGLgComponents/objectFade';
 import type { DisplayBuffer } from '../WebGLgComponents/displayBuffer';
+import { leftOutOfPicture } from '../WebGLgComponents/hoverSuppression';
 import { type BufferMaterial, materialTextureIds } from '../WebGLgComponents/textureRegistry';
 import type { TextSource } from './textLayer';
 import type { OverlayLinesSource } from './overlayLines';
@@ -50,6 +51,11 @@ export interface PreviewCameraSource extends TextSource, OverlayLinesSource {
     clipCapPerfectSpheres?: boolean;
     /** The map line width, which buildBuffers makes every LINES and NORMALLINES buffer's size. */
     mapLineWidth?: number;
+    /**
+     * True while a screenshot, keyframe thumbnail or movie frame is drawn (MGWebGL.withoutHover):
+     * nothing the pointer is over goes in it, the hover balls included (planFrame).
+     */
+    hoverSuppressed?: boolean;
     /**
      * Where drawCore reads the hover highlight's size (glRef.hoverSize): the largest sphere under
      * the hovered atoms, so the highlight covers them. MGWebGL has its store.
@@ -462,6 +468,18 @@ export function planPreview(displayBuffers: readonly DisplayBuffer[]): PreviewPl
         }
     }
     return { draws, skipped: skips.counts, triangles, spheres, segments, skippedSubBuffers: skips.list };
+}
+
+/**
+ * What one frame draws: planPreview's plan, without the hover balls while a picture is taken.
+ *
+ * The balls are buffers rather than hover state, so hoverHighlight's NO_HOVER cannot leave them
+ * out (see leftOutOfPicture). They are left out of the plan, not of the scene: the renderer still
+ * sees them as present, so their GPU copies are kept for the frames after the picture.
+ */
+export function planFrame(displayBuffers: readonly DisplayBuffer[], hoverSuppressed: boolean | undefined): PreviewPlan {
+    if (!hoverSuppressed) return planPreview(displayBuffers);
+    return planPreview(displayBuffers.filter(buffer => !leftOutOfPicture(buffer, true)));
 }
 
 /**

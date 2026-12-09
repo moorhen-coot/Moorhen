@@ -297,6 +297,48 @@ export class MoorhenMap {
         return Promise.reject(cootResponse.data.result.status);
     }
 
+    /**
+     * Replace the current map with one calculated from new MTZ data, from the same columns as
+     * before. If the map had reflection data associated, it is replaced by the new file's too.
+     * @param {Uint8Array} mtzData - The contents of the new MTZ file
+     * @returns {Promise<void>}
+     */
+    async replaceMapWithMtzData(mtzData: Uint8Array): Promise<void> {
+        const cootResponse = (await this.commandCentre.cootCommand(
+            {
+                returnType: "status",
+                command: "shim_replace_map_by_mtz_from_file",
+                commandArgs: [this.molNo, mtzData, this.selectedColumns],
+            },
+            true
+        )) as moorhen.WorkerResponse<number>;
+
+        if (cootResponse.data.result.status !== "Completed") {
+            return Promise.reject(cootResponse.data.result.consoleMessage || cootResponse.data.result.status);
+        }
+        if (this.hasReflectionData) {
+            await this.associateToReflectionData(this.selectedColumns, mtzData);
+        }
+        const header = await readMTZHeader(mtzData);
+        if (typeof header !== "number") {
+            this.fileHeader = header;
+        }
+        await this.refreshAfterNewData();
+        return this.redrawWithNewData();
+    }
+
+    /**
+     * After the map's MTZ data were replaced: its header information, rmsd and mean, read again.
+     * Colours and contour level are the user's, and are kept.
+     */
+    private async refreshAfterNewData(): Promise<void> {
+        const headerInfo = this.getSimpleHeaderInfo();
+        if (headerInfo) {
+            this.headerInfo = headerInfo;
+        }
+        await Promise.all([this.fetchMapRmsd(), this.fetchMapMean()]);
+    }
+
     /** 
      * @deprecated This is used to direct load to coot worker for test only
      * Load map to moorhen using a MTZ url
@@ -359,11 +401,21 @@ export class MoorhenMap {
      * @param {Uint8Array} data - The mtz data
      * @param {string} name - The name that will be assigned to the map
      * @param {moorhen.selectedMtzColumns} selectedColumns - Object indicating the selected MTZ columns
+     * @param {string} [uniqueId] - The unique ID of the new map; a new one by default
      * @returns {Pormise<moorhen.Map>} This moorhenMap instance
      */
-    static async loadToCootFromMtzData(data: Uint8Array, name: string, selectedColumns: moorhen.selectedMtzColumns, moorhenInstance: MoorhenInstance): Promise<moorhen.Map> {
+    static async loadToCootFromMtzData(
+        data: Uint8Array,
+        name: string,
+        selectedColumns: moorhen.selectedMtzColumns,
+        moorhenInstance: MoorhenInstance,
+        uniqueId?: string
+    ): Promise<moorhen.Map> {
         const map = new MoorhenMap(moorhenInstance);
         map.name = name;
+        if (uniqueId) {
+            map.uniqueId = uniqueId;
+        }
         try {
             const reply = await moorhenInstance.commandCentre.cootCommand(
                 {
@@ -494,25 +546,25 @@ export class MoorhenMap {
      * Load a map to moorhen from a map file data blob
      * @param {File} source - The map file
      * @param {boolean} [isDiffMap=false] - Indicates whether the new map is a difference map
-     * @param {boolean} [decompress=false] - Indicates whether the new map should be decompressed before being passed to libcoot api
+     * @param {boolean} [decompress=false] - Indicates whether the new map should be decompressed before being passed to
+     * libcoot api. Gzipped data is decompressed anyway: it is recognised from its first bytes.
+     * @param {string} [name] - The name of the map; by default the file name without its extensions
+     * @param {string} [uniqueId] - The unique ID of the new map; a new one by default
      * @returns {Promise<moorhen.Map>} This moorhenMap instance
      */
-    static async loadToCootFromMapFile(file: File, moorhenInstance: MoorhenInstance,  isDiffMap: boolean = false, decompress: boolean = false): Promise<MoorhenMap> {
-        const arrayBuffer = await file.arrayBuffer();
-        
-        let mapData: ArrayBuffer | Uint8Array;
-        let mapName: string;
-        if (decompress) {
-            mapData = pako.inflate(arrayBuffer);
-            mapName = file.name.replace(".gz", "");
-        } else {
-            mapData = new Uint8Array(arrayBuffer);
-            mapName = file.name;
-        }
-        const newName = mapName.replace(".gz", "").replace(".map", "").replace(".mrc", "").replace(".ccp4", "")
-        const newMap = await this.loadToCootFromMapData(mapData, newName, isDiffMap, moorhenInstance);
-        
-        return newMap
+    static async loadToCootFromMapFile(
+        file: File,
+        moorhenInstance: MoorhenInstance,
+        isDiffMap: boolean = false,
+        decompress: boolean = false,
+        name?: string,
+        uniqueId?: string
+    ): Promise<MoorhenMap> {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const isGzip = bytes.length > 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+        const mapData = decompress || isGzip ? pako.inflate(bytes) : bytes;
+        const newName = name ?? file.name.replace(".gz", "").replace(".map", "").replace(".mrc", "").replace(".ccp4", "");
+        return this.loadToCootFromMapData(mapData, newName, isDiffMap, moorhenInstance, uniqueId);
     }
 
     /**

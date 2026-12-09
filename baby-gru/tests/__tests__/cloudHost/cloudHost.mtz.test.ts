@@ -71,7 +71,7 @@ describe("MTZ: maps", () => {
         expect(diffMap.isDifference).toBe(true);
     });
 
-    test("MTZ-04 requested colours are in the store after loading", async () => {
+    test("MTZ-04 maps are drawn in the requested colours (0–1)", async () => {
         const result = await cloud.instance.files.loadMtz(jobUrl(SIGMAA), [
             { name: "map", columns: { F: "FWT", PHI: "PHWT" }, style: { colour: BLUE } },
             { name: "diff-map", columns: { F: "DELFWT", PHI: "PHDELWT" }, isDifference: true, style: { positiveColour: GREEN, negativeColour: RED } },

@@ -23,6 +23,11 @@ const initialState: {
     selectedThreeDObjectId: string | null;
     /** Which 2D overlay object is showing its handles, or none. Like selectedThreeDObjectId. */
     selected2DObjectId: string | null;
+    /**
+     * Whether the selected polygon shows its corner points for reshaping, rather than the handles
+     * that move, resize and turn it. Off again whenever the selection changes.
+     */
+    edit2DPoints: boolean;
     /** The map representation whose 2D slice shows manipulation handles (its id), or none */
     movingMapSlice: string | null;
     /** The maps (uids) whose card shows its representations card even with a single one (Draw Settings toggle) */
@@ -63,6 +68,7 @@ const initialState: {
     showHoverInfo: true,
     selectedThreeDObjectId: null,
     selected2DObjectId: null,
+    edit2DPoints: false,
     movingMapSlice: null,
     multiRepresentationMaps: [],
     residueSelection: {
@@ -204,7 +210,11 @@ const generalStatesSlice = createSlice({
         },
         /** Which 2D overlay object is showing its handles, or none. */
         setSelected2DObject: (state, action: PayloadAction<string | null>) => {
+            if (state.selected2DObjectId !== action.payload) state.edit2DPoints = false;
             state.selected2DObjectId = action.payload;
+        },
+        setEdit2DPoints: (state, action: PayloadAction<boolean>) => {
+            state.edit2DPoints = action.payload;
         },
         setResidueSelection: (state, action: PayloadAction<ResidueSelection>) => {
             state.residueSelection = action.payload as unknown as typeof state.residueSelection; 
@@ -249,6 +259,7 @@ const generalStatesSlice = createSlice({
 export const {
     setSelectedThreeDObject,
     setSelected2DObject,
+    setEdit2DPoints,
     setMovingMapSlice,
     setActiveMap,
     setMapMultiRepresentation,

@@ -9,6 +9,7 @@ import {
     emptyObjects,
     emptyVectors,
     applySceneSettingsSnapshot,
+    closeSnackbarByTag,
     enqueueSnackbar,
     removeCustomRepresentation,
     removeUserScene,
@@ -61,6 +62,9 @@ import type { RepresentationBackup } from "../utils/Representation/Representatio
 import type { MoorhenInstance } from "./MoorhenInstance";
 
 const isSnapshot = (sceneId: string) => sceneId.startsWith("snapshot-");
+
+/** Tag of the "snapshot loaded" message, which stays until the next scene switch */
+const SNAPSHOT_LOADED_SNACKBAR_TAG = "user-scene-snapshot-loaded";
 
 /** Next free number for ids like "custom-N" or "snapshot-N" (highest existing + 1, so ids never collide) */
 const nextNumber = (scenes: UserScene[], prefix: string) =>
@@ -368,6 +372,7 @@ export class MoorhenUserSceneManager {
     public async select(sceneId: string, saveCurrentScene: boolean = true): Promise<boolean> {
         // Selecting the shown snapshot again re-applies it, undoing any change made since
         if ((sceneId === this.selected && !isSnapshot(sceneId)) || !this.canChange) return false;
+        this.instance.dispatch(closeSnackbarByTag({ tag: SNAPSHOT_LOADED_SNACKBAR_TAG }));
         await this.runSwitch(async () => {
             try {
                 await this.changeScene(sceneId, saveCurrentScene);
@@ -381,6 +386,9 @@ export class MoorhenUserSceneManager {
                     message: `${this.nameOf(sceneId)} Loaded
                     Snapshots are immutable: representation changes made while it is shown are not saved unless you create a new scene or a new snapshot`,
                     variant: "info",
+                    // Stays while the snapshot is shown: closed by the user or by the next switch
+                    autoHide: false,
+                    tag: SNAPSHOT_LOADED_SNACKBAR_TAG,
                 })
             );
         }
