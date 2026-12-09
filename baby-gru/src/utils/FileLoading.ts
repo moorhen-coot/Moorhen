@@ -777,18 +777,44 @@ export const loadGltfFile = async (
 };
 
 /**
+ * The first `length` bytes of a gzipped file, decompressed. The file is read and inflated a few kB at a
+ * time, stopping once there are enough, so a large gzipped map is not read or decompressed whole just to
+ * see what it is. Null if the data are not valid gzip.
+ */
+const gunzipHead = async (file: File, length: number): Promise<Uint8Array | null> => {
+    const head = new Uint8Array(length);
+    let filled = 0;
+    // An output chunk of `length`: the first chunk handed over is then all that is needed
+    const inflator = new pako.Inflate({ chunkSize: length });
+    inflator.onData = (chunk: Uint8Array) => {
+        const count = Math.min(chunk.length, length - filled);
+        head.set(chunk.subarray(0, count), filled);
+        filled += count;
+    };
+    const step = 4096;
+    try {
+        for (let offset = 0; offset < file.size && filled < length && !inflator.ended; offset += step) {
+            const input = new Uint8Array(await file.slice(offset, offset + step).arrayBuffer());
+            // The last piece finishes the stream, so a file that inflates to less than `length` still hands it over
+            inflator.push(input, offset + step >= file.size);
+            if (inflator.err) return null;
+        }
+    } catch {
+        return null;
+    }
+    return head.subarray(0, filled);
+};
+
+/**
  * What a file is, from its first bytes: an MTZ ("MTZ " at the start), a CCP4/MRC map ("MAP " at byte
  * 208, gzipped or not), or text, read as coordinates. Null for anything else.
  */
 export const fileKindFromContents = async (file: File): Promise<"structure" | "map" | "mtz" | null> => {
-    let head = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
+    let head: Uint8Array = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
     const isGzip = head.length > 2 && head[0] === 0x1f && head[1] === 0x8b;
     if (isGzip) {
-        try {
-            head = pako.inflate(new Uint8Array(await file.arrayBuffer())).subarray(0, 1024);
-        } catch {
-            return null;
-        }
+        head = await gunzipHead(file, 1024);
+        if (head === null) return null;
     }
     const tagAt = (offset: number) => String.fromCharCode(...head.subarray(offset, offset + 4));
     if (tagAt(208) === "MAP ") return "map";
