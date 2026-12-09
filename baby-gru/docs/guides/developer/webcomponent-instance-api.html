@@ -80,6 +80,13 @@
                     </td>
                 </tr>
                 <tr>
+                    <td><a href="../../api/classes/moorhen.MoorhenInstance.html#maprepresentation"><code>mapRepresentation</code></a></td>
+                    <td>
+                        Create, edit and delete the representations of a map (mesh, surface, 2D slice&hellip;), each
+                        at its own level, colour and opacity.
+                    </td>
+                </tr>
+                <tr>
                     <td><a href="../../api/classes/moorhen.MoorhenInstance.html#scenesettings"><code>sceneSettings</code></a></td>
                     <td>Scene-wide settings: background colour, ambient light, axes, perspective, zoom, origin, etc.</td>
                 </tr>
@@ -123,7 +130,7 @@
                 <tr>
                     <td><a href="../../api/classes/moorhen.MoorhenInstance.html">Other groups</a></td>
                     <td>
-                        <code>generalOptions</code>, <code>globalUI</code>, <code>mapContourSettings</code>,
+                        <code>generalOptions</code>, <code>globalUI</code>, <code>mapContourSettings</code>, <code>mapRepresentations</code> (what each map shows),
                         <code>mouseSettings</code>, <code>refinementSettings</code>, <code>backupSettings</code>,
                         <code>modals</code>, &hellip; all documented on the
                         <a href="../../api/classes/moorhen.MoorhenInstance.html">MoorhenInstance</a> page.
@@ -208,6 +215,45 @@ await moorhenInstance.representation.delete(repUid);</code></pre>
             <a href="../../api/classes/moorhen.MoorhenInstance.html#representation">representation</a> section of the API
             page, under <a href="../../api/classes/moorhen.MoorhenInstance.html#representation-create"><code>create</code></a>, and the object itself is
             <a href="../../api/classes/moorhen.MoleculeRepresentation.html">MoleculeRepresentation</a>.
+        </p>
+    </section>
+
+    <section>
+        <h2>Map representations</h2>
+
+        <p>
+            A map can be drawn several ways at once, each a <em>map representation</em>: a plain record with its style,
+            level, radius, opacity and colours. A map gets its first one when it is loaded.
+            <code>moorhenInstance.mapRepresentation</code> has the same calls as <code>representation</code>, using a
+            map&rsquo;s unique ID:
+        </p>
+
+        <pre class="code-block" data-lang="typescript"><code>const map = moorhenInstance.getMapList()[0];
+
+// A faint surface at 3&sigma;, over the mesh the map was loaded with.
+const repUid = await moorhenInstance.mapRepresentation.create(map.uniqueId, {
+    style: "solid",
+    contourLevel: 3 * map.mapRmsd,
+    alpha: 0.4,
+});
+
+// Later: change it, then remove it.
+await moorhenInstance.mapRepresentation.edit(repUid, { colour: { r: 1, g: 0.5, b: 0 } });
+await moorhenInstance.mapRepresentation.delete(repUid);
+
+// Or replace them all by a preset of the map wizard.
+await moorhenInstance.mapRepresentation.wizard(map.uniqueId, "mesh-and-surface");</code></pre>
+
+        <p>
+            A new representation starts as a copy of the map&rsquo;s first one, with what you give changed.
+            <code>getList(mapUid)</code> and <code>get(repUid)</code> return the records. A map always keeps one
+            representation: its last is not deleted, hide it with <code>edit(repUid, { visible: false })</code>.
+        </p>
+
+        <p class="note-technical">
+            <strong>API tip:</strong> the fields are listed under
+            <a href="../../api/interfaces/moorhen.MapRepresentationApi.html"><code>MapRepresentationApi</code></a>
+            and <a href="../../api/types/moorhen.MapRepresentationData.html"><code>MapRepresentationData</code></a>.
         </p>
     </section>
 

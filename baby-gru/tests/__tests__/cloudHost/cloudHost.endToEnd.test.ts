@@ -8,6 +8,7 @@
  * it as a click would; the real menu entry is covered by WEB-07/08.
  */
 import type { MoorhenInstance } from "@/InstanceManager";
+import { selectPrimaryMapRepresentation } from "../../../src/store/mapRepresentationsSlice";
 import type { StoredPreferences } from "@/InstanceManager/MoorhenInstance";
 import { setDoSSAO } from "@/store";
 import { initialState as sceneSettingsInitialState } from "@/store/sceneSettingsSlice";
@@ -70,6 +71,9 @@ async function onExit(host: FakeHost, instance: MoorhenInstance) {
 }
 
 const mapByName = (instance: MoorhenInstance, name: string) => instance.getMapList().find(map => map.name === name);
+/** A colour of a map's display record (map-display.md) */
+const mapColour = (state: Parameters<typeof selectPrimaryMapRepresentation>[0], field: "colour" | "positiveColour" | "negativeColour", mapUid: string) =>
+    selectPrimaryMapRepresentation(state, mapUid)?.[field];
 
 let cloud: CloudInstance;
 let host: FakeHost;
@@ -249,15 +253,13 @@ describe("E2E: a CCP4 Cloud job from start to exit", () => {
         expect(instance.getMapList().map(map => map.name).sort()).toEqual(["anom-diff-map", "anom-map", "diff-map", "map"]);
         expect(fetchCount(jobUrl("5a3h_sigmaa.mtz"))).toBe(1);
 
-        // the colours the maps are drawn with (0–1); the store holds them as 0–255
+        const state = store.getState();
         const anomMap = mapByName(instance, "anom-map");
         const anomDiffMap = mapByName(instance, "anom-diff-map");
         expect(anomDiffMap.isDifference).toBe(true);
-        const expectColour = (actual: typeof anomColour, expected: typeof anomColour) =>
-            (["r", "g", "b"] as const).forEach(c => expect(actual[c]).toBeCloseTo(expected[c], 5));
-        expectColour(anomMap.getMapContourParams().mapColour, anomColour);
-        expectColour(anomDiffMap.getMapContourParams().positiveMapColour, positiveColour);
-        expectColour(anomDiffMap.getMapContourParams().negativeMapColour, negativeColour);
+        expect(mapColour(state, "colour", anomMap.uniqueId)).toEqual(anomColour);
+        expect(mapColour(state, "positiveColour", anomDiffMap.uniqueId)).toEqual(positiveColour);
+        expect(mapColour(state, "negativeColour", anomDiffMap.uniqueId)).toEqual(negativeColour);
         expect(store.getState().generalStates.activeMap?.molNo).toBe(mapByName(instance, "map").molNo);
     });
 

@@ -33,6 +33,9 @@ const snackbarSlice = createSlice({
         @param autoHideDuration The duration in milliseconds for which the message should be displayed before automatically hiding, when autoHide is true. Defaults to 6000 milliseconds if not provided or null.
         @param tag An optional tag. A new message with the same tag replaces the previous one, and closeSnackbarByTag closes it. */
         enqueueSnackbar: (state, action: PayloadAction<SnackbarPayload>) => {
+            // A tagged snackbar replaces the one with its tag. Untagged ones all have `tag` undefined, so they must not
+            // be matched by it: each untagged snackbar used to replace the one before (a scene's "uses maps that are not
+            // loaded" warning was gone at once, replaced by the switch's "Loaded")
             if (action.payload.tag !== undefined) {
                 const existingTag = state.findIndex(snackbar => snackbar.tag === action.payload.tag);
                 if (existingTag !== -1) {
