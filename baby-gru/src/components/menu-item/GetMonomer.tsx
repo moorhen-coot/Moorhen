@@ -93,7 +93,7 @@ const CompoundAutoCompleteOption = (props: {
 export type MonomerChoice = { code: string; source: MonomerSource };
 
 /**
- * Choose a monomer as Get Monomer does: where to look (Source), by three-letter code or compound
+ * Choose a monomer as Get Monomer does: where to look (Source), by code or compound
  * name, with the monomer library's list as autocomplete (with the compound's picture). Reports the
  * code and source through onChange. `afterSource` is shown right after the source choice (Get
  * Monomer's molecule choice).
@@ -103,7 +103,7 @@ export const MonomerPicker = (props: { onChange: (choice: MonomerChoice) => void
     const dispatch = useDispatch();
     const monLibListRef = useRef<libcootApi.compoundInfo[]>([]);
     const [source, setSource] = useState<MonomerSource>("default");
-    const [searchMode, setSearchMode] = useState<string>("tlc");
+    const [searchMode, setSearchMode] = useState<string>("code");
     const [autoCompleteValue, setAutoCompleteValue] = useState<string>("");
     const [autocompleteOpen, setAutocompleteOpen] = useState<boolean>(false);
 
@@ -146,11 +146,11 @@ export const MonomerPicker = (props: { onChange: (choice: MonomerChoice) => void
         if (!codes.includes(importedCode)) setImportedCode(codes[0] ?? "");
     }, [importedDictionaries, importedCode]);
 
-    // The code: the imported dictionary chosen, as typed, or the three-letter code of the compound named
+    // The code: the imported dictionary chosen, as typed, or the code of the compound named
     const code =
         source === "libcoot-api"
             ? importedCode
-            : searchMode === "tlc"
+            : searchMode === "code"
               ? autoCompleteValue.toUpperCase()
               : (monLibListRef.current.find(item => item.name === autoCompleteValue)?.three_letter_code ?? "");
     const onChange = props.onChange;
@@ -161,12 +161,12 @@ export const MonomerPicker = (props: { onChange: (choice: MonomerChoice) => void
     const handleSourceChange = evt => {
         setSource(evt.target.value);
         if (evt.target.value !== "default") {
-            setSearchMode("tlc");
+            setSearchMode("code");
         }
     };
 
     const searchKeys =
-        searchMode === "tlc"
+        searchMode === "code"
             ? [{ name: "three_letter_code", weight: 1 }]
             : [
                   { name: "name", weight: 0.9 },
@@ -196,7 +196,7 @@ export const MonomerPicker = (props: { onChange: (choice: MonomerChoice) => void
             {props.afterSource?.(source)}
             {source === "default" && (
                 <MoorhenSelect setValue={setSearchMode} value={searchMode} label="Search for">
-                    <option value={"tlc"}>Three letter code</option>
+                    <option value={"code"}>Code</option>
                     <option value={"name"}>Compound name</option>
                 </MoorhenSelect>
             )}
@@ -217,13 +217,13 @@ export const MonomerPicker = (props: { onChange: (choice: MonomerChoice) => void
                 )
             ) : (
                 <MoorhenStack direction="line">
-                    <label>{searchMode === "tlc" ? "Three letter code" : "Compound name"}</label>
+                    <label>{searchMode === "code" ? "Code" : "Compound name"}</label>
                     <MoorhenAutoComplete
                         autocompleteOpen={autocompleteOpen}
                         setAutocompleteOpen={setAutocompleteOpen}
                         searchItems={monLibListRef.current}
                         value={autoCompleteValue}
-                        setValue={searchMode === "tlc" ? val => setAutoCompleteValue(val.toUpperCase().slice(0, 3)) : setAutoCompleteValue}
+                        setValue={searchMode === "code" ? val => setAutoCompleteValue(val.toUpperCase()) : setAutoCompleteValue}
                         maxResults={5}
                         //@ts-ignore
                         keys={searchKeys}
@@ -232,7 +232,7 @@ export const MonomerPicker = (props: { onChange: (choice: MonomerChoice) => void
                                 compoundName={result.name}
                                 tlc={result.three_letter_code}
                                 setValue={() => {
-                                    setAutoCompleteValue(searchMode === "tlc" ? result.three_letter_code : result.name);
+                                    setAutoCompleteValue(searchMode === "code" ? result.three_letter_code : result.name);
                                     setAutocompleteOpen(false);
                                 }}
                             />
