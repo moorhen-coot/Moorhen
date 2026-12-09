@@ -38,7 +38,7 @@ import { MoorhenInstance } from "@/InstanceManager/index";
 import { CommandCentre } from "@/InstanceManager/CommandCentre/index";
 import { fetchMonomerDictionary } from "./monomerLibrary";
 import { queueMoleculeRecord, queuedMoleculeRecord } from "./moleculeRecords";
-import { ALL_MOLECULES, readDictionary, splitDictionary } from "./dictionaries";
+import { ALL_MOLECULES, findLoadedDictionary, readDictionary, splitDictionary } from "./dictionaries";
 
 export type ResidueInfo = {
     resCode: string;
@@ -1242,23 +1242,33 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Load a the missing dictionary for a monomer. First attempts to load it from the monomer library, if it fails it will load from the EBI.
-     * @param {string} newTlc - Three letter code for the monomer
+     * Load the missing dictionary for a monomer: the one the instance already has for another
+     * molecule if any (its list of loaded dictionaries, store `dictionaries`), else from the monomer
+     * library, else from the EBI.
+     * @param {string} newTlc - The monomer's code
      * @param {number} attachToMolecule - Molecule number for which the dicitonary will be associated
      */
     async loadMissingMonomer(newTlc: string, attachToMolecule: number): Promise<string> {
-        const dictContent = await fetchMonomerDictionary(newTlc, this.monomerLibraryPath);
+        const molecule =
+            attachToMolecule === ALL_MOLECULES
+                ? null
+                : attachToMolecule === this.molNo
+                  ? this
+                  : this.store.getState().molecules.moleculeList.find(other => other.molNo === attachToMolecule);
+        // The instance's own dictionaries first: one a user brought in for another molecule stands
+        // over the library's of the same code, and may be the only one there is
+        const loaded = findLoadedDictionary(this.store, newTlc, molecule?.uniqueId);
+        const dictContent = loaded?.content ?? (await fetchMonomerDictionary(newTlc, this.monomerLibraryPath));
 
         if (dictContent) {
-            const molecule =
-                attachToMolecule === ALL_MOLECULES
-                    ? null
-                    : attachToMolecule === this.molNo
-                      ? this
-                      : this.store.getState().molecules.moleculeList.find(other => other.molNo === attachToMolecule);
             // A molecule number not in the store (a host's addLigandOfType) is still that molecule's,
             // not every molecule's
-            await readDictionary(this, dictContent, molecule ?? (attachToMolecule === ALL_MOLECULES ? null : { molNo: attachToMolecule }), "monomer library");
+            await readDictionary(
+                this,
+                dictContent,
+                molecule ?? (attachToMolecule === ALL_MOLECULES ? null : { molNo: attachToMolecule }),
+                loaded ? loaded.source : "monomer library"
+            );
         }
 
         return dictContent;

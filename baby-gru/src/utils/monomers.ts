@@ -1,6 +1,7 @@
 import type { MoorhenInstance } from "@/InstanceManager/MoorhenInstance";
 import type { moorhen } from "@/types/moorhen";
-import { ALL_MOLECULES, readDictionary } from "./dictionaries";
+import type { LoadedDictionary } from "@/store/dictionariesSlice";
+import { ALL_MOLECULES, dictionaryCompoundName, readDictionary } from "./dictionaries";
 import { fetchMonomerDictionary } from "./monomerLibrary";
 
 /**
@@ -11,6 +12,52 @@ import { fetchMonomerDictionary } from "./monomerLibrary";
  * - one source only: the local monomer library, the remote one (GitHub), or PDBe.
  */
 export type MonomerSource = "default" | "libcoot-api" | "local-monomer-library" | "remote-monomer-library" | "pdbe";
+
+/**
+ * A compound Get Monomer suggests as one types: an entry of the monomer library's list, or a
+ * dictionary loaded in the session (`loaded`: where it came from, and the Coot molecule number it was
+ * read for, to draw it from).
+ */
+export type MonomerSuggestion = { three_letter_code: string; name: string; loaded?: { source?: string; molNo: number } };
+
+/**
+ * What Get Monomer suggests from: the dictionaries loaded in the session (store `dictionaries`)
+ * first, one per code (the one read for every molecule if there is one), then the monomer library's
+ * list without the codes already there. A loaded dictionary is named as its text names it, else as
+ * the library names that code, else by its code. One read for a molecule that `molNoOf` does not
+ * know (a temporary fragment) is left out.
+ * @param molNoOf - The Coot molecule number of a molecule, from its uniqueId
+ */
+export const monomerSuggestions = (
+    loaded: Record<string, LoadedDictionary>,
+    library: { three_letter_code: string; name: string }[],
+    molNoOf: (uniqueId: string) => number | undefined
+): MonomerSuggestion[] => {
+    const byCode = new Map<string, { dictionary: LoadedDictionary; molNo: number }>();
+    for (const dictionary of Object.values(loaded)) {
+        const molNo = dictionary.moleculeUid === null ? ALL_MOLECULES : molNoOf(dictionary.moleculeUid);
+        if (molNo === undefined) continue;
+        const known = byCode.get(dictionary.compId);
+        if (!known || (known.dictionary.moleculeUid !== null && dictionary.moleculeUid === null)) byCode.set(dictionary.compId, { dictionary, molNo });
+    }
+    if (byCode.size === 0) return library;
+    const libraryNames = new Map(library.filter(item => byCode.has(item.three_letter_code)).map(item => [item.three_letter_code, item.name]));
+    const fromSession = [...byCode.values()]
+        .map(({ dictionary, molNo }) => ({
+            three_letter_code: dictionary.compId,
+            // Lower case, as the library's names are given (CootWorker's parseMonLibListCif)
+            name: dictionaryCompoundName(dictionary.content, dictionary.compId)?.toLowerCase() ?? libraryNames.get(dictionary.compId) ?? dictionary.compId,
+            loaded: { source: dictionary.source, molNo },
+        }))
+        .sort((a, b) => a.three_letter_code.localeCompare(b.three_letter_code));
+    return [...fromSession, ...library.filter(item => !byCode.has(item.three_letter_code))];
+};
+
+/** Suggestions in the order found, those from the session's loaded dictionaries first */
+export const loadedSuggestionsFirst = (hits: MonomerSuggestion[]): MonomerSuggestion[] => [
+    ...hits.filter(item => item.loaded),
+    ...hits.filter(item => !item.loaded),
+];
 
 const dictionaryUrl = (source: MonomerSource, code: string, monomerLibraryPath: string): string | null => {
     switch (source) {

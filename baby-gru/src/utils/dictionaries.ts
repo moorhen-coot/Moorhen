@@ -64,6 +64,22 @@ export const isReadForEveryMolecule = (store: Store, text: string): boolean => {
 };
 
 /**
+ * A dictionary the instance already has for a residue type, that Coot does not have for the molecule
+ * asked about: one read for some other molecule only (the latest, those read but not recorded yet
+ * included). One read for every molecule, or for that molecule, is Coot's already, and is not
+ * returned. Looked up before the monomer libraries by whatever needs a dictionary for a molecule: a
+ * dictionary brought into the session stands over the library's of the same code, and is there
+ * offline or for a code no library has.
+ * @param forUid - The molecule the dictionary is wanted for (its uniqueId); null or omitted for every molecule
+ */
+export const findLoadedDictionary = (store: Store, compId: string, forUid?: string | null): LoadedDictionary | undefined => {
+    const loaded: Record<string, LoadedDictionary> = store.getState().dictionaries?.loaded ?? {};
+    return [...Object.values(loaded), ...(pending.get(store) ?? [])]
+        .reverse()
+        .find(dictionary => dictionary.compId === compId && dictionary.moleculeUid !== null && dictionary.moleculeUid !== (forUid ?? null));
+};
+
+/**
  * Give molecules a dictionary that some other molecule was made with (fitted poses, from their
  * template's). One read for every molecule is theirs already: only cached on them, so that they save
  * it. One read for one molecule only is not, and is read for each of them (addDict).
@@ -104,6 +120,57 @@ export const splitDictionary = (text: string): [string, string][] => {
     }
     if (compId !== "list") blocks.push([compId, lines.join("\n")]);
     return blocks;
+};
+
+/** The values on a CIF line, quoted ones whole */
+const cifValues = (line: string): string[] =>
+    [...line.matchAll(/'([^']*)'(?=\s|$)|"([^"]*)"(?=\s|$)|(\S+)/g)].map(match => match[1] ?? match[2] ?? match[3]);
+
+/**
+ * The compound's name as its dictionary gives it (`_chem_comp.name`): from the row of the
+ * data_comp_list table for that compound (monomer library, AceDRG), or the single value of a
+ * dictionary with no such table (PDBe). Undefined if the text does not say: only the first
+ * compound of a file keeps the data_comp_list block (splitDictionary).
+ */
+export const dictionaryCompoundName = (content: string, compId: string): string | undefined => {
+    const named = (value: string | undefined) => {
+        const name = value?.trim();
+        return name && name !== "." && name !== "?" ? name : undefined;
+    };
+    const lines = content.split("\n").map(line => line.trim());
+    let tags: string[] | null = null; // of the loop being read
+    let inRows = false;
+    for (let index = 0; index < lines.length; index++) {
+        const line = lines[index];
+        if (line === "loop_") {
+            tags = [];
+            inRows = false;
+        } else if (line.startsWith("_")) {
+            const [tag, value] = cifValues(line);
+            if (tags && !inRows) {
+                tags.push(tag);
+            } else {
+                tags = null;
+                if (tag === "_chem_comp.name") {
+                    if (value !== undefined) return named(value);
+                    // The value on the next line(s): quoted, or a text field between semicolons
+                    const next = lines[index + 1] ?? "";
+                    if (!next.startsWith(";")) return named(cifValues(next)[0]);
+                    const end = lines.findIndex((other, at) => at > index + 1 && other.startsWith(";"));
+                    return named([next.slice(1), ...lines.slice(index + 2, end === -1 ? undefined : end)].join(" ").trim());
+                }
+            }
+        } else if (tags && line !== "" && !line.startsWith("#") && !line.startsWith("data_")) {
+            inRows = true;
+            const idAt = tags.indexOf("_chem_comp.id");
+            const nameAt = tags.indexOf("_chem_comp.name");
+            const values = idAt !== -1 && nameAt !== -1 ? cifValues(line) : [];
+            if (values[idAt] === compId) return named(values[nameAt]);
+        } else {
+            tags = null;
+        }
+    }
+    return undefined;
 };
 
 /**
