@@ -83,6 +83,35 @@ describe("a deposited mmCIF (5a3h)", () => {
         expect(categoriesOf(written).size).toBe(75);
     });
 
+    test("values are in columns, as in a deposited file, which gemmi and mmdb both read", async () => {
+        const molecule = await loadModel("5a3h.mmcif");
+        for (const name of ["BGC.cif", "G2F.cif"]) await readDictionary(cloud.instance, readTestData(name) as string, null, name);
+        const written = await molecule.writeStructure();
+        const lines = written.split("\n");
+        expect(written).not.toContain("\t");
+        // Single items: the values at the 35th column
+        expect(lines).toContain(`${"_cell.length_a".padEnd(34)}54.710`);
+        expect(lines).toContain(`${"_cell.entry_id".padEnd(34)}5A3H`);
+        // A loop: each value starts where the one above it does
+        const starts = (line: string) => [...line.matchAll(/\S+/g)].map(match => match.index);
+        const atomLines = lines.filter(line => /^(ATOM|HETATM) /.test(line));
+        expect(atomLines.length).toBeGreaterThan(2000);
+        expect(new Set(atomLines.map(line => starts(line).join(","))).size).toBe(1);
+        // Which is how the file it was read from is laid out
+        const fileAtomLines = (readTestData("5a3h.mmcif") as string).split("\n").filter(line => /^(ATOM|HETATM) /.test(line));
+        expect(atomLines).toEqual(fileAtomLines.map(line => line.trimEnd()));
+
+        const atoms = await cloud.instance.workerCommand.get_number_of_atoms(molecule.molNo);
+        const { workerCommand } = cloud.instance;
+        for (const useGemmi of [true, false]) {
+            await workerCommand.set_use_gemmi(useGemmi);
+            const read = await workerCommand.read_coords_string(written, `tabbed-${useGemmi}`);
+            expect([useGemmi, await workerCommand.get_number_of_atoms(read.first)]).toEqual([useGemmi, atoms]);
+            await workerCommand.close_molecule(read.first);
+        }
+        await workerCommand.set_use_gemmi(true);
+    });
+
     test("after an edit: the atoms are the new ones, the rest of the file is as it was, and Moorhen is named", async () => {
         const molecule = await loadModel("5a3h.mmcif");
         const before = categoriesOf(readTestData("5a3h.mmcif") as string);
@@ -164,6 +193,102 @@ describe("a deposited mmCIF (5a3h)", () => {
         expect(after.get("struct")).toContain("ENDOGLUCANASE");
         expect(after.has("citation")).toBe(true);
         for (const category of ["atom_site", "struct_asym", "struct_conn", "struct_mon_prot_cis"]) expect([category, after.has(category)]).toEqual([category, false]);
+    });
+});
+
+/** The rows of a loop of a normalised category text, as objects by item name */
+const tableOf = (category: string | undefined): Record<string, string>[] => {
+    const lines = (category ?? "").split("\n").filter(line => line !== "loop_" && line !== "");
+    const tags = lines.filter(line => line.startsWith("_")).map(line => line.split(/\s/)[0].split(".")[1]);
+    const rows = lines.filter(line => !line.startsWith("_")).map(line => line.match(/'[^']*'|"[^"]*"|\S+/g) ?? []);
+    return rows.filter(row => row.length === tags.length).map(row => Object.fromEntries(tags.map((tag, index) => [tag, row[index]])));
+};
+
+/** An atom of _atom_site, whatever its number in the file */
+const atomKey = (atom: Record<string, string>) =>
+    `${atom.pdbx_PDB_model_num}/${atom.auth_asym_id}/${atom.auth_seq_id}${atom.pdbx_PDB_ins_code}/${atom.label_comp_id}/${atom.label_atom_id}/${atom.label_alt_id}`;
+
+/** The rows of the categories, atoms apart, that match: where a residue is still named */
+const naming = (categories: Map<string, string>, residue: RegExp): Record<string, string[]> => {
+    const result: Record<string, string[]> = {};
+    for (const [category, text] of categories) {
+        if (category === "atom_site" || category === "atom_site_anisotrop") continue;
+        const rows = text.split("\n").filter(line => !line.startsWith("_") && residue.test(line));
+        if (rows.length) result[category] = rows;
+    }
+    return result;
+};
+
+// 7avk: anisotropic atoms, hydrogens, ligands in subchains of their own, sites, sheets, validation tables
+describe("a deposited mmCIF with anisotropic atoms (7avk), after a residue is deleted", () => {
+    const file = () => categoriesOf(readTestData("7avk.cif") as string);
+
+    const check = (before: Map<string, string>, after: Map<string, string>, gone: string) => {
+        const atomsBefore = tableOf(before.get("atom_site"));
+        const atomsAfter = tableOf(after.get("atom_site"));
+        const fileAtoms = new Map(atomsBefore.map(atom => [atomKey(atom), atom]));
+        const keysAfter = new Set(atomsAfter.map(atomKey));
+        // The atoms that went are those of the residue, all of them
+        expect([...new Set(atomsBefore.filter(atom => !keysAfter.has(atomKey(atom))).map(atom => `${atom.auth_asym_id}/${atom.auth_seq_id}/${atom.label_comp_id}`))]).toEqual([gone]);
+        // Every other atom is as in the file, its number apart: position, occupancy, B, charge, entity,
+        // subchain, label_seq_id. The numbers as numbers: gemmi writes them as short as it can (1.00 as 1)
+        const numbers = ["Cartn_x", "Cartn_y", "Cartn_z", "occupancy", "B_iso_or_equiv"];
+        const comparable = (atom: Record<string, string>) =>
+            Object.fromEntries(Object.entries(atom).filter(([item]) => item !== "id").map(([item, value]) => [item, numbers.includes(item) ? Number(value) : value]));
+        for (const atom of atomsAfter) expect(comparable(atom)).toEqual(comparable(fileAtoms.get(atomKey(atom))));
+        // In the order the file has them
+        expect(atomsAfter.map(atomKey)).toEqual(atomsBefore.map(atomKey).filter(key => keysAfter.has(key)));
+        // The anisotropic records: one for each atom that had one and is still there, on that atom, with the
+        // file's values; none for an atom that went
+        const u = (row: Record<string, string>) => ["U[1][1]", "U[2][2]", "U[3][3]", "U[1][2]", "U[1][3]", "U[2][3]"].map(item => Number(row[item])).join(" ");
+        const byIdBefore = new Map(atomsBefore.map(atom => [atom.id, atom]));
+        const byIdAfter = new Map(atomsAfter.map(atom => [atom.id, atom]));
+        const fileU = new Map(tableOf(before.get("atom_site_anisotrop")).map(row => [atomKey(byIdBefore.get(row.id)), `${row.type_symbol} ${u(row)}`]));
+        const writtenU = new Map(tableOf(after.get("atom_site_anisotrop")).map(row => [atomKey(byIdAfter.get(row.id)), `${row.type_symbol} ${u(row)}`]));
+        expect(writtenU.size).toBeGreaterThan(1600);
+        expect([...writtenU]).toEqual([...fileU].filter(([key]) => keysAfter.has(key)));
+    };
+
+    test("a residue of the polymer: its atoms and their anisotropic records go, nothing else moves", async () => {
+        const molecule = await loadModel("7avk.cif");
+        const before = file();
+        expect(before.size).toBe(71);
+        expect(normalised(await molecule.writeStructure())).toBe(normalised(readTestData("7avk.cif") as string));
+
+        await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/1274", "LITERAL");
+        const after = categoriesOf(await molecule.writeStructure());
+        expect([...after.keys()].sort()).toEqual([...before.keys()].sort());
+        expect([...before.keys()].filter(category => after.get(category) !== before.get(category)).sort()).toEqual(["atom_site", "atom_site_anisotrop", "software"]);
+        check(before, after, "A/1274/TYR");
+        expect(tableOf(before.get("atom_site_anisotrop")).length - tableOf(after.get("atom_site_anisotrop")).length).toBe(12);
+
+        // What still names the residue. Its place in the sequence, rightly: the protein has it, the model no
+        // longer does. The others say of the model what is no longer so: to be settled
+        // (.roadmaps/structure-record.md, decision 2). Listed here so that the list changes knowingly.
+        expect(naming(after, /\bTYR A 61\b|\bA 1 61 TYR\b|^1 61 TYR\b/)).toEqual({
+            entity_poly_seq: ["1 61 TYR n"],
+            pdbx_poly_seq_scheme: ["A 1 61 TYR 61 1274 1274 TYR TYR A . n"],
+            struct_sheet_range: ["AA1 4 THR A 55 ? TYR A 61 ? THR A 1268 TYR A 1274"],
+            struct_site_gen: ["2 AC1 2 TYR A 61 ? TYR A 1274 . ? 1_555 ?"],
+        });
+    });
+
+    test("a ligand: its subchain goes from the list of them too", async () => {
+        const molecule = await loadModel("7avk.cif");
+        const before = file();
+        await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/1401", "LITERAL");
+        const after = categoriesOf(await molecule.writeStructure());
+        expect([...before.keys()].filter(category => after.get(category) !== before.get(category)).sort()).toEqual(["atom_site", "atom_site_anisotrop", "software", "struct_asym"]);
+        check(before, after, "A/1401/IS8");
+        expect(before.get("struct_asym").split("\n").filter(line => !after.get("struct_asym").split("\n").includes(line))).toEqual(["C N N 2 ?"]);
+
+        // What still names it, or counts it (decision 2, as above)
+        expect(naming(after, /^C 2 IS8\b|\bA,C,D\b|\bIS8 A 1401\b|^2 non-polymer/)).toEqual({
+            entity: ["2 non-polymer syn isothiocyanate 59.090 5 ? ? ? ?"],
+            pdbx_nonpoly_scheme: ["C 2 IS8 1 1401 1301 IS8 IS8 A ."],
+            pdbx_struct_assembly_gen: ["1 1 A,C,D,H"],
+            struct_site: ["AC1 Software A IS8 1401 ? 2 'binding site for residue IS8 A 1401'"],
+        });
     });
 });
 

@@ -163,6 +163,7 @@ inline gemmi::Structure structure_record(const gemmi::Structure &st) {
 namespace structure_record_impl {
 
 typedef std::tuple<std::string, int, char> ResiduePlace;  // chain name, number, insertion code
+typedef std::pair<long long, long long> ResidueOrder;     // the place of a kept residue, and a place after it
 
 inline ResiduePlace place_of(const std::string &chain_name, const gemmi::Residue &res) {
     return ResiduePlace(chain_name, res.seqid.num ? *res.seqid.num : INT_MIN, res.seqid.icode);
@@ -241,6 +242,8 @@ inline gemmi::Residue::OptionalNum label_seq_from_neighbours(const gemmi::Chain 
 // water the waters of its chain, a ligand a subchain of its own and the entity of the ligands of
 // its type (a new entity if it is the first). Chains that are entirely new are left to gemmi.
 //
+// The residues come in the order `kept` has them, a new one next to its neighbours in its chain.
+//
 // Links and cis peptides of `kept` stay while both their atoms exist; those of `incoming` that
 // `kept` does not have are added. (Not "the incoming ones only": a source that went through mmdb
 // has LINK records only, and would lose disulfides, metal coordination and their details.)
@@ -258,14 +261,21 @@ inline void replace_structure_record(gemmi::Structure &kept, const gemmi::Struct
 
         std::multimap<ResiduePlace, const gemmi::Residue *> old_residues;
         std::set<std::string> used_subchains;
+        // Where each kept residue comes in the model: the order the file has them in
+        std::map<const gemmi::Residue *, long long> old_order;
         if (old_model)
             for (const gemmi::Chain &chain : old_model->chains)
                 for (const gemmi::Residue &res : chain.residues) {
                     old_residues.emplace(place_of(chain.name, res), &res);
+                    old_order.emplace(&res, (long long)old_order.size());
                     if (!res.subchain.empty()) used_subchains.insert(res.subchain);
                 }
+        // Where each incoming residue is to come: see the reordering below
+        std::vector<std::vector<ResidueOrder>> order(model.chains.size());
 
-        for (gemmi::Chain &chain : model.chains) {
+        for (size_t chain_index = 0; chain_index < model.chains.size(); ++chain_index) {
+            gemmi::Chain &chain = model.chains[chain_index];
+            std::vector<ResidueOrder> &chain_order = order[chain_index];
             std::vector<gemmi::Residue *> fresh;
             const gemmi::Residue *chain_polymer = nullptr;
             const gemmi::Residue *chain_water = nullptr;
@@ -278,6 +288,7 @@ inline void replace_structure_record(gemmi::Structure &kept, const gemmi::Struct
                     if (!same_place) same_place = it->second;
                 }
                 if (!same && same_place && same_place->entity_type == gemmi::EntityType::Polymer) same = same_place;
+                chain_order.push_back(same ? ResidueOrder(old_order.at(same), 0) : ResidueOrder(-1, 0));
                 if (same) {
                     res.subchain = same->subchain;
                     res.entity_id = same->entity_id;
@@ -308,6 +319,17 @@ inline void replace_structure_record(gemmi::Structure &kept, const gemmi::Struct
                     fresh.push_back(&res);
                 }
             }
+            // A new residue comes after the one before it in its chain, or failing that before the one after
+            // it; a chain with nothing carried over comes after all the others, as it is
+            for (size_t i = 1; i < chain_order.size(); ++i)
+                if (chain_order[i].first < 0 && chain_order[i - 1].first >= 0)
+                    chain_order[i] = ResidueOrder(chain_order[i - 1].first, chain_order[i - 1].second + 1);
+            for (size_t i = chain_order.size(); i-- > 1;)
+                if (chain_order[i - 1].first < 0 && chain_order[i].first >= 0)
+                    chain_order[i - 1] = ResidueOrder(chain_order[i].first, chain_order[i].second - 1);
+            for (size_t i = 0; i < chain_order.size(); ++i)
+                if (chain_order[i].first < 0) chain_order[i] = ResidueOrder(LLONG_MAX - (long long)model.chains.size() + (long long)chain_index, (long long)i);
+
             // A chain with nothing carried over is new: gemmi names its subchains below
             if (fresh.empty() || fresh.size() == chain.residues.size()) continue;
 
@@ -346,6 +368,28 @@ inline void replace_structure_record(gemmi::Structure &kept, const gemmi::Struct
                 if (gemmi::Entity *entity = kept.get_entity(res->entity_id))
                     if (!gemmi::in_vector(res->subchain, entity->subchains)) entity->subchains.push_back(res->subchain);
             }
+        }
+
+        // The residues in the order the kept structure has them, not the incoming one's: what comes back from
+        // the worker has each chain whole (its polymer, then its ligands and waters), where a deposited file
+        // has the polymers, then the ligands, then the waters. A chain of the model is a run of residues of one
+        // chain name, as gemmi makes them when it reads a file.
+        std::vector<std::tuple<ResidueOrder, size_t, size_t>> sorted;
+        for (size_t c = 0; c < model.chains.size(); ++c)
+            for (size_t r = 0; r < model.chains[c].residues.size(); ++r) sorted.emplace_back(order[c][r], c, r);
+        std::stable_sort(sorted.begin(), sorted.end(),
+                         [](const std::tuple<ResidueOrder, size_t, size_t> &a, const std::tuple<ResidueOrder, size_t, size_t> &b) { return std::get<0>(a) < std::get<0>(b); });
+        bool in_order = true;
+        for (size_t i = 1; i < sorted.size() && in_order; ++i)
+            in_order = std::make_pair(std::get<1>(sorted[i - 1]), std::get<2>(sorted[i - 1])) < std::make_pair(std::get<1>(sorted[i]), std::get<2>(sorted[i]));
+        if (!in_order) {
+            std::vector<gemmi::Chain> chains;
+            for (const auto &item : sorted) {
+                gemmi::Chain &from = model.chains[std::get<1>(item)];
+                if (chains.empty() || chains.back().name != from.name) chains.emplace_back(from.name);
+                chains.back().residues.push_back(std::move(from.residues[std::get<2>(item)]));
+            }
+            model.chains = std::move(chains);
         }
     }
 
@@ -616,6 +660,17 @@ inline void add_software(cif::Block &block, const std::string &name, const std::
     loop.add_row(row);
 }
 
+// A document as text, laid out as deposited files are: the values of a loop in columns, the values
+// of single items at one column (gemmi's "aligned" style; the padding is spaces)
+inline std::string document_as_aligned_text(const cif::Document &doc) {
+    cif::WriteOptions options;
+    options.align_pairs = 33;
+    options.align_loops = 30;
+    std::ostringstream stream;
+    cif::write_cif_to_stream(stream, doc, options);
+    return stream.str();
+}
+
 inline bool is_dictionary_block(const cif::Block &block) {
     return block.name == "comp_list" || block.has_mmcif_category("_chem_comp_atom.");
 }
@@ -701,7 +756,8 @@ struct Dictionaries {
 
 } // namespace write_structure_impl
 
-// A structure as an mmCIF file: the one place Moorhen's files are written.
+// A structure as an mmCIF file: the one place Moorhen's files are written, with its values in
+// columns (document_as_aligned_text).
 //
 // `kept` is the document the structure was read from (null, or without an mmCIF block of atoms,
 // for a structure that came from a PDB file or from nowhere). Its first block is the file:
@@ -746,10 +802,7 @@ inline std::string write_structure(const gemmi::Structure &st, const gemmi::cif:
         wanted.add(*kept, 1);
     }
     wanted.write_to(out);
-
-    std::ostringstream oss;
-    cif::write_cif_to_stream(oss, out);
-    return oss.str();
+    return document_as_aligned_text(out);
 }
 
 // The dictionaries a coordinate file carries after its structure (as write_structure writes them),
