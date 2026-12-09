@@ -44,6 +44,8 @@ interface MoorhenWebMGPropsInterface {
 
 const intialDefaultActionButtonSettings: ActionButtonSettings = {
     mutate: 'ALA',
+    mutateDNA: 'DA',
+    mutateRNA: 'A',
     refine: 'TRIPLE',
     delete: 'RESIDUE',
     rotateTranslate: 'RESIDUE',
