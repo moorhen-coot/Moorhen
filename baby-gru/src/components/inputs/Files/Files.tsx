@@ -82,7 +82,6 @@ export const MoorhenFileInput = (props: FilesInputProps) => {
                             multiple={multiple}
                             onChange={handleSelection}
                             ref={ref}
-                            /* @ts-expect-error */
                             webkitdirectory="true"
                         />
                     )}

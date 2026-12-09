@@ -10,6 +10,7 @@
 
 import type { ShapeMesh } from './shapeGeometry'
 import type { BufferMaterial } from './textureRegistry'
+import { exactInstancesOf } from './instancePick'
 
 /**
  * The identity orientation, used by primitives that are not rotated.
@@ -115,7 +116,16 @@ export type InstanceGroup = {
  * Shapes drawn from a mesh are grouped by that mesh, so that everything sharing one can be drawn
  * in a single instanced call.
  */
-export const createMeshInstances = (instanceTagKind?: string) => {
+export const createMeshInstances = (
+    instanceTagKind?: string,
+    /**
+     * exactPick: intersect the pick ray with each instance's triangles as well as measuring it
+     * against the sample points (instancePick.ts). For things that may be large - 3D objects - and
+     * not for the manipulation handles, whose generous tolerance is what makes a thin arrow easy
+     * to take hold of.
+     */
+    options: { exactPick?: boolean } = {}
+) => {
     // Shapes whose geometry depends on a parameter - the number of sides of a prism, the taper
     // of a frustum, the tube thickness of a torus - cannot be expressed by the per-instance size
     // alone, so the parameter forms part of the key and each distinct value gets its own mesh.
@@ -281,6 +291,16 @@ export const createMeshInstances = (instanceTagKind?: string) => {
                             section_level_points: placedLevelPoints,
                         }
                         : { pick_points: pick_points, pick_point_instances: pick_point_instances }),
+                    // Exactly, as well as by the sample points: a near miss still finds the shape
+                    // through them, and the pointer genuinely on it is found by its triangles
+                    // wherever it is - on a big sphere, mostly nowhere near a sample.
+                    ...(options.exactPick && !sectioned && {
+                        exact_instances: exactInstancesOf(
+                            group.mesh.vertices, group.mesh.idx,
+                            group.origins, group.sizes, group.orientations, group.colours,
+                            localPoints.length
+                        ),
+                    }),
                     // One label per instance, not per pick point: pick_point_instances already
                     // maps one to the other, and a shape offers seventeen pick points.
                     ...(group.instanceTags && {

@@ -18,6 +18,58 @@ import { beginGpuTimer, endGpuTimer, recordFrame, renderStats, waitForGpu } from
 import { ensureDepthPeelResolveBuffer, resolveDepthPeelResolveBuffer } from './framebuffers';
 import { SCREENSHOT_HARD_SHADOW_RADIUS_TEXELS, SCREENSHOT_SOFT_SHADOW_TARGET_TEXELS, SOFT_SHADOW_TARGET_TEXELS, fitShadowFrustum, lightAxes, radiusAbout, softShadowRegion } from '../shadowFrustum';
 import { anaglyphChannels } from '../anaglyph';
+import { leftOutOfPicture } from '../hoverSuppression';
+import { anyOverlayBehindScene } from '../../store/overlaysSlice';
+
+/**
+ * Whether this frame has a see-through background: a screenshot with a transparent background,
+ * or the canvas while 2D objects are drawn behind the scene (transparentLiveBackground).
+ */
+export function seeThroughBackground(self: MGWebGL): boolean {
+    return self.renderToTexture ? !!self.transparentScreenshotBackground : !!self.transparentLiveBackground
+}
+
+/**
+ * What the background is cleared to.
+ *
+ * - See-through (seeThroughBackground): nothing at all, alpha and colour 0. Everything drawn over
+ *   it - antialiased edges, blended surfaces, the fog's fade - then comes out premultiplied, which
+ *   is what the canvas composites and what a screenshot straightens as it reads it back. (A
+ *   transparent screenshot used to clear to the background's colour with alpha 0, which left a
+ *   fringe of that colour round every edge.) The 2D overlay paints the background's colour under
+ *   the canvas.
+ * - Otherwise the background's colour, with `opaqueAlpha` if given, else its own alpha.
+ */
+export function backgroundClearColour(self: MGWebGL, opaqueAlpha?: number): [number, number, number, number] {
+    const bg = self.background_colour
+    if (seeThroughBackground(self)) return [0.0, 0.0, 0.0, 0.0]
+    return [bg[0], bg[1], bg[2], opaqueAlpha ?? bg[3]]
+}
+
+/**
+ * Tell the scene's fragment shaders whether to fog by fading out (a see-through background) or
+ * by mixing towards the fog colour: the fogFade uniform (anaglyph-colour-snippet.js). Set only in
+ * programs whose value differs, so a frame where nothing changed makes no GL calls.
+ */
+function setFogFade(self: MGWebGL, on: boolean): void {
+    const gl = self.gl;
+    const value = on ? 1 : 0;
+    let current: WebGLProgram | null | undefined;
+    const programs = self as unknown as Record<string, unknown>;
+    for (const key of Object.keys(programs)) {
+        if (!key.startsWith("shaderProgram")) continue;
+        const program = programs[key] as (WebGLProgram & { fogFade?: WebGLUniformLocation | null, fogFadeValue?: number }) | null;
+        if (!program || typeof WebGLProgram === "undefined" || !(program instanceof WebGLProgram)) continue;
+        if (program.fogFadeValue === value) continue;
+        if (program.fogFade === undefined) program.fogFade = gl.getUniformLocation(program, "fogFade");
+        program.fogFadeValue = value;
+        if (!program.fogFade) continue;
+        if (current === undefined) current = gl.getParameter(gl.CURRENT_PROGRAM);
+        gl.useProgram(program);
+        gl.uniform1f(program.fogFade, value);
+    }
+    if (current !== undefined) gl.useProgram(current);
+}
 
 /** A bounding box over the shadow casters, with the diagonal the rest of the renderer calls the atom span. */
 interface ShadowCasterBounds {
@@ -164,7 +216,7 @@ const METALLIC_ROUGHNESS_TEXTURE_UNIT = 11;
  * @param program must already be the current program; these are uniform writes.
  */
 function setTriangleFragmentUniforms(
-    self: MGWebGL, program: any, alphaMultiplier: number, viewDependentTransparency = false,
+    self: MGWebGL, program: any, alphaMultiplier: number, viewDependentTransparency = false, solid = false,
 ): void {
     if (program.ShadowMap != null) {
         self.gl.uniform1i(program.ShadowMap, SHADOW_TEXTURE_UNIT);
@@ -187,6 +239,20 @@ function setTriangleFragmentUniforms(
     }
     if (program.metallicRoughnessTexture != null) {
         self.gl.uniform1i(program.metallicRoughnessTexture, METALLIC_ROUGHNESS_TEXTURE_UNIT);
+    }
+    // With a see-through background the fog fades the alpha, and then solid geometry must not
+    // blend: everything already drawn behind it - back faces, the overlapping strips of a ribbon,
+    // other atoms - showed through the faded surface as stripes and a grey cast. So, as WebGPU's
+    // opaque pipelines do, a solid draw replaces what is there, premultiplied (fogPremultiplied),
+    // and only what is really see-through blends. Only while GLrender says so (fadeReplaceSolid):
+    // the depth-peel layers draw with blending off already and are composited straight.
+    if (self.fadeReplaceSolid) {
+        if (solid) self.gl.disable(self.gl.BLEND)
+        else self.gl.enable(self.gl.BLEND)
+    }
+    if (program.fogPremultiplied === undefined) program.fogPremultiplied = self.gl.getUniformLocation(program, "fogPremultiplied")
+    if (program.fogPremultiplied != null) {
+        self.gl.uniform1f(program.fogPremultiplied, self.fadeReplaceSolid && solid ? 1 : 0)
     }
 }
 
@@ -466,11 +532,7 @@ export function drawPeel(self: MGWebGL, theShaders,doClear=true,ratioMult=1.0){
 
                 self.gl.enable(self.gl.BLEND);
                 self.gl.disable(self.gl.DEPTH_TEST);
-                if(self.renderToTexture&&self.transparentScreenshotBackground) {
-                    self.gl.clearColor(self.background_colour[0], self.background_colour[1], self.background_colour[2], 0.0);
-                } else{
-                    self.gl.clearColor(self.background_colour[0], self.background_colour[1], self.background_colour[2], self.background_colour[3]);
-                }
+                self.gl.clearColor(...backgroundClearColour(self));
                 if(doClear) self.gl.clear(self.gl.DEPTH_BUFFER_BIT|self.gl.COLOR_BUFFER_BIT)
                 self.gl.uniform1i(theShader.depthPeelSamplers, 0);
                 self.gl.uniform1i(theShader.colorPeelSamplers, 1);
@@ -540,7 +602,17 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
         // A section lit from outside the 3D view - the sequence viewer, say. Read once per draw
         // rather than per buffer, and already resolved to a buffer and an index so that nothing
         // here has to know what it stands for.
-        const hoveredSection = self.store.getState().hoveringStates.hoveredSection
+        // Nothing the pointer is over is in a picture. One flag, read once, and the three ways a
+        // hover lights something all go through the locals below - so a capture cannot be caught
+        // between a cleared buffer and a draw that puts the highlight back, which is what made
+        // this intermittent. See MGWebGL.hoverSuppressed.
+        const hoverSuppressed = !!self.hoverSuppressed
+        const hoveredSection = hoverSuppressed
+            ? null
+            : self.store.getState().hoveringStates.hoveredSection
+        const hoveridx = hoverSuppressed ? -1 : self.state.hoveridx
+        const hoverPoint = hoverSuppressed ? -1 : self.state.hover_point
+        const hoverIndices = hoverSuppressed ? [] : self.state.hoverIndices
 
         // How much of a sectioned mesh counts as one thing at this zoom. Settled once per draw
         // and kept on the renderer, so that the highlight below and the pick in doMouseUp agree
@@ -601,6 +673,12 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                 continue;
             }
 
+            // The hover balls are buffers, not hover state, so the locals above cannot empty
+            // them: while a picture is taken they are left out here instead, in every pass.
+            if (leftOutOfPicture(displayBuffers[idx], hoverSuppressed)) {
+                continue;
+            }
+
             // What a fade has done to this buffer. Two separate decisions, both cheap, and both
             // wrong in a visible way if skipped - see objectFade.
             //
@@ -612,6 +690,10 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
             // shadow stays solid on the floor is the most obvious way to make a fade look wrong.
             const bufferFade = displayBuffers[idx].alphaMultiplier ?? 1.0;
             const bufferViewDependent = !!displayBuffers[idx].viewDependentTransparency;
+            // Nothing about it is see-through: drawn over what is behind it rather than blended
+            // when the background is see-through (setTriangleFragmentUniforms).
+            const bufferSolid = !displayBuffers[idx].transparent && !displayBuffers[idx].isHoverBuffer
+                && bufferFade >= 1.0 && !bufferViewDependent;
             if (isInvisible(bufferFade)) {
                 continue;
             }
@@ -717,7 +799,7 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                 }
 
                 self.gl.useProgram(theShader);
-                setTriangleFragmentUniforms(self, theShader, bufferFade, bufferViewDependent);
+                setTriangleFragmentUniforms(self, theShader, bufferFade, bufferViewDependent, bufferSolid);
 
                 self.gl.uniform1ui(theShader.uHoveredPoint, 0xFFFFFFFF);
                 // Always set alongside the hovered point, never left to default: an unset
@@ -747,13 +829,13 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                 const allLevels = displayBuffers[idx].pick_info?.section_level_ranges
                 const sectionRanges = allLevels?.[self.pickLevel]
                     ?? displayBuffers[idx].pick_info?.section_ranges
-                const isHovered = idx === self.state.hoveridx && self.state.hover_point>-1
+                const isHovered = idx === hoveridx && hoverPoint>-1
 
                 if(theShader.uHoveredInstance){
                     let hoveredInstance = -1
                     if(!sectionRanges && isHovered && displayBuffers[idx].triangleInstanceOriginBuffer[j]){
                         const pickPointInstances = displayBuffers[idx].pick_info?.pick_point_instances
-                        hoveredInstance = pickPointInstances ? pickPointInstances[self.state.hover_point] ?? -1 : self.state.hover_point
+                        hoveredInstance = pickPointInstances ? pickPointInstances[hoverPoint] ?? -1 : hoverPoint
                     }
                     self.gl.uniform1i(theShader.uHoveredInstance, hoveredInstance);
                 }
@@ -766,7 +848,7 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                     let to = -1
                     if(sectionRanges && isHovered && displayBuffers[idx].triangleInstanceOriginBuffer[j]){
                         const sections = displayBuffers[idx].pick_info?.pick_point_sections
-                        const section = sections ? sections[self.state.hover_point] ?? -1 : -1
+                        const section = sections ? sections[hoverPoint] ?? -1 : -1
                         if(section > -1 && sectionRanges[section]){
                             from = sectionRanges[section][0]
                             to = sectionRanges[section][1]
@@ -1005,7 +1087,7 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                 0.0, 0.0, 0.0, 1.0,
                 );
                 self.gl.useProgram(program);
-                setTriangleFragmentUniforms(self, program, bufferFade, bufferViewDependent);
+                setTriangleFragmentUniforms(self, program, bufferFade, bufferViewDependent, bufferSolid);
                 self.gl.uniformMatrix4fv(program.invSymMatrixUniform, false, invsymt);
                 self.setMatrixUniforms(program);
                 self.gl.disableVertexAttribArray(program.vertexColourAttribute);
@@ -1214,7 +1296,7 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
 
             // Lit lines are drawn with the triangle fragment shader, so they need everything a
             // triangle needs. This line has now had to be restored twice; see the helper.
-            setTriangleFragmentUniforms(self, shaderProgramThickLinesNormal, bufferFade, bufferViewDependent);
+            setTriangleFragmentUniforms(self, shaderProgramThickLinesNormal, bufferFade, bufferViewDependent, bufferSolid);
 
             self.gl.uniform1i(shaderProgramThickLinesNormal.shinyBack, true);
             self.setLightUniforms(shaderProgramThickLinesNormal);
@@ -1563,8 +1645,8 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
         // naming a residue - and a surface can light that residue just as well, because
         // uHoveredPoint does not care where the index came from. The pointer wins where both
         // have an opinion, matching the instanced path above.
-        let overlayIdx = self.state.hoveridx
-        let overlayPoint = self.state.hover_point
+        let overlayIdx = hoveridx
+        let overlayPoint = hoverPoint
         if(!(overlayIdx > -1 && overlayPoint > -1) && hoveredSection){
             const asked = displayBuffers.findIndex(buffer => buffer.id === hoveredSection.bufferId)
             // Only a mesh with the influence data can be lit this way. A sectioned mesh is
@@ -1702,13 +1784,13 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
 
         // Same restriction and the same stale-index guard. This overlay needs no blend state of
         // its own: it draws fully opaque, so it lands the same way whether blending is on or off.
-        if(drawingVisibleImage && hoveredBuffer && self.state.hoverIndices.length>0){
+        if(drawingVisibleImage && hoveredBuffer && hoverIndices.length>0){
 
-            const bufferTypes = displayBuffers[self.state.hoveridx].bufferTypes
+            const bufferTypes = displayBuffers[hoveridx].bufferTypes
             if(bufferTypes[0]==="TRIANGLES"){
 
-                 const triangleVertexNormalBuffer = displayBuffers[self.state.hoveridx].triangleVertexNormalBuffer
-                 const triangleVertexPositionBuffer = displayBuffers[self.state.hoveridx].triangleVertexPositionBuffer
+                 const triangleVertexNormalBuffer = displayBuffers[hoveridx].triangleVertexNormalBuffer
+                 const triangleVertexPositionBuffer = displayBuffers[hoveridx].triangleVertexPositionBuffer
 
                  const theShader = self.shaderProgram
                  self.gl.useProgram(theShader)
@@ -1727,8 +1809,8 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                  self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.0, 0.0, 0.0, 1.0)
 
                  self.gl.bindBuffer(self.gl.ELEMENT_ARRAY_BUFFER, self.hoverBuffer)
-                 self.gl.bufferData(self.gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(self.state.hoverIndices), self.gl.DYNAMIC_DRAW)
-                 self.drawMaxElementsUInt(self.gl.TRIANGLES, self.state.hoverIndices.length)
+                 self.gl.bufferData(self.gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(hoverIndices), self.gl.DYNAMIC_DRAW)
+                 self.drawMaxElementsUInt(self.gl.TRIANGLES, hoverIndices.length)
 
                  // Put the depth state back. This overlay deliberately draws in front of
                  // everything, but leaving DEPTH_TEST off and depthFunc at ALWAYS would carry
@@ -1814,6 +1896,9 @@ function drawExternalFrame(self: MGWebGL, external: ExternalRenderer): void {
 
 export function drawScene(self: MGWebGL) : void {
 
+        // See-through while any 2D object is drawn behind the scene (backgroundClearColour).
+        self.transparentLiveBackground = anyOverlayBehindScene(self.store.getState().overlays)
+
         // Another renderer drawing the main view takes the frame, unless it is one read back from
         // the WebGL canvas (a screenshot, save_pixel_data) or one it declines. See externalRenderer.ts.
         const external = self.externalRenderer;
@@ -1835,6 +1920,9 @@ export function drawScene(self: MGWebGL) : void {
 
         if(self.renderToTexture&&(!self.screenshotBuffersReady))
             self.initTextureFramebuffer();
+
+        // With a see-through background the fog fades rather than colours, as WebGPU's does.
+        setFogFade(self, seeThroughBackground(self));
 
         const displayBuffers = self.store.getState().glRef.displayBuffers
 
@@ -2886,11 +2974,7 @@ export function depthBlur(self: MGWebGL, invMat) {
         self.gl.uniform1f(self.shaderProgramBlurX.blurDepth,fracDepth);
         self.gl.uniform1f(self.shaderProgramBlurX.blurSize,blurSizeX);
 
-        if(self.renderToTexture&&self.transparentScreenshotBackground){
-            self.gl.clearBufferfv(self.gl.COLOR, 0, [self.background_colour[0], self.background_colour[1], self.background_colour[2], 0.0]);
-        } else {
-            self.gl.clearBufferfv(self.gl.COLOR, 0, [self.background_colour[0], self.background_colour[1], self.background_colour[2], 1.0]);
-        }
+        self.gl.clearBufferfv(self.gl.COLOR, 0, backgroundClearColour(self, 1.0));
         bindFramebufferDrawBuffers(self);
 
         if (self.ext) {
@@ -2939,11 +3023,7 @@ export function depthBlur(self: MGWebGL, invMat) {
         self.gl.uniform1f(self.shaderProgramBlurY.blurDepth,fracDepth);
         self.gl.uniform1f(self.shaderProgramBlurY.blurSize,blurSizeY);
 
-        if(self.renderToTexture&&self.transparentScreenshotBackground){
-            self.gl.clearBufferfv(self.gl.COLOR, 0, [self.background_colour[0], self.background_colour[1], self.background_colour[2], 0.0]);
-        } else {
-            self.gl.clearBufferfv(self.gl.COLOR, 0, [self.background_colour[0], self.background_colour[1], self.background_colour[2], 1.0]);
-        }
+        self.gl.clearBufferfv(self.gl.COLOR, 0, backgroundClearColour(self, 1.0));
         bindFramebufferDrawBuffers(self);
 
         if (self.ext) {
@@ -3195,10 +3275,10 @@ export function GLrender(self: MGWebGL, calculatingShadowMap,doClear=true,ratioM
             self.gl.viewport(self.currentViewport[0], self.currentViewport[1], self.currentViewport[2], self.currentViewport[3]);
         }
 
-        if(self.drawingGBuffers||(self.renderToTexture&&self.transparentScreenshotBackground)) {
+        if(self.drawingGBuffers) {
             self.gl.clearColor(self.background_colour[0], self.background_colour[1], self.background_colour[2], 0.0);
         } else {
-            self.gl.clearColor(self.background_colour[0], self.background_colour[1], self.background_colour[2], self.background_colour[3]);
+            self.gl.clearColor(...backgroundClearColour(self));
         }
         if(doClear) self.gl.clear(self.gl.COLOR_BUFFER_BIT | self.gl.DEPTH_BUFFER_BIT);
 
@@ -3419,7 +3499,15 @@ export function GLrender(self: MGWebGL, calculatingShadowMap,doClear=true,ratioM
             return;
         }
 
-        drawTriangles(self, calculatingShadowMap, invMat);
+        // Solid geometry drawn over, not blended, while the background is see-through; blending
+        // is put back for everything after (setTriangleFragmentUniforms).
+        self.fadeReplaceSolid = seeThroughBackground(self) && !calculatingShadowMap && !self.doDepthPeelPass
+        try {
+            drawTriangles(self, calculatingShadowMap, invMat);
+        } finally {
+            if (self.fadeReplaceSolid) self.gl.enable(self.gl.BLEND);
+            self.fadeReplaceSolid = false;
+        }
 
         if(!calculatingShadowMap){
             self.drawImagesAndText(invMat);

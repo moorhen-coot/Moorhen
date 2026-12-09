@@ -1326,8 +1326,16 @@ export class MoleculeRepresentation {
 
         // The pair ends carry no serial: their colours all share the key "undefined" (getGemmiAtomPairsBuffers)
         type AtomPairs = Parameters<MoleculeRepresentation["getGemmiAtomPairsBuffers"]>[0];
-        const bumps = showContacts ? envDistances[0] : [];
-        const hbonds = showHBonds ? envDistances[1] : [];
+        // Coot sorts environment distances into three lists (Bond_lines_container, the residue
+        // environment constructor):
+        //   0 - untyped: any pair not in Coot's donor/acceptor table, which lists heavy atoms
+        //       only, so every contact that involves a hydrogen lands here;
+        //   1 - one atom is a carbon, or both are typed but cannot hydrogen bond;
+        //   2 - a donor and an acceptor by atom name (distance only, no angles).
+        // Only list 2 is H-bonds. Moorhen used to draw list 1 as its H-bonds and never draw
+        // list 2, so carbon contacts appeared as H-bonds and real ones did not appear at all.
+        const bumps = showContacts ? (envDistances[0] ?? []).concat(envDistances[1] ?? []) : [];
+        const hbonds = showHBonds ? (envDistances[2] ?? []) : [];
 
         const bumpAtomsPairs = bumps.map(bump => {
             const start = bump.start;

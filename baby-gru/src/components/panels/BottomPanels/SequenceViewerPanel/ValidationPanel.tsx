@@ -90,6 +90,7 @@ export const ValidationPanel = () => {
     const validationOption = useSelector((state: RootState) => state.bottomPanels.validationOption);
     const validationGradient = useSelector((state: RootState) => state.bottomPanels.validationGradient);
     const dispatch = useDispatch();
+    const store = useStore<RootState>();
     const [isLoading, setIsLoading] = useState<boolean>(false);
     // Fast molecule / map changes and edits: only the latest update's validation is wanted, one LatestRun per panel
     const instanceId = useId();
@@ -116,7 +117,17 @@ export const ValidationPanel = () => {
         await updateRun.run(async options => {
             const sequences = await updateValidationData(moorhenInstance, molecule, mapNo, options);
             if (sequences) {
-                dispatch(setValidationOption({ ...validationOption, availableData: sequences[0]?.validationTracks?.map(track => track.name) ?? [] }));
+                // Only availableData, merged into the options as they are now: the user may have changed them (the
+                // selection included) while this ran, and writing back the ones this render saw would undo that,
+                // and refetch the old selection, whose update would undo the new one, and so on.
+                const availableData = sequences[0]?.validationTracks?.map(track => track.name) ?? [];
+                const current = store.getState().bottomPanels.validationOption;
+                const unchanged =
+                    current.availableData?.length === availableData.length &&
+                    current.availableData.every((name, index) => name === availableData[index]);
+                if (!unchanged) {
+                    dispatch(setValidationOption({ ...current, availableData }));
+                }
                 // setValidationState({ molUID: molecule.uniqueId, mapUID: validationOption.selectedMap, sequences });
             }
         });

@@ -2,6 +2,7 @@ import { v4 as uuidv4 } from "uuid";
 import { webGL } from "../../types/mgWebGL";
 import { moorhen } from "../../types/moorhen";
 import { History } from "../../utils/MoorhenHistory";
+import { versionedAssetUrl } from "../../utils/versionedUrl";
 import { CootCommandError, commandName, throwIfCootFailed } from "./CootCommandError";
 
 export type WorkerResponse<T = any> = {
@@ -125,7 +126,7 @@ export class CommandCentre {
 
     async init() {
         this.isClosed = false;
-        this.cootWorker = new Worker(`${this.urlPrefix}/wasm/CootWorker.js`);
+        this.cootWorker = new Worker(versionedAssetUrl(`${this.urlPrefix}/wasm/CootWorker.js`));
         this.cootWorker.onmessage = this.handleMessage.bind(this);
         // The worker replies to every message itself, including with an Exception status
         // when a command throws, so an error event does not mean a reply was lost: the
@@ -151,7 +152,7 @@ export class CommandCentre {
         // as soon as loading has begun, and if loading fails, CootInitialize fails too and that is
         // where the failure is reported.
         this.postMessage({ message: "CootLoadModule" }).catch(() => {});
-        const fileResponse = await fetch(`${this.urlPrefix}/data.tar.gz`);
+        const fileResponse = await fetch(versionedAssetUrl(`${this.urlPrefix}/data.tar.gz`));
         const fileData = await fileResponse.arrayBuffer();
         const initKwargs = { message: "CootInitialize", data: { cootData: new Uint8Array(fileData) } };
         const initReply = await this.postMessage(initKwargs);
@@ -304,7 +305,7 @@ export class CommandCentre {
      * Fetch one of the data archives that are loaded on first use rather than at start-up.
      */
     private async fetchDataArchive(fileName: string): Promise<Uint8Array> {
-        const response = await fetch(`${this.urlPrefix}/${fileName}`);
+        const response = await fetch(versionedAssetUrl(`${this.urlPrefix}/${fileName}`));
         if (!response.ok) {
             throw new Error(`Could not fetch ${this.urlPrefix}/${fileName}: ${response.status} ${response.statusText}`);
         }

@@ -12,11 +12,10 @@ import {
     setAllowMergeFittedLigand,
     setAllowScripting,
     setDisableFileUpload,
-    setTheme,
     setViewOnly,
 } from "../../store/generalStatesSlice";
 import { setRequestDrawScene } from "../../store/glRefSlice";
-import { setEnableAtomHovering, setHoveredAtom } from "../../store/hoveringStatesSlice";
+import {  setHoveredAtom } from "../../store/hoveringStatesSlice";
 import { MOORHEN_ATOM_TAG_KIND, MOORHEN_MESH_RESIDUE_TAG_KIND } from "../../utils/enums";
 import { addAvailableFontList, emptyAvailableFonts } from "../../store/labelSettingsSlice";
 import { setRefinementSelection } from "../../store/refinementSettingsSlice";
@@ -32,6 +31,7 @@ import { moorhen } from "../../types/moorhen";
 import { allFontsSet } from "../../utils/enums";
 import { loadMathjax } from "../../utils/mathJaxLoader";
 import { getTooltipShortcutLabel, parseAtomInfoLabel } from "../../utils/utils";
+import { versionedStyleUrl } from "../../utils/versionedUrl";
 import { windowGemmiLoader } from "../../utils/windowCootCCP4Loader";
 import { MoorhenSpinner } from "../icons";
 import { MoorhenStack } from "../interface-base";
@@ -109,7 +109,6 @@ export const MoorhenContainer = (props: ContainerProps) => {
         allowScripting = true,
         allowAddNewFittedLigand = false,
         allowMergeFittedLigand = true,
-        viewOnly = false,
         aceDRGInstance = null,
         webComponentMode = false,
     } = props;
@@ -118,6 +117,8 @@ export const MoorhenContainer = (props: ContainerProps) => {
     const glRef = props.glRef ? props.glRef : innerGlRef;
     //const innerLastHoveredAtomRef = useRef<null | moorhen.HoveredAtom>(null);
     //const lastHoveredAtomRef = props.lastHoveredAtomRef ? props.lastHoveredAtomRef : innerLastHoveredAtomRef;
+
+    const viewOnly = useSelector((state: RootState) => state.generalStates.viewOnly);
 
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
     const maps = useSelector((state: moorhen.State) => state.maps);
@@ -383,7 +384,7 @@ export const MoorhenContainer = (props: ContainerProps) => {
         }
         const head = document.head;
         const style: HTMLLinkElement = document.createElement("link");
-        style.href = `${urlPrefix}/moorhen.css`;
+        style.href = versionedStyleUrl(`${urlPrefix}/moorhen.css`);
         style.rel = "stylesheet";
         style.type = "text/css";
         head.appendChild(style);
@@ -415,11 +416,16 @@ export const MoorhenContainer = (props: ContainerProps) => {
         if (cootInitialized && !window.MathJax) loadMathjax(`${urlPrefix}`);
     }, [cootInitialized]);
 
+    // Keep the store in sync with the prop so hosts can toggle view-only at runtime.
+    // Skipped when the prop is undefined so it doesn't override store.extension.setViewOnly().
+    useEffect(() => {
+        if (props.viewOnly !== undefined) dispatch(setViewOnly(props.viewOnly));
+    }, [props.viewOnly, dispatch]);
+
     useEffect(() => {
         const startupEffect = async () => {
             if (!window.gemmiModule) windowGemmiLoader(`${urlPrefix}/wasm/`);
             setWindowDimensions();
-            dispatch(setViewOnly(viewOnly));
             dispatch(setDisableFileUpload(disableFileUploads));
             dispatch(setAllowScripting(allowScripting));
             dispatch(setAllowAddNewFittedLigand(allowAddNewFittedLigand));
@@ -561,7 +567,7 @@ export const MoorhenContainer = (props: ContainerProps) => {
                 data-theme={isDark ? "dark" : "light"}
             >
                 <div className="moorhen__viewport-container" style={viewportStyle}>
-                    <MoorhenMainMenu />
+                    {!viewOnly && <MoorhenMainMenu />}
                     <PopupControls />
                     <SnackBars />
                     <ActivityIndicator />

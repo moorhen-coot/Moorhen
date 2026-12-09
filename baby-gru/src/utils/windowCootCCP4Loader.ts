@@ -1,3 +1,11 @@
+import { versionedAssetUrl } from "./versionedUrl";
+
+/**
+ * Passed to the Emscripten modules below so that the .wasm each one fetches gets the same
+ * ?v=<asset version> query as its glue script.
+ */
+const locateFile = (path: string, scriptDirectory: string): string => versionedAssetUrl(scriptDirectory + path);
+
 export function loadScript(src: string): Promise<string> {
     return new Promise((resolve, reject) => {
         const script = document.createElement("script");
@@ -38,11 +46,12 @@ export const windowCootCCP4Loader = (src: string) => {
     };
 
     if (memory64 && !isChromeLinux) {
-        loadScript(`${src}/moorhen64.js`)
+        loadScript(versionedAssetUrl(`${src}/moorhen64.js`))
             .then(src => {
                 console.debug(src + " loaded 64-bit successfully.");
                 /* eslint-disable no-undef */
                 createCoot64Module({
+                    locateFile,
                     print(t) {
                         console.debug(["output", t]);
                     },
@@ -56,10 +65,11 @@ export const windowCootCCP4Loader = (src: string) => {
             .catch(error => {
                 console.error(error.message);
                 console.debug("Trying 32-bit fallback");
-                loadScript(`${src}/moorhen.js`).then(src => {
+                loadScript(versionedAssetUrl(`${src}/moorhen.js`)).then(src => {
                     console.debug(src + " loaded 32-bit successfully (fallback).");
                     /* eslint-disable no-undef */
                     createCootModule({
+                        locateFile,
                         /* eslint-enable no-undef */
                         print(t) {
                             console.debug(["output", t]);
@@ -73,10 +83,11 @@ export const windowCootCCP4Loader = (src: string) => {
                 });
             });
     } else {
-        loadScript(`${src}/moorhen.js`).then(src => {
+        loadScript(versionedAssetUrl(`${src}/moorhen.js`)).then(src => {
             console.debug(src + " loaded 32-bit successfully.");
             /* eslint-disable no-undef */
             createCootModule({
+                locateFile,
                 print(t) {
                     console.debug(["output", t]);
                 },
@@ -124,11 +135,12 @@ export const windowGemmiLoader = (src: string) => {
     };
 
     if (memory64 && !isChromeLinux) {
-        loadScript(`${src}/gemmi64.js`)
+        loadScript(versionedAssetUrl(`${src}/gemmi64.js`))
             .then(src => {
                 console.debug(src + " loaded 64-bit successfully.");
                 /* eslint-disable no-undef */
                 createGemmi64Module({
+                    locateFile,
                     print(t) {
                         console.debug(["output", t]);
                     },
@@ -142,10 +154,11 @@ export const windowGemmiLoader = (src: string) => {
             .catch(error => {
                 console.error(error.message);
                 console.debug("Trying 32-bit fallback");
-                loadScript(`${src}/gemmi.js`).then(src => {
+                loadScript(versionedAssetUrl(`${src}/gemmi.js`)).then(src => {
                     console.debug(src + " loaded 32-bit successfully (fallback).");
                     /* eslint-disable no-undef */
                     createGemmiModule({
+                        locateFile,
                         /* eslint-enable no-undef */
                         print(t) {
                             console.debug(["output", t]);
@@ -159,10 +172,11 @@ export const windowGemmiLoader = (src: string) => {
                 });
             });
     } else {
-        loadScript(`${src}/gemmi.js`).then(src => {
+        loadScript(versionedAssetUrl(`${src}/gemmi.js`)).then(src => {
             console.debug(src + " loaded 32-bit successfully.");
             /* eslint-disable no-undef */
             createGemmiModule({
+                locateFile,
                 print(t) {
                     console.debug(["output", t]);
                 },

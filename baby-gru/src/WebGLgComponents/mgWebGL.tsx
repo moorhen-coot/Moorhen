@@ -5,7 +5,7 @@ import * as mat4 from 'gl-matrix/mat4';
 import { moorhen } from "../types/moorhen";
 import { webGL } from "../types/mgWebGL";
 import { setDisplayBuffers, setCanvasSize } from "../store/glRefSlice"
-import { setClipStart, setClipEnd, setFogStart, setFogEnd } from "../store/sceneSettingsSlice"
+import { type SlabChanges, setClipAndFog } from "../store/sceneSettingsSlice"
 
 /**
  * Where clip planes and fog go when they are turned off: far beyond anything drawn, in angstroms.
@@ -104,7 +104,7 @@ import { DisplayBuffer } from './displayBuffer'
 import { buildBuffers, appendOtherData } from './buildBuffers'
 import { Camera } from './mgWebGLParts/camera'
 import type { CameraController, CameraState, CameraTarget, MoveResult, Transition } from './cameraController'
-import { clipOffsets, fogOffsets, slabFromCamera } from './slab'
+import { type StoreSlab, clipOffsets, fogOffsets, isEchoOf, slabDifference, slabFromCamera, storeSlabFromCamera } from './slab'
 import { MAX_SHADOW_SOFTNESS, type ShadowMapRegion } from './shadowFrustum'
 import { setupStereoTransformations, setupMultiWayTransformations, setupThreeWayTransformations } from './mgWebGLParts/viewTransforms'
 import { createEdgeDetectFramebufferBuffer, createGBuffers, createSSAOFramebufferBuffer, createSimpleBlurOffScreeenBuffers, recreateDepthPeelBuffers, recreateOffScreeenBuffers, ensureOffScreeenBuffers, initTextureFramebuffer, deleteTextureFramebuffer } from './mgWebGLParts/framebuffers'
@@ -120,11 +120,15 @@ import { pickHalfExtents } from './mgWebGLParts/projection'
 import { initInstanceState, initGraphicsContext, attachCanvasListeners, initGraphics } from './mgWebGLParts/lifecycle'
 import { getDeviceScale} from './webGLUtils'
 import { rayMeshHit, buildMeshIndex } from './rayMesh'
+import type { MeshCrossing, MeshHit } from './rayMesh'
+import { instanceHits } from './instancePick'
+import type { ExactInstances } from './instancePick'
 import {getShader, initInstancedShadowShaders, initShadowShaders, initEdgeDetectShader, initSSAOShader, initBlurXShader, initBlurYShader, initSimpleBlurXShader, initSimpleBlurYShader, initRenderFrameBufferShaders, initCirclesShaders, initTextInstancedShaders, initTextBackgroundShaders, initGBufferShadersPerfectSphere, initGBufferShadersInstanced, initGBufferShaders, initShadersDepthPeelAccum, initShadersTextured, initShaders, initShadersInstanced, initGBufferThickLineNormalShaders, initThickLineNormalShaders, initThickLineShaders, initLineShaders, initDepthShadowPerfectSphereShaders, initPerfectSphereShaders, initImageShaders, initTwoDShapesShaders, initPointSpheresShaders } from './mgWebGLShaders'
 import { Dispatch, Store } from '@reduxjs/toolkit';
 import { Root } from 'react-dom/client';
 import { RootState } from '@/store/MoorhenReduxStore';
 import type { ExternalRenderer } from './externalRenderer';
+import { clearRendererHover } from './hoverReset';
 import { DEFAULT_ANAGLYPH_COLOURS, type AnaglyphColours } from './anaglyph';
 
 export function getOffsetRect(elem) {
@@ -254,6 +258,10 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         save_pixel_data: boolean;
         renderToTexture: boolean;
         transparentScreenshotBackground: boolean;
+        /** The canvas cleared see-through, for 2D objects drawn behind the scene. Set each frame. */
+        transparentLiveBackground: boolean;
+        /** Set by GLrender round drawTriangles: solid draws replace rather than blend (setTriangleFragmentUniforms). */
+        fadeReplaceSolid: boolean;
         showShortCutHelp: string[];
         WEBGL2: boolean;
         currentlyDraggedAtom: null | {atom: moorhen.AtomInfo; buffer: DisplayBuffer};
@@ -343,6 +351,8 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         cameraTime: number | null;
         /** Detaches the store echo on unmount. */
         unsubscribeCamera: (() => void) | null;
+        /** The slab echoSlabToStore last told the store (isOwnSlabEcho) */
+        lastEchoedSlab: StoreSlab | null;
         doDepthPeelPass: boolean;
         environmentRadius: number;
         edgeDetectFramebufferSize : number;
@@ -717,6 +727,7 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         this.cameraPumpHandle = null
         this.cameraTime = null
         this.unsubscribeCamera = null
+        this.lastEchoedSlab = null
         this.canvasRef = React.createRef();
         this.keysDown = {};
         this.atomLabelDepthMode = false;
@@ -1081,17 +1092,26 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
      * MoorhenWebMG that write straight back here, and converting absolute fog to an offset and back
      * is not always exact to the last bit. Comparing before dispatching means a value that differs
      * only in its last place is left alone rather than chasing itself around the loop.
+     *
+     * And in one dispatch. Four used to run one after the other, each re-rendering at once: between
+     * them MoorhenWebMG's effects saw a half-written slab (a new clip start with the old clip end),
+     * wrote it to the camera, which echoed again from inside this one, and this one went on with the
+     * values it had read before. When all four change together - a scene switch - that never settled,
+     * and React stopped it at its update limit (session-scenes.spec.ts, save and reload).
      */
     echoSlabToStore() {
-        const scene = this.store.getState().sceneSettings
-        const camera = this._camera.controller.state
-        const slab = slabFromCamera(camera)
-        const same = (a: number, b: number) => Math.abs(a - b) < 1e-9
+        const echoed = storeSlabFromCamera(this._camera.controller.state)
+        this.lastEchoedSlab = echoed
+        const changes: SlabChanges = slabDifference(echoed, this.store.getState().sceneSettings)
+        if (Object.keys(changes).length > 0) this.dispatch(setClipAndFog(changes))
+    }
 
-        if (!same(scene.clipStart, camera.clipFront)) this.dispatch(setClipStart(camera.clipFront))
-        if (!same(scene.clipEnd, camera.clipBack)) this.dispatch(setClipEnd(camera.clipBack))
-        if (!same(scene.fogStart, slab.fogStart)) this.dispatch(setFogStart(slab.fogStart))
-        if (!same(scene.fogEnd, slab.fogEnd)) this.dispatch(setFogEnd(slab.fogEnd))
+    /**
+     * Whether the store's clip / fog values are this viewer's own echo (isEchoOf): MoorhenWebMG's
+     * slab effects then leave the camera alone.
+     */
+    isOwnSlabEcho(values: Partial<StoreSlab>): boolean {
+        return isEchoOf(values, this.lastEchoedSlab)
     }
 
     /**
@@ -1480,14 +1500,14 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
                 }
             })
             this.environmentAtoms = []
-            const spacing = " ".repeat(400)
             near_atoms.forEach(atom => {
                 const atomLabel = parseAtomInfoLabel(atom);
                 if (this.environmentAtoms.length === 0 || (this.environmentAtoms[this.environmentAtoms.length - 1].length > 1)) {
                     this.environmentAtoms.push([]);
                 }
-                // The spacing + ")" adjusts the height/baseline so that they are same as click atom labels.
-                const label = atom.tempFactor.toFixed(2) + " " + atom.occupancy.toFixed(2) + spacing + ")"
+                // No padding: the atlas gives every string in a font the same height and baseline
+                // (TextCanvasTexture.lineBox), so these line up with clicked-atom labels as they are.
+                const label = atom.tempFactor.toFixed(2) + " " + atom.occupancy.toFixed(2)
                 //atom.label = atom.tempFactor.toFixed(2) + " " + atom.occupancy.toFixed(2) + spacing + ")"
                 //atom.label = atom.tempFactor.toFixed(2) + " " + atom.occupancy.toFixed(2) + " " + atomLabel
                 this.environmentAtoms[this.environmentAtoms.length - 1].push({atom:atom,label:label})
@@ -2240,6 +2260,8 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         // its tip is nearer the eye than anything at the centre, so the small handle underneath
         // becomes unreachable at exactly the angles where it is most wanted.
         let bestPriority_pi = 0;
+        // Whether the winning hit is on something that can be seen through.
+        let bestSeeThrough_pi = false;
         let minx_pi = 100000.0;
         let miny_pi = 100000.0;
         let minz_pi = 100000.0;
@@ -2254,6 +2276,98 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         let minsym_pi = -1;
 
         const defaultClickTol = 3.65 * this.zoom;
+
+        /**
+         * Whether a candidate the pointer is genuinely on beats the best hit so far.
+         *
+         * Nearer wins - except that a see-through 3D object loses to anything else genuinely
+         * under the pointer, whatever the depths. A transparent sphere drawn round a molecule is
+         * in front of every ribbon inside it, and ranked by depth alone it would take the hover
+         * from all of them; what shows through it is what the pointer is on. Where nothing else
+         * is under the pointer, the sphere is.
+         */
+        const hitBeats = (depth: number, seeThrough: boolean) =>
+            seeThrough !== bestSeeThrough_pi ? !seeThrough : depth > bestDepth_pi
+
+        /**
+         * Weigh a mesh the ray genuinely crosses as a pick candidate: a surface or cavity
+         * (pick_exact), or an instance of a 3D object (exact_instances, instancePick.ts).
+         * `pickPointOf` names the pick point that stands for the face crossed; `seeThrough` says
+         * the thing can be seen through, which ranks it below anything else genuinely under the
+         * pointer (hitBeats).
+         */
+        const considerMeshHit = (idx: number, hit: MeshHit, pickPointOf: (seen: MeshCrossing) => number, seeThrough: boolean) => {
+            // The chord the ray cuts through the mesh, in eye space, where a
+            // larger z is nearer the viewer.
+            //
+            // Which end of it faces the viewer cannot be assumed from the order
+            // of the two unprojected points: the one named "front" is in fact
+            // the farther of the two. Nor can how far along the ray the mesh
+            // lies be judged from them - they straddle only part of the visible
+            // depth - so what is visible is decided here, against the clip
+            // planes themselves.
+            const entryTrans = vec3Create([0, 0, 0]);
+            const exitTrans = vec3Create([0, 0, 0]);
+            vec3.transformMat4(entryTrans, vec3Create(hit.entry.point), mvMatrix);
+            vec3.transformMat4(exitTrans, vec3Create(hit.exit.point), mvMatrix);
+            const entryZ = entryTrans[2];
+            const exitZ = exitTrans[2];
+            const nearestZ = Math.max(entryZ, exitZ);
+            const farthestZ = Math.min(entryZ, exitZ);
+            // Some of the chord has to lie within the slab for any of the mesh
+            // to be on screen here...
+            const onScreen = nearestZ > -this.gl_clipPlane1[3]
+                          && farthestZ < this.gl_clipPlane0[3];
+            // The face you are actually looking at: the nearer of the two,
+            // unless the front clip plane has cut it away, in which case you
+            // are seeing through to the far wall.
+            const nearer = entryZ >= exitZ ? hit.entry : hit.exit;
+            const further = entryZ >= exitZ ? hit.exit : hit.entry;
+            const frontCutAway = nearestZ >= this.gl_clipPlane0[3];
+            const seen = frontCutAway ? further : nearer;
+            // ...and how near that face is, which is what ranks this candidate
+            // against the others: `depth > bestDepth_pi` means nearer wins.
+            //
+            // The depth of the face `seen` above, for the same reason it is the
+            // one picked. This was `Math.min(nearestZ, gl_clipPlane0[3])` - the
+            // nearest part of the chord still inside the slab - which for a mesh
+            // cut open by the front clip is the clip plane itself, the nearest
+            // depth anything in the scene can have. A cut-open surface therefore
+            // outranked every piece of geometry inside it: clip into a molecule
+            // with a surface and a ribbon both shown, and hovering the ribbon lit
+            // a patch of the surface's *back* wall instead, because that patch
+            // was claiming to be at the very front.
+            //
+            // Scoring the far wall as far away is a trade, not purely a fix: a
+            // pocket you have deliberately clipped into becomes harder to pick,
+            // because anything inside it now wins. That is the right way round
+            // for a ribbon inside a surface, which is the case this came from.
+            const depth = frontCutAway ? farthestZ : nearestZ;
+            // Which pickable piece that is. A mesh that knows where its
+            // vertices came from names the residue at a corner of the triangle
+            // the ray crossed; a mesh that is one whole thing - a cavity - has
+            // only pick point zero, its centroid, which is what centring wants
+            // however it was hit.
+            const pickPoint = pickPointOf(seen);
+            const claimsPointer = !!displayBuffers[idx].pick_info.claims_pointer
+            const priority = displayBuffers[idx].pick_info.pick_priority ?? 0
+            const claimsThis = claimsPointer;
+            const beatsBest =
+                claimsThis !== bestClaims_pi ? claimsThis
+                : (claimsThis && priority !== bestPriority_pi) ? priority > bestPriority_pi
+                : bestIsHit_pi ? hitBeats(depth, seeThrough)
+                : true;
+            if(beatsBest && onScreen){
+                minidx_pi = idx;
+                minj_pi = pickPoint;
+                mindist_pi = 0;
+                bestIsHit_pi = true;
+                bestDepth_pi = depth;
+                bestClaims_pi = claimsThis;
+                bestPriority_pi = priority;
+                bestSeeThrough_pi = seeThrough;
+            }
+        }
 
         for (let idx = 0; idx < displayBuffers.length; idx++) {
             // Per buffer, and computed before anything uses it. This used to be one variable
@@ -2305,84 +2419,31 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
                             pickInfo.mesh_index
                         )
                         if(hit){
-                            // The chord the ray cuts through the mesh, in eye space, where a
-                            // larger z is nearer the viewer.
-                            //
-                            // Which end of it faces the viewer cannot be assumed from the order
-                            // of the two unprojected points: the one named "front" is in fact
-                            // the farther of the two. Nor can how far along the ray the mesh
-                            // lies be judged from them - they straddle only part of the visible
-                            // depth - so what is visible is decided here, against the clip
-                            // planes themselves.
-                            const entryTrans = vec3Create([0, 0, 0]);
-                            const exitTrans = vec3Create([0, 0, 0]);
-                            vec3.transformMat4(entryTrans, vec3Create(hit.entry.point), mvMatrix);
-                            vec3.transformMat4(exitTrans, vec3Create(hit.exit.point), mvMatrix);
-                            const entryZ = entryTrans[2];
-                            const exitZ = exitTrans[2];
-                            const nearestZ = Math.max(entryZ, exitZ);
-                            const farthestZ = Math.min(entryZ, exitZ);
-                            // Some of the chord has to lie within the slab for any of the mesh
-                            // to be on screen here...
-                            const onScreen = nearestZ > -this.gl_clipPlane1[3]
-                                          && farthestZ < this.gl_clipPlane0[3];
-                            // The face you are actually looking at: the nearer of the two,
-                            // unless the front clip plane has cut it away, in which case you
-                            // are seeing through to the far wall.
-                            const nearer = entryZ >= exitZ ? hit.entry : hit.exit;
-                            const further = entryZ >= exitZ ? hit.exit : hit.entry;
-                            const frontCutAway = nearestZ >= this.gl_clipPlane0[3];
-                            const seen = frontCutAway ? further : nearer;
-                            // ...and how near that face is, which is what ranks this candidate
-                            // against the others: `depth > bestDepth_pi` means nearer wins.
-                            //
-                            // The depth of the face `seen` above, for the same reason it is the
-                            // one picked. This was `Math.min(nearestZ, gl_clipPlane0[3])` - the
-                            // nearest part of the chord still inside the slab - which for a mesh
-                            // cut open by the front clip is the clip plane itself, the nearest
-                            // depth anything in the scene can have. A cut-open surface therefore
-                            // outranked every piece of geometry inside it: clip into a molecule
-                            // with a surface and a ribbon both shown, and hovering the ribbon lit
-                            // a patch of the surface's *back* wall instead, because that patch
-                            // was claiming to be at the very front.
-                            //
-                            // Scoring the far wall as far away is a trade, not purely a fix: a
-                            // pocket you have deliberately clipped into becomes harder to pick,
-                            // because anything inside it now wins. That is the right way round
-                            // for a ribbon inside a surface, which is the case this came from.
-                            const depth = frontCutAway ? farthestZ : nearestZ;
-                            // Which pickable piece that is. A mesh that knows where its
-                            // vertices came from names the residue at a corner of the triangle
-                            // the ray crossed; a mesh that is one whole thing - a cavity - has
-                            // only pick point zero, its centroid, which is what centring wants
-                            // however it was hit.
-                            let pickPoint = 0;
-                            const vertexPickPoints = displayBuffers[idx].pick_info.vertex_pick_points
-                            if(vertexPickPoints && seen.triangle > -1){
-                                const corner = tris[3 * seen.triangle]
-                                const owner = vertexPickPoints[corner]
-                                if(owner !== undefined && owner < 0xFFFFFFFF) pickPoint = owner;
-                            }
-                            const claimsPointer = !!displayBuffers[idx].pick_info.claims_pointer
-                            const priority = displayBuffers[idx].pick_info.pick_priority ?? 0
-                            const claimsThis = claimsPointer;
-                            const beatsBest =
-                                claimsThis !== bestClaims_pi ? claimsThis
-                                : (claimsThis && priority !== bestPriority_pi) ? priority > bestPriority_pi
-                                : bestIsHit_pi ? depth > bestDepth_pi
-                                : true;
-                            if(beatsBest && onScreen){
-                                minidx_pi = idx;
-                                minj_pi = pickPoint;
-                                mindist_pi = 0;
-                                bestIsHit_pi = true;
-                                bestDepth_pi = depth;
-                                bestClaims_pi = claimsThis;
-                                bestPriority_pi = priority;
-                            }
+                            considerMeshHit(idx, hit, seen => {
+                                // Which pickable piece that is. A mesh that knows where its
+                                // vertices came from names the residue at a corner of the triangle
+                                // the ray crossed; a mesh that is one whole thing - a cavity - has
+                                // only pick point zero, its centroid, which is what centring wants
+                                // however it was hit.
+                                const vertexPickPoints = displayBuffers[idx].pick_info.vertex_pick_points
+                                if(vertexPickPoints && seen.triangle > -1){
+                                    const corner = tris[3 * seen.triangle]
+                                    const owner = vertexPickPoints[corner]
+                                    if(owner !== undefined && owner < 0xFFFFFFFF) return owner;
+                                }
+                                return 0;
+                            }, false);
                         }
                     }
                 } else if(displayBuffers[idx].pick_info.pick_points){
+                    // A 3D object's instances, intersected exactly (instancePick.ts). Its sample
+                    // points below still catch a near miss; a genuine hit outranks them all.
+                    const exactInstances: ExactInstances | undefined = displayBuffers[idx].pick_info.exact_instances
+                    if(exactInstances){
+                        for(const { instance, hit } of instanceHits(exactInstances, modelPointArrayResultsFront, modelPointArrayResultsBack)){
+                            considerMeshHit(idx, hit, () => instance * exactInstances.stride, exactInstances.seeThrough[instance]);
+                        }
+                    }
                     const pickSpans = displayBuffers[idx].pick_info.pick_spans
                     // How near a candidate has to be to count as under the cursor rather than
                     // merely nearby. A tube supplies its own radius; anything that does not keeps
@@ -2442,7 +2503,7 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
                         const beatsBest =
                             claimsThis !== bestClaims_pi ? claimsThis
                             : (claimsThis && priority !== bestPriority_pi) ? priority > bestPriority_pi
-                            : (isHit && bestIsHit_pi) ? depth > bestDepth_pi
+                            : (isHit && bestIsHit_pi) ? hitBeats(depth, false)
                             : distance < mindist_pi;
 
                         if (
@@ -2458,6 +2519,7 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
                             bestDepth_pi = depth;
                             bestClaims_pi = claimsPointer && isHit;
                             bestPriority_pi = priority;
+                            bestSeeThrough_pi = false;
                         }
                     }
                 }
@@ -2540,7 +2602,9 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
             minj_pi = -1;
         }
 
-        return [minidx,minj,mindist,minsym,minx,miny,minz,minidx_pi,minj_pi,mindist_pi,minsym_pi,minx_pi,miny_pi,minz_pi];
+        // Last, 1 if the pointer is genuinely on the mesh piece reported rather than near it, else
+        // 0: what a click needs to know before letting it speak over an atom (doMouseUp).
+        return [minidx,minj,mindist,minsym,minx,miny,minz,minidx_pi,minj_pi,mindist_pi,minsym_pi,minx_pi,miny_pi,minz_pi, minidx_pi > -1 && bestIsHit_pi ? 1 : 0];
 
     }
 
@@ -2561,6 +2625,53 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
      * which is why it is remembered here rather than worked out afresh at each use.
      */
     pickLevel: number = 0;
+
+    /**
+     * True while a picture is being taken, so that nothing the pointer is over appears in it.
+     *
+     * The hover is a pointer artefact - a lit ribbon section, a lit instance, an orange overlay on
+     * a surface, the hover spheres - and none of it belongs in a screenshot, a keyframe thumbnail
+     * or an exported movie frame. It is read by drawTriangles and, for the WebGPU renderer, by
+     * hoverHighlight, which are the only two places that decide what a hover lights.
+     *
+     * A flag rather than clearing the hover, which is what the screenshot button used to do: the
+     * hover lives in three places at once - this component's own state (what the pick wrote), the
+     * store's hoveredSection (what the sequence viewer asked for) and the "hover" style buffers -
+     * so clearing meant clearing all three and then hoping no redraw put them back before the
+     * capture. It usually worked, which is the worst kind of usually. This cannot race, it cannot
+     * miss one of the three, and it leaves the user still pointing at whatever they were pointing
+     * at when the picture was taken.
+     *
+     * Set it around a capture with `withoutHover`, which puts it back however the capture ends.
+     */
+    hoverSuppressed: boolean = false;
+
+    /**
+     * Forget what the pointer is over: when it leaves the canvas, and when atom hovering is
+     * turned off (MoorhenWebMG), since nothing else would clear what was lit. See hoverReset.ts.
+     *
+     * @returns whether anything was lit
+     */
+    clearHover(): boolean {
+        return clearRendererHover(this);
+    }
+
+    /**
+     * Take a picture with no hover in it, and leave the hover as it was.
+     *
+     * @param capture draws and reads back; anything it draws has the highlight suppressed.
+     */
+    async withoutHover<T>(capture: () => Promise<T> | T): Promise<T> {
+        const wasSuppressed = this.hoverSuppressed;
+        this.hoverSuppressed = true;
+        try {
+            return await capture();
+        } finally {
+            this.hoverSuppressed = wasSuppressed;
+            // The view on screen still has a pointer over it, so put the highlight back.
+            if (!this.hoverSuppressed) this.drawScene();
+        }
+    }
 
     doHover(event, self) {
         doHover(this, event)

@@ -47,7 +47,7 @@ import {
 } from "../store";
 import { newMovie } from "../store/movieSlice";
 
-import { addShapeOverlay, shapesFromSession } from "../store/overlaysSlice";
+import { addShapeOverlay, setOverlayDrawOrder, shapesFromSession } from "../store/overlaysSlice";
 import type {
     Overlay2DCircle,
     Overlay2DLine,
@@ -249,6 +249,8 @@ export type Overlay2DSessionData = {
     circle2D?: Overlay2DCircle[];
     polygon2D?: Overlay2DPolygon[];
     line2D?: Overlay2DLine[];
+    /** uniqueIds bottom first, with OVERLAY_SCENE_ID for the 3D scene. Older sessions have none. */
+    drawOrder?: string[];
 };
 
 export type Moorhen3DObjectSessionData = {
@@ -679,6 +681,7 @@ export class MoorhenTimeCapsule {
             circle2D: this.store.getState().overlays.shapeOverlayList.filter((s): s is Overlay2DCircle => s.type === "Circle"),
             polygon2D: this.store.getState().overlays.shapeOverlayList.filter((s): s is Overlay2DPolygon => s.type === "Polygon"),
             line2D: this.store.getState().overlays.shapeOverlayList.filter((s): s is Overlay2DLine => s.type === "Line"),
+            drawOrder: this.store.getState().overlays.drawOrder,
         };
 
         const session: backupSession = {
@@ -1312,6 +1315,11 @@ export class MoorhenTimeCapsule {
                 sessionData.overlay2dData.imageFracPath2D.forEach(d => {
                     dispatch(addImageOverlay(d));
                 });
+            }
+            // Added in any order, each was placed by its depth and kind, which is how a session
+            // saved before the draw order looks. A saved order replaces that.
+            if (sessionData.overlay2dData.drawOrder?.length) {
+                dispatch(setOverlayDrawOrder(sessionData.overlay2dData.drawOrder));
             }
         }
 
