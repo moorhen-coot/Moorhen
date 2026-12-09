@@ -467,7 +467,7 @@ ${discards ? clipAndPeelDiscards : ""}
       }
       color.a = vColor.a;
 
-      fragColor = mix(anaglyphColour(color), fogColour, fogFactor );
+      fragColor = fogMix(anaglyphColour(color), fogColour, fogFactor);
       // Before the hover fade and the object fade below, so that both still scale whatever this
       // decided - a movie fading a surface out must still reach nothing, however edge-on it is.
       fragColor.a = viewDependentAlpha(vColor.a, norm, E);
@@ -491,6 +491,9 @@ ${discards ? clipAndPeelDiscards : ""}
       // Last, so it scales whatever the rest of the shader decided the alpha was - the vertex
       // colour, the hover highlight's fade, all of it.
       fragColor.a *= alphaMultiplier;
+
+      // Last: with a see-through background, the fog fades the alpha (anaglyph-colour-snippet.js).
+      fragColor = fadeWithFog(fragColor, fogFactor);
 
     }
 `;
