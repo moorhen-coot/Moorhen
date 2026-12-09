@@ -20,6 +20,8 @@ import {
 
 /** What happens to each map's 2D slice, in order */
 const sliceEvents: string[] = [];
+/** The contours asked of Coot, in order: the map's molNo, with "by <molNo>" when coloured by another map */
+const contours: string[] = [];
 
 const fakeMap = (molNo: number) => ({
     molNo,
@@ -50,7 +52,16 @@ const setUp = () => {
         store,
         dispatch: store.dispatch,
         getMapList: () => store.getState().maps,
-        workerCommand: { get_map_contours_mesh: async () => null, get_map_contours_mesh_coloured_by_other_map: async () => null },
+        workerCommand: {
+            get_map_contours_mesh: async (molNo: number): Promise<null> => {
+                contours.push(`${molNo}`);
+                return null;
+            },
+            get_map_contours_mesh_coloured_by_other_map: async (_gradient: unknown, molNo: number, otherMolNo: number): Promise<null> => {
+                contours.push(`${molNo} by ${otherMolNo}`);
+                return null;
+            },
+        },
     };
     // As MoorhenMap.sliceRepresentation: the map's representation drawn as a slice
     maps.forEach(map =>
@@ -110,6 +121,45 @@ describe("a loaded map's representations", () => {
         expect(driver.getRepresentations("map-3")).toHaveLength(0);
         store.dispatch(addMap(late as never));
         expect(driver.getRepresentations("map-3").map(representation => representation.id)).toEqual(["early"]);
+        driver.stop();
+    });
+
+    it("coloured by a map that arrives later (a scene naming a map not loaded yet): coloured once it is there", async () => {
+        const { store, records, driver } = setUp();
+        const gradient: [number, [number, number, number]][] = [[0, [0, 0, 255]], [1, [255, 0, 0]]];
+        store.dispatch(setMapRepresentation({ id: records("map-1")[0].id, changes: { colourByMap: { mapUid: "map-3", min: 0, max: 1, gradient } } }));
+        await Promise.resolve();
+        // Its own colour meanwhile
+        expect(contours.filter(contour => contour.startsWith("1")).at(-1)).toBe("1");
+        contours.length = 0;
+        const late = fakeMap(3);
+        Object.defineProperty(late, "sliceRepresentation", { get: () => undefined });
+        store.dispatch(addMap(late as never));
+        await Promise.resolve();
+        expect(contours).toContain("1 by 3");
+        // The map list changing again does not contour it again: nothing about it changed
+        contours.length = 0;
+        store.dispatch(removeMap({ molNo: 2 } as never));
+        await Promise.resolve();
+        expect(contours.filter(contour => contour.startsWith("1"))).toEqual([]);
+        driver.stop();
+    });
+
+    it("stay drawn small while any control still changes the level (fast contour radius)", () => {
+        const { driver } = setUp();
+        const [representation] = driver.getRepresentations("map-1");
+        const radii: (number | null)[] = [];
+        jest.spyOn(representation, "setFastRadius").mockImplementation(radius => {
+            radii.push(radius);
+        });
+        const wheel = {};
+        const slider = {};
+        driver.setFastRadius("map-1", 20, wheel);
+        driver.setFastRadius("map-1", 12, slider);
+        // The wheel's delay runs out during the slider's drag: still small
+        driver.setFastRadius("map-1", null, wheel);
+        driver.setFastRadius("map-1", null, slider);
+        expect(radii).toEqual([20, 12, null]);
         driver.stop();
     });
 

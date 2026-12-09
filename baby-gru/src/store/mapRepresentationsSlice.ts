@@ -299,10 +299,13 @@ export default mapRepresentationsSlice.reducer;
 /**
  * What setting a map's level from its card does (the histogram), read from the state at the time: with `allShown`
  * (multi-representation mode) every shown representation moves by the same amount, the lowest to `level`; otherwise
- * the map's first representation goes to `level`. Null when there is nothing to change.
+ * the map's first representation goes to `level`. Null when there is nothing to change, and in multi-representation
+ * mode for a level at or below zero (a bin of the histogram's negative side): the lowest level stays positive there,
+ * as with the slider and the scroll wheel.
  */
 export const mapLevelChange = (state: StateWithMapRepresentations, mapUid: string, level: number, allShown: boolean) => {
     if (allShown) {
+        if (!Number.isFinite(level) || level <= 0) return null;
         const base = selectShownLevelsBase(state, mapUid);
         return base === undefined || level === base ? null : shiftMapRepresentationLevels({ mapUid, by: level - base });
     }
