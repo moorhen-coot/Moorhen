@@ -118,7 +118,7 @@ describe("editing the gemmi structure, with the real Coot", () => {
         expect(hetLines(before.join("\n")).length).toBeGreaterThan(0);
         const mark = cloud.commandCentre.commands.length;
 
-        await molecule.editGemmiStructure(removeLigandsAndWaters);
+        await molecule.editStructureRecord(removeLigandsAndWaters);
         expect(molecule.revision).toBe(1);
         expect([molecule.gemmiStructureStale, molecule.workerCopyStale]).toEqual([false, true]);
         // Nothing sent for the edit itself
@@ -137,8 +137,8 @@ describe("editing the gemmi structure, with the real Coot", () => {
     test("several edits in a row are one transfer", async () => {
         const molecule = await loadModel();
         const mark = cloud.commandCentre.commands.length;
-        await molecule.editGemmiStructure(removeLigandsAndWaters);
-        await molecule.editGemmiStructure(keepOnly("//A/1-100"));
+        await molecule.editStructureRecord(removeLigandsAndWaters);
+        await molecule.editStructureRecord(keepOnly("//A/1-100"));
         expect(molecule.revision).toBe(2);
         expect(cloud.commandCentre.commandsSince(mark)).toEqual([]);
 
@@ -154,7 +154,7 @@ describe("editing the gemmi structure, with the real Coot", () => {
         const molecule = await loadModel();
         const residue = (await molecule.gemmiAtomsForCid("//A/10")).length;
         expect(residue).toBeGreaterThan(0);
-        await molecule.editGemmiStructure(removeLigandsAndWaters);
+        await molecule.editStructureRecord(removeLigandsAndWaters);
         await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
         expect(molecule.revision).toBe(2);
         expect([molecule.gemmiStructureStale, molecule.workerCopyStale]).toEqual([true, false]);
@@ -169,7 +169,7 @@ describe("editing the gemmi structure, with the real Coot", () => {
         const molecule = await loadModel();
         await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
         expect(molecule.gemmiStructureStale).toBe(true);
-        await molecule.editGemmiStructure(removeLigandsAndWaters);
+        await molecule.editStructureRecord(removeLigandsAndWaters);
         expect(molecule.revision).toBe(2);
 
         const worker = await workerAtoms(molecule);
@@ -183,7 +183,7 @@ describe("editing the gemmi structure, with the real Coot", () => {
         try {
             // Not awaited: still queued when the edit is asked for
             const deleted = cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
-            await molecule.editGemmiStructure(removeLigandsAndWaters);
+            await molecule.editStructureRecord(removeLigandsAndWaters);
             await deleted;
             const worker = await workerAtoms(molecule);
             expect(hetLines(worker.join("\n"))).toEqual([]);
@@ -196,7 +196,7 @@ describe("editing the gemmi structure, with the real Coot", () => {
 
     test("reading the atoms again when the structure is the newer copy sends it first", async () => {
         const molecule = await loadModel();
-        await molecule.editGemmiStructure(removeLigandsAndWaters);
+        await molecule.editStructureRecord(removeLigandsAndWaters);
         const edited = gemmiAtoms(molecule).length;
         await molecule.updateAtoms();
         expect(gemmiAtoms(molecule)).toHaveLength(edited);
@@ -205,7 +205,7 @@ describe("editing the gemmi structure, with the real Coot", () => {
 
     test("a redraw after an edit draws the edited atoms", async () => {
         const molecule = await loadModel();
-        await molecule.editGemmiStructure(keepOnly("//A/1-20"));
+        await molecule.editStructureRecord(keepOnly("//A/1-20"));
         const mark = cloud.commandCentre.commands.length;
         await molecule.redraw();
         const sent = cloud.commandCentre.commandsSince(mark);
@@ -219,7 +219,7 @@ describe("editing the gemmi structure, with the real Coot", () => {
     test.each(["5a3h.pdb", "5a3h.mmcif"])("the transfer of an unchanged structure leaves the worker's atoms as they were (%s)", async fileName => {
         const molecule = await loadModel(fileName);
         const before = await workerAtoms(molecule);
-        await molecule.editGemmiStructure(() => {});
+        await molecule.editStructureRecord(() => {});
         expect(molecule.workerCopyStale).toBe(true);
         const after = await workerAtoms(molecule);
         expect(after).toEqual(before);
@@ -236,7 +236,7 @@ describe("editing the gemmi structure, with the real Coot", () => {
         const restraintsBefore = await restraints();
         expect(restraintsBefore).toBeGreaterThan(1000);
 
-        await molecule.editGemmiStructure(removeLigandsAndWaters);
+        await molecule.editStructureRecord(removeLigandsAndWaters);
         expect((await workerAtoms(molecule)).length).toBeLessThan(loaded);
         expect(await restraints()).toBe(restraintsBefore);
 
@@ -252,7 +252,7 @@ describe("editing the gemmi structure, with the real Coot", () => {
     test.each(["5a3h.pdb", "3j2w.pdb", "6owe.cif"])("what the transfer costs (%s)", async fileName => {
         const molecule = await loadModel(fileName);
         const atoms = (await workerAtoms(molecule)).length;
-        await molecule.editGemmiStructure(() => {});
+        await molecule.editStructureRecord(() => {});
         const writeStart = performance.now();
         const text =
             molecule.coordsFormat === "mmcif"

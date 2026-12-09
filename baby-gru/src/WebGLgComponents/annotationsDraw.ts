@@ -1,6 +1,7 @@
 import { Store } from "@reduxjs/toolkit";
 import type { RootState } from "../store/MoorhenReduxStore";
 import type { MoorhenAnnotation } from "../store/annotationsSlice";
+import type { gemmi } from "../types/gemmi";
 import { contrastingTextColour, rasteriseTextStyle, textStyleKey } from "../utils/textStyle";
 import { selectionCentroid } from "./vectorsDraw";
 
@@ -16,7 +17,7 @@ export interface AnnotationLabel {
  */
 export const annotationPosition = (
     annotation: MoorhenAnnotation,
-    molecules: { uniqueId: string; gemmiStructure: unknown }[]
+    molecules: { uniqueId: string; gemmiStructure: gemmi.Structure }[]
 ): [number, number, number] | null => {
     if (annotation.positionMode === "atom") {
         const molecule = molecules.find(mol => mol.uniqueId === annotation.molUniqueId);

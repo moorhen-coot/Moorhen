@@ -189,7 +189,7 @@ export class MoorhenInstance extends StoreExtension {
     /**
      * The revision of each molecule's atoms, and which of its two copies (the worker's, the gemmi structure) is at
      * it: see {@link MoleculeRevisions}. Every change to a molecule's atoms is recorded here: worker commands
-     * through the worker queue, edits of the gemmi structure through `molecule.editGemmiStructure`.
+     * through the worker queue, edits on the main thread through `molecule.editStructureRecord`.
      */
     public readonly moleculeRevisions = new MoleculeRevisions<MoorhenMolecule>();
     private _menuSystem: MoorhenMenuSystem;

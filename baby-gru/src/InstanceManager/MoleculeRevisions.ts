@@ -8,7 +8,7 @@
  * the two, which is then the copy at the molecule's revision; the other is stale until it is brought up to date:
  *  - a worker command changed the atoms: the gemmi structure is stale, and is read again from the worker
  *    (MoorhenMolecule.updateAtoms);
- *  - the gemmi structure was edited (MoorhenMolecule.editGemmiStructure): the worker's copy is stale, and is sent
+ *  - the gemmi structure was edited (MoorhenMolecule.editStructureRecord): the worker's copy is stale, and is sent
  *    the structure before the next worker command (MoorhenInstance, from WorkerQueue.beforeCommand).
  * One of the two is always at the molecule's revision. Whatever else is made from the atoms (drawn buffers, cached
  * validation, later a saved state of the structure) can remember the revision it was made at in the same way.
@@ -59,7 +59,7 @@ export class MoleculeRevisions<Molecule extends object = object> {
     recordChange(molecule: Molecule, changedCopy: MoleculeCopy): number {
         if (this.isStale(molecule, changedCopy) && this.copiesOf(molecule)[changedCopy] !== null) {
             // The change was made to a copy that had not been given the other's last change, which is lost. Not
-            // reachable through editGemmiStructure and the worker queue, which bring the copy up to date first.
+            // reachable through editStructureRecord and the worker queue, which bring the copy up to date first.
             console.warn(`The ${changedCopy} copy of a molecule was changed while it was stale: the change made to its other copy is lost`);
         }
         const revision = this.get(molecule) + 1;

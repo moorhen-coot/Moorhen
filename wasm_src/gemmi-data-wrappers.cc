@@ -546,6 +546,8 @@ GlobWalk
     function("count_residues_in_selection",&count_residues_in_selection);
     function("get_pdb_string_from_gemmi_struct",&get_pdb_string_from_gemmi_struct);
     function("get_mmcif_string_from_gemmi_struct",&get_mmcif_string_from_gemmi_struct);
+    function("structure_record",&structure_record);
+    function("replace_structure_record",&replace_structure_record);
     function("structure_is_ligand",&structure_is_ligand);
     function("read_structure_from_string",&read_structure_from_string);
     function("read_string",&read_string);
