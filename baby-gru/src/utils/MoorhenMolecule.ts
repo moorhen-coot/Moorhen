@@ -115,6 +115,12 @@ export const FIT_CORRELATION_KEY = "Fit correlation";
 /** The metadata key of the volume of the density blob a ligand pose was fitted into */
 export const FIT_CLUSTER_VOLUME_KEY = "Fitted density volume";
 
+
+// Selections that are the whole molecule, every atom in every alternate location, as gemmi reads them: the same
+// atoms, in the same order, as "/*/*/*/*" (checked on 5a3h, which has alternate locations, and 1ibm). "/*/*/*/*:*" is
+// a representation's default selection and "/*/*/*/:*" what the representation builder makes for a whole molecule.
+const WHOLE_MOLECULE_CIDS = new Set(["/*/*/*/*:*", "/*/*/*/:*", "/*/*/*/", "/*/*/*"]);
+
 /**
  * Represents a molecule
  * @property {string} name - The name assigned to this molecule instance
@@ -2225,7 +2231,16 @@ export class MoorhenMolecule {
             await this.updateAtoms();
         }
 
-        if (this.cachedGemmiAtoms && (cid === "/*/*/*/*" || cid === "//")) {
+        // The other ways of writing the whole molecule (WHOLE_MOLECULE_CIDS: a representation's default selection, and
+        // the one the representation builder makes) share the whole-molecule cache too - unless hidden atoms are to be
+        // left out. Without this, every redraw of a whole-molecule representation read every atom out of gemmi again:
+        // about 140 ms a redraw for a ribosome (1ibm), most of the time a slider drag took.
+        const wholeMolecule =
+            cid === "/*/*/*/*" ||
+            cid === "//" ||
+            (WHOLE_MOLECULE_CIDS.has(cid) && !(omitExcludedCids && this.excludedSelections.some(selection => selection)));
+
+        if (this.cachedGemmiAtoms && wholeMolecule) {
             return this.cachedGemmiAtoms;
         }
 
@@ -2242,7 +2257,7 @@ export class MoorhenMolecule {
         }
         atomInfoVec.delete();
 
-        if (cid === "/*/*/*/*" || cid === "//") {
+        if (wholeMolecule) {
             this.cachedGemmiAtoms = result;
         }
 

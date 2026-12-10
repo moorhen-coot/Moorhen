@@ -258,4 +258,40 @@ describe("dragging a slider", () => {
             expect(Array.from(positionsOf(rep))).toEqual(Array.from(expected))
         })
     })
+
+    // A representation's default selection is "/*/*/*/*:*", and the representation builder (the molecule card) makes
+    // "/*/*/*/:*" for a whole molecule. Each redraw asks the molecule for the atoms it covers (for its centre). Those
+    // must come from the molecule's cache, not from gemmi again: for 1ibm that read took about 140 ms, most of each
+    // step of a slider drag on the ribosome in Chrome.
+    test.each(["/*/*/*/*:*", "/*/*/*/:*"])("redrawing a whole-molecule representation (%s) does not read the atoms out of gemmi again", async cid => {
+        const molecule = await load('3L1P.pdb')
+        const rep = new MoleculeRepresentation("CRs", cid, molecule.commandCentre)
+        rep.setParentMolecule(molecule)
+        rep.buildBuffers = () => { rep.buffers = [{}] }
+        rep.deleteBuffers = () => {}
+        await rep.redraw()
+        const gemmi = window.gemmiModule
+        const read = gemmi.get_atom_info_for_selection
+        const asked = []
+        gemmi.get_atom_info_for_selection = (structure, cid, excluded) => {
+            asked.push(cid)
+            return read.call(gemmi, structure, cid, excluded)
+        }
+        try {
+            for (let k = 0; k < 3; k++) await rep.redraw()
+            expect(asked).toEqual([])
+            // Hidden atoms are still left out: with something hidden, the selection is read as before
+            const all = (await molecule.gemmiAtomsForCid(cid, true)).length
+            molecule.excludedSelections.push("//A")
+            const shown = await molecule.gemmiAtomsForCid(cid, true)
+            expect(asked).toEqual([cid])
+            expect(shown.length).toBeLessThan(all)
+            expect(shown.some(atom => atom.chain_id === "A")).toBe(false)
+            // ... and the whole molecule is still the whole molecule
+            expect((await molecule.gemmiAtomsForCid(cid)).length).toBe(all)
+        } finally {
+            gemmi.get_atom_info_for_selection = read
+            molecule.excludedSelections.length = 0
+        }
+    })
 })
