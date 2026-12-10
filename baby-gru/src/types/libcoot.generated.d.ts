@@ -346,6 +346,7 @@ export interface molecules_container_t extends ClassHandle {
   refine_residue_range(_0: number, _1: EmbindString, _2: number, _3: number, _4: number): number;
   set_imol_refinement_map(_0: number): void;
   mutate(_0: number, _1: EmbindString, _2: EmbindString): number;
+  mutate_base(_0: number, _1: EmbindString, _2: EmbindString): number;
   fill_partial_residue(_0: number, _1: EmbindString, _2: number, _3: EmbindString): number;
   fill_partial_residues(_0: number): number;
   add_alternative_conformation(_0: number, _1: EmbindString): number;
@@ -367,7 +368,7 @@ export interface molecules_container_t extends ClassHandle {
   clear_non_drawn_bonds(_0: number): void;
   file_name_to_string(_0: EmbindString): string;
   replace_molecule_by_model_from_file(_0: number, _1: EmbindString): void;
-  replace_residue(_0: number, _1: EmbindString, _2: EmbindString, _3: number): void;
+  replace_residue(_0: number, _1: EmbindString, _2: EmbindString, _3: number): number;
   replace_map_by_mtz_from_file(_0: number, _1: EmbindString, _2: EmbindString, _3: EmbindString, _4: EmbindString, _5: boolean): number;
   replace_fragment(_0: number, _1: number, _2: EmbindString): number;
   sharpen_blur_map(_0: number, _1: number, _2: boolean): number;
@@ -3997,24 +3998,6 @@ export interface VectorLigandInfo extends ClassHandle, Iterable<LigandInfo> {
   set(_0: number, _1: LigandInfo): boolean;
 }
 
-export type LigandBonding = {
-  cid: EmbindString,
-  resName: EmbindString,
-  chainName: EmbindString,
-  resNum: EmbindString,
-  modelName: EmbindString,
-  covalent: boolean,
-  anchor: EmbindString
-};
-
-export interface VectorLigandBonding extends ClassHandle, Iterable<LigandBonding> {
-  push_back(_0: LigandBonding): void;
-  resize(_0: number, _1: LigandBonding): void;
-  size(): number;
-  get(_0: number): LigandBonding | undefined;
-  set(_0: number, _1: LigandBonding): boolean;
-}
-
 export type AtomInfo = {
   x: number,
   y: number,
@@ -4441,10 +4424,8 @@ interface EmbindModule {
   };
   calculate_cremer_pople_parameters(_0: EmbindString, _1: EmbindString): CremerPopleParameterList;
   unpackCootDataFile(_0: EmbindString, _1: boolean, _2: EmbindString, _3: EmbindString): void;
+  get_heap_stats_json(): string;
   testFloat32Array(_0: any): any;
-  smoothSurfaceFromAtoms(_0: any, _1: any, _2: number, _3: any): any;
-  smoothSurfaceFieldFromAtoms(_0: any, _1: number, _2: any): any;
-  smoothSurfaceUnblurredFieldFromAtoms(_0: any, _1: number, _2: any): any;
   Coord_orth: {
     new(_0: number, _1: number, _2: number): Coord_orth;
   };
@@ -5068,9 +5049,6 @@ interface EmbindModule {
   VectorLigandInfo: {
     new(): VectorLigandInfo;
   };
-  VectorLigandBonding: {
-    new(): VectorLigandBonding;
-  };
   VectorAtomInfo: {
     new(): VectorAtomInfo;
   };
@@ -5128,7 +5106,6 @@ interface EmbindModule {
   cif_parse_string(_0: cifDocument, _1: EmbindString): void;
   get_atom_info_for_selection(_0: Structure, _1: EmbindString, _2: EmbindString): VectorAtomInfo;
   get_ligand_info_for_structure(_0: Structure): VectorLigandInfo;
-  get_ligand_bonding_for_structure(_0: Structure): VectorLigandBonding;
   get_sequence_info(_0: Structure, _1: EmbindString): VectorSequenceEntry;
   get_structure_bfactors(_0: Structure): VectorResidueBFactorInfo;
   guess_coord_data_format(_0: EmbindString): number;
