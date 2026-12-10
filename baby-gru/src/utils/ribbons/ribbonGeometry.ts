@@ -1002,7 +1002,21 @@ class RibbonWriter {
 /**
  * Draw any number of prepared segments into one mesh. `segments[k]` is drawn as `draws[k]`.
  */
-export const drawRibbons = (segments: PreparedSegment[], draws: RibbonSegmentDraw[], style: RibbonStyle): RibbonMesh => {
+export const drawRibbons = (segments: PreparedSegment[], draws: RibbonSegmentDraw[], style: RibbonStyle): RibbonMesh =>
+    drawRibbonsWithRoom(segments, draws, style).mesh;
+
+/**
+ * drawRibbons, with room left at the end of every array for `extraVertices` vertices and `extraIndices` indices
+ * more, which the caller fills (e.g. drawStickBases): so that the whole mesh is allocated once. Returns where that
+ * room starts.
+ */
+export const drawRibbonsWithRoom = (
+    segments: PreparedSegment[],
+    draws: RibbonSegmentDraw[],
+    style: RibbonStyle,
+    extraVertices = 0,
+    extraIndices = 0
+): { mesh: RibbonMesh; vertexCount: number; indexCount: number } => {
     const writer = new RibbonWriter(style);
     const drawable = (seg: PreparedSegment, i: number, draw: RibbonSegmentDraw) => draw.drawn[i] && seg.bounds[i + 1] > seg.bounds[i];
 
@@ -1020,11 +1034,11 @@ export const drawRibbons = (segments: PreparedSegment[], draws: RibbonSegmentDra
             idx += x;
         }
     }
-    writer.positions = new Float32Array(3 * verts);
-    writer.normals = new Float32Array(3 * verts);
-    writer.colours = new Float32Array(4 * verts);
-    writer.owners = new Uint32Array(verts);
-    writer.indices = new Uint32Array(idx);
+    writer.positions = new Float32Array(3 * (verts + extraVertices));
+    writer.normals = new Float32Array(3 * (verts + extraVertices));
+    writer.colours = new Float32Array(4 * (verts + extraVertices));
+    writer.owners = new Uint32Array(verts + extraVertices);
+    writer.indices = new Uint32Array(idx + extraIndices);
 
     for (let s = 0; s < segments.length; s++) {
         const seg = segments[s];
@@ -1036,10 +1050,14 @@ export const drawRibbons = (segments: PreparedSegment[], draws: RibbonSegmentDra
     }
 
     return {
-        positions: writer.positions,
-        normals: writer.normals,
-        colours: writer.colours,
-        indices: writer.indices,
-        vertexOwners: writer.owners,
+        mesh: {
+            positions: writer.positions,
+            normals: writer.normals,
+            colours: writer.colours,
+            indices: writer.indices,
+            vertexOwners: writer.owners,
+        },
+        vertexCount: writer.vertexCount,
+        indexCount: writer.indexCount,
     };
 };

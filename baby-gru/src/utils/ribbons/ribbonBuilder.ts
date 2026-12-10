@@ -4,6 +4,7 @@
  * gathers these inputs and turns the result into buffers.
  */
 import { MatchAtom, ParsedCid, cidMatchesAtom, parseMultiCid } from "./cidMatcher";
+import { BaseInput, BaseStyle, drawPlannedBases, planBases } from "./ribbonBases";
 import {
     PreparedSegment,
     RIBBON_COIL,
@@ -13,7 +14,7 @@ import {
     RibbonMesh,
     RibbonSegmentDraw,
     RibbonStyle,
-    drawRibbons,
+    drawRibbonsWithRoom,
     prepareSegment,
 } from "./ribbonGeometry";
 import { RibbonTrace, TraceResidue } from "./ribbonTrace";
@@ -64,6 +65,10 @@ export type RibbonBuildOptions = {
     defaultColour?: [number, number, number, number];
     /** A worm's radii (Å); residues not listed get the style's coil radius. */
     wormRadii?: RibbonWormRadius[] | null;
+    /** Draw the drawn nucleotides' bases in this style (ribbonBases.ts), in the same mesh. */
+    bases?: BaseStyle | null;
+    /** Draw the ribbon itself (default); false for the bases alone. */
+    ribbon?: boolean;
     /**
      * For a CID parseCid cannot read: the guide atoms it selects, as atomKey() strings. Without
      * this, such a CID selects nothing.
@@ -283,6 +288,8 @@ export const buildRibbonMesh = async (trace: RibbonTrace, options: RibbonBuildOp
     trace.segments.forEach(seg => {
         const n = seg.residues.length;
         const segDrawn = drawn.subarray(offset, offset + n);
+        // Bases alone: only nucleotides
+        if (options.ribbon === false && seg.kind !== "nucleic") segDrawn.fill(0);
         const ownerIndex = new Uint32Array(n);
         for (let i = 0; i < n; i++) {
             if (segDrawn[i]) {
@@ -311,7 +318,30 @@ export const buildRibbonMesh = async (trace: RibbonTrace, options: RibbonBuildOp
         offset += n;
     });
 
-    const mesh = drawRibbons(prepared, draws, options.style);
+    // Bases go in the same mesh, in room left at the end of it.
+    const baseInputs: BaseInput[] = [];
+    if (options.bases && hasNucleic) {
+        trace.segments.forEach((seg, s) => {
+            const atoms = seg.nucleotideAtoms;
+            if (!atoms) return;
+            const draw = draws[s];
+            for (let i = 0; i < seg.residues.length; i++) {
+                if (!draw.drawn[i]) continue;
+                baseInputs.push({
+                    atoms: atoms[i],
+                    resName: seg.residues[i].resName,
+                    anchor: [seg.guide[3 * i], seg.guide[3 * i + 1], seg.guide[3 * i + 2]],
+                    colour: draw.colours.subarray(4 * i, 4 * i + 4),
+                    owner: draw.owners[i],
+                });
+            }
+        });
+    }
+    const plan = options.bases && baseInputs.length > 0 ? planBases(baseInputs, options.bases) : null;
+    const ribbonDraws = options.ribbon === false ? draws.map(d => ({ ...d, drawn: new Uint8Array(d.drawn.length) })) : draws;
+    const ribbon = drawRibbonsWithRoom(prepared, ribbonDraws, options.style, plan?.vertices ?? 0, plan?.indices ?? 0);
+    if (plan) drawPlannedBases(plan, ribbon.mesh, ribbon.vertexCount, ribbon.indexCount);
+    const mesh = ribbon.mesh;
     return { mesh, owners, hasNucleic };
 };
 

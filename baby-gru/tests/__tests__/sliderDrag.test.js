@@ -1,0 +1,183 @@
+/**
+ * Dragging a slider redraws a representation many times a second (MoleculeRepresentationSettingsCard redraws on every
+ * value). Against real molecules in Coot, through the worker queue: how many commands reach the worker, how many
+ * meshes it builds, and how long until the drag's redraws have all settled - the time "Please wait..." can show.
+ */
+import fetch from 'node-fetch'
+import { MoorhenMolecule } from "../../src/utils/MoorhenMolecule"
+import { MoleculeRepresentation } from "../../src/utils/Representation/MoorhenMoleculeRepresentation"
+import { ribbonSettings } from "../../src/utils/ribbons/moorhenRibbons"
+import { MockMoorhenCommandCentre } from "../__mocks__/mockMoorhenCommandCentre"
+import { WorkerWrapper } from "../../src/InstanceManager/CommandCentre/WorkerWrapper"
+import { _MoorhenReduxStore as MoorhenReduxStore } from "../../src/store/MoorhenReduxStore"
+import moorhen_test_use_gemmi from '../MoorhenTestsSettings'
+
+jest.setTimeout(170000)
+
+const fs = require('fs')
+const path = require('path')
+const { createCootModule, createGemmiModule } = require('../wasmModules.cjs')
+
+let cootModule
+const instance = {
+    store: MoorhenReduxStore,
+    paths: { monomerLibraryPath: "https://raw.githubusercontent.com/MRC-LMB-ComputationalStructuralBiology/monomers/master/" },
+    triggerMoleculeChanged: jest.fn(),
+}
+
+global.fetch = (url) => {
+    if (url.startsWith('http')) return Promise.reject(new Error("no network in this test"))
+    const fileContents = fs.readFileSync(url, { encoding: 'utf8', flag: 'r' })
+    return Promise.resolve({ ok: true, text: async () => fileContents })
+}
+
+beforeAll(async () => {
+    cootModule = await createCootModule({ print: () => {}, printErr: () => {} })
+    const gemmiModule = await createGemmiModule({ print: () => {}, printErr: () => {} })
+    global.window = { CCP4Module: cootModule, gemmiModule }
+})
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+/** A representation whose buffers are only counted (no WebGL here) */
+const representationOf = (molecule, style) => {
+    const rep = new MoleculeRepresentation(style, "/*/*/*/*", molecule.commandCentre)
+    rep.setParentMolecule(molecule)
+    rep.builds = 0
+    rep.buildBuffers = () => { rep.builds++; rep.buffers = [] }
+    rep.deleteBuffers = () => {}
+    rep.setAtomBuffers = () => {}
+    return rep
+}
+
+/** `steps` redraws, one a frame, as a slider drag gives them; then wait for them all */
+const drag = async (rep, change, steps = 20) => {
+    const history = instance.commandCentre.commandHistory
+    const before = history.length
+    const start = performance.now()
+    const draws = []
+    for (let k = 0; k < steps; k++) {
+        change(k)
+        draws.push(rep.redraw())
+        await sleep(16)
+    }
+    await Promise.all(draws)
+    const sent = history.slice(before).map(c => c.command)
+    return {
+        ms: Math.round(performance.now() - start),
+        commands: sent.length,
+        meshes: sent.filter(c => /mesh/.test(c)).length,
+        builds: rep.builds,
+    }
+}
+
+const load = async (file, where) => {
+    const molecule = new MoorhenMolecule(instance)
+    await molecule.loadToCootFromURL(where ?? path.join(__dirname, '..', 'test_data', file), file)
+    await molecule.fetchDefaultColourRules()
+    return molecule
+}
+
+describe("dragging a slider", () => {
+    let molecules_container = null
+    beforeEach(() => {
+        molecules_container?.delete?.()
+        molecules_container = new cootModule.molecules_container_js(false)
+        molecules_container.set_use_gemmi(moorhen_test_use_gemmi)
+        instance.commandCentre = new MockMoorhenCommandCentre(molecules_container, cootModule)
+        instance.workerCommand = new WorkerWrapper(instance.commandCentre)
+    })
+
+    const ribbonDrag = async (file, own, where) => {
+        const molecule = await load(file, where)
+        const rep = representationOf(molecule, "CRs")
+        await rep.redraw()
+        rep.builds = 0
+        ribbonSettings.enabled = own
+        try {
+            const result = await drag(rep, k => {
+                molecule.defaultM2tParams = { ...molecule.defaultM2tParams, ribbonStyleHelixWidth: 1.0 + 0.05 * k }
+            })
+            console.log(`${file} ribbons (${own ? "Moorhen's" : "Coot's"}), 20 redraws:`, JSON.stringify(result))
+            return result
+        } finally {
+            ribbonSettings.enabled = true
+        }
+    }
+
+    test("Moorhen's ribbons on a protein: nothing for Coot to do", async () => {
+        const result = await ribbonDrag('5a3h.pdb', true)
+        expect(result.commands).toBe(0)
+        expect(result.builds).toBe(20)
+    })
+
+    test("Moorhen's ribbons on DNA: the bases are Moorhen's too", async () => {
+        const result = await ribbonDrag('3L1P.pdb', true)
+        expect(result.commands).toBe(0)
+    })
+
+    test("Moorhen's ribbons on a ribosome", async () => {
+        const where = path.join(__dirname, '..', '..', '1ibm_updated.cif')
+        if (!fs.existsSync(where)) return
+        const result = await ribbonDrag('1ibm_updated.cif', true, where)
+        expect(result.commands).toBe(0)
+    })
+
+    /**
+     * While the worker is busy with a slow mesh the page stays responsive, and the slider's values keep coming: each
+     * starts a redraw. Here they come all at once. Only the last should reach the worker; the others settle with it.
+     */
+    const burst = async (rep, change, count = 20) => {
+        const history = instance.commandCentre.commandHistory
+        const before = history.length
+        const draws = []
+        for (let k = 0; k < count; k++) {
+            change(k)
+            draws.push(rep.redraw())
+        }
+        await Promise.all(draws)
+        const sent = history.slice(before).map(c => c.command)
+        return { commands: sent.length, meshes: sent.filter(c => /mesh/.test(c)).length, builds: rep.builds }
+    }
+
+    test("Coot's ribbons: of a burst of redraws, only the last asks the worker for anything", async () => {
+        const molecule = await load('5a3h.pdb')
+        const rep = representationOf(molecule, "CRs")
+        ribbonSettings.enabled = false
+        try {
+            await rep.redraw()
+            const one = instance.commandCentre.commandHistory.length
+            rep.builds = 0
+            const result = await burst(rep, k => {
+                molecule.defaultM2tParams = { ...molecule.defaultM2tParams, ribbonStyleHelixWidth: 1.0 + 0.05 * k }
+            })
+            console.log("5a3h Coot ribbons, 20 redraws at once:", JSON.stringify(result), "one draw:", one)
+            expect(result.meshes).toBe(1)
+            expect(result.builds).toBe(1)
+        } finally {
+            ribbonSettings.enabled = true
+        }
+    })
+
+    test("bonds: of a burst of redraws, only the last asks the worker for anything", async () => {
+        const molecule = await load('5a3h.pdb')
+        const rep = representationOf(molecule, "CBs")
+        rep.useDefaultBondOptions = false
+        await rep.redraw()
+        rep.builds = 0
+        const result = await burst(rep, k => { rep.bondOptions = { ...rep.bondOptions, width: 0.1 + 0.01 * k } })
+        console.log("5a3h bonds, 20 redraws at once:", JSON.stringify(result))
+        expect(result.meshes).toBe(1)
+        expect(result.builds).toBe(1)
+        expect(result.commands).toBeLessThanOrEqual(3)
+    })
+
+    test("a single redraw is not held up", async () => {
+        const molecule = await load('5a3h.pdb')
+        const rep = representationOf(molecule, "CBs")
+        await rep.redraw()
+        rep.builds = 0
+        await rep.redraw()
+        expect(rep.builds).toBe(1)
+    })
+})

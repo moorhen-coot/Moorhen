@@ -8,6 +8,7 @@ import { MoorhenStack } from "../../interface-base";
 import type { WormRadiusSource, wormOptions } from "../../../utils/Representation/wormRadii";
 import { BondQualityRadios } from "./BondQualityRadios";
 import { M2T_SURFACE_REPRESENTATIONS } from "../../../utils/enums";
+import type { NucleotideBaseStyle } from "@/utils/ribbons/ribbonBases";
 
 type MoleculeSettingPanelProps =
     | { molecule: MoorhenMolecule; representation?: never }
@@ -354,7 +355,7 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
     const [ribbonAxialSampling, setRibbonAxialSampling] = useState<number>(
         molecule ? molecule.defaultM2tParams.ribbonStyleAxialSampling : representation.m2tParams.ribbonStyleAxialSampling
     );
-    const [nucleotideRibbonStyle, setNucleotideRibbonStyle] = useState<"DishyBases" | "StickBases">(
+    const [nucleotideRibbonStyle, setNucleotideRibbonStyle] = useState<NucleotideBaseStyle>(
         molecule ? molecule.defaultM2tParams.nucleotideRibbonStyle : representation.m2tParams.nucleotideRibbonStyle
     );
     const [dishStyleAngularSampling, setDishStyleAngularSampling] = useState<number>(
@@ -535,10 +536,12 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
             <MoorhenSelect
                 label="Nucleotide ribbon style"
                 value={nucleotideRibbonStyle}
-                onChange={evt => setNucleotideRibbonStyle(evt.target.value as "DishyBases" | "StickBases")}
+                onChange={evt => setNucleotideRibbonStyle(evt.target.value as NucleotideBaseStyle)}
             >
                 <option value={"StickBases"}>Sticks</option>
                 <option value={"DishyBases"}>Dishes</option>
+                <option value={"BaseBlocks"}>Blocks</option>
+                <option value={"None"}>None</option>
             </MoorhenSelect>
         </MoorhenStack>
     );

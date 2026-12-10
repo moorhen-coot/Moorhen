@@ -25,6 +25,10 @@ import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwner
 import { atomKey, buildRibbonMesh } from "../ribbons/ribbonBuilder";
 import { RibbonMesh, RibbonStyle, defaultRibbonStyle } from "../ribbons/ribbonGeometry";
 import { exportRibbonMesh } from "../ribbons/ribbonExport";
+import type { NucleotideBaseStyle } from "../ribbons/ribbonBases";
+
+/** Styles drawn by Moorhen's own ribbons (utils/ribbons): the ribbon, the worm, and nucleotide bases on their own */
+const OWN_RIBBON_STYLES = ["CRs", "Worm", "DishyBases"];
 import { ribbonSecondaryStructure, ribbonSettings, ribbonTraceForAtoms, traceModels } from "../ribbons/moorhenRibbons";
 import {
     METABALLS_GRID_SIZE, METABALLS_ISO_LEVEL, METABALLS_RADIUS, METABALLS_SPHERE_ARGS,
@@ -38,6 +42,15 @@ import {
 const rethrowIfSquashed = (err: unknown): void => {
     if (err instanceof CommandSquashedError) throw err;
 };
+
+/**
+ * The options a draw passes down: its LatestRun's (squash key), and which draw of the representation it is, so that
+ * the draw can stop where a newer one has started (see MoleculeRepresentation.throwIfStale).
+ */
+type DrawOptions = WorkerCommandOptions & { drawGeneration?: number };
+
+/** Let the rest of what is waiting run first (e.g. a slider's next value, which starts a newer draw) */
+const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 /**
  * The styles that actually put individual atoms on the screen, and so the only ones a per-atom
@@ -134,7 +147,7 @@ export type m2tParameters = {
     cylindersStyleBallRadius: number;
     surfaceStyleProbeRadius: number;
     ballsStyleRadiusMultiplier: number;
-    nucleotideRibbonStyle: "StickBases" | "DishyBases";
+    nucleotideRibbonStyle: NucleotideBaseStyle;
     dishStyleAngularSampling: number;
     ssUsageScheme: number;
 };
@@ -240,6 +253,30 @@ export class MoleculeRepresentation {
     }
 
     private _drawRun: LatestRun | null = null;
+
+    /** Counts the draws started (draw and redraw), so that a draw can tell whether a newer one has started since */
+    private drawGeneration = 0;
+
+    /**
+     * Stop a draw a newer draw of this representation has made pointless, before it asks the worker for anything
+     * more: its LatestRun then settles it as the newer draw settles. Without this, a slider dragged across a big
+     * molecule queued every value's colour rules, parameters and meshes, and the worker worked through all of them
+     * (the long "Please wait"): only meshes can be squashed in the queue, never the setters each draw sends first.
+     * Does nothing for a call that is not part of a draw (no generation) or of one without a squash key.
+     */
+    private throwIfStale(options?: DrawOptions): void {
+        if (options?.squashKey && options.drawGeneration !== undefined && options.drawGeneration !== this.drawGeneration) {
+            throw new CommandSquashedError("draw", options.squashKey);
+        }
+    }
+
+    /** Begin a draw: wait for anything already waiting to run (a newer draw), and stop if it was one */
+    private async startDraw(options: WorkerCommandOptions): Promise<DrawOptions> {
+        const run: DrawOptions = { ...options, drawGeneration: ++this.drawGeneration };
+        await nextTask();
+        this.throwIfStale(run);
+        return run;
+    }
 
     /**
      * Drawing this representation, latest wins: a draw or redraw started while an older one still waits for its
@@ -771,9 +808,11 @@ export class MoleculeRepresentation {
         return this.drawRun.run(options => this.drawOnce(options));
     }
 
-    private async drawOnce(options: WorkerCommandOptions) {
+    private async drawOnce(drawOptions: WorkerCommandOptions) {
         this.visible = true;
-        await this.applyColourRules();
+        const options = await this.startDraw(drawOptions);
+        await this.applyColourRules(options);
+        this.throwIfStale(options);
         const objects = await this.getBufferObjects(undefined, undefined, options);
         this.buildBuffers(objects);
         const atomBuffers = await this.parentMolecule.gemmiAtomsForCid(this.styleIsCombinedRepresentation ? "/*/*/*/*" : this.cid, true);
@@ -811,9 +850,11 @@ export class MoleculeRepresentation {
         return this.drawRun.run(options => this.redrawOnce(options));
     }
 
-    private async redrawOnce(options: WorkerCommandOptions) {
+    private async redrawOnce(drawOptions: WorkerCommandOptions) {
         this.visible = true;
-        await this.applyColourRules();
+        const options = await this.startDraw(drawOptions);
+        await this.applyColourRules(options);
+        this.throwIfStale(options);
         const objects = await this.getBufferObjects(undefined, undefined, options);
         this.deleteBuffers();
         this.buildBuffers(objects);
@@ -1596,9 +1637,8 @@ export class MoleculeRepresentation {
      * @returns {libcootApi.InstancedMeshJS[]} The buffer objects for this representation
      */
     async getNucleotideRepresentationBuffers(cidSelection: string, numbering?: OwnerNumbering, options?: WorkerCommandOptions): Promise<PickableMesh[]> {
-        const style = this.useDefaultM2tParams
-            ? this.parentMolecule.defaultM2tParams.nucleotideRibbonStyle
-            : this.m2tParams.nucleotideRibbonStyle;
+        // Coot has sticks and dishes; blocks are only Moorhen's (utils/ribbons/ribbonBases.ts), so sticks here
+        const style = this.nucleotideRibbonStyle === "DishyBases" ? "DishyBases" : "StickBases";
 
         await Promise.all([
             this.workerCommand.M2T_updateFloatParameter(this.parentMolecule.molNo, "cylindersStyleCylinderRadius", style === "StickBases" ? 0.35 : 0.2),
@@ -1650,6 +1690,22 @@ export class MoleculeRepresentation {
         return objects;
     }
 
+    /** The style of a ribbon's nucleotide bases */
+    get nucleotideRibbonStyle(): NucleotideBaseStyle {
+        return this.useDefaultM2tParams ? this.parentMolecule.defaultM2tParams.nucleotideRibbonStyle : this.m2tParams.nucleotideRibbonStyle;
+    }
+
+    /**
+     * Whether this representation is drawn by Moorhen's own ribbons (utils/ribbons) with nothing asked of Coot for
+     * each draw: Ribbons, Worm and the nucleotide "Bases" style, unless coloured by electrostatics (Coot's). The
+     * header's secondary structure without get_ribbon_secondary_structure in the wasm also falls back to Coot, which
+     * only shows when drawing (getM2TRepresentationBuffers).
+     */
+    drawsOwnRibbons(): boolean {
+        if (!ribbonSettings.enabled || !OWN_RIBBON_STYLES.includes(this.style)) return false;
+        return !(this.colourRules ?? []).some(rule => rule.ruleType === "electrostatics");
+    }
+
     /**
      * The style Moorhen's own ribbons (utils/ribbons) are drawn with: Coot's M2T ribbon
      * parameters, or a worm's options.
@@ -1686,19 +1742,15 @@ export class MoleculeRepresentation {
         style: string,
         cidSelection: string,
         restrictSelection: string,
-        m2tSelection: string
+        options?: DrawOptions
     ): Promise<PickableMesh[] | null> {
-        const built = await this.buildRibbons(style, cidSelection, restrictSelection);
+        const built = await this.buildRibbons(style, cidSelection, restrictSelection, options);
         if (!built) return null;
         const { mesh, owners } = built;
-        const molecule = this.parentMolecule;
-        const isWorm = style === "Worm";
-
-        // A nucleic acid ribbon comes with its bases, drawn by Coot as before; the two light
-        // together when either is hovered (highlightGroup.ts), numbered from one table.
-        const withBases = !isWorm && molecule.hasDNA;
+        // Nucleotide bases are in the same mesh as the ribbon (buildRibbons), so they light with their residue's
+        // piece of ribbon without a highlight group.
         const numbering = newOwnerNumbering();
-        const highlightGroup = withBases ? `ribbon-and-bases-${guid()}` : null;
+        const highlightGroup: string | null = null;
         const ribbonMesh: libcootApi.SimpleMeshJS = {
             prim_types: [["TRIANGLES"]],
             idx_tri: [[mesh.indices]],
@@ -1712,22 +1764,15 @@ export class MoleculeRepresentation {
         const ribbonObjects: PickableMesh[] = mesh.positions.length > 0
             ? [{ ...ribbonMesh, pick_info: pickInfo ? { ...pickInfo, highlight_group: highlightGroup } : {} }]
             : [];
-        if (!withBases) return ribbonObjects;
-
-        // Nucleotides first, as getM2TRepresentationBuffers orders them.
-        const nucleotideObjects = (await this.getNucleotideRepresentationBuffers(m2tSelection, numbering)).map(object =>
-            Object.keys(object.pick_info ?? {}).length > 0
-                ? { ...object, pick_info: { ...object.pick_info, highlight_group: highlightGroup } }
-                : object
-        );
-        return [...nucleotideObjects, ...ribbonObjects];
+        return ribbonObjects;
     }
 
     /** The mesh of Moorhen's own ribbons or worm (see getRibbonBuffers), or null where Coot's should be used. */
     async buildRibbons(
         style: string,
         cidSelection: string,
-        restrictSelection?: string | null
+        restrictSelection?: string | null,
+        options?: DrawOptions
     ): Promise<{ mesh: RibbonMesh; owners: string[] } | null> {
         const colourRules = this.colourRules ?? [];
         if (colourRules.some(rule => rule.ruleType === "electrostatics")) return null;
@@ -1736,14 +1781,11 @@ export class MoleculeRepresentation {
         const atoms = await molecule.gemmiAtomsForCid("/*/*/*/*");
         const trace = ribbonTraceForAtoms(atoms);
         const ssUsage = this.getM2tSsUsageScheme();
+        // Through the queue, and not squashable: the answer is kept (moorhenRibbons.ts) for every later draw.
         const fetchResidueSpecs = async (command: string, commandArgs: unknown[]) => {
             try {
-                const response = (await this.commandCentre.cootCommand(
-                    { returnType: "residue_specs", command, commandArgs },
-                    false
-                )) as moorhen.WorkerResponse<libcootApi.ResidueSpecJS[]>;
-                const result = response?.data?.result;
-                return result?.status === "Completed" && Array.isArray(result.result) ? result.result : null;
+                const result = await this.workerCommand.command<libcootApi.ResidueSpecJS[]>({ returnType: "residue_specs", command, commandArgs }, false);
+                return Array.isArray(result) ? result : null;
             } catch {
                 return null;
             }
@@ -1759,8 +1801,17 @@ export class MoleculeRepresentation {
             wormRadii = wormResidueRadii(options, needsBFactors ? molecule.getResidueBFactors() : []);
         }
 
+        // The last chance to stop before the work: a newer draw has made this one pointless
+        this.throwIfStale(options);
+        const ribbonStyle = this.getRibbonStyle(style);
+        // The bases: the ribbon's, in the ribbon's base style, or alone (the "Bases" style, dishes)
+        const basesOnly = style === "DishyBases";
+        const baseKind = basesOnly ? "DishyBases" : this.nucleotideRibbonStyle;
+        const bases = isWorm || baseKind === "None" ? null : { kind: baseKind, sides: ribbonStyle.profileVertices };
         return buildRibbonMesh(trace, {
-            style: this.getRibbonStyle(style),
+            style: ribbonStyle,
+            bases,
+            ribbon: !basesOnly,
             secondaryStructure,
             secondaryStructureKey: `${ssUsage}`,
             selection: cidSelection || "/*/*/*/*",
@@ -1788,10 +1839,13 @@ export class MoleculeRepresentation {
     ): Promise<PickableMesh[]> {
         const { m2tStyle, m2tSelection } = this.getM2tArgs(style, cidSelection, restrictSelection);
 
-        // Ribbons and worms are Moorhen's own (utils/ribbons) unless that cannot be done here.
-        if ((style === "CRs" || style === "Worm") && ribbonSettings.enabled) {
-            const ribbons = await this.getRibbonBuffers(style, cidSelection, restrictSelection, m2tSelection);
+        // Ribbons, worms and bases are Moorhen's own (utils/ribbons) unless that cannot be done here.
+        if (OWN_RIBBON_STYLES.includes(style) && ribbonSettings.enabled) {
+            const ribbons = await this.getRibbonBuffers(style, cidSelection, restrictSelection, options);
             if (ribbons) return ribbons;
+            // Coot draws them after all, and needs the colour rules the draw left out for Moorhen's
+            await this.applyColourRules(options, true);
+            this.throwIfStale(options);
         }
 
         await this.applyM2tParams();
@@ -1822,7 +1876,8 @@ export class MoleculeRepresentation {
         // is hovered (highlightGroup.ts): numbered from one table, so their owner codes agree,
         // and in one highlight group.
         // A worm is a trace: no bases.
-        const withBases = m2tStyle === "Ribbon" && this.style !== "Worm" && this.parentMolecule.hasDNA;
+        const withBases =
+            m2tStyle === "Ribbon" && this.style !== "Worm" && this.parentMolecule.hasDNA && this.nucleotideRibbonStyle !== "None";
         const numbering = newOwnerNumbering();
         const highlightGroup = withBases ? `ribbon-and-bases-${guid()}` : null;
         // Coot gives a nucleotide the stretch of ribbon centred on its C3', which hands each
@@ -2361,12 +2416,18 @@ export class MoleculeRepresentation {
     /**
      * Apply the colour rules associated with this molecule representation
      */
-    async applyColourRules() {
+    async applyColourRules(options?: DrawOptions, forCoot: boolean = false) {
         // Bloboids take their colours with the request (getBloboidsBuffers).
         if (!this.styleHasColourRules || this.style === "bloboids") {
             return;
         }
+        // Moorhen's own ribbons colour themselves: Coot only needs the rules if it draws (getM2TRepresentationBuffers
+        // asks with forCoot if it falls back to Coot).
+        if (!forCoot && this.drawsOwnRibbons()) {
+            return;
+        }
 
+        this.throwIfStale(options);
         await this.workerCommand.delete_colour_rules(this.parentMolecule.molNo);
 
         if (this.colourRules?.length > 0) {
@@ -2377,11 +2438,13 @@ export class MoleculeRepresentation {
                 });
                 // FIXME: Here we just take applyColourToNonCarbonAtoms from the first colour rule but this needs
                 // to be done in a colour by colour basis.
+                this.throwIfStale(options);
                 await this.workerCommand.set_bond_colours(this.parentMolecule.molNo, colourObjectList, colourObjectList[0].applyColourToNonCarbonAtoms);
             }
             if (!this.styleIsCootBondRepresentation || this.styleIsCombinedRepresentation) {
                 for (let colourRuleIndex = 0; colourRuleIndex < this.colourRules.length; colourRuleIndex++) {
                     const colourRule = this.colourRules[colourRuleIndex];
+                    this.throwIfStale(options);
                     await colourRule.apply(this.style);
                 }
             }
@@ -2394,7 +2457,7 @@ export class MoleculeRepresentation {
      */
     async exportAsObj(): Promise<ArrayBuffer> {
         await this.applyColourRules();
-        if ((this.style === "CRs" || this.style === "Worm") && ribbonSettings.enabled) {
+        if (OWN_RIBBON_STYLES.includes(this.style) && ribbonSettings.enabled) {
             const built = await this.buildRibbons(this.style, this.cid);
             if (built) return exportRibbonMesh(built.mesh, "obj");
         }
@@ -2439,7 +2502,7 @@ export class MoleculeRepresentation {
          */
         let windingIsInverted = false;
         // Moorhen's own ribbons and worms export what is on screen (outward-facing already).
-        if ((this.style === "CRs" || this.style === "Worm") && ribbonSettings.enabled) {
+        if (OWN_RIBBON_STYLES.includes(this.style) && ribbonSettings.enabled) {
             const built = await this.buildRibbons(this.style, this.cid);
             if (built) return exportRibbonMesh(built.mesh, fileType);
         }

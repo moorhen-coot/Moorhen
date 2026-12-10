@@ -45,6 +45,11 @@ export type TraceSegment = {
     guide: Float64Array;
     /** Middle of the O3'(i-1)-P(i) link per residue (NaN where none), for nucleotides. */
     boundaryPoints?: Float64Array;
+    /**
+     * For nucleotides, per residue, the positions of the sugar and base atoms the bases are drawn from
+     * (ribbonBases.ts), by name ("C1'", "N9"...); "*" in old-style names is written "'".
+     */
+    nucleotideAtoms?: NucleotideAtoms[];
 };
 
 export type RibbonTrace = {
@@ -112,7 +117,36 @@ const parseResNo = (resNo: string): { seqNum: number; insCode: string } => {
 
 type ResidueAtoms = Map<string, TraceAtomInfo>;
 
-const WANTED = new Set(["CA", "N", "C", "O", "C3'", "C3*", "P", "O3'", "O3*"]);
+/** A nucleotide's sugar and base atoms by name, x y z each. */
+export type NucleotideAtoms = Record<string, [number, number, number]>;
+
+/** The atoms of a nucleotide its bases are drawn from: the sugar ring and the base's ring and substituent atoms. */
+const NUCLEOTIDE_ATOMS = [
+    "O4'",
+    "C1'",
+    "C2'",
+    "C3'",
+    "C4'",
+    "N1",
+    "C2",
+    "N3",
+    "C4",
+    "C5",
+    "C6",
+    "N7",
+    "C8",
+    "N9",
+    "O2",
+    "O4",
+    "N4",
+    "O6",
+    "N6",
+    "N2",
+    "C5M",
+    "C7",
+];
+
+const WANTED = new Set(["CA", "N", "C", "O", "C3*", "P", "O3'", "O3*", "O4*", "C1*", "C2*", "C4*", ...NUCLEOTIDE_ATOMS]);
 
 export const buildRibbonTrace = (atoms: ArrayLike<TraceAtomInfo>): RibbonTrace => {
     const segments: TraceSegment[] = [];
@@ -121,19 +155,24 @@ export const buildRibbonTrace = (atoms: ArrayLike<TraceAtomInfo>): RibbonTrace =
     let current: TraceSegment | null = null;
     let guide: number[] = [];
     let bpoints: number[] = [];
+    let nucleotideAtoms: NucleotideAtoms[] = [];
     let lastGuide: [number, number, number] | null = null;
     let lastO3: TraceAtomInfo | undefined;
 
     const finish = () => {
         if (current && current.residues.length > 0) {
             current.guide = Float64Array.from(guide);
-            if (current.kind === "nucleic") current.boundaryPoints = Float64Array.from(bpoints);
+            if (current.kind === "nucleic") {
+                current.boundaryPoints = Float64Array.from(bpoints);
+                current.nucleotideAtoms = nucleotideAtoms;
+            }
             segments.push(current);
             residueCount += current.residues.length;
         }
         current = null;
         guide = [];
         bpoints = [];
+        nucleotideAtoms = [];
         lastGuide = null;
         lastO3 = undefined;
     };
@@ -193,6 +232,12 @@ export const buildRibbonTrace = (atoms: ArrayLike<TraceAtomInfo>): RibbonTrace =
                 bpoints.push(NaN, NaN, NaN);
             }
             lastO3 = residueAtoms.get("O3'") ?? residueAtoms.get("O3*");
+            const named: NucleotideAtoms = {};
+            for (const name of NUCLEOTIDE_ATOMS) {
+                const a = residueAtoms.get(name) ?? (name.endsWith("'") ? residueAtoms.get(name.slice(0, -1) + "*") : undefined);
+                if (a) named[name] = [a.x, a.y, a.z];
+            }
+            nucleotideAtoms.push(named);
         }
         lastGuide = pos;
     };

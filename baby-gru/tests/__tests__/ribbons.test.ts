@@ -7,6 +7,7 @@
 import { describe, expect, it } from "@jest/globals";
 import { cidMatchesAtom, parseCid, parseMultiCid } from "../../src/utils/ribbons/cidMatcher";
 import { resetRibbonSecondaryStructureCall, ribbonSecondaryStructure } from "../../src/utils/ribbons/moorhenRibbons";
+import { DrawnBaseStyle, drawBases } from "../../src/utils/ribbons/ribbonBases";
 import { SecondaryStructureSource, buildRibbonMesh } from "../../src/utils/ribbons/ribbonBuilder";
 import {
     RIBBON_COIL,
@@ -523,5 +524,148 @@ describe("secondary structure from Coot", () => {
         expect(calls.filter(c => c.startsWith("get_ribbon")).length).toBe(1);
         expect(await ribbonSecondaryStructure({}, 3, 0, ["1"], fetch)).toBeNull();
         expect(await ribbonSecondaryStructure({}, 3, 1, ["1"], fetch)).toEqual({ kind: "none" });
+    });
+});
+
+/**
+ * A strand of nucleotides along x, each base a flat ring in the xy plane above its sugar: a purine's outline (9
+ * atoms round its two rings) or a pyrimidine's (6), on an ellipse, which is all the drawing needs.
+ */
+const PURINE = ["N9", "C8", "N7", "C5", "C6", "N1", "C2", "N3", "C4"];
+const PYRIMIDINE = ["N1", "C2", "N3", "C4", "C5", "C6"];
+const nucleotides = (names: string[]) => {
+    const atoms: TraceAtomInfo[] = [];
+    names.forEach((name, r) => {
+        const x0 = 6 * r;
+        atoms.push(atom("P", x0, 1, 0, r + 1, name), atom("C3'", x0 + 4, 1, 0, r + 1, name), atom("O3'", x0 + 5, 1, 0, r + 1, name));
+        atoms.push(atom("C4'", x0 + 3, 1.5, 0, r + 1, name), atom("O4'", x0 + 3.2, 2.8, 0, r + 1, name));
+        atoms.push(atom("C1'", x0 + 4.4, 3.3, 0, r + 1, name), atom("C2'", x0 + 5, 2.2, 0, r + 1, name));
+        if (name === "HOH") return;
+        const ring = ["DA", "DG", "A", "G", "PSU"].includes(name) ? PURINE : PYRIMIDINE;
+        ring.forEach((atomName, k) => {
+            const t = Math.PI * 1.5 + (2 * Math.PI * k) / ring.length;
+            atoms.push(atom(atomName, x0 + 4.4 + 1.3 * Math.cos(t), 6 + 2 * Math.sin(t), 0, r + 1, name));
+        });
+    });
+    return atoms;
+};
+
+/** The share of triangles whose winding agrees with their first vertex's normal. */
+const outwardShare = (m: RibbonMesh) => {
+    let agree = 0,
+        total = 0;
+    const p = m.positions,
+        n = m.normals;
+    for (let t = 0; t < m.indices.length; t += 3) {
+        const [a, b, c] = [m.indices[t], m.indices[t + 1], m.indices[t + 2]];
+        const e1 = [p[3 * b] - p[3 * a], p[3 * b + 1] - p[3 * a + 1], p[3 * b + 2] - p[3 * a + 2]];
+        const e2 = [p[3 * c] - p[3 * a], p[3 * c + 1] - p[3 * a + 1], p[3 * c + 2] - p[3 * a + 2]];
+        const f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        if (Math.hypot(...f) < 1e-9) continue;
+        total++;
+        if (f[0] * n[3 * a] + f[1] * n[3 * a + 1] + f[2] * n[3 * a + 2] > 0) agree++;
+    }
+    return agree / total;
+};
+
+describe("nucleotide bases", () => {
+    const trace = buildRibbonTrace(nucleotides(["DG", "DT", "DC", "DA", "HOH"]));
+    const none = { kind: "none" } as SecondaryStructureSource;
+    const options = {
+        style: style(),
+        secondaryStructure: none,
+        secondaryStructureKey: "none",
+        selection: "//A/2-3",
+        colourRules: [{ cid: "//A/3", rgba: [0, 1, 0, 1] }],
+    };
+    const styles: DrawnBaseStyle[] = ["StickBases", "DishyBases", "BaseBlocks"];
+
+    it("keeps the sugar and base atoms of each nucleotide", () => {
+        const atoms = trace.segments[0].nucleotideAtoms!;
+        expect(Object.keys(atoms[0]).sort()).toEqual([...PURINE, "C1'", "C2'", "C3'", "C4'", "O4'"].sort());
+        expect(atoms[1]["C1'"]).toEqual([6 + 4.4, 3.3, 0]);
+    });
+
+    it.each(styles)("%s: drawn with the ribbon, in each base's residue's colour and owned by it, facing out", async kind => {
+        const without = await buildRibbonMesh(trace, options);
+        const withBases = await buildRibbonMesh(trace, { ...options, bases: { kind, sides: 12 } });
+        const m = withBases.mesh;
+        const first = without.mesh.positions.length / 3;
+        expect(m.positions.length / 3).toBeGreaterThan(first);
+        const owned = new Set<number>();
+        for (let v = first; v < m.positions.length / 3; v++) {
+            owned.add(m.vertexOwners[v]);
+            if (withBases.owners[m.vertexOwners[v]] === "/1/A/3(DC)") expect(m.colours[4 * v + 1]).toBe(1);
+        }
+        expect([...owned].sort()).toEqual([0, 1]);
+        expect(
+            outwardShare(
+                drawBases(
+                    withBases.owners.map((_, o) => ({
+                        atoms: trace.segments[0].nucleotideAtoms![o + 1],
+                        resName: "DG",
+                        anchor: [0, 0, 0] as [number, number, number],
+                        colour: [1, 1, 1, 1],
+                        owner: o,
+                    })),
+                    { kind, sides: 12 }
+                )
+            )
+        ).toBeGreaterThan(0.99);
+    });
+
+    it("sticks run from the C3' on the ribbon to N1 of a purine and O4 of a pyrimidine (or the ring's far edge)", () => {
+        const atoms = trace.segments[0].nucleotideAtoms!;
+        const reach = (resName: string, r: number) => {
+            const m = drawBases([{ atoms: atoms[r], resName, anchor: atoms[r]["C3'"], colour: [1, 1, 1, 1], owner: 0 }], {
+                kind: "StickBases",
+                sides: 12,
+            });
+            // The ball's centre: the middle of its vertices (the last ones written)
+            const ball = m.positions.slice(3 * 24);
+            const c = [0, 1, 2].map(d => {
+                let t = 0;
+                for (let k = d; k < ball.length; k += 3) t += ball[k];
+                return t / (ball.length / 3);
+            });
+            return c;
+        };
+        expect(reach("DG", 0)[1]).toBeCloseTo(atoms[0]["N1"][1], 1);
+        // A modified purine with no tip of its own: the ring atom furthest from its glycosidic one
+        const far = reach("XYZ", 0);
+        expect(far[1]).toBeGreaterThan(6);
+    });
+
+    it("dishes sit on the base's centre in its plane, as Coot's", () => {
+        const atoms = trace.segments[0].nucleotideAtoms!;
+        const m = drawBases([{ atoms: atoms[0], resName: "DG", anchor: atoms[0]["C3'"], colour: [1, 1, 1, 1], owner: 0 }], {
+            kind: "DishyBases",
+            sides: 12,
+        });
+        // The dish comes first: a purine's is 3.4 across in the plane (z = 0) and 0.14 of that thick
+        const dishVerts = (24 + 1) * (24 / 4 + 1);
+        let zMax = 0,
+            rMax = 0;
+        for (let v = 0; v < dishVerts; v++) {
+            zMax = Math.max(zMax, Math.abs(m.positions[3 * v + 2]));
+            rMax = Math.max(rMax, Math.hypot(m.positions[3 * v] - 4.4, m.positions[3 * v + 1] - 6));
+        }
+        expect(zMax).toBeCloseTo(0.14 * 3.4, 2);
+        expect(rMax).toBeGreaterThan(3.3);
+        expect(rMax).toBeLessThan(3.5);
+    });
+
+    it("draws the bases alone, without the ribbon, and nothing for a nucleotide with no rings", async () => {
+        const alone = await buildRibbonMesh(trace, {
+            ...options,
+            selection: "//A",
+            bases: { kind: "DishyBases", sides: 12 },
+            ribbon: false,
+        });
+        const withRibbon = await buildRibbonMesh(trace, { ...options, selection: "//A", bases: { kind: "DishyBases", sides: 12 } });
+        const ribbonOnly = await buildRibbonMesh(trace, { ...options, selection: "//A" });
+        expect(alone.mesh.positions.length).toBe(withRibbon.mesh.positions.length - ribbonOnly.mesh.positions.length);
+        // Five nucleotides drawn, four with bases (the fifth has no ring atoms)
+        expect(new Set(alone.mesh.vertexOwners).size).toBe(4);
     });
 });

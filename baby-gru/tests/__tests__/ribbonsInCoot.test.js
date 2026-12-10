@@ -8,6 +8,7 @@ import { MoorhenMolecule } from "../../src/utils/MoorhenMolecule"
 import { MoleculeRepresentation } from "../../src/utils/Representation/MoorhenMoleculeRepresentation"
 import { ribbonSettings } from "../../src/utils/ribbons/moorhenRibbons"
 import { MockMoorhenCommandCentre } from "../__mocks__/mockMoorhenCommandCentre"
+import { WorkerWrapper } from "../../src/InstanceManager/CommandCentre/WorkerWrapper"
 import { _MoorhenReduxStore as MoorhenReduxStore } from "../../src/store/MoorhenReduxStore"
 import moorhen_test_use_gemmi from '../MoorhenTestsSettings'
 
@@ -74,6 +75,7 @@ describe("Moorhen's ribbons in Moorhen", () => {
         molecules_container = new cootModule.molecules_container_js(false)
         molecules_container.set_use_gemmi(moorhen_test_use_gemmi)
         mockMoorhenInstance.commandCentre = new MockMoorhenCommandCentre(molecules_container, cootModule)
+        mockMoorhenInstance.workerCommand = new WorkerWrapper(mockMoorhenInstance.commandCentre)
     })
 
     test("draw a protein, owning every vertex by residue", async () => {
@@ -132,13 +134,31 @@ describe("Moorhen's ribbons in Moorhen", () => {
         expect(worm.vert_tri[0][0].length).toBeGreaterThan(1000)
     })
 
-    test("draw nucleic acid with its bases, lighting together", async () => {
+    test("draw nucleic acid with its bases in one mesh, in each style, and the bases on their own", async () => {
         const molecule = await load('3L1P.pdb')
         expect(molecule.hasDNA).toBeTruthy()
-        const { objects } = await buffers(representation(molecule), true)
-        expect(objects.length).toBe(2)
-        const groups = objects.map(o => o.pick_info?.highlight_group).filter(Boolean)
-        expect(new Set(groups).size).toBe(1)
+        const rep = representation(molecule)
+        const vertices = {}
+        for (const style of ["StickBases", "DishyBases", "BaseBlocks"]) {
+            molecule.defaultM2tParams = { ...molecule.defaultM2tParams, nucleotideRibbonStyle: style }
+            const { objects } = await buffers(rep, true)
+            expect(objects.length).toBe(1)
+            vertices[style] = ribbonOf(objects).vert_tri[0][0].length / 3
+        }
+        expect(vertices.DishyBases).toBeGreaterThan(vertices.BaseBlocks)
+        expect(vertices.BaseBlocks).toBeGreaterThan(vertices.StickBases)
+        // "None": the ribbon alone, as a worm's length of it would be with no bases
+        molecule.defaultM2tParams = { ...molecule.defaultM2tParams, nucleotideRibbonStyle: "None" }
+        const plain = ribbonOf((await buffers(rep, true)).objects).vert_tri[0][0].length / 3
+        expect(plain).toBeLessThan(vertices.StickBases)
+        expect(plain).toBe((await rep.buildRibbons("CRs", "/*/*/*/*")).mesh.positions.length / 3)
+        molecule.defaultM2tParams = { ...molecule.defaultM2tParams, nucleotideRibbonStyle: "StickBases" }
+        // The "Bases" style: dishes on the nucleotides alone, no ribbon, no protein
+        const bases = ribbonOf((await buffers(representation(molecule, "DishyBases"), true)).objects)
+        const tags = bases.pick_info.pick_point_tags
+        expect(tags.length).toBeGreaterThan(20)
+        expect(tags.every(t => /\/[MN]\//.test(t))).toBe(true)
+        expect(bases.vert_tri[0][0].length / 3).toBeLessThan(vertices.DishyBases)
     })
 
     test("export what is drawn", async () => {
@@ -164,13 +184,7 @@ describe("Moorhen's ribbons in Moorhen", () => {
             for (let k = 0; k < 3; k++) times.push((await buffers(rep, true)).ms.toFixed(0))
             const coot = []
             for (let k = 0; k < 2; k++) coot.push((await buffers(rep, false)).ms.toFixed(0))
-            let bases = ""
-            if (molecule.hasDNA) {
-                const start = performance.now()
-                await rep.getNucleotideRepresentationBuffers("//")
-                bases = ` (bases, by Coot, ${(performance.now() - start).toFixed(0)} ms of that)`
-            }
-            console.log(`${file}: Moorhen ribbons ${times.join(", ")} ms${bases}; Coot ${coot.join(", ")} ms`)
+            console.log(`${file}: Moorhen ribbons ${times.join(", ")} ms; Coot ${coot.join(", ")} ms`)
         }
     })
 })
