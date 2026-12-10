@@ -15,6 +15,7 @@ import {
     RIBBON_NUCLEIC,
     RIBBON_STRAND,
     RibbonMesh,
+    RibbonShape,
     RibbonStyle,
     defaultRibbonStyle,
     drawRibbons,
@@ -73,6 +74,18 @@ const draw = (drawn: Uint8Array, st: RibbonStyle, classes = CLASSES, guide = pro
         st
     );
 
+/**
+ * How many vertices a ring of a residue's piece has: a coil's goes evenly round (M), a helix's or strand's goes
+ * round four sides, each with its own corner points (rounded and square: M/4 + 1 a side; piped: tubes of
+ * max(7, M - 1) points at the edges and M/4 + 1 across each face).
+ */
+const ringSize = (cls: number, st: RibbonStyle) => {
+    const M = Math.max(8, 4 * Math.round(st.profileVertices / 4));
+    if (cls !== RIBBON_HELIX && cls !== RIBBON_STRAND) return M;
+    const shape = (cls === RIBBON_HELIX ? st.helixShape : st.strandShape) ?? "rounded";
+    return shape === "piped" ? 2 * Math.max(7, M - 1) + 2 * (M / 4 + 1) : M + 4;
+};
+
 const key = (m: RibbonMesh, v: number) =>
     `${m.positions[3 * v].toFixed(4)},${m.positions[3 * v + 1].toFixed(4)},${m.positions[3 * v + 2].toFixed(4)}`;
 
@@ -97,33 +110,43 @@ describe("splines", () => {
     });
 });
 
+/** The fraction of triangles that face the way their first vertex's normal does. */
+const normalsAgree = (m: RibbonMesh) => {
+    const p = m.positions,
+        n = m.normals;
+    let agree = 0,
+        total = 0;
+    for (let t = 0; t < m.indices.length; t += 3) {
+        const [a, b, c] = [m.indices[t], m.indices[t + 1], m.indices[t + 2]];
+        const e1 = [p[3 * b] - p[3 * a], p[3 * b + 1] - p[3 * a + 1], p[3 * b + 2] - p[3 * a + 2]];
+        const e2 = [p[3 * c] - p[3 * a], p[3 * c + 1] - p[3 * a + 1], p[3 * c + 2] - p[3 * a + 2]];
+        const f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        if (Math.hypot(...f) < 1e-9) continue;
+        total++;
+        if (f[0] * n[3 * a] + f[1] * n[3 * a + 1] + f[2] * n[3 * a + 2] > 0) agree++;
+    }
+    return agree / total;
+};
+
+/** Whether every vertex of `coarse` is a vertex of `fine` (to 1e-4 Å). */
+const coarseInFine = (coarse: RibbonMesh, fine: RibbonMesh) => {
+    const fineKeys = new Set(Array.from({ length: fine.positions.length / 3 }, (_, v) => key(fine, v)));
+    for (let v = 0; v < coarse.positions.length / 3; v++) if (!fineKeys.has(key(coarse, v))) return false;
+    return fine.positions.length > coarse.positions.length;
+};
+
 describe("ribbon geometry", () => {
     it("is closed and faces outwards", () => {
         const m = draw(allDrawn(N), style());
         expect(signedVolume(m)).toBeGreaterThan(0);
         // Every vertex normal agrees with the triangles around it.
-        const p = m.positions,
-            n = m.normals;
-        let agree = 0,
-            total = 0;
-        for (let t = 0; t < m.indices.length; t += 3) {
-            const [a, b, c] = [m.indices[t], m.indices[t + 1], m.indices[t + 2]];
-            const e1 = [p[3 * b] - p[3 * a], p[3 * b + 1] - p[3 * a + 1], p[3 * b + 2] - p[3 * a + 2]];
-            const e2 = [p[3 * c] - p[3 * a], p[3 * c + 1] - p[3 * a + 1], p[3 * c + 2] - p[3 * a + 2]];
-            const f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-            if (Math.hypot(...f) < 1e-9) continue;
-            total++;
-            if (f[0] * n[3 * a] + f[1] * n[3 * a + 1] + f[2] * n[3 * a + 2] > 0) agree++;
-        }
-        expect(agree / total).toBeGreaterThan(0.99);
+        expect(normalsAgree(m)).toBeGreaterThan(0.99);
     });
 
     it("has the same shape at any sampling: every coarse vertex is a fine vertex", () => {
-        const coarse = draw(allDrawn(N), style({ samplesPerResidue: 4 }));
-        const fine = draw(allDrawn(N), style({ samplesPerResidue: 8 }));
-        const fineKeys = new Set(Array.from({ length: fine.positions.length / 3 }, (_, v) => key(fine, v)));
-        for (let v = 0; v < coarse.positions.length / 3; v++) expect(fineKeys.has(key(coarse, v))).toBe(true);
-        expect(fine.positions.length).toBeGreaterThan(coarse.positions.length);
+        expect(coarseInFine(draw(allDrawn(N), style({ samplesPerResidue: 4 })), draw(allDrawn(N), style({ samplesPerResidue: 8 })))).toBe(
+            true
+        );
     });
 
     it("draws part of a chain exactly where the whole chain goes", () => {
@@ -184,48 +207,44 @@ describe("ribbon geometry", () => {
         const st = style();
         const lastStrand = 29;
         const full = draw(allDrawn(N), st);
-        const fullWidths = halfWidthsAlong(full, lastStrand, 12);
+        const P = ringSize(RIBBON_STRAND, st);
+        const fullWidths = halfWidthsAlong(full, lastStrand, P);
         expect(Math.max(...fullWidths)).toBeGreaterThan(st.arrowHalfWidth * 0.99);
         expect(Math.min(...fullWidths)).toBeLessThan(st.coilRadius * 1.5);
         // Drawn up to the middle of the strand: the last drawn residue is an arrowhead.
         const part = new Uint8Array(N);
         for (let i = 0; i <= 26; i++) part[i] = 1;
         const cut = draw(part, st);
-        const cutWidths = halfWidthsAlong(cut, 26, 12);
+        const cutWidths = halfWidthsAlong(cut, 26, P);
         expect(Math.max(...cutWidths)).toBeGreaterThan(st.arrowHalfWidth * 0.99);
         // ... which it is not when the whole strand is drawn.
-        expect(Math.max(...halfWidthsAlong(full, 26, 12))).toBeLessThan(st.arrowHalfWidth * 0.9);
+        expect(Math.max(...halfWidthsAlong(full, 26, P))).toBeLessThan(st.arrowHalfWidth * 0.9);
     });
 
-    it("joins coil to strand without a step: where pieces meet, their rings coincide", () => {
-        const m = draw(allDrawn(N), style());
-        const M = 12;
-        // Where the owner changes, the ring before ends one piece and the ring after starts the
-        // next - except after the first piece (which ends with its start cap) and at the
-        // arrowhead, whose base is a step by design.
-        let checked = 0;
-        for (let b = M; b + M <= m.vertexOwners.length; b++) {
-            const o0 = m.vertexOwners[b - 1],
-                o1 = m.vertexOwners[b];
-            if (o0 === o1 || o0 === 0 || o1 === 29) continue;
-            let d = 0;
-            for (let k = 0; k < M; k++) {
-                const v = b - M + k,
-                    w = b + k;
-                d = Math.max(
-                    d,
-                    Math.hypot(
-                        m.positions[3 * v] - m.positions[3 * w],
-                        m.positions[3 * v + 1] - m.positions[3 * w + 1],
-                        m.positions[3 * v + 2] - m.positions[3 * w + 2]
-                    )
-                );
+    it.each(["rounded", "square", "piped"] as RibbonShape[])(
+        "joins coil to helix and strand without a step, %s: where pieces meet, their rings are the same points",
+        shape => {
+            const st = style({ helixShape: shape, strandShape: shape });
+            const m = draw(allDrawn(N), st);
+            // Where the owner changes, the ring before ends one piece and the ring after starts the next - except
+            // after the first piece (which ends with its start cap) and at the arrowhead, whose base is a step by
+            // design. A coil's ring and a helix's or strand's have different numbers of vertices (the corners of
+            // its sides are doubled) but the same points.
+            let checked = 0;
+            for (let b = 1; b < m.vertexOwners.length; b++) {
+                const o0 = m.vertexOwners[b - 1],
+                    o1 = m.vertexOwners[b];
+                if (o0 === o1 || o0 === 0 || o1 === 29) continue;
+                const P0 = ringSize(CLASSES[o0], st),
+                    P1 = ringSize(CLASSES[o1], st);
+                const before = new Set(Array.from({ length: P0 }, (_, k) => key(m, b - P0 + k)));
+                const after = new Set(Array.from({ length: P1 }, (_, k) => key(m, b + k)));
+                expect([...after].sort()).toEqual([...before].sort());
+                checked++;
             }
-            expect(d).toBeLessThan(1e-4);
-            checked++;
+            expect(checked).toBeGreaterThan(20);
         }
-        expect(checked).toBeGreaterThan(20);
-    });
+    );
 
     it("does not flip in a helix or strand: the width direction turns less than 90 degrees a residue", () => {
         const prepared = prepareSegment({ guide: proteinTrace(), classes: Uint8Array.from(CLASSES) });
@@ -299,6 +318,154 @@ const atom = (
     res_no: String(resNo),
     res_name: resName,
     ...extra,
+});
+
+describe("cross sections and colours of helices and strands", () => {
+    const SHAPES: RibbonShape[] = ["rounded", "square", "piped"];
+    const HELIX_MID = 13,
+        STRAND_MID = 26,
+        COIL = [3, 21, 32];
+    const INSIDE = [1, 0, 0, 1],
+        HELIX_EDGE = [0, 1, 0, 1],
+        STRAND_EDGE = [0, 0, 1, 1];
+    const colourOf = (m: RibbonMesh, v: number) => Array.from(m.colours.slice(4 * v, 4 * v + 4));
+    const same = (a: number[], b: ArrayLike<number>) => a.every((x, k) => Math.abs(x - b[k]) < 1e-6);
+    const verticesOf = (m: RibbonMesh, owner: number) => {
+        const vs: number[] = [];
+        for (let v = 0; v < m.vertexOwners.length; v++) if (m.vertexOwners[v] === owner) vs.push(v);
+        return vs;
+    };
+    const coloured = (shape: RibbonShape = "rounded") =>
+        style({
+            helixShape: shape,
+            strandShape: shape,
+            helixInsideColour: INSIDE,
+            helixEdgeColour: HELIX_EDGE,
+            strandEdgeColour: STRAND_EDGE,
+        });
+
+    it.each(SHAPES)("%s: is closed, faces outwards, and has the same shape at any sampling", shape => {
+        const st = style({ helixShape: shape, strandShape: shape });
+        const m = draw(allDrawn(N), st);
+        expect(signedVolume(m)).toBeGreaterThan(0);
+        expect(normalsAgree(m)).toBeGreaterThan(0.99);
+        expect(coarseInFine(draw(allDrawn(N), { ...st, samplesPerResidue: 4 }), draw(allDrawn(N), { ...st, samplesPerResidue: 8 }))).toBe(
+            true
+        );
+    });
+
+    it("square sections have sharp edges, rounded ones do not", () => {
+        // Each side of a section has its own corner points: two vertices in one place, with the normals of the
+        // two sides meeting there - at right angles when square, the same when rounded.
+        const cornerNormalDots = (shape: RibbonShape) => {
+            const m = draw(allDrawn(N), style({ strandShape: shape }));
+            const byKey = new Map<string, number[]>();
+            for (const v of verticesOf(m, STRAND_MID)) {
+                const k = key(m, v);
+                byKey.set(k, [...(byKey.get(k) ?? []), v]);
+            }
+            const dots: number[] = [];
+            for (const vs of byKey.values()) {
+                if (vs.length !== 2) continue;
+                const [a, b] = vs;
+                dots.push(
+                    m.normals[3 * a] * m.normals[3 * b] +
+                        m.normals[3 * a + 1] * m.normals[3 * b + 1] +
+                        m.normals[3 * a + 2] * m.normals[3 * b + 2]
+                );
+            }
+            return dots;
+        };
+        const square = cornerNormalDots("square"),
+            rounded = cornerNormalDots("rounded");
+        expect(square.length).toBeGreaterThan(8);
+        expect(Math.max(...square.map(Math.abs))).toBeLessThan(0.05);
+        expect(rounded.length).toBeGreaterThan(8);
+        expect(Math.min(...rounded)).toBeGreaterThan(0.99);
+    });
+
+    it("piped sections are thicker at the edges than across the middle", () => {
+        // Within a ring of the middle of the strand: the vertices furthest across the strand (the tubes) stand
+        // further off the centre plane than those nearest the middle (the band).
+        const st = style({ strandShape: "piped" });
+        const m = draw(allDrawn(N), st);
+        const prepared = prepareSegment({ guide: proteinTrace(), classes: Uint8Array.from(CLASSES) });
+        const W = [prepared.wid[3 * STRAND_MID], prepared.wid[3 * STRAND_MID + 1], prepared.wid[3 * STRAND_MID + 2]];
+        const P = ringSize(RIBBON_STRAND, st);
+        const first = m.vertexOwners.indexOf(STRAND_MID);
+        // The ring through the residue's knot: the middle one of its piece.
+        const rings = Math.floor(verticesOf(m, STRAND_MID).length / P);
+        const r0 = first + P * Math.floor(rings / 2);
+        const pts = Array.from({ length: P }, (_, k) => [0, 1, 2].map(d => m.positions[3 * (r0 + k) + d]));
+        const centre = [0, 1, 2].map(d => pts.reduce((s, p) => s + p[d], 0) / P);
+        const across = pts.map(p => (p[0] - centre[0]) * W[0] + (p[1] - centre[1]) * W[1] + (p[2] - centre[2]) * W[2]);
+        const off = pts.map((p, k) => {
+            const d = [0, 1, 2].map(i => p[i] - centre[i] - across[k] * W[i]);
+            return Math.hypot(...d);
+        });
+        const halfWidth = Math.max(...across.map(Math.abs));
+        const middle = Math.max(...off.filter((_, k) => Math.abs(across[k]) < 0.3 * halfWidth));
+        const edges = Math.max(...off.filter((_, k) => Math.abs(across[k]) > 0.7 * halfWidth));
+        expect(edges).toBeGreaterThan(1.8 * middle);
+    });
+
+    it.each(SHAPES)("%s: colours the inside of a helix, the edges of helices and strands, and nothing of the coil", shape => {
+        const m = draw(allDrawn(N), coloured(shape));
+        const base = colours(N);
+        // The helix: its inside face, its edges, and the rest (the outside face) in the residue's own colour.
+        const guide = proteinTrace();
+        const axis = [guide[3 * 8] + 2.3, guide[3 * 8 + 1]]; // the ideal helix runs along z through here
+        const radial = (v: number) => Math.hypot(m.positions[3 * v] - axis[0], m.positions[3 * v + 1] - axis[1]);
+        const inside: number[] = [],
+            outside: number[] = [];
+        let edge = 0;
+        for (const v of verticesOf(m, HELIX_MID)) {
+            const c = colourOf(m, v);
+            if (same(INSIDE, c)) inside.push(radial(v));
+            else if (same(HELIX_EDGE, c)) edge++;
+            else if (same(c, base.slice(4 * HELIX_MID, 4 * HELIX_MID + 4))) outside.push(radial(v));
+        }
+        expect(inside.length).toBeGreaterThan(10);
+        expect(outside.length).toBeGreaterThan(10);
+        expect(edge).toBeGreaterThan(10);
+        const mean = (xs: number[]) => xs.reduce((s, x) => s + x, 0) / xs.length;
+        expect(mean(inside)).toBeLessThan(mean(outside) - 0.2);
+        // The strand: edges, and faces in the residue's colour; no helix colours.
+        const strand = verticesOf(m, STRAND_MID).map(v => colourOf(m, v));
+        expect(strand.filter(c => same(STRAND_EDGE, c)).length).toBeGreaterThan(10);
+        expect(strand.filter(c => same(c, base.slice(4 * STRAND_MID, 4 * STRAND_MID + 4))).length).toBeGreaterThan(10);
+        expect(strand.some(c => same(INSIDE, c) || same(HELIX_EDGE, c))).toBe(false);
+        // The coil: its own colour throughout.
+        for (const o of COIL) for (const v of verticesOf(m, o)) expect(same(colourOf(m, v), base.slice(4 * o, 4 * o + 4))).toBe(true);
+    });
+
+    it("fades the colours in from the coil, as the shape does", () => {
+        // The helix's first residue starts from the coil's circle in its own colour and grows its colours with its
+        // shape: in between, colours part way.
+        const m = draw(allDrawn(N), coloured());
+        const own = Array.from(colours(N).slice(4 * 8, 4 * 9));
+        const coilKeys = new Set(verticesOf(m, 7).map(v => key(m, v)));
+        let atJoin = 0,
+            between = 0;
+        for (const v of verticesOf(m, 8)) {
+            const c = colourOf(m, v);
+            if (coilKeys.has(key(m, v))) {
+                expect(same(own, c)).toBe(true);
+                atJoin++;
+            } else if (![own, INSIDE, HELIX_EDGE].some(x => same(x, c))) between++;
+        }
+        expect(atJoin).toBeGreaterThan(8);
+        expect(between).toBeGreaterThan(8);
+    });
+
+    it("draws exactly the same shape with colours as without", () => {
+        for (const shape of SHAPES) {
+            const plain = draw(allDrawn(N), style({ helixShape: shape, strandShape: shape }));
+            const withColours = draw(allDrawn(N), coloured(shape));
+            expect(Array.from(withColours.positions)).toEqual(Array.from(plain.positions));
+            expect(Array.from(withColours.indices)).toEqual(Array.from(plain.indices));
+        }
+    });
 });
 
 describe("ribbon traces", () => {

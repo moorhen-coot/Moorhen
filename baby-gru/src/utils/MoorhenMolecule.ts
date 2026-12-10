@@ -14,7 +14,14 @@ import { webGL } from "../types/mgWebGL";
 import { moorhen } from "../types/moorhen";
 import { privateer } from "../types/privateer";
 import { ColourRule, ColourRuleType } from "./MoorhenColourRule";
-import { MoleculeRepresentation, RepresentationStyles, gaussianSurfSettings, m2tParameters, residueEnvironmentOptions } from "./Representation/MoorhenMoleculeRepresentation";
+import {
+    MoleculeRepresentation,
+    RepresentationStyles,
+    defaultRibbonLookParams,
+    gaussianSurfSettings,
+    m2tParameters,
+    residueEnvironmentOptions,
+} from "./Representation/MoorhenMoleculeRepresentation";
 import type { wormOptions } from "./Representation/wormRadii";
 import { cidBuildParams } from "./Representation/RepresentationBuilder";
 import {
@@ -272,6 +279,7 @@ export class MoorhenMolecule {
             nucleotideRibbonStyle: "StickBases",
             dishStyleAngularSampling: 32,
             ssUsageScheme: 2,
+            ...defaultRibbonLookParams(),
         };
         this.defaultResidueEnvironmentOptions = {
             maxDist: 3.5,

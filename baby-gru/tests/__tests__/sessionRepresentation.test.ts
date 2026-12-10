@@ -109,6 +109,34 @@ describe("the representation message", () => {
     });
 });
 
+describe("the ribbon parameters", () => {
+    const M2tParameters = schema.lookupType("M2tParameters");
+
+    it("declares every ribbon parameter a representation and a molecule have", () => {
+        // The cross sections and colours of helices and strands too, which are not Coot's
+        const { defaultRibbonLookParams } = require("../../src/utils/Representation/MoorhenMoleculeRepresentation");
+        for (const field of Object.keys(defaultRibbonLookParams())) expect(M2tParameters.fields[field]).toBeDefined();
+    });
+
+    it("carries the cross sections and colours through an encode and decode, and reads an older session as none", () => {
+        const look = {
+            ribbonStyleHelixShape: "piped",
+            ribbonStyleStrandShape: "square",
+            ribbonStyleHelixInsideColour: "#12ab34",
+            ribbonStyleHelixEdgeColour: "",
+            ribbonStyleStrandEdgeColour: "#000000",
+        };
+        const restored = M2tParameters.toObject(M2tParameters.decode(M2tParameters.encode(M2tParameters.create(look)).finish()), {
+            defaults: true,
+        });
+        expect(restored).toMatchObject(look);
+        const older = M2tParameters.toObject(
+            M2tParameters.decode(M2tParameters.encode(M2tParameters.create({ ribbonStyleHelixWidth: 1.2 })).finish())
+        );
+        expect(older.ribbonStyleHelixShape).toBeUndefined();
+    });
+});
+
 describe("the map message", () => {
     const MapData = schema.lookupType("MapDataSession");
 

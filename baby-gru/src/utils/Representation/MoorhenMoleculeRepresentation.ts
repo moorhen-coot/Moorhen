@@ -23,7 +23,7 @@ import { wholeMeshPickInfo } from "../../WebGLgComponents/wholeMeshPick";
 import { type OwnerNumbering, newOwnerNumbering, ownedMeshPickInfo } from "../../WebGLgComponents/ownedMeshPick";
 import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwners";
 import { atomKey, buildRibbonMesh } from "../ribbons/ribbonBuilder";
-import { RibbonMesh, RibbonStyle, defaultRibbonStyle } from "../ribbons/ribbonGeometry";
+import { RibbonMesh, RibbonShape, RibbonStyle, defaultRibbonStyle } from "../ribbons/ribbonGeometry";
 import { exportRibbonMesh } from "../ribbons/ribbonExport";
 import type { NucleotideBaseStyle } from "../ribbons/ribbonBases";
 
@@ -150,6 +150,41 @@ export type m2tParameters = {
     nucleotideRibbonStyle: NucleotideBaseStyle;
     dishStyleAngularSampling: number;
     ssUsageScheme: number;
+    /** Cross section of helices and strands in Moorhen's own ribbons: "rounded", "square" or "piped" (a tube down each edge) */
+    ribbonStyleHelixShape?: RibbonShape;
+    ribbonStyleStrandShape?: RibbonShape;
+    /** Optional colours ("#rrggbb", "" for none) of the inside face of helices and the edges of helices and strands */
+    ribbonStyleHelixInsideColour?: string;
+    ribbonStyleHelixEdgeColour?: string;
+    ribbonStyleStrandEdgeColour?: string;
+};
+
+/** The ribbon cross sections and colours not sent to Coot (applyM2tParams) */
+export const defaultRibbonLookParams = (): Pick<
+    m2tParameters,
+    | "ribbonStyleHelixShape"
+    | "ribbonStyleStrandShape"
+    | "ribbonStyleHelixInsideColour"
+    | "ribbonStyleHelixEdgeColour"
+    | "ribbonStyleStrandEdgeColour"
+> => ({
+    ribbonStyleHelixShape: "rounded",
+    ribbonStyleStrandShape: "rounded",
+    ribbonStyleHelixInsideColour: "",
+    ribbonStyleHelixEdgeColour: "",
+    ribbonStyleStrandEdgeColour: "",
+});
+
+const RIBBON_SHAPES: readonly RibbonShape[] = ["rounded", "square", "piped"];
+
+/** A ribbon shape parameter as a RibbonShape, "rounded" for anything else (older sessions have none) */
+const ribbonShapeOf = (value: unknown): RibbonShape => (RIBBON_SHAPES.includes(value as RibbonShape) ? (value as RibbonShape) : "rounded");
+
+/** A "#rrggbb" colour parameter as rgba in 0..1, null for "" or anything that is not one */
+const ribbonColourOf = (value: unknown): number[] | null => {
+    if (typeof value !== "string") return null;
+    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(value.trim());
+    return m ? [parseInt(m[1], 16) / 255, parseInt(m[2], 16) / 255, parseInt(m[3], 16) / 255, 1] : null;
 };
 
 export type residueEnvironmentOptions = {
@@ -338,6 +373,7 @@ export class MoleculeRepresentation {
             nucleotideRibbonStyle: "StickBases",
             dishStyleAngularSampling: 32,
             ssUsageScheme: 2,
+            ...defaultRibbonLookParams(),
         };
         this.wormOptions = defaultWormOptions();
         this.useDefaultWormOptions = true;
@@ -1621,9 +1657,10 @@ export class MoleculeRepresentation {
     async applyM2tParams() {
         await Promise.all(
             Object.keys(this.m2tParams)
-                .filter(param => param !== "nucleotideRibbonStyle")
-                .map(param => {
-                    const value = this.useDefaultM2tParams ? this.parentMolecule.defaultM2tParams[param] : this.m2tParams[param];
+                .map(param => [param, this.useDefaultM2tParams ? this.parentMolecule.defaultM2tParams[param] : this.m2tParams[param]])
+                // Coot's M2T parameters are numbers; the base style, shapes and colours are Moorhen's
+                .filter(([param, value]) => param !== "nucleotideRibbonStyle" && typeof value === "number")
+                .map(([param, value]) => {
                     return ["ribbonStyleAxialSampling", "cylindersStyleAngularSampling", "dishStyleAngularSampling"].includes(param)
                         ? this.workerCommand.M2T_updateIntParameter(this.parentMolecule.molNo, param, value)
                         : this.workerCommand.M2T_updateFloatParameter(this.parentMolecule.molNo, param, value);
@@ -1728,6 +1765,11 @@ export class MoleculeRepresentation {
             // changes with these, never the shape.
             samplesPerResidue: Math.max(4, axial),
             profileVertices: Math.max(12, 4 * Math.round((2 * angular) / 4)),
+            helixShape: ribbonShapeOf(params.ribbonStyleHelixShape),
+            strandShape: ribbonShapeOf(params.ribbonStyleStrandShape),
+            helixInsideColour: ribbonColourOf(params.ribbonStyleHelixInsideColour),
+            helixEdgeColour: ribbonColourOf(params.ribbonStyleHelixEdgeColour),
+            strandEdgeColour: ribbonColourOf(params.ribbonStyleStrandEdgeColour),
         };
     }
 

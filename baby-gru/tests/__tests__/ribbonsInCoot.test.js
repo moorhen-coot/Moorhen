@@ -161,6 +161,56 @@ describe("Moorhen's ribbons in Moorhen", () => {
         expect(bases.vert_tri[0][0].length / 3).toBeLessThan(vertices.DishyBases)
     })
 
+    test("draw helices and strands in each cross section and their own colours, which Coot is not sent", async () => {
+        const molecule = await load('5a3h.pdb')
+        const rep = representation(molecule)
+        // Molecules and older sessions without them: rounded, no colours
+        expect(rep.getRibbonStyle("CRs")).toMatchObject({ helixShape: "rounded", strandShape: "rounded", helixInsideColour: null, helixEdgeColour: null, strandEdgeColour: null })
+        const { ribbonStyleHelixShape, ribbonStyleHelixInsideColour, ...older } = molecule.defaultM2tParams
+        molecule.defaultM2tParams = older
+        expect(rep.getRibbonStyle("CRs")).toMatchObject({ helixShape: "rounded", helixInsideColour: null })
+        const rounded = ribbonOf((await buffers(rep, true)).objects).vert_tri[0][0].length / 3
+
+        molecule.defaultM2tParams = {
+            ...molecule.defaultM2tParams,
+            ribbonStyleHelixShape: "piped",
+            ribbonStyleStrandShape: "square",
+            ribbonStyleHelixInsideColour: "#12ab34",
+            ribbonStyleHelixEdgeColour: "#ff8000",
+            ribbonStyleStrandEdgeColour: "",
+        }
+        const st = rep.getRibbonStyle("CRs")
+        expect(st).toMatchObject({ helixShape: "piped", strandShape: "square", strandEdgeColour: null })
+        expect(Array.from(st.helixInsideColour).map(x => Math.round(x * 255))).toEqual([0x12, 0xab, 0x34, 255])
+        expect(Array.from(st.helixEdgeColour).map(x => Math.round(x * 255))).toEqual([255, 0x80, 0, 255])
+
+        const mesh = ribbonOf((await buffers(rep, true)).objects)
+        expect(mesh.vert_tri[0][0].length / 3).toBeGreaterThan(rounded)
+        const colours = mesh.col_tri[0][0]
+        const count = (rgb) => {
+            let n = 0
+            for (let v = 0; v < colours.length; v += 4) if (rgb.every((x, k) => Math.abs(colours[v + k] * 255 - x) < 0.5)) n++
+            return n
+        }
+        expect(count([0x12, 0xab, 0x34])).toBeGreaterThan(100)
+        expect(count([255, 0x80, 0])).toBeGreaterThan(100)
+
+        // Coot is sent its own numbers only, none of the shapes, colours or base style
+        const sent = []
+        const workerCommand = rep.workerCommand
+        const intSpy = jest.spyOn(workerCommand, "M2T_updateIntParameter").mockImplementation(async (imol, param, value) => { sent.push([param, value]) })
+        const floatSpy = jest.spyOn(workerCommand, "M2T_updateFloatParameter").mockImplementation(async (imol, param, value) => { sent.push([param, value]) })
+        try {
+            await rep.applyM2tParams()
+        } finally {
+            intSpy.mockRestore()
+            floatSpy.mockRestore()
+        }
+        expect(sent.length).toBeGreaterThan(5)
+        expect(sent.every(([, value]) => typeof value === "number")).toBe(true)
+        expect(sent.map(([param]) => param)).not.toContain("ribbonStyleHelixShape")
+    })
+
     test("export what is drawn", async () => {
         const molecule = await load('5a3h.pdb')
         const rep = representation(molecule)

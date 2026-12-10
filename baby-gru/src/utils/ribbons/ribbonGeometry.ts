@@ -57,7 +57,23 @@ export type RibbonStyle = {
     samplesPerResidue: number;
     /** Vertices round each cross-section (a multiple of 4, at least 8). */
     profileVertices: number;
+    /** Cross-sections of helices and strands (RibbonShape). */
+    helixShape: RibbonShape;
+    strandShape: RibbonShape;
+    /**
+     * Optional colours (RGBA, 0-1) for the inside face of helices (the face toward the helix's axis) and for the
+     * edges of helices and strands; null for the residue's own colour.
+     */
+    helixInsideColour: ArrayLike<number> | null;
+    helixEdgeColour: ArrayLike<number> | null;
+    strandEdgeColour: ArrayLike<number> | null;
 };
+
+/**
+ * A helix's or strand's cross-section: "rounded" (an ellipse, or a box with rounded edges), "square" (a box with
+ * sharp edges) or "piped" (a thin band with a tube along each edge, CCP4MG's "fancy" ribbon).
+ */
+export type RibbonShape = "rounded" | "square" | "piped";
 
 export const defaultRibbonStyle = (): RibbonStyle => ({
     coilRadius: 0.3,
@@ -71,6 +87,11 @@ export const defaultRibbonStyle = (): RibbonStyle => ({
     nucleicExponent: 2,
     samplesPerResidue: 8,
     profileVertices: 12,
+    helixShape: "rounded",
+    strandShape: "rounded",
+    helixInsideColour: null,
+    helixEdgeColour: null,
+    strandEdgeColour: null,
 });
 
 /** One segment: a run of residues of one kind with no chain break. */
@@ -117,6 +138,11 @@ export type PreparedSegment = {
     wid2: Float64Array;
     /** Start of each residue's piece, n + 1 values (the last is the end of the last piece). */
     bounds: Float64Array;
+    /**
+     * Per residue, for helices: +1 if the side of the ribbon toward the helix's axis is +N (T x W), -1 if it is -N;
+     * the same for a whole helix. 0 elsewhere.
+     */
+    inside: Int8Array;
 };
 
 export type RibbonMesh = {
@@ -563,17 +589,146 @@ export const prepareSegment = (input: RibbonSegmentInput): PreparedSegment => {
         }
     }
 
-    return { n, classes, pos, pos2, wid, wid2, bounds };
+    // Which face of each helix looks in toward its axis: N = T x W against the bend of the trace, which points out
+    // from the axis, summed over the helix (its frames' signs are lined up, so one answer serves the whole helix).
+    const inside = new Int8Array(n);
+    for (let i = 0; i < n;) {
+        if (classes[i] !== RIBBON_HELIX) {
+            i++;
+            continue;
+        }
+        let j = i,
+            sum = 0;
+        while (j < n && classes[j] === RIBBON_HELIX) {
+            if (j > 0 && j < n - 1) {
+                const t0 = tan[3 * j],
+                    t1 = tan[3 * j + 1],
+                    t2 = tan[3 * j + 2];
+                const w0 = wid[3 * j],
+                    w1 = wid[3 * j + 1],
+                    w2 = wid[3 * j + 2];
+                const n0 = t1 * w2 - t2 * w1,
+                    n1 = t2 * w0 - t0 * w2,
+                    n2 = t0 * w1 - t1 * w0;
+                const b0 = 2 * raw[3 * j] - raw[3 * j - 3] - raw[3 * j + 3];
+                const b1 = 2 * raw[3 * j + 1] - raw[3 * j - 2] - raw[3 * j + 4];
+                const b2 = 2 * raw[3 * j + 2] - raw[3 * j - 1] - raw[3 * j + 5];
+                sum += n0 * b0 + n1 * b1 + n2 * b2;
+            }
+            j++;
+        }
+        inside.fill(sum > 0 ? -1 : 1, i, j);
+        i = j;
+    }
+
+    return { n, classes, pos, pos2, wid, wid2, bounds, inside };
 };
 
 // ---------------------------------------------------------------------------------------------
 // Drawing
 
-type Profile = { a: number; b: number; p: number };
+/**
+ * A cross-section: half width a, half thickness b, superellipse exponent p (rounded shapes), and t, how far it is
+ * from the coil's circle (0) to the element's own shape (1), for the other shapes and the face and edge colours.
+ */
+type Profile = { a: number; b: number; p: number; t: number };
+
+/** Which part of a helix's or strand's cross-section a vertex is on. */
+const EDGE_PLUS = 0,
+    FACE_PLUS = 1,
+    EDGE_MINUS = 2,
+    FACE_MINUS = 3,
+    NO_REGION = 255;
+
+/**
+ * The points round a cross-section, in order. "circle": M points evenly round (coil, worm, nucleic acid, and a
+ * rounded section without its own colours could use it too). The others go round four sides - the +W edge, the +N
+ * face, the -W edge, the -N face - each side from corner to corner with its own end points, so that a side can
+ * have its own colour and a sharp edge with its own normals.
+ */
+type Layout = {
+    shape: "circle" | RibbonShape;
+    P: number;
+    /** 1 where point j is joined to point j+1 (round the ring). */
+    joins: Uint8Array;
+    joinCount: number;
+    region: Uint8Array;
+    /** The point's angle on the coil's circle (where the section starts from), and along its side, 0 to 1. */
+    cosT: Float64Array;
+    sinT: Float64Array;
+    sigma: Float64Array;
+    /** Piped: angle round its tube, for points on an edge. */
+    cosPsi: Float64Array;
+    sinPsi: Float64Array;
+};
+
+/** Piped sections: the band's half thickness as a fraction of the tubes' radius. */
+const PIPE_BAND = 0.4;
+const PIPE_JOIN = Math.asin(PIPE_BAND);
+
+const makeLayout = (shape: "circle" | RibbonShape, M: number): Layout => {
+    const sides: number[] =
+        shape === "circle"
+            ? []
+            : shape === "piped"
+              ? [Math.max(7, M - 1), M / 4 + 1, Math.max(7, M - 1), M / 4 + 1]
+              : [M / 4 + 1, M / 4 + 1, M / 4 + 1, M / 4 + 1];
+    const P = shape === "circle" ? M : sides.reduce((s, k) => s + k, 0);
+    const layout: Layout = {
+        shape,
+        P,
+        joins: new Uint8Array(P),
+        joinCount: 0,
+        region: new Uint8Array(P).fill(NO_REGION),
+        cosT: new Float64Array(P),
+        sinT: new Float64Array(P),
+        sigma: new Float64Array(P),
+        cosPsi: new Float64Array(P),
+        sinPsi: new Float64Array(P),
+    };
+    if (shape === "circle") {
+        // Offset so that the corners of a box, at 45 degrees, are always among the vertices.
+        const offset = (M / 4) % 2 === 0 ? 0 : Math.PI / M;
+        for (let k = 0; k < M; k++) {
+            const th = offset + (2 * Math.PI * k) / M;
+            layout.cosT[k] = Math.cos(th);
+            layout.sinT[k] = Math.sin(th);
+            layout.joins[k] = 1;
+        }
+        layout.joinCount = M;
+        return layout;
+    }
+    let j = 0;
+    for (let side = 0; side < 4; side++) {
+        const k = sides[side];
+        for (let q = 0; q < k; q++, j++) {
+            const sigma = q / (k - 1);
+            // Where it starts, on the coil's circle: on one of the circle's M points, so that this ring and the
+            // coil's are the same points where they meet (no cracks). A side with more points than the circle
+            // has across it (a piped edge) starts with some of them together.
+            const th = -Math.PI / 4 + (side * Math.PI) / 2 + ((Math.round((sigma * M) / 4) / (M / 4)) * Math.PI) / 2;
+            layout.cosT[j] = Math.cos(th);
+            layout.sinT[j] = Math.sin(th);
+            layout.sigma[j] = sigma;
+            layout.region[j] = side;
+            layout.joins[j] = q < k - 1 ? 1 : 0;
+            if (side === EDGE_PLUS || side === EDGE_MINUS) {
+                const psi =
+                    side === EDGE_PLUS
+                        ? -(Math.PI - PIPE_JOIN) + 2 * (Math.PI - PIPE_JOIN) * sigma
+                        : PIPE_JOIN + 2 * (Math.PI - PIPE_JOIN) * sigma;
+                layout.cosPsi[j] = Math.cos(psi);
+                layout.sinPsi[j] = Math.sin(psi);
+            }
+        }
+    }
+    layout.joinCount = layout.joins.reduce((s, x) => s + x, 0);
+    return layout;
+};
 
 const smoothstep = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
 
-/** Unit superellipse factors round the profile for one exponent. */
+/** Unit superellipse factors round a layout for one exponent: positions and (unnormalised) normals. */
 type Shape = { fx: Float64Array; fy: Float64Array; gx: Float64Array; gy: Float64Array };
 
 /**
@@ -583,9 +738,8 @@ type Shape = { fx: Float64Array; fy: Float64Array; gx: Float64Array; gy: Float64
 class RibbonWriter {
     readonly M: number;
     readonly half: number;
-    readonly cosT: Float64Array;
-    readonly sinT: Float64Array;
-    private readonly shapes = new Map<number, Shape>();
+    private readonly layouts = new Map<string, Layout>();
+    private readonly shapes = new Map<Layout, Map<number, Shape>>();
 
     positions!: Float32Array;
     normals!: Float32Array;
@@ -605,48 +759,59 @@ class RibbonWriter {
     private readonly W = new Float64Array(6);
     private readonly T = new Float64Array(3);
     private speed = 1;
-    private readonly prof: Profile = { a: 0, b: 0, p: 2 };
-    private readonly pA: Profile = { a: 0, b: 0, p: 2 };
-    private readonly pB: Profile = { a: 0, b: 0, p: 2 };
-    private readonly lo: Profile = { a: 0, b: 0, p: 2 };
-    private readonly hi: Profile = { a: 0, b: 0, p: 2 };
+    private readonly prof: Profile = { a: 0, b: 0, p: 2, t: 0 };
+    private readonly pA: Profile = { a: 0, b: 0, p: 2, t: 0 };
+    private readonly pB: Profile = { a: 0, b: 0, p: 2, t: 0 };
+    private readonly lo: Profile = { a: 0, b: 0, p: 2, t: 0 };
+    private readonly hi: Profile = { a: 0, b: 0, p: 2, t: 0 };
+    private readonly point = new Float64Array(4);
+    private readonly rgba = new Float64Array(4);
 
     constructor(readonly style: RibbonStyle) {
         this.M = Math.max(8, 4 * Math.round(style.profileVertices / 4));
         this.half = Math.max(1, Math.ceil(style.samplesPerResidue / 2));
-        const M = this.M;
-        this.cosT = new Float64Array(M);
-        this.sinT = new Float64Array(M);
-        // Offset so that the corners of the box, at 45 degrees, are always among the vertices.
-        const offset = (M / 4) % 2 === 0 ? 0 : Math.PI / M;
-        for (let k = 0; k < M; k++) {
-            const th = offset + (2 * Math.PI * k) / M;
-            this.cosT[k] = Math.cos(th);
-            this.sinT[k] = Math.sin(th);
-        }
     }
 
-    shapeFor(p: number): Shape {
+    layout(shape: "circle" | RibbonShape): Layout {
+        let layout = this.layouts.get(shape);
+        if (!layout) {
+            layout = makeLayout(shape, this.M);
+            this.layouts.set(shape, layout);
+        }
+        return layout;
+    }
+
+    /** The layout of residue i's piece: helices and strands in their style's shape, everything else round. */
+    layoutOf(i: number): Layout {
+        const c = this.seg.classes[i];
+        if (c === RIBBON_HELIX) return this.layout(this.style.helixShape ?? "rounded");
+        if (c === RIBBON_STRAND) return this.layout(this.style.strandShape ?? "rounded");
+        return this.layout("circle");
+    }
+
+    shapeFor(layout: Layout, p: number): Shape {
         const key = Math.round(p * 64) / 64;
-        let s = this.shapes.get(key);
+        let byP = this.shapes.get(layout);
+        if (!byP) this.shapes.set(layout, (byP = new Map()));
+        let s = byP.get(key);
         if (s) return s;
-        const M = this.M;
-        const fx = new Float64Array(M),
-            fy = new Float64Array(M),
-            gx = new Float64Array(M),
-            gy = new Float64Array(M);
+        const P = layout.P;
+        const fx = new Float64Array(P),
+            fy = new Float64Array(P),
+            gx = new Float64Array(P),
+            gy = new Float64Array(P);
         const e = 2 / key,
             g = 2 - 2 / key;
-        for (let k = 0; k < M; k++) {
-            const c = this.cosT[k],
-                sn = this.sinT[k];
+        for (let k = 0; k < P; k++) {
+            const c = layout.cosT[k],
+                sn = layout.sinT[k];
             fx[k] = Math.sign(c) * Math.pow(Math.abs(c), e);
             fy[k] = Math.sign(sn) * Math.pow(Math.abs(sn), e);
             gx[k] = Math.sign(c) * Math.pow(Math.abs(c), g);
             gy[k] = Math.sign(sn) * Math.pow(Math.abs(sn), g);
         }
         s = { fx, fy, gx, gy };
-        if (this.shapes.size < 256) this.shapes.set(key, s);
+        if (byP.size < 256) byP.set(key, s);
         return s;
     }
 
@@ -665,6 +830,7 @@ class RibbonWriter {
 
     base(c: number, u: number, out: Profile): Profile {
         const st = this.style;
+        out.t = 1;
         if (c === RIBBON_HELIX) {
             out.a = st.helixHalfWidth;
             out.b = st.thickness;
@@ -682,6 +848,7 @@ class RibbonWriter {
             out.a = r;
             out.b = r;
             out.p = 2;
+            out.t = 0;
         }
         return out;
     }
@@ -706,6 +873,7 @@ class RibbonWriter {
             out.a = st.arrowHalfWidth + (r - st.arrowHalfWidth) * f;
             out.b = st.thickness + (r - st.thickness) * f;
             out.p = st.strandExponent + (2 - st.strandExponent) * smoothstep(f);
+            out.t = 1 - smoothstep(f);
             return out;
         }
         let x: Profile, y: Profile, f: number;
@@ -724,6 +892,7 @@ class RibbonWriter {
         out.a = x.a + (y.a - x.a) * f;
         out.b = x.b + (y.b - x.b) * f;
         out.p = x.p + (y.p - x.p) * f;
+        out.t = x.t + (y.t - x.t) * f;
         return out;
     }
 
@@ -736,6 +905,84 @@ class RibbonWriter {
         const other = second ? (i < n - 1 ? cls[i + 1] : c) : i > 0 ? cls[i - 1] : c;
         if (other !== c) return true;
         return !!this.draw.radii && c === RIBBON_COIL;
+    }
+
+    /**
+     * Point k of a square or piped section with half width a and half thickness b, t of the way from the ellipse
+     * through the coil's circle to the shape itself: x, y and the unit normal, into this.point.
+     */
+    shapedPoint(layout: Layout, k: number, a: number, b: number, t: number): void {
+        const out = this.point;
+        const c = layout.cosT[k],
+            sn = layout.sinT[k];
+        // Where it starts: on the ellipse (the coil's circle when a = b).
+        const ex = a * c,
+            ey = b * sn;
+        let enx = c / (a > 1e-9 ? a : 1e-9),
+            eny = sn / (b > 1e-9 ? b : 1e-9);
+        const el = Math.sqrt(enx * enx + eny * eny) || 1;
+        enx /= el;
+        eny /= el;
+        // Where it goes.
+        let sx: number, sy: number, snx: number, sny: number;
+        const side = layout.region[k],
+            sigma = layout.sigma[k];
+        if (layout.shape === "square") {
+            if (side === EDGE_PLUS) {
+                sx = a;
+                sy = b * (2 * sigma - 1);
+                snx = 1;
+                sny = 0;
+            } else if (side === FACE_PLUS) {
+                sx = a * (1 - 2 * sigma);
+                sy = b;
+                snx = 0;
+                sny = 1;
+            } else if (side === EDGE_MINUS) {
+                sx = -a;
+                sy = b * (1 - 2 * sigma);
+                snx = -1;
+                sny = 0;
+            } else {
+                sx = a * (2 * sigma - 1);
+                sy = -b;
+                snx = 0;
+                sny = -1;
+            }
+        } else {
+            // Piped: tubes of radius rt at the edges, joined by a band PIPE_BAND of that thick.
+            const rt = Math.min(b, a / (1 + Math.cos(PIPE_JOIN)));
+            const hb = PIPE_BAND * rt;
+            const centre = a - rt;
+            const x0 = centre - rt * Math.cos(PIPE_JOIN);
+            if (side === EDGE_PLUS || side === EDGE_MINUS) {
+                const cp = layout.cosPsi[k],
+                    sp = layout.sinPsi[k];
+                sx = (side === EDGE_PLUS ? centre : -centre) + rt * cp;
+                sy = rt * sp;
+                snx = cp;
+                sny = sp;
+            } else if (side === FACE_PLUS) {
+                sx = x0 * (1 - 2 * sigma);
+                sy = hb;
+                snx = 0;
+                sny = 1;
+            } else {
+                sx = x0 * (2 * sigma - 1);
+                sy = -hb;
+                snx = 0;
+                sny = -1;
+            }
+        }
+        out[0] = ex + (sx - ex) * t;
+        out[1] = ey + (sy - ey) * t;
+        let nx = enx + (snx - enx) * t,
+            ny = eny + (sny - eny) * t;
+        const l = Math.sqrt(nx * nx + ny * ny) || 1;
+        nx /= l;
+        ny /= l;
+        out[2] = nx;
+        out[3] = ny;
     }
 
     // --- Sampling ---
@@ -783,13 +1030,29 @@ class RibbonWriter {
         if (!orthonormalise(W, 0, T, 0)) anyPerpendicular(T, 0, W, 0);
     }
 
+    /** The colour, if any, of a region of residue i's section in place of the residue's own. */
+    regionColour(i: number, region: number): ArrayLike<number> | null {
+        if (region === NO_REGION) return null;
+        const c = this.seg.classes[i],
+            st = this.style;
+        const edge = region === EDGE_PLUS || region === EDGE_MINUS;
+        if (c === RIBBON_HELIX) {
+            if (edge) return st.helixEdgeColour ?? null;
+            const insideRegion = this.seg.inside[i] < 0 ? FACE_MINUS : FACE_PLUS;
+            return region === insideRegion ? (st.helixInsideColour ?? null) : null;
+        }
+        if (c === RIBBON_STRAND && edge) return st.strandEdgeColour ?? null;
+        return null;
+    }
+
     /**
      * Emit one ring of residue i's piece at u. normalMode 0: surface normals; +1 / -1: every
      * normal along +T / -T (caps and the arrow's shoulder). Returns its first vertex.
      */
     ring(i: number, u: number, normalMode: number, profile: Profile | null, tapering: boolean): number {
         this.frameAt(u);
-        const M = this.M,
+        const layout = this.layoutOf(i);
+        const P = layout.P,
             W = this.W,
             T = this.T,
             frame = this.frame;
@@ -824,7 +1087,8 @@ class RibbonWriter {
             a *= len3(W[0] * ax, W[1] * ay, W[2] * az);
             b *= len3(Nx * ax, Ny * ay, Nz * az);
         }
-        const sh = this.shapeFor(p.p);
+        const superellipse = layout.shape === "circle" || layout.shape === "rounded";
+        const sh = superellipse ? this.shapeFor(layout, p.p) : null;
         const first = this.vertexCount;
         const pd = this.positions,
             nd = this.normals,
@@ -840,24 +1104,34 @@ class RibbonWriter {
         const ia = 1 / (a > 1e-9 ? a : 1e-9),
             ib = 1 / (b > 1e-9 ? b : 1e-9);
         const col = this.draw.colours;
-        const r = col[4 * i],
-            g = col[4 * i + 1],
-            bl = col[4 * i + 2],
-            al = col[4 * i + 3];
+        const base0 = col[4 * i],
+            base1 = col[4 * i + 1],
+            base2 = col[4 * i + 2],
+            base3 = col[4 * i + 3];
         const owner = this.draw.owners[i];
-        const fx = sh.fx,
-            fy = sh.fy,
-            gxs = sh.gx,
-            gys = sh.gy;
-        for (let k = 0; k < M; k++) {
-            const x = a * fx[k],
-                y = b * fy[k];
+        const t = p.t;
+        const point = this.point;
+        for (let k = 0; k < P; k++) {
+            let x: number, y: number, gx: number, gy: number;
+            if (sh) {
+                x = a * sh.fx[k];
+                y = b * sh.fy[k];
+                gx = sh.gx[k] * ia;
+                gy = sh.gy[k] * ib;
+                const gl = Math.sqrt(gx * gx + gy * gy) || 1;
+                gx /= gl;
+                gy /= gl;
+            } else {
+                this.shapedPoint(layout, k, a, b, t);
+                x = point[0];
+                y = point[1];
+                gx = point[2];
+                gy = point[3];
+            }
             pd[pi] = cx + x * W[0] + y * Nx;
             pd[pi + 1] = cy + x * W[1] + y * Ny;
             pd[pi + 2] = cz + x * W[2] + y * Nz;
             if (normalMode === 0) {
-                const gx = gxs[k] * ia,
-                    gy = gys[k] * ib;
                 const along = -(gx * x * tScaleA + gy * y * tScaleB);
                 let nx = gx * W[0] + gy * Nx + along * T[0];
                 let ny = gx * W[1] + gy * Ny + along * T[1];
@@ -875,24 +1149,36 @@ class RibbonWriter {
                 nd[pi + 2] = normalMode * T[2];
             }
             pi += 3;
-            cd[ci] = r;
-            cd[ci + 1] = g;
-            cd[ci + 2] = bl;
-            cd[ci + 3] = al;
+            // The section's own colours come in with its shape (t), so a coloured face or edge does not start
+            // with a jump where the ribbon leaves the coil.
+            const rc = this.regionColour(i, layout.region[k]);
+            if (rc) {
+                cd[ci] = base0 + (rc[0] - base0) * t;
+                cd[ci + 1] = base1 + (rc[1] - base1) * t;
+                cd[ci + 2] = base2 + (rc[2] - base2) * t;
+                cd[ci + 3] = base3 + ((rc[3] ?? 1) - base3) * t;
+            } else {
+                cd[ci] = base0;
+                cd[ci + 1] = base1;
+                cd[ci + 2] = base2;
+                cd[ci + 3] = base3;
+            }
             ci += 4;
             od[first + k] = owner;
         }
-        this.vertexCount += M;
+        this.vertexCount += P;
         return first;
     }
 
-    /** Join two rings of M vertices with quads. */
-    join(r0: number, r1: number): void {
-        const M = this.M,
+    /** Join two consecutive rings of a piece with quads, where the section's points are joined. */
+    join(layout: Layout, r0: number, r1: number): void {
+        const P = layout.P,
+            joins = layout.joins,
             id = this.indices;
         let ii = this.indexCount;
-        for (let k = 0; k < M; k++) {
-            const k1 = k + 1 === M ? 0 : k + 1;
+        for (let k = 0; k < P; k++) {
+            if (!joins[k]) continue;
+            const k1 = k + 1 === P ? 0 : k + 1;
             id[ii++] = r0 + k;
             id[ii++] = r0 + k1;
             id[ii++] = r1 + k1;
@@ -903,8 +1189,25 @@ class RibbonWriter {
         this.indexCount = ii;
     }
 
-    /** Close ring r (just emitted at u) with a fan; facing +1 for a far end, -1 for a near one. */
-    cap(i: number, r: number, facing: number): void {
+    /** Join two rings in the same plane (the arrow's shoulder) all the way round. */
+    joinFlat(layout: Layout, r0: number, r1: number): void {
+        const P = layout.P,
+            id = this.indices;
+        let ii = this.indexCount;
+        for (let k = 0; k < P; k++) {
+            const k1 = k + 1 === P ? 0 : k + 1;
+            id[ii++] = r0 + k;
+            id[ii++] = r0 + k1;
+            id[ii++] = r1 + k1;
+            id[ii++] = r0 + k;
+            id[ii++] = r1 + k1;
+            id[ii++] = r1 + k;
+        }
+        this.indexCount = ii;
+    }
+
+    /** Close ring r (just emitted) with a fan; facing +1 for a far end, -1 for a near one. */
+    cap(i: number, layout: Layout, r: number, facing: number): void {
         // The ring's frame is still current.
         const v = this.vertexCount,
             T = this.T,
@@ -919,11 +1222,11 @@ class RibbonWriter {
         for (let k = 0; k < 4; k++) this.colours[4 * v + k] = col[4 * i + k];
         this.owners[v] = this.draw.owners[i];
         this.vertexCount++;
-        const M = this.M,
+        const P = layout.P,
             id = this.indices;
         let ii = this.indexCount;
-        for (let k = 0; k < M; k++) {
-            const k1 = k + 1 === M ? 0 : k + 1;
+        for (let k = 0; k < P; k++) {
+            const k1 = k + 1 === P ? 0 : k + 1;
             if (facing > 0) {
                 id[ii++] = v;
                 id[ii++] = r + k;
@@ -941,24 +1244,25 @@ class RibbonWriter {
     count(i: number): [number, number] {
         const draw = this.draw,
             n = this.n,
-            M = this.M;
+            layout = this.layoutOf(i),
+            P = layout.P;
         const runStart = i === 0 || !draw.drawn[i - 1];
         const runEnd = i === n - 1 || !draw.drawn[i + 1];
         const [a, b] = this.steps(i);
         const rings = a + b + 1;
-        let verts = rings * M,
-            idx = (rings - 1) * 6 * M;
+        let verts = rings * P,
+            idx = (rings - 1) * 6 * layout.joinCount;
         if (runStart) {
-            verts += M + 1;
-            idx += 3 * M;
+            verts += P + 1;
+            idx += 3 * P;
         }
         if (runEnd) {
-            verts += M + 1;
-            idx += 3 * M;
+            verts += P + 1;
+            idx += 3 * P;
         }
         if (this.hasShoulder(i, runStart)) {
-            verts += 2 * M;
-            idx += 6 * M;
+            verts += 2 * P;
+            idx += 6 * P;
         }
         return [verts, idx];
     }
@@ -966,17 +1270,18 @@ class RibbonWriter {
     piece(i: number): void {
         const draw = this.draw,
             n = this.n,
-            seg = this.seg;
+            seg = this.seg,
+            layout = this.layoutOf(i);
         const s = seg.bounds[i];
         const runStart = i === 0 || !draw.drawn[i - 1];
         const runEnd = i === n - 1 || !draw.drawn[i + 1];
         const [stepsA, stepsB] = this.steps(i);
         if (this.hasShoulder(i, runStart)) {
             // The arrow's shoulder: a flat face from the end of the piece before out to the
-            // arrow's base.
+            // arrow's base, drawn in this piece's section.
             const inner = this.ring(i, s, -1, this.profileAt(i - 1, s, this.pA), false);
             const outer = this.ring(i, s, -1, this.profileAt(i, s, this.pB), false);
-            this.join(inner, outer);
+            this.joinFlat(layout, inner, outer);
         }
         const tapersIn = this.tapers(i, false),
             tapersOut = this.tapers(i, true);
@@ -985,16 +1290,16 @@ class RibbonWriter {
         for (let k = 0; k < rings; k++) {
             const u = this.sampleU(i, k, stepsA, stepsB);
             const r = this.ring(i, u, 0, null, u < i ? tapersIn : tapersOut);
-            if (previous >= 0) this.join(previous, r);
+            if (previous >= 0) this.join(layout, previous, r);
             previous = r;
         }
         if (runStart) {
             const r = this.ring(i, s, -1, null, false);
-            this.cap(i, r, -1);
+            this.cap(i, layout, r, -1);
         }
         if (runEnd) {
             const r = this.ring(i, this.sampleU(i, rings - 1, stepsA, stepsB), 1, null, false);
-            this.cap(i, r, 1);
+            this.cap(i, layout, r, 1);
         }
     }
 }

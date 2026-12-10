@@ -1,18 +1,54 @@
 import { useDispatch } from "react-redux";
 import { useEffect, useState } from "react";
 import { MoleculeRepresentation, MoorhenMolecule } from "@/utils";
+import type { NucleotideBaseStyle } from "@/utils/ribbons/ribbonBases";
+import type { RibbonShape } from "@/utils/ribbons/ribbonGeometry";
 import { setRequestDrawScene } from "../../../store/glRefSlice";
 import { moorhen } from "../../../types/moorhen";
-import { MoorhenSelect, MoorhenSlider, MoorhenToggle } from "../../inputs";
-import { MoorhenStack } from "../../interface-base";
+import { defaultRibbonLookParams, m2tParameters } from "../../../utils/Representation/MoorhenMoleculeRepresentation";
 import type { WormRadiusSource, wormOptions } from "../../../utils/Representation/wormRadii";
-import { BondQualityRadios } from "./BondQualityRadios";
 import { M2T_SURFACE_REPRESENTATIONS } from "../../../utils/enums";
-import type { NucleotideBaseStyle } from "@/utils/ribbons/ribbonBases";
+import { hexToRGB, rgbToHex } from "../../../utils/utils";
+import { MoorhenColourPicker, MoorhenSelect, MoorhenSlider, MoorhenToggle } from "../../inputs";
+import { MoorhenStack } from "../../interface-base";
+import { BondQualityRadios } from "./BondQualityRadios";
+
+/** The cross sections and colours of helices and strands (Moorhen's own ribbons only) */
+type RibbonLook = ReturnType<typeof defaultRibbonLookParams>;
+const RIBBON_LOOK_KEYS = Object.keys(defaultRibbonLookParams()) as (keyof RibbonLook)[];
+const ribbonLookOf = (params: m2tParameters): RibbonLook => {
+    const look = defaultRibbonLookParams();
+    for (const key of RIBBON_LOOK_KEYS)
+        // An older session has none of them, or "" for each (protobuf's default): rounded, no colours
+        if (typeof params[key] === "string" && params[key]) (look as Record<string, string>)[key] = params[key] as string;
+    return look;
+};
+
+/**
+ * A colour that can be switched off: the switch sets the parameter to the colour shown, or to "" (none). The colour
+ * picked is kept while switched off, so it comes back when switched on.
+ */
+const OptionalRibbonColour = (props: { label: string; value: string; initial: string; setValue: (hex: string) => void }) => {
+    const { label, value, initial, setValue } = props;
+    const [colour, setColour] = useState<string>(value || initial);
+    return (
+        <MoorhenStack direction="row" align="center" justify="space-between">
+            <MoorhenToggle type="switch" label={label} checked={!!value} onChange={() => setValue(value ? "" : colour)} />
+            <MoorhenColourPicker
+                colour={hexToRGB(colour)}
+                tooltip={value ? undefined : "Switched off"}
+                setColour={c => {
+                    const hex = rgbToHex(Math.round(c[0]), Math.round(c[1]), Math.round(c[2]));
+                    setColour(hex);
+                    if (value) setValue(hex);
+                }}
+            />
+        </MoorhenStack>
+    );
+};
 
 type MoleculeSettingPanelProps =
-    | { molecule: MoorhenMolecule; representation?: never }
-    | { molecule?: never; representation: MoleculeRepresentation };
+    { molecule: MoorhenMolecule; representation?: never } | { molecule?: never; representation: MoleculeRepresentation };
 export const BondSettingsPanel = (props: MoleculeSettingPanelProps) => {
     const { molecule, representation } = props;
     const [bondWidth, setBondWidth] = useState<number>(molecule ? molecule.defaultBondOptions.width : representation.bondOptions.width);
@@ -364,6 +400,10 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
     const [ssUsageScheme, setSsUsageScheme] = useState<number>(
         molecule ? molecule.defaultM2tParams.ssUsageScheme : representation.m2tParams.ssUsageScheme
     );
+    const [ribbonLook, setRibbonLook] = useState<RibbonLook>(() =>
+        ribbonLookOf(molecule ? molecule.defaultM2tParams : representation.m2tParams)
+    );
+    const changeLook = (changes: Partial<RibbonLook>) => setRibbonLook(look => ({ ...look, ...changes }));
 
     useEffect(() => {
         if (
@@ -398,7 +438,10 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
                 (molecule ? molecule.defaultM2tParams.ribbonStyleStrandWidth : representation.m2tParams.ribbonStyleStrandWidth) ||
             dishStyleAngularSampling !==
                 (molecule ? molecule.defaultM2tParams.dishStyleAngularSampling : representation.m2tParams.dishStyleAngularSampling) ||
-            ssUsageScheme !== (molecule ? molecule.defaultM2tParams.ssUsageScheme : representation.m2tParams.ssUsageScheme)
+            ssUsageScheme !== (molecule ? molecule.defaultM2tParams.ssUsageScheme : representation.m2tParams.ssUsageScheme) ||
+            RIBBON_LOOK_KEYS.some(
+                key => ribbonLook[key] !== ribbonLookOf(molecule ? molecule.defaultM2tParams : representation.m2tParams)[key]
+            )
         ) {
             const otherParams = molecule ? { ...molecule.defaultM2tParams } : { ...representation.m2tParams };
             const M2tParams = {
@@ -412,6 +455,7 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
                 nucleotideRibbonStyle: nucleotideRibbonStyle,
                 dishStyleAngularSampling: dishStyleAngularSampling,
                 ssUsageScheme: ssUsageScheme,
+                ...ribbonLook,
             };
 
             let representations: MoleculeRepresentation[];
@@ -442,6 +486,7 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
         nucleotideRibbonStyle,
         dishStyleAngularSampling,
         ssUsageScheme,
+        ribbonLook,
     ]);
 
     return (
@@ -543,6 +588,42 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
                 <option value={"BaseBlocks"}>Blocks</option>
                 <option value={"None"}>None</option>
             </MoorhenSelect>
+            <MoorhenSelect
+                label="Helix cross section"
+                value={ribbonLook.ribbonStyleHelixShape}
+                onChange={evt => changeLook({ ribbonStyleHelixShape: evt.target.value as RibbonShape })}
+            >
+                <option value={"rounded"}>Rounded</option>
+                <option value={"square"}>Square edges</option>
+                <option value={"piped"}>Piped edges</option>
+            </MoorhenSelect>
+            <MoorhenSelect
+                label="Strand cross section"
+                value={ribbonLook.ribbonStyleStrandShape}
+                onChange={evt => changeLook({ ribbonStyleStrandShape: evt.target.value as RibbonShape })}
+            >
+                <option value={"rounded"}>Rounded</option>
+                <option value={"square"}>Square edges</option>
+                <option value={"piped"}>Piped edges</option>
+            </MoorhenSelect>
+            <OptionalRibbonColour
+                label="Colour inside of helices"
+                value={ribbonLook.ribbonStyleHelixInsideColour}
+                initial="#e6e6e6"
+                setValue={hex => changeLook({ ribbonStyleHelixInsideColour: hex })}
+            />
+            <OptionalRibbonColour
+                label="Colour edges of helices"
+                value={ribbonLook.ribbonStyleHelixEdgeColour}
+                initial="#333333"
+                setValue={hex => changeLook({ ribbonStyleHelixEdgeColour: hex })}
+            />
+            <OptionalRibbonColour
+                label="Colour edges of strands"
+                value={ribbonLook.ribbonStyleStrandEdgeColour}
+                initial="#333333"
+                setValue={hex => changeLook({ ribbonStyleStrandEdgeColour: hex })}
+            />
         </MoorhenStack>
     );
 };
@@ -662,7 +743,9 @@ export const MolSurfSettingsPanel = (props: MoleculeSettingPanelProps & { surfac
             if (props.molecule) {
                 representations = props.molecule.representations.filter(
                     representation =>
-                        representation.useDefaultM2tParams && representation.visible && M2T_SURFACE_REPRESENTATIONS.includes(representation.style)
+                        representation.useDefaultM2tParams &&
+                        representation.visible &&
+                        M2T_SURFACE_REPRESENTATIONS.includes(representation.style)
                 );
 
                 molecule.defaultM2tParams = M2tParams;
