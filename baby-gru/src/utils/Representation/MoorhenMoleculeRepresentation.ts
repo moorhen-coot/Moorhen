@@ -18,6 +18,10 @@ import { CommandCentre } from "@/InstanceManager/CommandCentre";
 import { wholeMeshPickInfo } from "../../WebGLgComponents/wholeMeshPick";
 import { type OwnerNumbering, newOwnerNumbering, ownedMeshPickInfo } from "../../WebGLgComponents/ownedMeshPick";
 import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwners";
+import { atomKey, buildRibbonMesh } from "../ribbons/ribbonBuilder";
+import { RibbonMesh, RibbonStyle, defaultRibbonStyle } from "../ribbons/ribbonGeometry";
+import { exportRibbonMesh } from "../ribbons/ribbonExport";
+import { ribbonSecondaryStructure, ribbonSettings, ribbonTraceForAtoms, traceModels } from "../ribbons/moorhenRibbons";
 import {
     METABALLS_GRID_SIZE, METABALLS_ISO_LEVEL, METABALLS_RADIUS, METABALLS_SPHERE_ARGS,
     gpuMetaBallsSetting, metaballsInputFromSpheres, metaballsMeshData, sharedGpuMetaBalls,
@@ -1705,6 +1709,131 @@ export class MoleculeRepresentation {
     }
 
     /**
+     * The style Moorhen's own ribbons (utils/ribbons) are drawn with: Coot's M2T ribbon
+     * parameters, or a worm's options.
+     */
+    getRibbonStyle(style: string): RibbonStyle {
+        const params = this.useDefaultM2tParams ? this.parentMolecule.defaultM2tParams : this.m2tParams;
+        const worm = style === "Worm" ? wormM2tIntParameters(this.drawnWormOptions) : null;
+        const axial = worm ? worm.ribbonStyleAxialSampling : params.ribbonStyleAxialSampling;
+        const angular = worm ? worm.cylindersStyleAngularSampling : params.cylindersStyleAngularSampling;
+        return {
+            ...defaultRibbonStyle(),
+            coilRadius: params.ribbonStyleCoilThickness,
+            thickness: params.ribbonStyleCoilThickness,
+            helixHalfWidth: params.ribbonStyleHelixWidth,
+            strandHalfWidth: params.ribbonStyleStrandWidth,
+            arrowHalfWidth: params.ribbonStyleArrowWidth,
+            nucleicHalfWidth: params.ribbonStyleDNARNAWidth,
+            // Finer than M2T's defaults (6 and 6): a curved section needs more than 6 sides
+            // to look round, and the box of a strand needs its corners. Only the tessellation
+            // changes with these, never the shape.
+            samplesPerResidue: Math.max(4, axial),
+            profileVertices: Math.max(12, 4 * Math.round((2 * angular) / 4)),
+        };
+    }
+
+    /**
+     * Ribbons ("CRs") and worms drawn by Moorhen's own code (utils/ribbons), in the form
+     * getM2TRepresentationBuffers returns; null where that code cannot draw them as asked, and
+     * Coot's should: colouring by electrostatic potential (Coot colours the mesh by the
+     * potential at each vertex), or the header's secondary structure with a Coot build that
+     * cannot report it.
+     */
+    async getRibbonBuffers(
+        style: string,
+        cidSelection: string,
+        restrictSelection: string,
+        m2tSelection: string
+    ): Promise<PickableMesh[] | null> {
+        const built = await this.buildRibbons(style, cidSelection, restrictSelection);
+        if (!built) return null;
+        const { mesh, owners } = built;
+        const molecule = this.parentMolecule;
+        const isWorm = style === "Worm";
+
+        // A nucleic acid ribbon comes with its bases, drawn by Coot as before; the two light
+        // together when either is hovered (highlightGroup.ts), numbered from one table.
+        const withBases = !isWorm && molecule.hasDNA;
+        const numbering = newOwnerNumbering();
+        const highlightGroup = withBases ? `ribbon-and-bases-${guid()}` : null;
+        const ribbonMesh: libcootApi.SimpleMeshJS = {
+            prim_types: [["TRIANGLES"]],
+            idx_tri: [[mesh.indices]],
+            vert_tri: [[mesh.positions]],
+            norm_tri: [[mesh.normals]],
+            col_tri: [[mesh.colours]],
+        };
+        // Each residue's piece of ribbon names it, nucleotides from their O3'-P link on, so no
+        // reassignNucleotideOwners here.
+        const pickInfo = ownedMeshPickInfo(mesh.positions, mesh.vertexOwners, owners, undefined, undefined, numbering);
+        const ribbonObjects: PickableMesh[] = mesh.positions.length > 0
+            ? [{ ...ribbonMesh, pick_info: pickInfo ? { ...pickInfo, highlight_group: highlightGroup } : {} }]
+            : [];
+        if (!withBases) return ribbonObjects;
+
+        // Nucleotides first, as getM2TRepresentationBuffers orders them.
+        const nucleotideObjects = (await this.getNucleotideRepresentationBuffers(m2tSelection, numbering)).map(object =>
+            Object.keys(object.pick_info ?? {}).length > 0
+                ? { ...object, pick_info: { ...object.pick_info, highlight_group: highlightGroup } }
+                : object
+        );
+        return [...nucleotideObjects, ...ribbonObjects];
+    }
+
+    /** The mesh of Moorhen's own ribbons or worm (see getRibbonBuffers), or null where Coot's should be used. */
+    async buildRibbons(
+        style: string,
+        cidSelection: string,
+        restrictSelection?: string | null
+    ): Promise<{ mesh: RibbonMesh; owners: string[] } | null> {
+        const colourRules = this.colourRules ?? [];
+        if (colourRules.some(rule => rule.ruleType === "electrostatics")) return null;
+
+        const molecule = this.parentMolecule;
+        const atoms = await molecule.gemmiAtomsForCid("/*/*/*/*");
+        const trace = ribbonTraceForAtoms(atoms);
+        const ssUsage = this.getM2tSsUsageScheme();
+        const fetchResidueSpecs = async (command: string, commandArgs: unknown[]) => {
+            try {
+                const response = (await this.commandCentre.cootCommand(
+                    { returnType: "residue_specs", command, commandArgs },
+                    false
+                )) as moorhen.WorkerResponse<libcootApi.ResidueSpecJS[]>;
+                const result = response?.data?.result;
+                return result?.status === "Completed" && Array.isArray(result.result) ? result.result : null;
+            } catch {
+                return null;
+            }
+        };
+        const secondaryStructure = await ribbonSecondaryStructure(atoms, molecule.molNo, ssUsage, traceModels(trace), fetchResidueSpecs);
+        if (!secondaryStructure) return null;
+
+        const isWorm = style === "Worm";
+        let wormRadii = null;
+        if (isWorm) {
+            const options = this.drawnWormOptions;
+            const needsBFactors = options.radiusSource !== "custom" || !options.residueRadii?.length;
+            wormRadii = wormResidueRadii(options, needsBFactors ? molecule.getResidueBFactors() : []);
+        }
+
+        return buildRibbonMesh(trace, {
+            style: this.getRibbonStyle(style),
+            secondaryStructure,
+            secondaryStructureKey: `${ssUsage}`,
+            selection: cidSelection || "/*/*/*/*",
+            excluded: molecule.excludedSelections,
+            restrict: restrictSelection ? restrictSelection : null,
+            colourRules: colourRules.flatMap(rule => rule.getUserDefinedColours()),
+            wormRadii,
+            resolveCid: async (cid: string) => {
+                const selected = await molecule.gemmiAtomsForCid(cid);
+                return new Set(selected.map(atom => atomKey(atom.mol_name, atom.chain_id, atom.res_no, atom.name)));
+            },
+        });
+    }
+
+    /**
      * Get representation buffers for a M2T representation
      * @param style
      * @param cidSelection
@@ -1715,6 +1844,12 @@ export class MoleculeRepresentation {
         restrictSelection?: string
     ): Promise<PickableMesh[]> {
         const { m2tStyle, m2tSelection } = this.getM2tArgs(style, cidSelection, restrictSelection);
+
+        // Ribbons and worms are Moorhen's own (utils/ribbons) unless that cannot be done here.
+        if ((style === "CRs" || style === "Worm") && ribbonSettings.enabled) {
+            const ribbons = await this.getRibbonBuffers(style, cidSelection, restrictSelection, m2tSelection);
+            if (ribbons) return ribbons;
+        }
 
         await this.applyM2tParams();
 
@@ -2439,6 +2574,10 @@ export class MoleculeRepresentation {
      */
     async exportAsObj(): Promise<ArrayBuffer> {
         await this.applyColourRules();
+        if ((this.style === "CRs" || this.style === "Worm") && ribbonSettings.enabled) {
+            const built = await this.buildRibbons(this.style, this.cid);
+            if (built) return exportRibbonMesh(built.mesh, "obj");
+        }
         let gltfData: ArrayBuffer;
         if (this.styleIsCootBondRepresentation || this.styleIsCombinedRepresentation) {
             const bondArgs = this.getBondArgs(this.style);
@@ -2493,6 +2632,11 @@ export class MoleculeRepresentation {
          * already correct costs nothing; "correcting" one that was right breaks it.
          */
         let windingIsInverted = false;
+        // Moorhen's own ribbons and worms export what is on screen (outward-facing already).
+        if ((this.style === "CRs" || this.style === "Worm") && ribbonSettings.enabled) {
+            const built = await this.buildRibbons(this.style, this.cid);
+            if (built) return exportRibbonMesh(built.mesh, fileType);
+        }
         if (!(this.style === "MetaBalls") && (this.styleIsCootBondRepresentation || this.styleIsCombinedRepresentation)) {
             const bondArgs = this.getBondArgs(this.style);
             const state = this.parentMolecule.store.getState();

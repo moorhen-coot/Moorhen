@@ -498,6 +498,7 @@ export interface molecules_container_js extends molecules_container_t {
   get_validation(_0: number): string;
   save_and_clear_residue_secondary_structure(_0: number): void;
   restore_residue_secondary_structure(_0: number): void;
+  get_ribbon_secondary_structure(_0: number, _1: number): Vectorresidue_spec_t;
   get_B_validation(_0: number): string;
   writePDBASCII(_0: number, _1: EmbindString): number;
   writeCIFASCII(_0: number, _1: EmbindString): number;

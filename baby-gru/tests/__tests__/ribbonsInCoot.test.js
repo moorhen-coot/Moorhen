@@ -1,0 +1,176 @@
+/**
+ * Moorhen's own ribbons and worms through MoleculeRepresentation, against real molecules loaded
+ * in Coot: they draw, own their vertices per residue (hover), follow the molecule's colour rules,
+ * and export as drawn. Coot's M2T ribbon is drawn alongside for the timings and for comparison.
+ */
+import fetch from 'node-fetch'
+import { MoorhenMolecule } from "../../src/utils/MoorhenMolecule"
+import { MoleculeRepresentation } from "../../src/utils/Representation/MoorhenMoleculeRepresentation"
+import { ribbonSettings } from "../../src/utils/ribbons/moorhenRibbons"
+import { MockMoorhenCommandCentre } from "../__mocks__/mockMoorhenCommandCentre"
+import { _MoorhenReduxStore as MoorhenReduxStore } from "../../src/store/MoorhenReduxStore"
+import moorhen_test_use_gemmi from '../MoorhenTestsSettings'
+
+jest.setTimeout(120000)
+
+const fs = require('fs')
+const path = require('path')
+const { createCootModule, createGemmiModule } = require('../wasmModules.cjs')
+
+let cootModule
+
+const mockMoorhenInstance = {
+    store: MoorhenReduxStore,
+    paths: { monomerLibraryPath: "https://raw.githubusercontent.com/MRC-LMB-ComputationalStructuralBiology/monomers/master/" },
+    commandCentre: new MockMoorhenCommandCentre(),
+    triggerMoleculeChanged: jest.fn(),
+}
+
+global.fetch = (url) => {
+    if (url.startsWith('http')) return fetch(url)
+    const fileContents = fs.readFileSync(url, { encoding: 'utf8', flag: 'r' })
+    return Promise.resolve({ ok: true, text: async () => fileContents })
+}
+
+beforeAll(async () => {
+    cootModule = await createCootModule({ print: () => {}, printErr: () => {} })
+    const gemmiModule = await createGemmiModule({ print: () => {}, printErr: () => {} })
+    global.window = { CCP4Module: cootModule, gemmiModule }
+})
+
+let molecules_container = null
+
+const load = async (file) => {
+    const molecule = new MoorhenMolecule(mockMoorhenInstance)
+    await molecule.loadToCootFromURL(path.join(__dirname, '..', 'test_data', file), file)
+    await molecule.fetchDefaultColourRules?.()
+    return molecule
+}
+
+const representation = (molecule, style = "CRs", cid = "/*/*/*/*") => {
+    const rep = new MoleculeRepresentation(style, cid, molecule.commandCentre)
+    rep.setParentMolecule(molecule)
+    return rep
+}
+
+/** Draw a representation's buffers, by Moorhen's ribbons or by Coot's. */
+const buffers = async (rep, own = true, cid = rep.cid) => {
+    const was = ribbonSettings.enabled
+    ribbonSettings.enabled = own
+    try {
+        const start = performance.now()
+        const objects = await rep.getM2TRepresentationBuffers(rep.style, cid)
+        return { objects, ms: performance.now() - start }
+    } finally {
+        ribbonSettings.enabled = was
+    }
+}
+
+const ribbonOf = (objects) => objects[objects.length - 1]
+
+describe("Moorhen's ribbons in Moorhen", () => {
+    beforeEach(() => {
+        molecules_container?.delete?.()
+        molecules_container = new cootModule.molecules_container_js(false)
+        molecules_container.set_use_gemmi(moorhen_test_use_gemmi)
+        mockMoorhenInstance.commandCentre = new MockMoorhenCommandCentre(molecules_container, cootModule)
+    })
+
+    test("draw a protein, owning every vertex by residue", async () => {
+        const molecule = await load('5a3h.pdb')
+        const rep = representation(molecule)
+        const own = await buffers(rep, true)
+        const coot = await buffers(rep, false)
+        const mine = ribbonOf(own.objects)
+        const nVerts = mine.vert_tri[0][0].length / 3
+        console.log(`5a3h ribbons: Moorhen ${own.ms.toFixed(0)} ms, ${nVerts} vertices; Coot ${coot.ms.toFixed(0)} ms, ${ribbonOf(coot.objects).vert_tri[0][0].length / 3} vertices`)
+        expect(nVerts).toBeGreaterThan(1000)
+        expect(mine.col_tri[0][0].length).toBe(4 * nVerts)
+        expect(mine.idx_tri[0][0].length % 3).toBe(0)
+        // Every vertex belongs to a residue, every residue drawn has a pick point.
+        expect(mine.pick_info.vertex_pick_points.length).toBe(nVerts)
+        expect(Array.from(mine.pick_info.vertex_pick_points).every(p => p !== 0xFFFFFFFF)).toBe(true)
+        expect(mine.pick_info.pick_point_tags.length).toBeGreaterThan(250)
+        // The ribbon is where Coot's is: their bounding boxes agree to within a couple of Å.
+        const box = (v) => {
+            const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
+            for (let i = 0; i < v.length; i += 3) for (let d = 0; d < 3; d++) { lo[d] = Math.min(lo[d], v[i + d]); hi[d] = Math.max(hi[d], v[i + d]) }
+            return [...lo, ...hi]
+        }
+        const a = box(mine.vert_tri[0][0]), b = box(ribbonOf(coot.objects).vert_tri[0][0])
+        for (let k = 0; k < 6; k++) expect(Math.abs(a[k] - b[k])).toBeLessThan(2.5)
+    })
+
+    test("follow the molecule's colour rules", async () => {
+        const molecule = await load('5a3h.pdb')
+        const rep = representation(molecule)
+        rep.colourRules = []
+        const { ColourRule } = require("../../src/utils/MoorhenColourRule")
+        const rule = new ColourRule("cid", "//A/10-20", "#ff0000", mockMoorhenInstance.commandCentre, false)
+        rule.setParentRepresentation(rep)
+        const rest = new ColourRule("cid", "//A", "#0000ff", mockMoorhenInstance.commandCentre, false)
+        rest.setParentRepresentation(rep)
+        rep.colourRules = [rest, rule]
+        const mine = ribbonOf((await buffers(rep, true)).objects)
+        const tags = mine.pick_info.pick_point_tags
+        const colours = mine.col_tri[0][0]
+        const colourOf = (tagStart) => {
+            const p = tags.findIndex(t => t.includes(tagStart))
+            const v = Array.from(mine.pick_info.vertex_pick_points).indexOf(p)
+            return Array.from(colours.slice(4 * v, 4 * v + 3)).map(x => Math.round(x * 100) / 100)
+        }
+        console.log("example pick tags", tags.slice(0, 3))
+        expect(colourOf("/A/15")).toEqual([1, 0, 0])
+        expect(colourOf("/A/50")).toEqual([0, 0, 1])
+    })
+
+    test("draw part of a chain, and a worm", async () => {
+        const molecule = await load('5a3h.pdb')
+        const part = ribbonOf((await buffers(representation(molecule, "CRs", "//A/95-98"), true)).objects)
+        expect(part.pick_info.pick_point_tags.length).toBe(4)
+        const worm = ribbonOf((await buffers(representation(molecule, "Worm"), true)).objects)
+        expect(worm.vert_tri[0][0].length).toBeGreaterThan(1000)
+    })
+
+    test("draw nucleic acid with its bases, lighting together", async () => {
+        const molecule = await load('3L1P.pdb')
+        expect(molecule.hasDNA).toBeTruthy()
+        const { objects } = await buffers(representation(molecule), true)
+        expect(objects.length).toBe(2)
+        const groups = objects.map(o => o.pick_info?.highlight_group).filter(Boolean)
+        expect(new Set(groups).size).toBe(1)
+    })
+
+    test("export what is drawn", async () => {
+        const molecule = await load('5a3h.pdb')
+        const rep = representation(molecule)
+        const glb = await rep.exportAsMeshFile("gltf")
+        expect(new DataView(glb).getUint32(0, true)).toBe(0x46546c67)
+        const obj = new TextDecoder().decode(await rep.exportAsMeshFile("obj"))
+        expect(obj.startsWith("v ")).toBe(true)
+        const model = new TextDecoder().decode(await rep.exportAsMeshFile("3mf"))
+        expect(model).toContain("<triangles>")
+    })
+
+    test("timings", async () => {
+        for (const file of ['5a3h.pdb', '1ibm_updated.cif']) {
+            const where = file.startsWith('1ibm') ? path.join(__dirname, '..', '..', file) : path.join(__dirname, '..', 'test_data', file)
+            if (!fs.existsSync(where)) continue
+            const molecule = new MoorhenMolecule(mockMoorhenInstance)
+            await molecule.loadToCootFromURL(where, file)
+            await molecule.fetchDefaultColourRules?.()
+            const rep = representation(molecule)
+            const times = []
+            for (let k = 0; k < 3; k++) times.push((await buffers(rep, true)).ms.toFixed(0))
+            const coot = []
+            for (let k = 0; k < 2; k++) coot.push((await buffers(rep, false)).ms.toFixed(0))
+            let bases = ""
+            if (molecule.hasDNA) {
+                const start = performance.now()
+                await rep.getNucleotideRepresentationBuffers("//")
+                bases = ` (bases, by Coot, ${(performance.now() - start).toFixed(0)} ms of that)`
+            }
+            console.log(`${file}: Moorhen ribbons ${times.join(", ")} ms${bases}; Coot ${coot.join(", ")} ms`)
+        }
+    })
+})

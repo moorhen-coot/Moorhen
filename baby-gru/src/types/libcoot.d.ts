@@ -794,6 +794,8 @@ export namespace libcootApi {
         /** Moorhen's (molecules_container_js): clear every residue's secondary structure, keeping it, for a worm */
         save_and_clear_residue_secondary_structure(imol: number): void;
         restore_residue_secondary_structure(imol: number): void;
+        /** Moorhen's (molecules_container_js): every residue's MMDB SSE code in int_user_data, all models, for flag 0 (header), 1 (none) or 2 (calculated) */
+        get_ribbon_secondary_structure(imol: number, flag: number): emscriptem.vector<ResidueSpecT>;
         export_molecular_representation_as_gltf(
             imol: number,
             cid: string,

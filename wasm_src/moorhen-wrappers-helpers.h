@@ -577,6 +577,78 @@ class molecules_container_js : public molecules_container_t {
             saved_residue_sse.erase(it);
         }
 
+        // Every residue's secondary structure as Moorhen's own ribbons draw it
+        // (baby-gru/src/utils/ribbons), in every model, as MMDB's SSE code in int_user_data:
+        // flag 0 (USE_HEADER) from the HELIX and SHEET records, 1 (DONT_USE) none, 2
+        // (CALC_SECONDARY_STRUCTURE) calculated, bulges kept - each as MoleculesToTriangles
+        // reads it for a ribbon. The residues' own SSE is put back afterwards, so this changes
+        // nothing that M2T, or anything else, sees.
+        std::vector<coot::residue_spec_t> get_ribbon_secondary_structure(int imol, int flag) {
+            std::vector<coot::residue_spec_t> v;
+            mmdb::Manager *mol = get_mol(imol);
+            if (!mol) return v;
+            std::vector<std::pair<mmdb::Residue *, int> > saved;
+            for (int imod = 1; imod <= mol->GetNumberOfModels(); imod++) {
+                mmdb::Model *model_p = mol->GetModel(imod);
+                if (!model_p) continue;
+                for (int ichain = 0; ichain < model_p->GetNumberOfChains(); ichain++) {
+                    mmdb::Chain *chain_p = model_p->GetChain(ichain);
+                    if (!chain_p) continue;
+                    for (int ires = 0; ires < chain_p->GetNumberOfResidues(); ires++) {
+                        mmdb::Residue *residue_p = chain_p->GetResidue(ires);
+                        if (!residue_p) continue;
+                        saved.push_back(std::make_pair(residue_p, int(residue_p->SSE)));
+                        residue_p->SSE = mmdb::SSE_None;
+                    }
+                }
+            }
+            // Mark residues of chain_id numbered from..to in this model.
+            auto mark = [] (mmdb::Model *model_p, const std::string &chain_id, int from, int to, int sse) {
+                for (int ichain = 0; ichain < model_p->GetNumberOfChains(); ichain++) {
+                    mmdb::Chain *chain_p = model_p->GetChain(ichain);
+                    if (!chain_p || chain_id != chain_p->GetChainID()) continue;
+                    for (int ires = 0; ires < chain_p->GetNumberOfResidues(); ires++) {
+                        mmdb::Residue *residue_p = chain_p->GetResidue(ires);
+                        if (residue_p && residue_p->GetSeqNum() >= from && residue_p->GetSeqNum() <= to)
+                            residue_p->SSE = sse;
+                    }
+                }
+            };
+            for (int imod = 1; imod <= mol->GetNumberOfModels(); imod++) {
+                mmdb::Model *model_p = mol->GetModel(imod);
+                if (!model_p) continue;
+                if (flag == 2) {
+                    model_p->CalcSecStructure(true);
+                } else if (flag == 0) {
+                    for (int ih = 1; ih <= model_p->GetNumberOfHelices(); ih++) {
+                        mmdb::Helix *helix_p = model_p->GetHelix(ih);
+                        if (helix_p) mark(model_p, helix_p->initChainID, helix_p->initSeqNum, helix_p->endSeqNum, mmdb::SSE_Helix);
+                    }
+                    for (int isheet = 1; isheet <= model_p->GetNumberOfSheets(); isheet++) {
+                        for (int istrand = 1; istrand <= model_p->GetNumberOfStrands(isheet); istrand++) {
+                            mmdb::Strand *strand_p = model_p->GetStrand(isheet, istrand);
+                            if (strand_p) mark(model_p, strand_p->initChainID, strand_p->initSeqNum, strand_p->endSeqNum, mmdb::SSE_Strand);
+                        }
+                    }
+                }
+                for (int ichain = 0; ichain < model_p->GetNumberOfChains(); ichain++) {
+                    mmdb::Chain *chain_p = model_p->GetChain(ichain);
+                    if (!chain_p) continue;
+                    for (int ires = 0; ires < chain_p->GetNumberOfResidues(); ires++) {
+                        mmdb::Residue *residue_p = chain_p->GetResidue(ires);
+                        if (!residue_p) continue;
+                        coot::residue_spec_t spec(residue_p);
+                        spec.model_number = imod;
+                        spec.int_user_data = residue_p->SSE;
+                        v.push_back(spec);
+                    }
+                }
+            }
+            for (const auto &residue_and_sse : saved)
+                residue_and_sse.first->SSE = residue_and_sse.second;
+            return v;
+        }
+
         std::string get_validation(int imol){
             // mmdb::Manager *mol = get_mol(imol);
             // auto st = gemmi::copy_from_mmdb(mol);

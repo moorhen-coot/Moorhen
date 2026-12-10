@@ -303,6 +303,7 @@ EMSCRIPTEN_BINDINGS(moorhen_container) {
     .constructor<bool>()
     .function("get_validation",&molecules_container_js::get_validation)
     .function("save_and_clear_residue_secondary_structure",&molecules_container_js::save_and_clear_residue_secondary_structure)
+    .function("get_ribbon_secondary_structure",&molecules_container_js::get_ribbon_secondary_structure)
     .function("restore_residue_secondary_structure",&molecules_container_js::restore_residue_secondary_structure)
     .function("debug_throw_exception",&molecules_container_js::debug_throw_exception)
     .function("get_map_unit_cell_grid_info",&molecules_container_js::get_map_unit_cell_grid_info)
