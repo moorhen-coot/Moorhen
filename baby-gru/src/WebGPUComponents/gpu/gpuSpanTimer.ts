@@ -77,12 +77,12 @@ export class GpuSpanTimer {
         encoder.copyBufferToBuffer(this.resolved, 0, this.readback, 0, 8 * this.marks);
     }
 
-    /** After the submit: read the span's times in the background. */
-    collect(): void {
-        if (!this.pending) return;
+    /** After the submit: read the span's times in the background. Settles once they are read. */
+    collect(): Promise<void> {
+        if (!this.pending) return Promise.resolve();
         this.pending = false;
         this.reading = true;
-        this.readback.mapAsync(MAP_MODE_READ).then(() => {
+        return this.readback.mapAsync(MAP_MODE_READ).then(() => {
             const t = new BigUint64Array(this.readback.getMappedRange(), 0, this.marks).slice();
             this.readback.unmap();
             this.reading = false;

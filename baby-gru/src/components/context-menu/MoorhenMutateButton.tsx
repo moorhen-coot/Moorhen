@@ -2,8 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { enqueueSnackbar } from "@/store";
 import { moorhen } from "../../types/moorhen";
-import { MoorhenContextButtonBase, ContextButtonProps, ContextEdit } from "./MoorhenContextButtonBase";
-import { useCommandCentre } from "../../InstanceManager";
+import { MoorhenContextButtonBase, ContextButtonProps } from "./MoorhenContextButtonBase";
 import { useMoorhenInstance } from "@/hooks";
 import { MoorhenTextInput } from "../inputs";
 import {
@@ -31,7 +30,6 @@ const DEFAULT_SETTING_KEYS: Partial<Record<ResidueKind, "mutate" | "mutateDNA" |
  */
 export const MoorhenMutateButton = (props: ContextButtonProps) => {
     const activeMap = useSelector((state: moorhen.State) => state.generalStates.activeMap);
-    const commandCentre = useCommandCentre();
     const moorhenInstance = useMoorhenInstance();
     const dispatch = useDispatch();
 
@@ -70,42 +68,30 @@ export const MoorhenMutateButton = (props: ContextButtonProps) => {
             const choice = lastChoiceRef.current;
             const isStandardAminoAcid = (PROTEIN_MUTATE_TYPES as readonly string[]).includes(choice);
             if (activeMap && isStandardAminoAcid) {
-                const formattedArgs = [molecule.molNo, atom.chain_id, atom.res_no, atom.ins_code, atom.alt_conf, activeMap.molNo];
-                await commandCentre.current.cootCommand(
-                    {
-                        returnType: "status",
-                        command: "auto_fit_rotamer",
-                        commandArgs: formattedArgs,
-                        changesMolecules: [molecule.molNo],
-                    },
-                    true
+                await molecule.moorhenInstance.workerCommand.auto_fit_rotamer(
+                    molecule.molNo,
+                    atom.chain_id,
+                    atom.res_no,
+                    atom.ins_code,
+                    atom.alt_conf,
+                    activeMap.molNo
                 );
             }
         },
-        [activeMap, commandCentre]
+        [activeMap]
     );
 
     /** replace_residue() to a typed code, fetching its dictionary if Coot does not have it */
     const replaceResidue = useCallback(
-        async (molecule: moorhen.Molecule, atom: moorhen.ResidueSpec, newType: string): Promise<unknown> => {
-            const runReplace = async () => {
-                const response = (await commandCentre.current.cootCommand(
-                    {
-                        returnType: "status",
-                        command: "replace_residue",
-                        commandArgs: [molecule.molNo, cootAtomCid(atom), newType, molecule.molNo],
-                        changesMolecules: [molecule.molNo],
-                    },
-                    true
-                )) as moorhen.WorkerResponse<number>;
-                return response;
-            };
-            let response = await runReplace();
-            if (response?.data?.result?.result !== 1) {
+        async (molecule: moorhen.Molecule, atom: moorhen.ResidueSpec, newType: string): Promise<number> => {
+            const runReplace = () =>
+                molecule.moorhenInstance.workerCommand.replace_residue(molecule.molNo, cootAtomCid(atom), newType, molecule.molNo);
+            let status = await runReplace();
+            if (status !== 1) {
                 const dictionary = await molecule.loadMissingMonomer(newType, molecule.molNo);
-                if (dictionary) response = await runReplace();
+                if (dictionary) status = await runReplace();
             }
-            if (response?.data?.result?.result !== 1) {
+            if (status !== 1) {
                 dispatch(
                     enqueueSnackbar({
                         message: `Could not mutate ${atom.res_name} ${atom.chain_id}/${atom.res_no} to ${newType}`,
@@ -113,36 +99,32 @@ export const MoorhenMutateButton = (props: ContextButtonProps) => {
                     })
                 );
             }
-            return response;
+            return status;
         },
-        [commandCentre, dispatch]
+        [dispatch]
     );
 
-    const getCootCommandInput = (
+    const editCommand = async (
         molecule: moorhen.Molecule,
         atom: moorhen.ResidueSpec,
         selectedMode: string,
         extraInputRef?: React.RefObject<HTMLInputElement>
-    ): ContextEdit => {
+    ): Promise<unknown> => {
         if (selectedMode === MUTATE_OTHER) {
             const newType = (extraInputRef?.current?.value ?? "").trim().toUpperCase();
             lastChoiceRef.current = newType;
             if (!newType) {
-                return async () => {
-                    dispatch(enqueueSnackbar({ message: "Type a residue code to mutate to", variant: "warning" }));
-                };
+                dispatch(enqueueSnackbar({ message: "Type a residue code to mutate to", variant: "warning" }));
+                return;
             }
-            return () => replaceResidue(molecule, atom, newType);
+            return replaceResidue(molecule, atom, newType);
         }
         lastChoiceRef.current = selectedMode;
         const isNucleotide = residueKind === "dna" || residueKind === "rna";
-        return {
-            message: "coot_command",
-            returnType: "status",
-            command: isNucleotide ? "mutate_base" : "mutate",
-            commandArgs: [molecule.molNo, cootAtomCid(atom), selectedMode],
-            changesMolecules: [molecule.molNo],
-        };
+        const workerCommand = molecule.moorhenInstance.workerCommand;
+        return isNucleotide
+            ? workerCommand.mutate_base(molecule.molNo, cootAtomCid(atom), selectedMode)
+            : workerCommand.mutate(molecule.molNo, cootAtomCid(atom), selectedMode);
     };
 
     const options = mutateOptionsForKind(residueKind);
@@ -160,7 +142,7 @@ export const MoorhenMutateButton = (props: ContextButtonProps) => {
             popoverSettings={{
                 label: "Mutate to...",
                 options: options,
-                getCootCommandInput: getCootCommandInput,
+                editCommand: editCommand,
                 extraInput: (ref, selectedOption) =>
                     selectedOption === MUTATE_OTHER ? (
                         <MoorhenTextInput ref={ref} label="Residue code" placeholder="e.g. SEP" uppercase maxLength={5} />

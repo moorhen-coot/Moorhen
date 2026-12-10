@@ -1,9 +1,10 @@
+import type Fuse from "fuse.js";
 import parse from "html-react-parser";
 import { shallowEqual, useDispatch, useSelector } from "react-redux";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RootState, enqueueSnackbar } from "@/store";
 import { useMoorhenInstance } from "../../InstanceManager";
-import { type MonomerSource, getMonomerMolecule } from "../../utils/monomers";
+import { type MonomerSource, type MonomerSuggestion, getMonomerMolecule, loadedSuggestionsFirst, monomerSuggestions } from "../../utils/monomers";
 import { addMolecule } from "../../store/moleculesSlice";
 import { libcootApi } from "../../types/libcoot";
 import { moorhen } from "../../types/moorhen";
@@ -41,11 +42,16 @@ function resizeSvgString(svg: string, size: number): string {
 const CompoundAutoCompleteOption = (props: {
     compoundName: string;
     tlc?: string;
+    /** A dictionary loaded in the session: where it came from, and the Coot molecule number it was read for */
+    loaded?: MonomerSuggestion["loaded"];
     setValue: (newVal: string) => void;
 }) => {
     const [ligandSVG, setLigandSVG] = useState<string>("");
     const [isShown, setIsShown] = useState<boolean>(false);
     const moorhenInstance = useMoorhenInstance();
+    const isDark = useSelector((state: RootState) => state.sceneSettings.isDark);
+    const isLoaded = props.loaded !== undefined;
+    const loadedMolNo = props.loaded?.molNo;
 
     const svgPopover = useMemo(() => {
         return (
@@ -54,13 +60,28 @@ const CompoundAutoCompleteOption = (props: {
     }, [ligandSVG]);
 
     useEffect(() => {
-        const fetchLigandSVG = async () => {;
+        const fetchLigandSVG = async () => {
+            if (isLoaded) {
+                // Drawn by Coot from the loaded dictionary: PDBe's picture for that code may be of
+                // another compound, or of none
+                const response = (await moorhenInstance.commandCentre.cootCommand(
+                    {
+                        returnType: "string",
+                        command: "get_svg_for_residue_type",
+                        commandArgs: [loadedMolNo, props.tlc, true, isDark ? "light-bonds/transparent-bg" : "dark-bonds/transparent-bg"],
+                    },
+                    false
+                )) as moorhen.WorkerResponse<string>;
+                const svg = response.data.result.result ?? "";
+                setLigandSVG(svg.includes("<svg") ? svg.slice(svg.indexOf("<svg")) : "");
+                return;
+            }
             const response = await fetch(`https://www.ebi.ac.uk/pdbe/static/files/pdbechem_v2/${props.tlc}_300.svg`);
             const text = await response.text();
             setLigandSVG(text);
         };
         fetchLigandSVG();
-    }, [props.compoundName, props.tlc]);
+    }, [props.compoundName, props.tlc, isLoaded, loadedMolNo, isDark, moorhenInstance]);
 
     const popoverLinkRef = useRef<HTMLButtonElement>(null);
 
@@ -78,7 +99,15 @@ const CompoundAutoCompleteOption = (props: {
             <MoorhenStack direction="line" align="center">
                 <div style={{flex:0}}>
             {svg}</div>
-            {props.compoundName}{" "}</MoorhenStack>
+            {isLoaded ? (
+                <span>
+                    {props.compoundName === props.tlc ? props.tlc : `${props.tlc}: ${props.compoundName}`}
+                    <br />
+                    <small>Loaded dictionary{props.loaded.source ? ` (${props.loaded.source})` : ""}</small>
+                </span>
+            ) : (
+                <>{props.compoundName} </>
+            )}</MoorhenStack>
         </button>
     );
 
@@ -93,7 +122,7 @@ const CompoundAutoCompleteOption = (props: {
 export type MonomerChoice = { code: string; source: MonomerSource };
 
 /**
- * Choose a monomer as Get Monomer does: where to look (Source), by three-letter code or compound
+ * Choose a monomer as Get Monomer does: where to look (Source), by code or compound
  * name, with the monomer library's list as autocomplete (with the compound's picture). Reports the
  * code and source through onChange. `afterSource` is shown right after the source choice (Get
  * Monomer's molecule choice).
@@ -101,9 +130,9 @@ export type MonomerChoice = { code: string; source: MonomerSource };
 export const MonomerPicker = (props: { onChange: (choice: MonomerChoice) => void; afterSource?: (source: MonomerSource) => React.ReactNode }) => {
     const moorhenInstance = useMoorhenInstance();
     const dispatch = useDispatch();
-    const monLibListRef = useRef<libcootApi.compoundInfo[]>([]);
+    const [monLibList, setMonLibList] = useState<libcootApi.compoundInfo[]>([]);
     const [source, setSource] = useState<MonomerSource>("default");
-    const [searchMode, setSearchMode] = useState<string>("tlc");
+    const [searchMode, setSearchMode] = useState<string>("code");
     const [autoCompleteValue, setAutoCompleteValue] = useState<string>("");
     const [autocompleteOpen, setAutocompleteOpen] = useState<boolean>(false);
 
@@ -112,15 +141,7 @@ export const MonomerPicker = (props: { onChange: (choice: MonomerChoice) => void
             const response = await fetch("https://raw.githubusercontent.com/MonomerLibrary/monomers/master/list/mon_lib_list.cif");
             if (response.ok) {
                 const fileContents = await response.text();
-                const table = (await moorhenInstance.commandCentre.cootCommand(
-                    {
-                        command: "parse_mon_lib_list_cif",
-                        commandArgs: [fileContents],
-                        returnType: "status",
-                    },
-                    false
-                )) as moorhen.WorkerResponse<libcootApi.compoundInfo[]>;
-                monLibListRef.current = table.data.result.result;
+                setMonLibList(await moorhenInstance.workerCommand.parse_mon_lib_list_cif(fileContents));
             } else {
                 dispatch(enqueueSnackbar({ message: "Unable to fetch ligand names", variant: "warning" }));
             }
@@ -146,13 +167,25 @@ export const MonomerPicker = (props: { onChange: (choice: MonomerChoice) => void
         if (!codes.includes(importedCode)) setImportedCode(codes[0] ?? "");
     }, [importedDictionaries, importedCode]);
 
-    // The code: the imported dictionary chosen, as typed, or the three-letter code of the compound named
+    // What the box suggests from: the dictionaries loaded in the session first, then the library's list
+    const loadedDictionaries = useSelector((state: RootState) => state.dictionaries.loaded);
+    const moleculeList = useSelector((state: RootState) => state.molecules.moleculeList);
+    const suggestions = useMemo(() => {
+        const molNos = new Map(moleculeList.map(molecule => [molecule.uniqueId, molecule.molNo]));
+        return monomerSuggestions(loadedDictionaries, monLibList, uniqueId => molNos.get(uniqueId));
+    }, [loadedDictionaries, moleculeList, monLibList]);
+    const searchLoadedFirst = useCallback(
+        (query: string, context: { fuse: Fuse<MonomerSuggestion> }) => loadedSuggestionsFirst(context.fuse.search(query).map(result => result.item)),
+        []
+    );
+
+    // The code: the imported dictionary chosen, as typed, or the code of the compound named
     const code =
         source === "libcoot-api"
             ? importedCode
-            : searchMode === "tlc"
+            : searchMode === "code"
               ? autoCompleteValue.toUpperCase()
-              : (monLibListRef.current.find(item => item.name === autoCompleteValue)?.three_letter_code ?? "");
+              : (suggestions.find(item => item.name === autoCompleteValue)?.three_letter_code ?? "");
     const onChange = props.onChange;
     useEffect(() => {
         onChange({ code, source });
@@ -161,17 +194,20 @@ export const MonomerPicker = (props: { onChange: (choice: MonomerChoice) => void
     const handleSourceChange = evt => {
         setSource(evt.target.value);
         if (evt.target.value !== "default") {
-            setSearchMode("tlc");
+            setSearchMode("code");
         }
     };
 
-    const searchKeys =
-        searchMode === "tlc"
-            ? [{ name: "three_letter_code", weight: 1 }]
-            : [
-                  { name: "name", weight: 0.9 },
-                  { name: "three_letter_code", weight: 0.1 },
-              ];
+    const searchKeys = useMemo<{ name: "name" | "three_letter_code"; weight: number }[]>(
+        () =>
+            searchMode === "code"
+                ? [{ name: "three_letter_code", weight: 1 }]
+                : [
+                      { name: "name", weight: 0.9 },
+                      { name: "three_letter_code", weight: 0.1 },
+                  ],
+        [searchMode]
+    );
     return (
         <>
             <MoorhenSelect
@@ -196,7 +232,7 @@ export const MonomerPicker = (props: { onChange: (choice: MonomerChoice) => void
             {props.afterSource?.(source)}
             {source === "default" && (
                 <MoorhenSelect setValue={setSearchMode} value={searchMode} label="Search for">
-                    <option value={"tlc"}>Three letter code</option>
+                    <option value={"code"}>Code</option>
                     <option value={"name"}>Compound name</option>
                 </MoorhenSelect>
             )}
@@ -217,22 +253,23 @@ export const MonomerPicker = (props: { onChange: (choice: MonomerChoice) => void
                 )
             ) : (
                 <MoorhenStack direction="line">
-                    <label>{searchMode === "tlc" ? "Three letter code" : "Compound name"}</label>
+                    <label>{searchMode === "code" ? "Code" : "Compound name"}</label>
                     <MoorhenAutoComplete
                         autocompleteOpen={autocompleteOpen}
                         setAutocompleteOpen={setAutocompleteOpen}
-                        searchItems={monLibListRef.current}
+                        searchItems={suggestions}
+                        searchFn={searchLoadedFirst}
                         value={autoCompleteValue}
-                        setValue={searchMode === "tlc" ? val => setAutoCompleteValue(val.toUpperCase().slice(0, 3)) : setAutoCompleteValue}
+                        setValue={searchMode === "code" ? val => setAutoCompleteValue(val.toUpperCase()) : setAutoCompleteValue}
                         maxResults={5}
-                        //@ts-ignore
                         keys={searchKeys}
                         resultsRenderer={result => (
                             <CompoundAutoCompleteOption
                                 compoundName={result.name}
                                 tlc={result.three_letter_code}
+                                loaded={result.loaded}
                                 setValue={() => {
-                                    setAutoCompleteValue(searchMode === "tlc" ? result.three_letter_code : result.name);
+                                    setAutoCompleteValue(searchMode === "code" ? result.three_letter_code : result.name);
                                     setAutocompleteOpen(false);
                                 }}
                             />

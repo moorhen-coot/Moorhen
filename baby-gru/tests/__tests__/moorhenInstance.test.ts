@@ -1,11 +1,14 @@
 import fetch from 'node-fetch';
 import { MoorhenInstance } from '@/InstanceManager';
+import { selectPrimaryMapRepresentation } from "../../src/store/mapRepresentationsSlice";
 import { _MoorhenReduxStore as MoorhenReduxStore } from '@/store/MoorhenReduxStore';
 import { MockMoorhenCommandCentre } from '../__mocks__/mockMoorhenCommandCentre';
 import { MockMoorhenInstance } from '../__mocks__/mockMoorhenInstance';
 import { setOrigin } from '@/store/sceneSettingsSlice';
 import { setActiveMap, setDevMode, setDisableFileUpload } from '@/store/generalStatesSlice';
 import { setEnableTimeCapsule } from '@/store/backupSettingsSlice';
+import { emptyMaps } from '@/store/mapsSlice';
+import { emptyMapRepresentations } from '@/store/mapRepresentationsSlice';
 import { setBackgroundColor } from '@/store/sceneSettingsSlice';
 import { setMouseSensitivity } from '@/store/mouseSettings';
 import { createCallbackBackupStorage } from '@/WebComponent/ccp4cloud/backupStorage';
@@ -185,6 +188,14 @@ beforeEach(async () => {
     );
 });
 
+afterEach(() => {
+    // Every test starts its own instance on the shared store, with a new coot container: stop this one drawing
+    // maps, and forget its maps, so the next instance does not draw maps of a deleted container
+    moorhenInstance.mapDisplay?.stop();
+    MoorhenReduxStore.dispatch(emptyMaps());
+    MoorhenReduxStore.dispatch(emptyMapRepresentations());
+});
+
 // ==============================
 // Category A: Construction & Readiness
 // ==============================
@@ -200,7 +211,9 @@ describe('Construction & Readiness', () => {
         const externalCC = commandCentre;
         const instance = new MoorhenInstance(React.createRef<HTMLDivElement>(), null, externalCC);
         expect(instance.commandCentre).toBe(externalCC);
-        expect(instance.cootCommand).toBeDefined();
+        expect(instance.workerCommand).toBeDefined();
+        // Deprecated name, same wrapper
+        expect(instance.cootCommand).toBe(instance.workerCommand);
     });
 
     test('isReady after startInstance', () => {
@@ -279,9 +292,9 @@ describe('Command Centre', () => {
         expect(moorhenInstance.getCommandCentreRef().current).toBe(newCC);
     });
 
-    test('cootCommand wrapper delegates to commandCentre', async () => {
+    test('workerCommand wrapper delegates to commandCentre', async () => {
         // Spy on commandCentre.cootCommand BEFORE creating the instance,
-        // because CootCommandWrapper captures a bound reference in the constructor.
+        // because WorkerWrapper captures a bound reference in the constructor.
         // Note: startInstance internally calls set_max_number_of_simple_mesh_vertices(10000000),
         // so our test call will be the *second* invocation.
         const freshCC = new MockMoorhenCommandCentre(molecules_container, cootModule);
@@ -293,7 +306,7 @@ describe('Command Centre', () => {
             React.createRef(),
             MoorhenReduxStore,
         );
-        await instance.cootCommand.set_max_number_of_simple_mesh_vertices(5000000);
+        await instance.workerCommand.set_max_number_of_simple_mesh_vertices(5000000);
         expect(spy).toHaveBeenCalledTimes(2);
         // Last call should be our test call with 5000000
         const lastCallArg = spy.mock.calls[1][0];
@@ -808,11 +821,9 @@ describe('files.loadMtz', () => {
 
         const state = MoorhenReduxStore.getState();
         expect(state.generalStates.activeMap.uniqueId).toBe(map.uniqueId);
-        // The colours the map is drawn with (0–1, as requested); the store holds them as 0–255
-        const expectColour = (actual: { r: number; g: number; b: number }, expected: { r: number; g: number; b: number }) =>
-            (['r', 'g', 'b'] as const).forEach(c => expect(actual[c]).toBeCloseTo(expected[c], 5));
-        expectColour(diffMap.getMapContourParams().positiveMapColour, { r: 0, g: 1, b: 0 });
-        expectColour(diffMap.getMapContourParams().negativeMapColour, { r: 1, g: 0, b: 0 });
+        // The requested colours (0-1) are the difference map's display record's (map-display.md)
+        expect(selectPrimaryMapRepresentation(state, diffMap.uniqueId)?.positiveColour).toEqual({ r: 0, g: 1, b: 0 });
+        expect(selectPrimaryMapRepresentation(state, diffMap.uniqueId)?.negativeColour).toEqual({ r: 1, g: 0, b: 0 });
     });
 
     test('applies defaults: name, isDifference, calcStructFact', async () => {
@@ -858,6 +869,149 @@ describe('files.loadMtz', () => {
 // ==============================
 // Host APIs (web component)
 // ==============================
+describe('mapRepresentation', () => {
+    let mapUid: string;
+    let diffMapUid: string;
+    let warn: jest.SpyInstance;
+
+    beforeEach(async () => {
+        const result = await moorhenInstance.files.loadFiles(path.join(__dirname, '..', 'test_data', '5a3h_sigmaa.mtz'));
+        mapUid = result[0].uniqueID;
+        diffMapUid = result[1].uniqueID;
+        warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+        warn.mockRestore();
+    });
+
+    test('getList and get return the record a loaded map was given', () => {
+        const api = moorhenInstance.mapRepresentation;
+        const list = api.getList(mapUid);
+        expect(list).toHaveLength(1);
+        expect(list[0].mapUid).toBe(mapUid);
+        expect(api.get(list[0].id)).toBe(list[0]);
+        expect(api.get('nothing')).toBeNull();
+        expect(api.getList('nothing')).toEqual([]);
+    });
+
+    test('create adds a copy of the first representation with the params applied', async () => {
+        const api = moorhenInstance.mapRepresentation;
+        const [first] = api.getList(mapUid);
+        const id = await api.create(mapUid, { style: 'solid', contourLevel: 0.9, alpha: 0.4, radius: 22 });
+        const created = api.get(id!)!;
+        expect(api.getList(mapUid).map(record => record.id)).toEqual([first.id, id]);
+        expect(created).toMatchObject({ mapUid, visible: true, style: 'solid', contourLevel: 0.9, colour: first.colour, originLock: first.originLock });
+        // A number goes to the style / draw mode in use; the others keep the first representation's
+        expect(created.alpha).toEqual({ ...first.alpha, solid: 0.4 });
+        expect(created.radius).toEqual({ ...first.radius, local: 22 });
+        // The first one is untouched, and so are the other map's
+        expect(api.get(first.id)).toBe(first);
+        expect(api.getList(diffMapUid)).toHaveLength(1);
+    });
+
+    test('create without params copies the first representation', async () => {
+        const api = moorhenInstance.mapRepresentation;
+        const [first] = api.getList(mapUid);
+        const id = await api.create(mapUid);
+        expect(api.get(id!)).toEqual({ ...first, id, visible: true });
+    });
+
+    test('a radius given as a number goes to the full map when the origin is locked in the same call', async () => {
+        const api = moorhenInstance.mapRepresentation;
+        const [first] = api.getList(mapUid);
+        const id = await api.create(mapUid, { originLock: { centre: [1, 2, 3] }, radius: 40 });
+        expect(api.get(id!)!.radius).toEqual({ ...first.radius, full: 40 });
+        await api.edit(id!, { originLock: null, radius: 12 });
+        expect(api.get(id!)!.radius).toEqual({ local: 12, full: 40 });
+    });
+
+    test('edit changes only the fields given', async () => {
+        const api = moorhenInstance.mapRepresentation;
+        const [first] = api.getList(mapUid);
+        expect(await api.edit(first.id, { contourLevel: 1.5, colour: { r: 1, g: 0.5, b: 0 }, alpha: { solid: 0.2 } })).toBe(first.id);
+        expect(api.get(first.id)).toEqual({ ...first, contourLevel: 1.5, colour: { r: 1, g: 0.5, b: 0 }, alpha: { ...first.alpha, solid: 0.2 } });
+        // Fields that are not a representation's to change are ignored
+        await api.edit(first.id, { id: 'other', mapUid: diffMapUid, visible: false } as any);
+        expect(api.get(first.id)).toMatchObject({ id: first.id, mapUid, visible: false });
+        expect(api.get('other')).toBeNull();
+    });
+
+    test('colourByMap takes another map, with a default gradient', async () => {
+        const api = moorhenInstance.mapRepresentation;
+        const [first] = api.getList(mapUid);
+        await api.edit(first.id, { colourByMap: { mapUid: diffMapUid, min: -1, max: 1 } });
+        const { colourByMap } = api.get(first.id)!;
+        expect(colourByMap).toMatchObject({ mapUid: diffMapUid, min: -1, max: 1 });
+        expect(colourByMap!.gradient.length).toBeGreaterThan(1);
+        expect(await api.edit(first.id, { colourByMap: { mapUid: 'nothing', min: 0, max: 1 } })).toBeNull();
+        expect(api.get(first.id)!.colourByMap).toBe(colourByMap);
+    });
+
+    test('unknown maps, unknown representations and bad params are rejected, changing nothing', async () => {
+        const api = moorhenInstance.mapRepresentation;
+        const [first] = api.getList(mapUid);
+        expect(await api.create('nothing', {})).toBeNull();
+        expect(await api.edit('nothing', { visible: false })).toBeNull();
+        const bad: any[] = [
+            { style: 'cartoon' },
+            { contourLevel: '1' },
+            { contourLevel: NaN },
+            { radius: 0 },
+            { radius: { everywhere: 10 } },
+            { alpha: 2 },
+            { colour: '#ff0000' },
+            { originLock: { centre: [0, 0] } },
+            { visible: 'yes' },
+        ];
+        for (const params of bad) {
+            expect(await api.create(mapUid, params)).toBeNull();
+            expect(await api.edit(first.id, params)).toBeNull();
+        }
+        expect(api.getList(mapUid)).toEqual([first]);
+        expect(warn).toHaveBeenCalledTimes(2 + 2 * bad.length);
+    });
+
+    test('one 2D slice per map', async () => {
+        const api = moorhenInstance.mapRepresentation;
+        const [first] = api.getList(mapUid);
+        const slice = await api.create(mapUid, { style: 'slice' });
+        expect(api.get(slice!)!.style).toBe('slice');
+        expect(await api.create(mapUid, { style: 'slice' })).toBeNull();
+        expect(await api.edit(first.id, { style: 'slice' })).toBeNull();
+        // The slice itself can be edited as one, and a copy of the first representation is not a slice
+        expect(await api.edit(slice!, { style: 'slice', alpha: 0.5 })).toBe(slice);
+        expect(await api.create(diffMapUid, { style: 'slice' })).not.toBeNull();
+    });
+
+    test('delete removes a representation, but not the last of a map', async () => {
+        const api = moorhenInstance.mapRepresentation;
+        const [first] = api.getList(mapUid);
+        const id = await api.create(mapUid, { style: 'solid' });
+        expect(await api.delete('nothing')).toBe(false);
+        expect(await api.delete(first.id)).toBe(true);
+        expect(api.getList(mapUid).map(record => record.id)).toEqual([id]);
+        expect(await api.delete(id!)).toBe(false);
+        expect(api.getList(mapUid).map(record => record.id)).toEqual([id]);
+    });
+
+    test('wizard replaces the representations of the map by the preset', async () => {
+        const api = moorhenInstance.mapRepresentation;
+        const [first] = api.getList(mapUid);
+        const [otherFirst] = api.getList(diffMapUid);
+        const ids = await api.wizard(mapUid, 'mesh-and-surface');
+        const records = api.getList(mapUid);
+        expect(records.map(record => record.id)).toEqual(ids);
+        expect(records.map(record => record.style)).toEqual(['lines', 'solid']);
+        expect(records[1].contourLevel).toBeCloseTo(3 * records[0].contourLevel);
+        expect(records[0].radius).toEqual(first.radius);
+        expect(api.getList(diffMapUid)).toEqual([otherFirst]);
+        expect(await api.wizard(mapUid, 'nothing' as any)).toEqual([]);
+        expect(await api.wizard('nothing', 'envelope')).toEqual([]);
+        expect(api.getList(mapUid).map(record => record.id)).toEqual(ids);
+    });
+});
+
 describe('Host APIs', () => {
     const testData = (fileName: string) => path.join(__dirname, '..', 'test_data', fileName);
     const flush = () => new Promise(resolve => setTimeout(resolve, 20));

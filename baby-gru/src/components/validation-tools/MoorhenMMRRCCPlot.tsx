@@ -2,7 +2,7 @@ import { Chart, TooltipItem, registerables } from "chart.js";
 import annotationPlugin from "chartjs-plugin-annotation";
 import { useDispatch, useSelector } from "react-redux";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { useCommandCentre } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
 import { setHoveredAtom } from "../../store/hoveringStatesSlice";
 import { libcootApi } from "../../types/libcoot";
 import { moorhen } from "../../types/moorhen";
@@ -18,7 +18,7 @@ Chart.register(...registerables);
 Chart.register(annotationPlugin);
 
 export const MoorhenMMRRCCPlot = () => {
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
     const chartCardRef = useRef<HTMLDivElement>(null);
     // const chartBoxRef = useRef<HTMLDivElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
@@ -109,21 +109,13 @@ export const MoorhenMMRRCCPlot = () => {
     };
 
     const fetchData = async () => {
-        const response = (await commandCentre.current.cootCommand(
-            {
-                message: "coot_command",
-                command: "mmrrcc",
-                returnType: "mmrrcc_stats",
-                commandArgs: [
-                    parseInt(moleculeSelectRef.current.value),
-                    chainSelectRef.current.value,
-                    parseInt(mapSelectRef.current.value),
-                ],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.MMRCCStatsJS>;
+        const stats = await moorhenInstance.workerCommand.mmrrcc(
+            parseInt(moleculeSelectRef.current.value),
+            chainSelectRef.current.value,
+            parseInt(mapSelectRef.current.value)
+        );
 
-        setPlotData(response.data.result.result);
+        setPlotData(stats);
 
         if (selectedModel === null || chainSelectRef.current.value === null || selectedMap === null) {
             setPlotData(null);

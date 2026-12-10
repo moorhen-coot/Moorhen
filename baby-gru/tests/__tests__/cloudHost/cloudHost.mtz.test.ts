@@ -3,6 +3,7 @@
  * IDs refer to MoorhenWrapper's CLOUD_HOST_TEST_SPEC.md.
  */
 import type { MtzMapRequest } from "@/utils/MtzLoading";
+import { selectPrimaryMapRepresentation } from "../../../src/store/mapRepresentationsSlice";
 import { createCloudInstance, fetchCount, fetchedUrls, jobUrl, loadCootModules, resetFetch, type CloudInstance } from "./cloudHostHarness";
 
 jest.setTimeout(60000);
@@ -36,13 +37,12 @@ const BLUE = { r: 0.3, g: 0.4, b: 0.9 };
 const GREEN = { r: 0.1, g: 0.8, b: 0.2 };
 const RED = { r: 0.9, g: 0.1, b: 0.1 };
 
-type RGB = { r: number; g: number; b: number };
-
-/** The colour (0–1) a map is drawn with: the store holds 0–255, getMapContourParams reads it back */
-const colourOf = (kind: "mapColour" | "positiveMapColour" | "negativeMapColour", molNo: number): RGB =>
-    cloud.instance.getMapList().find(map => map.molNo === molNo)!.getMapContourParams()[kind];
-
-const expectColour = (actual: RGB, expected: RGB) => (["r", "g", "b"] as const).forEach(c => expect(actual[c]).toBeCloseTo(expected[c], 5));
+/** A colour of a map's display record (map-display.md), by map molNo */
+const colourOf = (field: "colour" | "positiveColour" | "negativeColour", molNo: number) => {
+    const state = cloud.store.getState();
+    const map = state.maps.find(item => item.molNo === molNo);
+    return map ? selectPrimaryMapRepresentation(state, map.uniqueId)?.[field] : undefined;
+};
 
 const activeMap = () => cloud.store.getState().generalStates.activeMap;
 const storeMaps = () => cloud.store.getState().maps;
@@ -76,9 +76,9 @@ describe("MTZ: maps", () => {
             { name: "map", columns: { F: "FWT", PHI: "PHWT" }, style: { colour: BLUE } },
             { name: "diff-map", columns: { F: "DELFWT", PHI: "PHDELWT" }, isDifference: true, style: { positiveColour: GREEN, negativeColour: RED } },
         ]);
-        expectColour(colourOf("mapColour", result[0].molNo), BLUE);
-        expectColour(colourOf("positiveMapColour", result[1].molNo), GREEN);
-        expectColour(colourOf("negativeMapColour", result[1].molNo), RED);
+        expect(colourOf("colour", result[0].molNo)).toEqual(BLUE);
+        expect(colourOf("positiveColour", result[1].molNo)).toEqual(GREEN);
+        expect(colourOf("negativeColour", result[1].molNo)).toEqual(RED);
     });
 
     test("MTZ-05 the four jsCoFE map types load from one URL with their flags and colours", async () => {
@@ -102,12 +102,12 @@ describe("MTZ: maps", () => {
         const maps = result.map(item => cloud.instance.getMap(item.uniqueID));
         expect(maps.map(map => map.name)).toEqual(["map", "diff-map", "anom-map", "anom-diff-map"]);
         expect(maps.map(map => map.isDifference)).toEqual([false, true, false, true]);
-        expectColour(colourOf("mapColour", maps[0].molNo), BLUE);
-        expectColour(colourOf("positiveMapColour", maps[1].molNo), GREEN);
-        expectColour(colourOf("negativeMapColour", maps[1].molNo), RED);
-        expectColour(colourOf("mapColour", maps[2].molNo), PURPLE);
-        expectColour(colourOf("positiveMapColour", maps[3].molNo), ANOM_POSITIVE);
-        expectColour(colourOf("negativeMapColour", maps[3].molNo), ANOM_NEGATIVE);
+        expect(colourOf("colour", maps[0].molNo)).toEqual(BLUE);
+        expect(colourOf("positiveColour", maps[1].molNo)).toEqual(GREEN);
+        expect(colourOf("negativeColour", maps[1].molNo)).toEqual(RED);
+        expect(colourOf("colour", maps[2].molNo)).toEqual(PURPLE);
+        expect(colourOf("positiveColour", maps[3].molNo)).toEqual(ANOM_POSITIVE);
+        expect(colourOf("negativeColour", maps[3].molNo)).toEqual(ANOM_NEGATIVE);
     });
 
     test("MTZ-06 calcStructFact with all reflection columns associates reflection data", async () => {
@@ -217,8 +217,8 @@ describe("MTZ: maps", () => {
         const map = cloud.instance.getMap(result[0].uniqueID);
         expect(map.showOnLoad).toBe(false);
         expect(cloud.instance.getMap(result[1].uniqueID).showOnLoad).toBe(true);
-        // Nothing (no React map manager) shows maps here; the hidden one must at least not be in visibleMaps
-        expect(cloud.store.getState().mapContourSettings.visibleMaps).not.toContain(map.molNo);
+        // Its display record says it is hidden (map-display.md)
+        expect(selectPrimaryMapRepresentation(cloud.store.getState(), map.uniqueId)?.visible).toBe(false);
     });
 
     test("MTZ-16 a map flagged active (not the first) becomes active", async () => {

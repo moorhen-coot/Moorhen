@@ -654,13 +654,17 @@ add_executable(moorhen untar.c moorhen-wrappers.cc moorhen-types-wrappers.cc sel
 # it). Without noExitRuntime a pthreads build lets the runtime exit as soon as the main thread
 # has run one callback, which terminates every pthread in the pool: see moorhen-wrappers.cc.
 #
+# Keep locateFile too. CootWorker.ts uses it to put the ?v=<asset version> query on the URL of
+# the .wasm, so that a browser does not run a cached WASM from an older build. Without it the
+# glue ignores the hook and the WASM is fetched by its bare name.
+#
 # PTHREAD_POOL_SIZE is not a number here. Emscripten writes the setting into the glue as a
 # JavaScript expression, and Module.moorhenPthreadPoolSize is worked out from the thread limit
 # when the module starts, in coot_env_web.js.
 if(${MEMORY64} MATCHES "1")
 target_compile_definitions(moorhen PUBLIC _MOORHEN_MEMORY64_)
 if(${EMCC_VERSION} VERSION_GREATER 6.0.1)
-target_link_options(moorhen PRIVATE -sINCOMING_MODULE_JS_API=mainScriptUrlOrBlob,preRun,onRuntimeInitialized,print,printErr,noExitRuntime -sASSERTIONS=1 -pthread -sPTHREAD_POOL_SIZE=Module.moorhenPthreadPoolSize -sPTHREAD_POOL_SIZE_STRICT=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=256MB -sMAXIMUM_MEMORY=8192MB --bind -sFORCE_FILESYSTEM=1 -sMODULARIZE=1 -sEXPORT_NAME=createCoot64Module -sEXPORTED_RUNTIME_METHODS=['FS'] --pre-js ${CMAKE_CURRENT_SOURCE_DIR}/coot_env_web.js -sMIN_SAFARI_VERSION=260000)
+target_link_options(moorhen PRIVATE -sINCOMING_MODULE_JS_API=mainScriptUrlOrBlob,locateFile,preRun,onRuntimeInitialized,print,printErr,noExitRuntime -sASSERTIONS=1 -pthread -sPTHREAD_POOL_SIZE=Module.moorhenPthreadPoolSize -sPTHREAD_POOL_SIZE_STRICT=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=256MB -sMAXIMUM_MEMORY=8192MB --bind -sFORCE_FILESYSTEM=1 -sMODULARIZE=1 -sEXPORT_NAME=createCoot64Module -sEXPORTED_RUNTIME_METHODS=['FS'] --pre-js ${CMAKE_CURRENT_SOURCE_DIR}/coot_env_web.js -sMIN_SAFARI_VERSION=260000)
 else()
 target_link_options(moorhen PRIVATE -sASSERTIONS=1 -pthread -sPTHREAD_POOL_SIZE=Module.moorhenPthreadPoolSize -sPTHREAD_POOL_SIZE_STRICT=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=256MB -sMAXIMUM_MEMORY=8192MB --bind -sFORCE_FILESYSTEM=1 -sMODULARIZE=1 -sEXPORT_NAME=createCoot64Module -sEXPORTED_RUNTIME_METHODS=['FS'] --pre-js ${CMAKE_CURRENT_SOURCE_DIR}/coot_env_web.js -sMIN_SAFARI_VERSION=260000)
 endif()
@@ -673,7 +677,7 @@ if(${EMCC_VERSION} VERSION_LESS 5.0.8)
 target_link_options(moorhen PRIVATE -sASSERTIONS=1 -pthread -sPTHREAD_POOL_SIZE=Module.moorhenPthreadPoolSize -sPTHREAD_POOL_SIZE_STRICT=1 -sALLOW_MEMORY_GROWTH=1 --bind -sFORCE_FILESYSTEM=1 -sMODULARIZE=1 -sEXPORT_NAME=createCootModule -sEXPORTED_RUNTIME_METHODS=['FS'] --pre-js ${CMAKE_CURRENT_SOURCE_DIR}/coot_env_web.js)
 else()
 if(${EMCC_VERSION} VERSION_GREATER 6.0.1)
-target_link_options(moorhen PRIVATE -sINCOMING_MODULE_JS_API=mainScriptUrlOrBlob,preRun,onRuntimeInitialized,print,printErr,noExitRuntime -sASSERTIONS=1 -pthread -sPTHREAD_POOL_SIZE=Module.moorhenPthreadPoolSize -sPTHREAD_POOL_SIZE_STRICT=1 -sALLOW_MEMORY_GROWTH=1 --bind -sFORCE_FILESYSTEM=1 -sMODULARIZE=1 -sEXPORT_NAME=createCootModule -sEXPORTED_RUNTIME_METHODS=['FS'] --pre-js ${CMAKE_CURRENT_SOURCE_DIR}/coot_env_web.js --emit-tsd moorhen.d.ts)
+target_link_options(moorhen PRIVATE -sINCOMING_MODULE_JS_API=mainScriptUrlOrBlob,locateFile,preRun,onRuntimeInitialized,print,printErr,noExitRuntime -sASSERTIONS=1 -pthread -sPTHREAD_POOL_SIZE=Module.moorhenPthreadPoolSize -sPTHREAD_POOL_SIZE_STRICT=1 -sALLOW_MEMORY_GROWTH=1 --bind -sFORCE_FILESYSTEM=1 -sMODULARIZE=1 -sEXPORT_NAME=createCootModule -sEXPORTED_RUNTIME_METHODS=['FS'] --pre-js ${CMAKE_CURRENT_SOURCE_DIR}/coot_env_web.js --emit-tsd moorhen.d.ts)
 else()
 target_link_options(moorhen PRIVATE -sASSERTIONS=1 -pthread -sPTHREAD_POOL_SIZE=Module.moorhenPthreadPoolSize -sPTHREAD_POOL_SIZE_STRICT=1 -sALLOW_MEMORY_GROWTH=1 --bind -sFORCE_FILESYSTEM=1 -sMODULARIZE=1 -sEXPORT_NAME=createCootModule -sEXPORTED_RUNTIME_METHODS=['FS'] --pre-js ${CMAKE_CURRENT_SOURCE_DIR}/coot_env_web.js --emit-tsd moorhen.d.ts)
 endif()

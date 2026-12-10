@@ -1,7 +1,6 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { enqueueSnackbar, RootState } from "@/store";
-import { useCommandCentre } from "../../InstanceManager";
 import { setHoveredAtom } from "../../store/hoveringStatesSlice";
 import { triggerUpdate } from "../../store/moleculeMapUpdateSlice";
 import { moorhen } from "../../types/moorhen";
@@ -20,13 +19,8 @@ const MoorhenPopoverOptions = (props: {
     options: string[];
     extraInput?: (arg0: React.RefObject<any>, selectedOption?: string) => React.JSX.Element;
     nonCootCommand?: (arg0: moorhen.Molecule, arg1: moorhen.ResidueSpec, arg2: string) => void;
-    doEdit: (arg0: ContextEdit) => void;
-    getCootCommandInput?: (
-        arg0: moorhen.Molecule,
-        arg2: moorhen.ResidueSpec,
-        arg3: string,
-        arg4?: React.RefObject<any>
-    ) => ContextEdit;
+    doEdit: (edit: () => Promise<unknown>) => void;
+    editCommand?: ContextEditCommand;
     selectedMolecule: moorhen.Molecule;
     chosenAtom: moorhen.ResidueSpec;
     defaultValue?: string;
@@ -51,7 +45,10 @@ const MoorhenPopoverOptions = (props: {
     const handleClick = useCallback(() => {
         props.setDefaultValue?.(selectRef.current.value);
         if (!nonCootCommand) {
-            props.doEdit(props.getCootCommandInput?.(props.selectedMolecule, props.chosenAtom, selectRef.current.value, extraInputRef));
+            const selectedMode = selectRef.current.value;
+            if (props.editCommand) {
+                props.doEdit(() => props.editCommand(props.selectedMolecule, props.chosenAtom, selectedMode, extraInputRef));
+            }
         } else {
             nonCootCommand(props.selectedMolecule, props.chosenAtom, selectRef.current.value);
         }
@@ -90,8 +87,18 @@ const MoorhenPopoverOptions = (props: {
     );
 };
 
-/** A coot command, or a function making the edit (for edits needing more than one command) */
-export type ContextEdit = moorhen.cootCommandKwargs | (() => Promise<unknown>);
+/**
+ * An edit run by a context button: calls the typed worker method(s), e.g.
+ * `(molecule, atom) => molecule.moorhenInstance.workerCommand.flipPeptide_cid(molecule.molNo, cid, "")`.
+ * For popover buttons, `selectedMode` is the option chosen and `extraInputRef` the popover's extra input.
+ * The base runs it, then refines (if enabled) or redraws, and passes its result to `onExit`.
+ */
+export type ContextEditCommand = (
+    molecule: moorhen.Molecule,
+    chosenAtom: moorhen.ResidueSpec,
+    selectedMode?: string,
+    extraInputRef?: React.RefObject<any>
+) => Promise<unknown>;
 
 export type ContextButtonProps = {
     monomerLibraryPath: string;
@@ -121,9 +128,8 @@ export const MoorhenContextButtonBase = (props: {
     /** Disable the button for a reason of its own, shown as its tooltip */
     disabledReason?: string;
     nonCootCommand?: (arg0: moorhen.Molecule, arg1: moorhen.ResidueSpec, arg2?: string) => Promise<void>;
-    cootCommandInput?: moorhen.cootCommandKwargs;
-    /** Like cootCommandInput, but for edits that need more than one coot command; followed by the same refine/redraw */
-    editCommand?: (arg0: moorhen.Molecule, arg1: moorhen.ResidueSpec) => Promise<unknown>;
+    /** The edit to run (typed worker command(s)); followed by refine/redraw */
+    editCommand?: ContextEditCommand;
     setOverlayContents: React.Dispatch<React.SetStateAction<React.JSX.Element>>;
     setShowOverlay: React.Dispatch<React.SetStateAction<boolean>>;
     setShowContextMenu: React.Dispatch<React.SetStateAction<false | moorhen.AtomRightClickEventInfo>>;
@@ -137,12 +143,8 @@ export const MoorhenContextButtonBase = (props: {
         label: string;
         options: string[];
         nonCootCommand?: (arg0: moorhen.Molecule, arg1: moorhen.ResidueSpec, arg2: string) => void;
-        getCootCommandInput?: (
-            arg0: moorhen.Molecule,
-            arg2: moorhen.ResidueSpec,
-            arg3: string,
-            arg4?: React.RefObject<any>
-        ) => ContextEdit;
+        /** The edit to run with the option chosen in the popover */
+        editCommand?: ContextEditCommand;
         extraInput?: (arg0: React.RefObject<any>, selectedOption?: string) => React.JSX.Element;
         defaultValue?: string;
         setDefaultValue?: (arg0: string) => void;
@@ -155,17 +157,16 @@ export const MoorhenContextButtonBase = (props: {
     const enableRefineAfterMod = useSelector((state: RootState) => state.refinementSettings.enableRefineAfterMod);
     const activeMap = useSelector((state: RootState) => state.generalStates.activeMap);
     const animateRefine = useSelector((state: RootState) => state.refinementSettings.animateRefine);
-    const commandCentre = useCommandCentre();
 
     const isLigand = isLigandResidueName(props.chosenAtom.res_name);
 
     const dispatch = useDispatch();
 
-    const doEdit = async (edit: ContextEdit) => {
+    const doEdit = async (edit: () => Promise<unknown>) => {
         dispatch(setHoveredAtom({ molecule: null, cid: null, atomInfo: null }));
         props.setShowContextMenu(false);
 
-        const cootResult = typeof edit === "function" ? await edit() : await commandCentre.current.cootCommand(edit, true);
+        const cootResult = await edit();
 
         props.onCompleted?.(props.selectedMolecule, props.chosenAtom);
 
@@ -221,8 +222,6 @@ export const MoorhenContextButtonBase = (props: {
             }
         } else if (props.editCommand) {
             await doEdit(() => props.editCommand(props.selectedMolecule, props.chosenAtom));
-        } else if (props.cootCommandInput) {
-            await doEdit(props.cootCommandInput);
         }
     }, [props]);
 
