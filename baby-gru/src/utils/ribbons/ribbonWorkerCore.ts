@@ -5,7 +5,11 @@
  *
  * A molecule's trace is sent once and kept here under an id (the client numbers traces), so a
  * redraw sends only the id and the options; a trace no longer kept is asked for again.
+ *
+ * Asked to, it also makes the mesh's pick information (what hover and centring need: ownedMeshPickInfo), so that the
+ * main thread does not have to - about 11 ms a mesh for a ribosome.
  */
+import { OwnedMeshPickInfo, ownedMeshPickInfo } from "../../WebGLgComponents/ownedMeshPick";
 import { RibbonBuildOptions, RibbonBuildResult, buildRibbonMesh } from "./ribbonBuilder";
 import { RibbonTrace } from "./ribbonTrace";
 
@@ -21,10 +25,12 @@ export type RibbonWorkerRequest = {
     /** Sent the first time, and again when the worker asks for it. */
     trace?: RibbonTrace;
     options: RibbonWorkerOptions;
+    /** Make the mesh's pick information too (ownedMeshPickInfo, as getRibbonBuffers would). */
+    pickInfo?: boolean;
 };
 
 export type RibbonWorkerResponse =
-    | { id: number; kind: "built"; result: RibbonBuildResult; ms: number }
+    | { id: number; kind: "built"; result: RibbonBuildResult; pickInfo?: OwnedMeshPickInfo | null; ms: number }
     | { id: number; kind: "needTrace" }
     | { id: number; kind: "error"; message: string };
 
@@ -58,18 +64,23 @@ export class RibbonWorkerCore {
             const resolved = resolvedCids ?? {};
             const start = performance.now();
             const result = await buildRibbonMesh(trace, { ...options, resolveCid: async cid => new Set(resolved[cid] ?? []) });
-            return { id, kind: "built", result, ms: performance.now() - start };
+            if (!request.pickInfo) return { id, kind: "built", result, ms: performance.now() - start };
+            const pickInfo = ownedMeshPickInfo(result.mesh.positions, result.mesh.vertexOwners, result.owners);
+            return { id, kind: "built", result, pickInfo, ms: performance.now() - start };
         } catch (err) {
             return { id, kind: "error", message: err instanceof Error ? err.message : String(err) };
         }
     }
 }
 
-/** The buffers of a built mesh, to transfer rather than copy (each once: arrays may share one). */
+/** The buffers of a built mesh and its pick information, to transfer rather than copy (each once: arrays may share one). */
 export const ribbonTransferables = (response: RibbonWorkerResponse): ArrayBuffer[] => {
     if (response.kind !== "built") return [];
     const m = response.result.mesh;
+    const arrays: ArrayBufferView[] = [m.positions, m.normals, m.colours, m.indices, m.vertexOwners];
+    const p = response.pickInfo;
+    if (p) arrays.push(p.vertex_pick_points, p.owner_codes, p.influence_index_offsets, p.influence_point_indexes, p.influence_weights);
     const buffers = new Set<ArrayBuffer>();
-    for (const a of [m.positions, m.normals, m.colours, m.indices, m.vertexOwners]) buffers.add(a.buffer as ArrayBuffer);
+    for (const a of arrays) if (a) buffers.add(a.buffer as ArrayBuffer);
     return [...buffers];
 };

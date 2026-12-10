@@ -20,7 +20,7 @@ import type { WorkerCommandOptions } from "@/InstanceManager/CommandCentre/Worke
 import { LatestRun } from "@/InstanceManager/CommandCentre/LatestRun";
 import { CommandSquashedError } from "@/InstanceManager/CommandCentre/CootCommandError";
 import { wholeMeshPickInfo } from "../../WebGLgComponents/wholeMeshPick";
-import { type OwnerNumbering, newOwnerNumbering, ownedMeshPickInfo } from "../../WebGLgComponents/ownedMeshPick";
+import { type OwnedMeshPickInfo, type OwnerNumbering, newOwnerNumbering, ownedMeshPickInfo } from "../../WebGLgComponents/ownedMeshPick";
 import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwners";
 import { RibbonBuildOptions, atomKey, buildRibbonMesh } from "../ribbons/ribbonBuilder";
 import { RibbonWorkerSuperseded, buildRibbonMeshInBackground } from "../ribbons/ribbonWorkerClient";
@@ -1787,7 +1787,7 @@ export class MoleculeRepresentation {
         restrictSelection: string,
         options?: DrawOptions
     ): Promise<PickableMesh[] | null> {
-        const built = await this.buildRibbons(style, cidSelection, restrictSelection, options);
+        const built = await this.buildRibbons(style, cidSelection, restrictSelection, options, true);
         if (!built) return null;
         const { mesh, owners } = built;
         // Nucleotide bases are in the same mesh as the ribbon (buildRibbons), so they light with their residue's
@@ -1803,20 +1803,27 @@ export class MoleculeRepresentation {
         };
         // Each residue's piece of ribbon names it, nucleotides from their O3'-P link on, so no
         // reassignNucleotideOwners here.
-        const pickInfo = ownedMeshPickInfo(mesh.positions, mesh.vertexOwners, owners, undefined, undefined, numbering);
+        // Made in the ribbon worker for a big molecule (buildRibbons), here otherwise
+        const pickInfo =
+            built.pickInfo !== undefined ? built.pickInfo : ownedMeshPickInfo(mesh.positions, mesh.vertexOwners, owners, undefined, undefined, numbering);
         const ribbonObjects: PickableMesh[] = mesh.positions.length > 0
             ? [{ ...ribbonMesh, pick_info: pickInfo ? { ...pickInfo, highlight_group: highlightGroup } : {} }]
             : [];
         return ribbonObjects;
     }
 
-    /** The mesh of Moorhen's own ribbons or worm (see getRibbonBuffers), or null where Coot's should be used. */
+    /**
+     * The mesh of Moorhen's own ribbons or worm (see getRibbonBuffers), or null where Coot's should be used. With
+     * `withPickInfo`, a mesh built in the ribbon worker comes with its pick information (pickInfo; undefined when
+     * built here).
+     */
     async buildRibbons(
         style: string,
         cidSelection: string,
         restrictSelection?: string | null,
-        options?: DrawOptions
-    ): Promise<{ mesh: RibbonMesh; owners: string[] } | null> {
+        options?: DrawOptions,
+        withPickInfo = false
+    ): Promise<{ mesh: RibbonMesh; owners: string[]; pickInfo?: OwnedMeshPickInfo | null } | null> {
         const colourRules = this.colourRules ?? [];
         if (colourRules.some(rule => rule.ruleType === "electrostatics")) return null;
 
@@ -1873,7 +1880,11 @@ export class MoleculeRepresentation {
         // what is on the screen, and the newer draw replaces it when its own arrives.
         const key = options?.drawGeneration !== undefined ? `${this.uniqueId}|${style}|${cidSelection}|${restrictSelection ?? ""}` : undefined;
         try {
-            return await buildRibbonMeshInBackground(trace, buildOptions, { urlPrefix: molecule.moorhenInstance?.paths?.urlPrefix, key });
+            return await buildRibbonMeshInBackground(trace, buildOptions, {
+                urlPrefix: molecule.moorhenInstance?.paths?.urlPrefix,
+                key,
+                pickInfo: withPickInfo,
+            });
         } catch (err) {
             if (!(err instanceof RibbonWorkerSuperseded)) throw err;
             this.throwIfStale(options);

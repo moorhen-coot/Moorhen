@@ -10,6 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import * as fs from "fs";
 import * as path from "path";
+import { ownedMeshPickInfo } from "../../src/WebGLgComponents/ownedMeshPick";
 import { RibbonBuildOptions, RibbonBuildResult, buildRibbonMesh } from "../../src/utils/ribbons/ribbonBuilder";
 import { defaultRibbonStyle } from "../../src/utils/ribbons/ribbonGeometry";
 import { RibbonTrace, TraceAtomInfo, buildRibbonTrace } from "../../src/utils/ribbons/ribbonTrace";
@@ -139,6 +140,27 @@ describe("the ribbon worker's core", () => {
     });
 });
 
+describe("pick information made in the worker", () => {
+    it("is what the main thread makes, and goes back transferred", async () => {
+        const options = optionsFor();
+        const { resolveCid: _unused, ...plain } = options;
+        const core = new RibbonWorkerCore();
+        const response = await core.handle(structuredClone({ id: 1, traceId: 1, trace: proteinAndDna, options: plain, pickInfo: true }));
+        expect(response.kind).toBe("built");
+        if (response.kind !== "built") return;
+        const here = await buildRibbonMesh(proteinAndDna, options);
+        const expected = ownedMeshPickInfo(here.mesh.positions, here.mesh.vertexOwners, here.owners);
+        expect(response.pickInfo).toEqual(expected);
+        const buffers = ribbonTransferables(response);
+        expect(new Set(buffers).size).toBe(buffers.length);
+        expect(buffers).toContain(response.pickInfo!.vertex_pick_points.buffer);
+        expect(buffers).toContain(response.pickInfo!.influence_weights.buffer);
+        // Not asked for, not made
+        const plainResponse = await core.handle({ id: 2, traceId: 1, options: plain });
+        expect(plainResponse.kind === "built" && plainResponse.pickInfo).toBeUndefined();
+    });
+});
+
 describe("building ribbons in the worker", () => {
     const saved = { ...ribbonWorkerSettings };
     let made: ReturnType<typeof fakeWorker>[];
@@ -175,6 +197,17 @@ describe("building ribbons in the worker", () => {
         expect(made.length).toBe(1);
         expect(made[0].sent.map(m => !!m.trace)).toEqual([true, false]);
         expect(ribbonWorkerStats()).toMatchObject({ posted: 2, built: 2, tracesSent: 1, fallbacks: 0 });
+    });
+
+    it("brings the pick information back when asked, and leaves it to the caller when built here", async () => {
+        const options = optionsFor();
+        const there = await buildRibbonMeshInBackground(proteinAndDna, options, { pickInfo: true });
+        const expected = ownedMeshPickInfo(there.mesh.positions, there.mesh.vertexOwners, there.owners);
+        expect(there.pickInfo).toEqual(expected);
+        expect(made[0].sent[0].pickInfo).toBe(true);
+        expect((await buildRibbonMeshInBackground(proteinAndDna, options)).pickInfo).toBeUndefined();
+        ribbonWorkerSettings.minResidues = 1500;
+        expect((await buildRibbonMeshInBackground(protein, options, { pickInfo: true })).pickInfo).toBeUndefined();
     });
 
     it("builds the first and the last of a burst for one representation", async () => {

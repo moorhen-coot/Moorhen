@@ -1,5 +1,5 @@
 import { useDispatch } from "react-redux";
-import { useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useState } from "react";
 import { MoleculeRepresentation, MoorhenMolecule } from "@/utils";
 import type { NucleotideBaseStyle } from "@/utils/ribbons/ribbonBases";
 import type { RibbonShape } from "@/utils/ribbons/ribbonGeometry";
@@ -27,9 +27,20 @@ const ribbonLookOf = (params: m2tParameters): RibbonLook => {
 /**
  * A colour that can be switched off: the switch sets the parameter to the colour shown, or to "" (none). The colour
  * picked is kept while switched off, so it comes back when switched on.
+ *
+ * Memoised, with a stable onChange: the panel re-renders on every value of every slider beside it, and a colour picker
+ * (with its popover) is not cheap to render - about 7 ms a slider value on a ribosome's settings, three of them.
  */
-const OptionalRibbonColour = (props: { label: string; value: string; initial: string; setValue: (hex: string) => void }) => {
-    const { label, value, initial, setValue } = props;
+type RibbonColourKey = "ribbonStyleHelixInsideColour" | "ribbonStyleHelixEdgeColour" | "ribbonStyleStrandEdgeColour";
+const OptionalRibbonColour = memo(function OptionalRibbonColour(props: {
+    label: string;
+    lookKey: RibbonColourKey;
+    value: string;
+    initial: string;
+    onChange: (changes: Partial<RibbonLook>) => void;
+}) {
+    const { label, lookKey, value, initial, onChange } = props;
+    const setValue = (hex: string) => onChange({ [lookKey]: hex });
     const [colour, setColour] = useState<string>(value || initial);
     return (
         <MoorhenStack direction="row" align="center" justify="space-between">
@@ -45,7 +56,7 @@ const OptionalRibbonColour = (props: { label: string; value: string; initial: st
             />
         </MoorhenStack>
     );
-};
+});
 
 type MoleculeSettingPanelProps =
     { molecule: MoorhenMolecule; representation?: never } | { molecule?: never; representation: MoleculeRepresentation };
@@ -403,7 +414,7 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
     const [ribbonLook, setRibbonLook] = useState<RibbonLook>(() =>
         ribbonLookOf(molecule ? molecule.defaultM2tParams : representation.m2tParams)
     );
-    const changeLook = (changes: Partial<RibbonLook>) => setRibbonLook(look => ({ ...look, ...changes }));
+    const changeLook = useCallback((changes: Partial<RibbonLook>) => setRibbonLook(look => ({ ...look, ...changes })), []);
 
     useEffect(() => {
         if (
@@ -608,21 +619,24 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
             </MoorhenSelect>
             <OptionalRibbonColour
                 label="Colour inside of helices"
+                lookKey="ribbonStyleHelixInsideColour"
                 value={ribbonLook.ribbonStyleHelixInsideColour}
                 initial="#e6e6e6"
-                setValue={hex => changeLook({ ribbonStyleHelixInsideColour: hex })}
+                onChange={changeLook}
             />
             <OptionalRibbonColour
                 label="Colour edges of helices"
+                lookKey="ribbonStyleHelixEdgeColour"
                 value={ribbonLook.ribbonStyleHelixEdgeColour}
                 initial="#333333"
-                setValue={hex => changeLook({ ribbonStyleHelixEdgeColour: hex })}
+                onChange={changeLook}
             />
             <OptionalRibbonColour
                 label="Colour edges of strands"
+                lookKey="ribbonStyleStrandEdgeColour"
                 value={ribbonLook.ribbonStyleStrandEdgeColour}
                 initial="#333333"
-                setValue={hex => changeLook({ ribbonStyleStrandEdgeColour: hex })}
+                onChange={changeLook}
             />
         </MoorhenStack>
     );

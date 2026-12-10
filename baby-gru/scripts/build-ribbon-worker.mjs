@@ -10,20 +10,21 @@
  *
  *   node scripts/build-ribbon-worker.mjs          build once (prestart, prebuild)
  *
- * The Vite dev server rebuilds it when the ribbon code changes (ribbonWorkerVitePlugin, below,
+ * The Vite dev server rebuilds it when any of its source files changes (ribbonWorkerVitePlugin, below,
  * in vite.config.mts), so the worker never runs older ribbon code than the page.
  *
  * Without the file, Moorhen still works: the client warns once and draws on the main thread.
  */
 import { build } from "esbuild";
 import { access, copyFile, mkdir } from "node:fs/promises";
-import { dirname, join, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
 const entry = join(root, "src", "utils", "ribbons", "ribbonWorker.ts");
-const ribbonsDir = join(root, "src", "utils", "ribbons");
+// The source files the last build was made from (esbuild's metafile), absolute: what the dev plugin watches.
+let inputs = new Set();
 const FILE = "RibbonWorker.js";
 
 const exists = async path => {
@@ -38,7 +39,7 @@ const exists = async path => {
 export const buildRibbonWorker = async ({ quiet = false, dev = false } = {}) => {
     const out = join(root, "public", "MoorhenAssets", "wasm", FILE);
     await mkdir(dirname(out), { recursive: true });
-    await build({
+    const result = await build({
         entryPoints: [entry],
         bundle: true,
         format: "iife",
@@ -48,8 +49,12 @@ export const buildRibbonWorker = async ({ quiet = false, dev = false } = {}) => 
         sourcemap: dev ? "inline" : false,
         legalComments: "none",
         outfile: out,
+        metafile: true,
+        // The metafile's input paths are relative to this
+        absWorkingDir: root,
         logLevel: quiet ? "error" : "warning",
     });
+    inputs = new Set(Object.keys(result.metafile.inputs).map(file => resolve(root, file)));
     const mirror = join(root, "dist", "public", "MoorhenAssets", "wasm");
     if (await exists(join(root, "dist", "public"))) {
         await mkdir(mirror, { recursive: true });
@@ -58,7 +63,10 @@ export const buildRibbonWorker = async ({ quiet = false, dev = false } = {}) => 
     if (!quiet) console.log(`ribbon worker -> ${out}`);
 };
 
-/** Vite plugin: build the worker when the dev server starts, and again whenever a file in src/utils/ribbons changes. */
+/**
+ * Vite plugin: build the worker when the dev server starts, and again whenever a file it is built from changes (the
+ * ribbon code, and the pick information code in WebGLgComponents it uses).
+ */
 export const ribbonWorkerVitePlugin = () => {
     let running = null;
     let again = false;
@@ -82,7 +90,7 @@ export const ribbonWorkerVitePlugin = () => {
         async configureServer(server) {
             await rebuild();
             server.watcher.on("change", file => {
-                if (file.startsWith(ribbonsDir + sep)) rebuild();
+                if (inputs.has(resolve(file))) rebuild();
             });
         },
     };

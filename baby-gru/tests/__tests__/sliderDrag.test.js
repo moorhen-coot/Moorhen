@@ -236,6 +236,11 @@ describe("dragging a slider", () => {
             ribbonWorkerSettings.enabled = false
             const expected = (await rep.buildRibbons("CRs", "/*/*/*/*")).mesh.positions
             expect(Array.from(positionsOf(rep))).toEqual(Array.from(expected))
+            // The pick information came from the worker, and is what the main thread makes
+            const pickInfo = rep.lastObjects[rep.lastObjects.length - 1].pick_info
+            const here = await rep.getRibbonBuffers("CRs", "/*/*/*/*", "")
+            expect(pickInfo.vertex_pick_points.length).toBe(expected.length / 3)
+            expect(pickInfo).toEqual(here[0].pick_info)
         })
     })
 

@@ -16,11 +16,18 @@
  * If the worker cannot be made or fails (its file missing, say), everything is drawn on the main
  * thread from then on, with one warning.
  */
+import type { OwnedMeshPickInfo } from "../../WebGLgComponents/ownedMeshPick";
 import { versionedAssetUrl } from "../versionedUrl";
 import { parseMultiCid } from "./cidMatcher";
 import { RibbonBuildOptions, RibbonBuildResult, buildRibbonMesh } from "./ribbonBuilder";
 import { RibbonTrace } from "./ribbonTrace";
 import { RibbonWorkerOptions, RibbonWorkerRequest, RibbonWorkerResponse } from "./ribbonWorkerCore";
+
+/**
+ * A built ribbon, and its pick information when the worker was asked for it and made it (undefined when not: built
+ * here, it is the caller's to make).
+ */
+export type RibbonBuildResultWithPicking = RibbonBuildResult & { pickInfo?: OwnedMeshPickInfo | null };
 
 export const ribbonWorkerSettings = {
     /** Use the worker at all. */
@@ -55,8 +62,9 @@ type Job = {
     trace: RibbonTrace;
     traceId: number;
     options: RibbonWorkerOptions;
+    pickInfo: boolean;
     fallback: () => Promise<RibbonBuildResult>;
-    resolve: (result: RibbonBuildResult) => void;
+    resolve: (result: RibbonBuildResultWithPicking) => void;
     reject: (err: unknown) => void;
     resentTrace: boolean;
 };
@@ -80,14 +88,20 @@ class RibbonWorkerClient {
         private readonly create: RibbonWorkerFactory
     ) {}
 
-    build(trace: RibbonTrace, options: RibbonWorkerOptions, key: string | undefined, fallback: () => Promise<RibbonBuildResult>) {
-        return new Promise<RibbonBuildResult>((resolve, reject) => {
+    build(
+        trace: RibbonTrace,
+        options: RibbonWorkerOptions,
+        key: string | undefined,
+        pickInfo: boolean,
+        fallback: () => Promise<RibbonBuildResult>
+    ) {
+        return new Promise<RibbonBuildResultWithPicking>((resolve, reject) => {
             let traceId = this.traceIds.get(trace);
             if (traceId === undefined) {
                 traceId = this.nextTraceId++;
                 this.traceIds.set(trace, traceId);
             }
-            const job: Job = { id: this.nextId++, key, trace, traceId, options, fallback, resolve, reject, resentTrace: false };
+            const job: Job = { id: this.nextId++, key, trace, traceId, options, pickInfo, fallback, resolve, reject, resentTrace: false };
             if (!this.start()) {
                 this.runHere(job);
                 return;
@@ -154,7 +168,13 @@ class RibbonWorkerClient {
         this.stats.posted++;
         if (withTrace) this.stats.tracesSent++;
         try {
-            this.worker!.postMessage({ id: job.id, traceId: job.traceId, trace: withTrace ? job.trace : undefined, options: job.options });
+            this.worker!.postMessage({
+                id: job.id,
+                traceId: job.traceId,
+                trace: withTrace ? job.trace : undefined,
+                options: job.options,
+                pickInfo: job.pickInfo,
+            });
         } catch (err) {
             // Options that cannot be cloned (not expected: plain data): this one is built here
             console.warn("Moorhen: a ribbon could not be sent to the ribbon worker; drawing it on the main thread.", err);
@@ -184,7 +204,7 @@ class RibbonWorkerClient {
         }
         if (response.kind === "built") {
             this.stats.built++;
-            job.resolve(response.result);
+            job.resolve(job.pickInfo ? { ...response.result, pickInfo: response.pickInfo ?? null } : response.result);
         } else {
             // An error in the worker: build here, so that the error (or the drawing) is the main thread's own
             this.runHere(job);
@@ -242,17 +262,19 @@ const resolveUnreadableCids = async (options: RibbonBuildOptions): Promise<Recor
  * buildRibbonMesh, in the ribbon worker for a molecule of ribbonWorkerSettings.minResidues residues or more, here
  * otherwise (or without a worker). `key` names the drawing a request is for (a representation): a request with the
  * key of one being built waits, and replaces one waiting (see RibbonWorkerSuperseded). Without a key, never replaced.
+ * With `pickInfo`, the worker makes the mesh's pick information too (result.pickInfo); built here, there is none, and
+ * the caller makes it.
  */
 export const buildRibbonMeshInBackground = async (
     trace: RibbonTrace,
     options: RibbonBuildOptions,
-    where: { urlPrefix?: string; key?: string } = {}
-): Promise<RibbonBuildResult> => {
+    where: { urlPrefix?: string; key?: string; pickInfo?: boolean } = {}
+): Promise<RibbonBuildResultWithPicking> => {
     const here = () => buildRibbonMesh(trace, options);
     if (!ribbonWorkerSettings.enabled || !factory || trace.residueCount < ribbonWorkerSettings.minResidues) return here();
     if (!client) client = new RibbonWorkerClient(workerUrl(where.urlPrefix), factory);
     if (client.failed) return here();
     const { resolveCid: _resolveCid, ...transferable } = options;
     const resolvedCids = await resolveUnreadableCids(options);
-    return client.build(trace, { ...transferable, resolvedCids }, where.key, here);
+    return client.build(trace, { ...transferable, resolvedCids }, where.key, !!where.pickInfo, here);
 };
