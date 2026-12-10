@@ -2,7 +2,7 @@ import { batch, useDispatch, useSelector, useStore } from "react-redux";
 import { selectMapRepresentationsOfMap, setMapRepresentation } from "@/store/mapRepresentationsSlice";
 import { useRef } from "react";
 import { enqueueSnackbar } from "@/store";
-import { useCommandCentre } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
 import {
     enableUpdatingMaps,
     setConnectedMoleculeMolNo,
@@ -17,7 +17,7 @@ import { MoorhenMapSelect } from "../inputs/Selector/MoorhenMapSelect";
 import { MoorhenStack } from "../interface-base";
 
 export const ConnectMoleculeToMaps = () => {
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
     const mapSelectRef = useRef<null | HTMLSelectElement>(null);
     const twoFoFcSelectRef = useRef<null | HTMLSelectElement>(null);
     const foFcSelectRef = useRef<null | HTMLSelectElement>(null);
@@ -42,7 +42,6 @@ export const ConnectMoleculeToMaps = () => {
         ];
         const uniqueMaps = [...new Set([reflectionMap, twoFoFcMap, foFcMap].slice(1))];
         const connectMapsArgs = [molecule, reflectionMap, twoFoFcMap, foFcMap];
-        const sFcalcArgs = [molecule, twoFoFcMap, foFcMap, reflectionMap];
 
         if (connectMapsArgs.every(arg => !isNaN(arg))) {
             //Calculate rmsd before connecting
@@ -54,23 +53,9 @@ export const ConnectMoleculeToMaps = () => {
             );
 
             // Connect maps
-            await commandCentre.current.cootCommand(
-                {
-                    command: "connect_updating_maps",
-                    commandArgs: connectMapsArgs,
-                    returnType: "status",
-                },
-                false
-            );
+            await moorhenInstance.workerCommand.connect_updating_maps(molecule, reflectionMap, twoFoFcMap, foFcMap);
 
-            await commandCentre.current.cootCommand(
-                {
-                    command: "sfcalc_genmaps_using_bulk_solvent",
-                    commandArgs: sFcalcArgs,
-                    returnType: "status",
-                },
-                false
-            );
+            await moorhenInstance.workerCommand.sfcalc_genmaps_using_bulk_solvent(molecule, twoFoFcMap, foFcMap, reflectionMap);
             // The 2Fo-Fc and Fo-Fc maps were made again in place.
             maps.filter(map => map.molNo === twoFoFcMap || map.molNo === foFcMap).forEach(map => map.markDataChanged());
 

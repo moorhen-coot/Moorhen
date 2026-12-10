@@ -7,6 +7,7 @@ import Editor from "react-simple-code-editor";
 import { useCallback, useState } from "react";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenScriptApi } from "../../utils/MoorhenScriptAPI";
+import { useMoorhenInstance } from "@/hooks";
 import { modalKeys } from "../../utils/enums";
 import { convertRemToPx, convertViewtoPx } from "../../utils/utils";
 import { MoorhenButton } from "../inputs";
@@ -14,6 +15,7 @@ import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/Draggable
 
 export const MoorhenScriptModal = () => {
     const [code, setCode] = useState<string>("");
+    const moorhenInstance = useMoorhenInstance();
 
     const width = useSelector((state: moorhen.State) => state.sceneSettings.width);
     const height = useSelector((state: moorhen.State) => state.sceneSettings.height);
@@ -23,12 +25,12 @@ export const MoorhenScriptModal = () => {
 
     const handleScriptExe = useCallback(async () => {
         try {
-            const scriptApi = new MoorhenScriptApi();
+            const scriptApi = new MoorhenScriptApi(moorhenInstance, molecules, maps);
             scriptApi.exe(code);
         } catch (err) {
             console.error(err);
         }
-    }, [code, maps, molecules]);
+    }, [code, maps, molecules, moorhenInstance]);
 
     return (
         <MoorhenDraggableModalBase

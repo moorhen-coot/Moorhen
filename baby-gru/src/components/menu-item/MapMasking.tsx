@@ -2,7 +2,6 @@ import { batch, useDispatch, useSelector, useStore } from "react-redux";
 import { useCallback, useRef, useState } from "react";
 import { useMoorhenInstance, usePersistentState } from "@/hooks";
 import { RootState } from "@/store";
-import { useCommandCentre } from "../../InstanceManager";
 import { setMapVisible } from "../../store/mapRepresentationsSlice";
 import { displayToCopy } from "../../utils/Representation/mapRepresentationData";
 import { addMap } from "../../store/mapsSlice";
@@ -33,7 +32,6 @@ export const MapMasking = () => {
     const chainSelectRef = useRef<null | HTMLSelectElement>(null);
     const ligandSelectRef = useRef<null | HTMLSelectElement>(null);
     const cidInputRef = useRef<null | HTMLInputElement>(null);
-    const commandCentre = useCommandCentre();
     const moorhenInstance = useMoorhenInstance();
 
     const onCompleted = async () => {
@@ -69,18 +67,17 @@ export const MapMasking = () => {
                 break;
         }
 
-        const result = (await commandCentre.current.cootCommand(
-            {
-                returnType: "status",
-                command: "mask_map_by_atom_selection",
-                commandArgs: [molNo, mapNo, cidLabel, useDefaultMaskRadius ? 2.5 : maskRadius, invertFlag],
-            },
-            false
-        )) as moorhen.WorkerResponse<number>;
+        const result = await moorhenInstance.workerCommand.mask_map_by_atom_selection(
+            molNo,
+            mapNo,
+            cidLabel,
+            useDefaultMaskRadius ? 2.5 : maskRadius,
+            invertFlag
+        );
 
-        if (result.data.result.result !== -1) {
+        if (result !== -1) {
             const newMap = new MoorhenMap(moorhenInstance);
-            newMap.molNo = result.data.result.result;
+            newMap.molNo = result;
             selectedMap.copyMapParametersTo(newMap);
             newMap.name = `Map ${mapNo} masked`;
             

@@ -66,26 +66,16 @@ export const MoorhenDeleteButton = (props: ContextButtonProps) => {
         return commandArgs;
     };
 
-    const getCootCommandInput = (
-        selectedMolecule: moorhen.Molecule,
-        chosenAtom: moorhen.ResidueSpec,
-        selectedMode: string
-    ) => {
-        return {
-            message: "coot_command",
-            returnType: "status",
-            command: "delete_using_cid",
-            commandArgs: deleteFormatArgs(selectedMolecule, chosenAtom, selectedMode),
-            changesMolecules: [selectedMolecule.molNo],
-        };
+    const editCommand = (selectedMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec, selectedMode: string) => {
+        return selectedMolecule.moorhenInstance.workerCommand.delete_using_cid(...deleteFormatArgs(selectedMolecule, chosenAtom, selectedMode));
     };
 
     const deleteMoleculeIfEmpty = (
         molecule: moorhen.Molecule,
         chosenAtom: moorhen.ResidueSpec,
-        cootResult: moorhen.WorkerResponse<libcootApi.PairType<number, number>>
+        cootResult: libcootApi.PairType<number, number>
     ) => {
-        if (cootResult.data.result.result.second < 1) {
+        if (cootResult.second < 1) {
             console.log("Empty molecule detected, deleting it now...");
             molecule.delete();
             dispatch(removeMolecule(molecule));
@@ -108,7 +98,7 @@ export const MoorhenDeleteButton = (props: ContextButtonProps) => {
             popoverSettings={{
                 label: "Delete mode",
                 options: deleteModes,
-                getCootCommandInput: getCootCommandInput,
+                editCommand: editCommand,
                 defaultValue: props.defaultActionButtonSettings["delete"],
                 setDefaultValue: (newValue: string) => {
                     props.setDefaultActionButtonSettings({ key: "delete", value: newValue });

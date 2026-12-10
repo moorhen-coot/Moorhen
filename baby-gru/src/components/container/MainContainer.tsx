@@ -400,13 +400,13 @@ export const MoorhenContainer = (props: ContainerProps) => {
 
     useEffect(() => {
         if (commandCentre.current && makeBackups !== null && cootInitialized) {
-            cootAPIHelpers.setMakeBackups(commandCentre, makeBackups);
+            cootAPIHelpers.setMakeBackups(moorhenInstance, makeBackups);
         }
     }, [makeBackups]);
 
     useEffect(() => {
         if (drawMissingLoops !== null && cootInitialized) {
-            cootAPIHelpers.setDrawMissingLoops(commandCentre, drawMissingLoops);
+            cootAPIHelpers.setDrawMissingLoops(moorhenInstance, drawMissingLoops);
         }
     }, [drawMissingLoops]);
 
@@ -456,8 +456,8 @@ export const MoorhenContainer = (props: ContainerProps) => {
                 moorhenInstance.setAceDRGInstance(aceDRGInstance);
             }
 
-            cootAPIHelpers.setSamplingRate(commandCentre, defaultMapSamplingRate);
-            cootAPIHelpers.setDrawMissingLoops(commandCentre, drawMissingLoops);
+            cootAPIHelpers.setSamplingRate(moorhenInstance, defaultMapSamplingRate);
+            cootAPIHelpers.setDrawMissingLoops(moorhenInstance, drawMissingLoops);
             const shortCuts = store.getState().shortcutSettings.shortCuts;
 
             const shortCut = JSON.parse(shortCuts as string).show_shortcuts;

@@ -210,7 +210,12 @@ export class CommandCentre {
         }
     }
 
-    async cootCommand(kwargs: cootCommandKwargs, doJournal: boolean = true): Promise<WorkerResponse> {
+    /**
+     * Run a coot command in the worker. Bypasses the command queue: use `moorhenInstance.workerCommand` instead.
+     * @param onReplied - Called as soon as the worker has replied, before journaling and the exit callbacks (the
+     * queue sends its next command then, see WorkerQueue.ts).
+     */
+    async cootCommand(kwargs: cootCommandKwargs, doJournal: boolean = true, onReplied?: () => void): Promise<WorkerResponse> {
         if (kwargs.command && ROTAMER_COMMANDS.includes(kwargs.command) && !this.loadedRotamerTables) {
             await this.loadExtraDataOnce("rotamers", async () => {
                 console.log("A rotamer command, let's load the rotamers");
@@ -247,6 +252,7 @@ export class CommandCentre {
             this.onCommandStart({ ...kwargs, doJournal });
         }
         const result = await this.postMessage({ message, ...kwargs });
+        onReplied?.();
         if (doJournal) {
             await this.history.addEntry(kwargs);
         }
@@ -264,8 +270,9 @@ export class CommandCentre {
      * result per command, in order.
      * @param asOneJob - Report the list to onCommandStart / onCommandExit once instead of once per
      * command (each report is a store update, which adds up for long lists).
+     * @param onReplied - Called as soon as the worker has replied, before journaling (see {@link cootCommand}).
      */
-    async cootCommandList(commandList: cootCommandKwargs[], doJournal: boolean = true, asOneJob: boolean = false): Promise<WorkerResponse> {
+    async cootCommandList(commandList: cootCommandKwargs[], doJournal: boolean = true, asOneJob: boolean = false, onReplied?: () => void): Promise<WorkerResponse> {
         const message = "coot_command_list";
         // Names only: the arguments can be whole files, and the console keeps what it is given.
         console.log("In cootCommandList", commandList.map(commandKwargs => commandKwargs.command));
@@ -273,10 +280,14 @@ export class CommandCentre {
         if (this.onCommandStart) {
             reported.forEach(commandKwargs => this.onCommandStart(commandKwargs));
         }
-        if (doJournal) {
-            await Promise.all(commandList.map(commandKwargs => this.history.addEntry(commandKwargs)));
-        }
         const result = await this.postMessage({ message, commandList });
+        onReplied?.();
+        // After the reply, as for a single command: the backup that journaling can make runs commands of its own
+        if (doJournal) {
+            for (const commandKwargs of commandList) {
+                await this.history.addEntry(commandKwargs);
+            }
+        }
         if (this.onCommandExit) {
             reported.forEach(commandKwargs => this.onCommandExit(commandKwargs));
         }

@@ -1,7 +1,7 @@
 import { batch, useDispatch, useSelector, useStore } from "react-redux";
 import { useRef } from "react";
 import { RootState } from "@/store";
-import { useCommandCentre, useMoorhenInstance } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
 import { setMapVisible } from "../../store/mapRepresentationsSlice";
 import { displayToCopy } from "../../utils/Representation/mapRepresentationData";
 import { addMap } from "../../store/mapsSlice";
@@ -17,7 +17,6 @@ export const FlipMapHand = () => {
     const maps = useSelector((state: moorhen.State) => state.maps);
 
     const selectRef = useRef<HTMLSelectElement>(null);
-    const commandCentre = useCommandCentre();
     const moorhenInstance = useMoorhenInstance();
 
 
@@ -36,18 +35,11 @@ export const FlipMapHand = () => {
             return;
         }
 
-        const result = (await commandCentre.current.cootCommand(
-            {
-                returnType: "status",
-                command: "flip_hand",
-                commandArgs: [mapNo],
-            },
-            true
-        )) as moorhen.WorkerResponse<number>;
+        const result = await moorhenInstance.workerCommand.flip_hand(mapNo);
 
-        if (result.data.result.result !== -1) {
+        if (result !== -1) {
             selectedMap.copyMapParametersTo(newMap);
-            newMap.molNo = result.data.result.result;
+            newMap.molNo = result;
             newMap.name = `Flipped map ${mapNo}`;
             
             await newMap.initialise();

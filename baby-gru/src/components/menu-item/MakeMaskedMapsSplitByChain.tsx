@@ -1,7 +1,7 @@
 import { useDispatch, useSelector, useStore } from "react-redux";
 import { useRef } from "react";
 import { RootState, enqueueSnackbar } from "@/store";
-import { useCommandCentre, useMoorhenInstance } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
 import { setMapVisible } from "../../store/mapRepresentationsSlice";
 import { displayToCopy } from "../../utils/Representation/mapRepresentationData";
 import { addMap } from "../../store/mapsSlice";
@@ -19,7 +19,6 @@ export const MakeMaskedMapsSplitByChain = () => {
     const dispatch = useDispatch();
     const maps = useSelector((state: moorhen.State) => state.maps);
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
-    const commandCentre = useCommandCentre();
     const moorhenInstance = useMoorhenInstance();
 
     const menuItemText = "Split map by chain...";
@@ -38,18 +37,11 @@ export const MakeMaskedMapsSplitByChain = () => {
             return;
         }
 
-        const result = (await commandCentre.current.cootCommand(
-            {
-                returnType: "int_array",
-                command: "make_masked_maps_split_by_chain",
-                commandArgs: [moleculeNo, mapNo],
-            },
-            false
-        )) as moorhen.WorkerResponse<number[]>;
+        const result = await moorhenInstance.workerCommand.make_masked_maps_split_by_chain(moleculeNo, mapNo);
 
-        if (result.data.result.result.length > 0) {
+        if (result.length > 0) {
             await Promise.all(
-                result.data.result.result.map(async (iNewMap, listIndex) => {
+                result.map(async (iNewMap, listIndex) => {
                     const newMap = new MoorhenMap(moorhenInstance);
                     newMap.molNo = iNewMap;
                     selectedMap.copyMapParametersTo(newMap);
