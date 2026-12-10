@@ -253,9 +253,16 @@ describe("the instance tells its listeners", () => {
     test("several edits of the structure record in a row cost one transfer, and are told as one", async () => {
         const molecule = await load();
         const command = jest.spyOn(cloud.instance.workerCommand, "command");
+        const keepOnly = (cid: string) => (record: any) => {
+            const selection = new window.gemmiModule.Selection(cid);
+            const kept = window.gemmiModule.remove_non_selected_atoms(record, selection);
+            selection.delete();
+            return kept;
+        };
         await molecule.editStructureRecord(removeLigandsAndWaters);
-        await molecule.editStructureRecord(() => {});
-        await molecule.editStructureRecord(() => {});
+        await molecule.editStructureRecord(keepOnly("//A/1-200"));
+        await molecule.editStructureRecord(keepOnly("//A/1-100"));
+        expect(molecule.revision).toBe(3);
         await cloud.instance.whenMoleculesResolved();
         expect(command.mock.calls.filter(([kwargs]) => (kwargs as any).command === "replace_molecule_by_model_from_string")).toHaveLength(1);
         expect(changed).toEqual([molecule.uniqueId]);

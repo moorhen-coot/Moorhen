@@ -220,7 +220,8 @@ describe("editing the gemmi structure, with the real Coot", () => {
     test.each(["5a3h.pdb", "5a3h.mmcif"])("the transfer of an unchanged structure leaves the worker's atoms as they were (%s)", async fileName => {
         const molecule = await loadModel(fileName);
         const before = await workerAtoms(molecule);
-        await molecule.editStructureRecord(() => {});
+        // Said to be edited: an edit that leaves the record as it was is not recorded (unchangedAtoms.test.ts)
+        cloud.instance.moleculeRevisions.recordChange(molecule, "gemmi");
         expect(molecule.workerCopyStale).toBe(true);
         const after = await workerAtoms(molecule);
         expect(after).toEqual(before);
@@ -253,7 +254,8 @@ describe("editing the gemmi structure, with the real Coot", () => {
     test.each(["5a3h.pdb", "3j2w.pdb", "6owe.cif"])("what the transfer costs (%s)", async fileName => {
         const molecule = await loadModel(fileName);
         const atoms = (await workerAtoms(molecule)).length;
-        await molecule.editStructureRecord(() => {});
+        // Said to be edited: an edit that leaves the record as it was is not recorded
+        cloud.instance.moleculeRevisions.recordChange(molecule, "gemmi");
         const writeStart = performance.now();
         const text =
             molecule.coordsFormat === "mmcif"
@@ -310,7 +312,12 @@ describe("when a copy cannot be given the other's atoms, or is given them late",
         expect(command.mock.calls.length).toBe(sent);
 
         // The structure changes again: sent again, and taken
-        await molecule.editStructureRecord(() => {});
+        await molecule.editStructureRecord(structure => {
+            const selection = new window.gemmiModule.Selection("//A/1-100");
+            const kept = window.gemmiModule.remove_non_selected_atoms(structure, selection);
+            selection.delete();
+            return kept;
+        });
         expect(await workerAtoms(molecule)).toHaveLength(gemmiAtoms(molecule).length);
         expect(command.mock.calls.length).toBe(sent + 1);
         expect([molecule.gemmiStructureStale, molecule.workerCopyStale]).toEqual([false, false]);

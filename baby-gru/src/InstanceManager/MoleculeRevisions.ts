@@ -29,6 +29,11 @@
  * instance can bring that copy up to date without waiting for something to read or draw the molecule
  * (MoorhenInstance.catchUp): every change gets resolved, and told.
  *
+ * A change that changed nothing is still counted: a command that failed or found nothing to do is reported like
+ * any other. It is found out when the gemmi structure reads the atoms back and they are the ones it has
+ * ({@link MoleculeRevisions.sameAtoms}): the revision stays where it is, never to be used for other atoms, and
+ * nobody is told of a change.
+ *
  * Counted per molecule object, not per unique id (a restored session gives a new molecule object the id it was
  * saved with) and not per worker number (the worker gives the number of a closed molecule to a new one).
  */
@@ -123,6 +128,22 @@ export class MoleculeRevisions<Molecule extends object = object> {
         this.copiesOf(molecule)[copy] = revision;
         this.noteWorkerCopy(molecule);
         this.tellIfResolved(molecule);
+    }
+
+    /** The revision a copy of a molecule's atoms is at; null for a copy that was never made */
+    revisionOf(molecule: Molecule, copy: MoleculeCopy): number | null {
+        return this.copies.get(molecule)?.[copy] ?? null;
+    }
+
+    /**
+     * The gemmi structure read the worker's atoms at this revision and they are the ones it had: the changes
+     * recorded since the revision it was at changed nothing. It is now at this revision, and those who were told of
+     * the atoms it had are not told again.
+     */
+    sameAtoms(molecule: Molecule, revision: number = this.get(molecule)): void {
+        const before = this.revisionOf(molecule, "gemmi");
+        if (before !== null && (this.told.get(molecule) ?? 0) === before) this.told.set(molecule, revision);
+        this.markCurrent(molecule, "gemmi", revision);
     }
 
     /**

@@ -172,7 +172,8 @@ export class MoorhenMolecule {
     gemmiDocument: gemmi.cifDocument;
     /**
      * The {@link revision} at which the structure and its document were read from a file. At another revision the
-     * atoms have changed since, and the file written says so ({@link writeStructure}).
+     * atoms have changed since, and the file written says so ({@link writeStructure}). It follows the revision
+     * over changes that changed nothing ({@link updateAtoms}): the structure is then still the file's.
      */
     private fileRevision = 0;
     /** The revision of an edited structure the worker could not read ({@link sendGemmiStructureToWorker}) */
@@ -442,14 +443,16 @@ export class MoorhenMolecule {
         }
         const record: GemmiStructureRecord = window.gemmiModule.structure_record(this.gemmiStructure);
         let edited: GemmiStructureRecord = record;
+        let changed: boolean;
         try {
             edited = edit(record) || record;
-            this.putStructureRecord(edited, false);
+            changed = this.putStructureRecord(edited, false);
         } finally {
             if (edited !== record && !edited.isDeleted()) edited.delete();
             if (!record.isDeleted()) record.delete();
         }
-        this.revisions.recordChange(this, "gemmi");
+        // An edit that left the record as it was is no change
+        if (changed) this.revisions.recordChange(this, "gemmi");
     }
 
     /**
@@ -457,14 +460,17 @@ export class MoorhenMolecule {
      * metadata stays: see `replace_structure_record` (wasm_src/gemmi-wrappers-helpers.h). Then what is read from
      * the structure (sequences, ligands) is read again.
      * @param askWorker - Whether the worker has these atoms, and can be asked about their dictionaries
+     * @returns Whether anything was replaced: false when the incoming record is the one the structure has (the
+     * serial numbers of the atoms aside), and the structure and what was read from it are then left as they are
      */
-    private putStructureRecord(incoming: gemmi.Structure, askWorker: boolean): void {
-        window.gemmiModule.replace_structure_record(this.gemmiStructure, incoming);
+    private putStructureRecord(incoming: gemmi.Structure, askWorker: boolean): boolean {
+        if (!window.gemmiModule.replace_structure_record(this.gemmiStructure, incoming)) return false;
         this.cachedGemmiAtoms = null;
         this.cachedPrivateerValidation = null;
         this.cachedPrivateerCremerPopleParameters = null;
         this.parseSequences();
         void this.updateLigands(askWorker);
+        return true;
     }
 
     /**
@@ -607,6 +613,10 @@ export class MoorhenMolecule {
         }
         if (previous.structure && !previous.structure.isDeleted()) previous.structure.delete();
         if (previous.document && !previous.document.isDeleted()) previous.document.delete();
+        // As at load: the structure was read from the text the worker has just taken, and is at the revision that
+        // made. Said here, not found by reading the atoms back: they would be found to be the ones the structure
+        // has, which is what a change that changed nothing looks like
+        if (this.gemmiStructure && !this.gemmiStructure.isDeleted()) this.markGemmiStructureCurrent();
         await this.readDictionariesOfFileOrWarn();
         await this.redraw();
     }
@@ -1668,11 +1678,13 @@ export class MoorhenMolecule {
         // is the newer copy, and the atoms fetched are from before it
         if (this.revision !== revision && !this.gemmiStructureStale) return;
         const kept = Boolean(this.gemmiStructure) && !this.gemmiStructure.isDeleted();
+        // Whether the worker's atoms are other than the ones the structure had
+        let changed = true;
         try {
             if (kept) {
                 const incoming = readGemmiStructure(coordString, this.name);
                 try {
-                    this.putStructureRecord(incoming, true);
+                    changed = this.putStructureRecord(incoming, true);
                 } finally {
                     incoming.delete();
                 }
@@ -1707,7 +1719,15 @@ export class MoorhenMolecule {
                 }
             }
         }
-        this.revisions.markCurrent(this, "gemmi", revision);
+        if (changed) {
+            this.revisions.markCurrent(this, "gemmi", revision);
+        } else {
+            // What was recorded since the structure was last read changed nothing: a command that failed or had
+            // nothing to do, an edit and its undo. The file the structure was read from is still what it holds,
+            // and nobody is told of a change
+            if (this.fileRevision === this.revisions.revisionOf(this, "gemmi")) this.fileRevision = revision;
+            this.revisions.sameAtoms(this, revision);
+        }
     }
 
     /**

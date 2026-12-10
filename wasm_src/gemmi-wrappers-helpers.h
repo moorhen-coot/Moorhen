@@ -186,6 +186,16 @@ inline bool has_atom(const gemmi::Model &model, const gemmi::AtomAddress &addres
     return false;
 }
 
+// For what names a residue and no atom of it: the two residues of a cis peptide
+inline bool has_residue(const gemmi::Model &model, const gemmi::AtomAddress &address) {
+    for (const gemmi::Chain &chain : model.chains) {
+        if (chain.name != address.chain_name) continue;
+        for (const gemmi::Residue &res : chain.residues)
+            if (res.seqid == address.res_id.seqid && res.name == address.res_id.name) return true;
+    }
+    return false;
+}
+
 // A name no subchain of the model has: the chain's name, "x" and a number, as gemmi names them
 inline std::string new_subchain_name(const std::string &chain_name, std::set<std::string> &used) {
     for (int n = 1;; ++n) {
@@ -226,6 +236,42 @@ inline gemmi::Residue::OptionalNum label_seq_from_neighbours(const gemmi::Chain 
     return gemmi::Residue::OptionalNum(candidate);
 }
 
+// Whether two atoms are the same record. Not their serial number, which says where an atom comes in the file it
+// was read from and nothing about the atom: what went through the worker is numbered afresh.
+inline bool same_atom_record(const gemmi::Atom &a, const gemmi::Atom &b) {
+    return a.name == b.name && a.altloc == b.altloc && a.element == b.element && a.charge == b.charge &&
+           a.pos.x == b.pos.x && a.pos.y == b.pos.y && a.pos.z == b.pos.z && a.occ == b.occ && a.b_iso == b.b_iso &&
+           a.aniso.u11 == b.aniso.u11 && a.aniso.u22 == b.aniso.u22 && a.aniso.u33 == b.aniso.u33 &&
+           a.aniso.u12 == b.aniso.u12 && a.aniso.u13 == b.aniso.u13 && a.aniso.u23 == b.aniso.u23 &&
+           a.calc_flag == b.calc_flag && a.tls_group_id == b.tls_group_id && a.fraction == b.fraction;
+}
+
+inline bool same_residue_record(const gemmi::Residue &a, const gemmi::Residue &b) {
+    if (a.name != b.name || a.seqid != b.seqid || a.segment != b.segment || a.subchain != b.subchain ||
+        a.entity_id != b.entity_id || a.label_seq != b.label_seq || a.entity_type != b.entity_type ||
+        a.het_flag != b.het_flag || a.atoms.size() != b.atoms.size())
+        return false;
+    for (size_t i = 0; i < a.atoms.size(); ++i)
+        if (!same_atom_record(a.atoms[i], b.atoms[i])) return false;
+    return true;
+}
+
+// Whether two lists of models are the same: the same chains, residues and atoms, in the same order
+inline bool same_models(const std::vector<gemmi::Model> &a, const std::vector<gemmi::Model> &b) {
+    if (a.size() != b.size()) return false;
+    for (size_t m = 0; m < a.size(); ++m) {
+        if (a[m].num != b[m].num || a[m].chains.size() != b[m].chains.size()) return false;
+        for (size_t c = 0; c < a[m].chains.size(); ++c) {
+            const gemmi::Chain &chain_a = a[m].chains[c];
+            const gemmi::Chain &chain_b = b[m].chains[c];
+            if (chain_a.name != chain_b.name || chain_a.residues.size() != chain_b.residues.size()) return false;
+            for (size_t r = 0; r < chain_a.residues.size(); ++r)
+                if (!same_residue_record(chain_a.residues[r], chain_b.residues[r])) return false;
+        }
+    }
+    return true;
+}
+
 } // namespace structure_record_impl
 
 // Replace the record of `kept` with that of `incoming` (coordinates from the worker or from
@@ -244,10 +290,16 @@ inline gemmi::Residue::OptionalNum label_seq_from_neighbours(const gemmi::Chain 
 //
 // The residues come in the order `kept` has them, a new one next to its neighbours in its chain.
 //
-// Links and cis peptides of `kept` stay while both their atoms exist; those of `incoming` that
-// `kept` does not have are added. (Not "the incoming ones only": a source that went through mmdb
-// has LINK records only, and would lose disulfides, metal coordination and their details.)
-inline void replace_structure_record(gemmi::Structure &kept, const gemmi::Structure &incoming) {
+// Links of `kept` stay while both their atoms exist, its cis peptides while both their residues
+// do; those of `incoming` that `kept` does not have are added. (Not "the incoming ones only": a
+// source that went through mmdb has LINK records only, and would lose disulfides, metal
+// coordination and their details.)
+//
+// Returns whether anything was replaced. When the record that would be put in is the one `kept`
+// has already (the same atoms in the same residues and chains, the same links and cis peptides),
+// `kept` is left untouched and false is returned: what the worker hands back after a command that
+// changed nothing. The serial numbers of the atoms do not count, which the worker numbers afresh.
+inline bool replace_structure_record(gemmi::Structure &kept, const gemmi::Structure &incoming) {
     using namespace structure_record_impl;
     std::vector<gemmi::Model> models = incoming.models;
 
@@ -395,9 +447,12 @@ inline void replace_structure_record(gemmi::Structure &kept, const gemmi::Struct
 
     // Links and cis peptides: the kept ones whose atoms are still there, then the new ones
     std::vector<gemmi::Connection> connections;
+    // How many of the kept links and cis peptides stay: all of them and no new one, when nothing changed
+    size_t kept_connections = 0;
     if (!models.empty()) {
         for (const gemmi::Connection &con : kept.connections)
             if (has_atom(models[0], con.partner1) && has_atom(models[0], con.partner2)) connections.push_back(con);
+        kept_connections = connections.size();
         for (const gemmi::Connection &con : incoming.connections) {
             // Between two atoms that are there. What comes back from the worker also has, for each link, a
             // second one between the residues, without atom names: not a link to keep
@@ -422,16 +477,24 @@ inline void replace_structure_record(gemmi::Structure &kept, const gemmi::Struct
     std::vector<gemmi::CisPep> cispeps;
     for (const gemmi::CisPep &cis : kept.cispeps)
         for (const gemmi::Model &model : models)
-            if ((cis.model_num == 0 || cis.model_num == model.num) && has_atom(model, cis.partner_c) && has_atom(model, cis.partner_n)) {
+            // By residue: a cis peptide is read from a file without atom names, and would never be found by atom
+            if ((cis.model_num == 0 || cis.model_num == model.num) && has_residue(model, cis.partner_c) && has_residue(model, cis.partner_n)) {
                 cispeps.push_back(cis);
                 break;
             }
+    const size_t kept_cispeps = cispeps.size();
     for (const gemmi::CisPep &cis : incoming.cispeps) {
         bool known = false;
         for (const gemmi::CisPep &have : cispeps)
             if (same_atom(have.partner_c, cis.partner_c) && same_atom(have.partner_n, cis.partner_n) && have.model_num == cis.model_num) { known = true; break; }
         if (!known) cispeps.push_back(cis);
     }
+
+    // Nothing to replace. Before anything of `kept` is touched: what is done to it above is for residues
+    // that are new, which makes the models differ
+    if (connections.size() == kept.connections.size() && connections.size() == kept_connections &&
+        cispeps.size() == kept.cispeps.size() && cispeps.size() == kept_cispeps && same_models(kept.models, models))
+        return false;
 
     kept.models = std::move(models);
     kept.connections = std::move(connections);
@@ -465,6 +528,7 @@ inline void replace_structure_record(gemmi::Structure &kept, const gemmi::Struct
             }
     gemmi::ensure_entities(kept);
     kept.setup_cell_images();
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------

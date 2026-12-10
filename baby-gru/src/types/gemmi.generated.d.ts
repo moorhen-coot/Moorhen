@@ -2816,7 +2816,7 @@ interface EmbindModule {
   get_pdb_string_from_gemmi_struct(_0: Structure): string;
   get_mmcif_string_from_gemmi_struct(_0: Structure): string;
   structure_record(_0: Structure): Structure;
-  replace_structure_record(_0: Structure, _1: Structure): void;
+  replace_structure_record(_0: Structure, _1: Structure): boolean;
   document_dictionaries(_0: cifDocument): string;
   structure_is_ligand(_0: Structure): boolean;
   read_structure_from_string(_0: EmbindString, _1: EmbindString): Structure;
