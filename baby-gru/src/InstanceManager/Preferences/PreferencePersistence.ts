@@ -33,6 +33,32 @@ const valuesEqual = (a: unknown, b: unknown): boolean => {
 };
 
 /**
+ * A stored shortcut set holds every shortcut that existed when the user last changed one, so
+ * shortcuts added to the defaults since then would be missing. Add them, unbound if the user has
+ * already given their key (with the same modifiers) to another action.
+ */
+const addNewDefaultShortcuts = (stored: unknown, defaults: unknown): unknown => {
+    try {
+        const storedShortcuts = typeof stored === "string" ? JSON.parse(stored) : stored;
+        const defaultShortcuts = defaults as Record<string, { modifiers: string[]; keyPress: string }>;
+        if (!storedShortcuts || typeof storedShortcuts !== "object") return stored;
+        const binding = (s: { modifiers: string[]; keyPress: string }) => `${[...s.modifiers].sort().join("+")}:${s.keyPress}`;
+        const used = new Set(Object.values(storedShortcuts as Record<string, { modifiers: string[]; keyPress: string }>).map(binding));
+        let added = false;
+        for (const [action, shortcut] of Object.entries(defaultShortcuts)) {
+            if (!Object.hasOwn(storedShortcuts, action)) {
+                storedShortcuts[action] = used.has(binding(shortcut)) ? { ...shortcut, keyPress: "" } : { ...shortcut };
+                added = true;
+            }
+        }
+        if (!added) return stored;
+        return typeof stored === "string" ? JSON.stringify(storedShortcuts) : storedShortcuts;
+    } catch {
+        return stored;
+    }
+};
+
+/**
  * Initialises preference persistence for a given Redux store and localForage instance.
  *
  * Preferences are persisted ONLY when their value differs from the current code default
@@ -113,7 +139,11 @@ export const initPreferencePersistence = (
                     const storedValue = (stored as { value: unknown }).value;
                     const prefVersion = pref.version ?? 1;
                     if (storedVersion >= prefVersion && storedValue !== null && storedValue !== undefined) {
-                        dispatch(pref.valueSetter(storedValue));
+                        dispatch(
+                            pref.valueSetter(
+                                pref.label === "shortCuts" ? addNewDefaultShortcuts(storedValue, pref.defaultValue) : storedValue
+                            )
+                        );
                     } else {
                         // Stale version (the default changed since this was saved) or unusable value
                         localStorageInstance.localStorageInstance.removeItem(pref.label);

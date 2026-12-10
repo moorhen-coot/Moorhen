@@ -24,9 +24,12 @@ import { MoorhenMenuItem } from "../interface-base/MenuItems/MenuItem";
 import { MoorhenMenuItemPopover, MoorhenPopover, MoorhenStack } from "../interface-base";
 import { MoorhenClickAwayListener } from "../interface-base/utils/ClickAwayListener";
 import "./context-menu.css";
+import { DNA_MUTATE_TYPES, PROTEIN_MUTATE_TYPES, RNA_MUTATE_TYPES } from "../../utils/residueKinds";
 
 export type ActionButtonSettings = {
-    mutate:"ALA"| "CYS" | "ASP"| "GLU" | "PHE" | "GLY"| "HIS"| "ILE" | "LYS" | "LEU" | "MET" | "ASN" | "PRO" | "GLN" | "ARG" | "SER" | "THR" | "VAL" | "TRP" | "TYR";
+    mutate: (typeof PROTEIN_MUTATE_TYPES)[number];
+    mutateDNA: (typeof DNA_MUTATE_TYPES)[number];
+    mutateRNA: (typeof RNA_MUTATE_TYPES)[number];
     refine: "SINGLE" | "TRIPLE" | "QUINTUPLE" | "HEPTUPLE" | "SPHERE" | "BIG_SPHERE" | "CHAIN" | "ALL";
     delete: "ATOM"  | "RESIDUE" | "RESIDUE HYDROGENS" | "RESIDUE SIDE-CHAIN" | "CHAIN" | "CHAIN HYDROGENS" | "MOLECULE HYDROGENS";
     rotateTranslate: "ATOM" | "RESIDUE" | "CHAIN" | "MOLECULE";

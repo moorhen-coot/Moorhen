@@ -1,10 +1,11 @@
 import { useDispatch, useSelector } from "react-redux";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { enqueueSnackbar, RootState } from "@/store";
 import { setHoveredAtom } from "../../store/hoveringStatesSlice";
 import { triggerUpdate } from "../../store/moleculeMapUpdateSlice";
 import { moorhen } from "../../types/moorhen";
 import { residueCidForRefinement } from "../../utils/utils";
+import { isLigandResidueName } from "../../utils/residueKinds";
 import { MoorhenButton, MoorhenSelect } from "../inputs";
 import { MoorhenStack } from "../interface-base";
 import { ActionButtonSettings } from "./MoorhenContextMenu";
@@ -16,7 +17,7 @@ const MoorhenPopoverOptions = (props: {
     setShowOverlay: React.Dispatch<React.SetStateAction<boolean>>;
     label: string;
     options: string[];
-    extraInput?: (arg0: React.RefObject<any>) => React.JSX.Element;
+    extraInput?: (arg0: React.RefObject<any>, selectedOption?: string) => React.JSX.Element;
     nonCootCommand?: (arg0: moorhen.Molecule, arg1: moorhen.ResidueSpec, arg2: string) => void;
     doEdit: (edit: () => Promise<unknown>) => void;
     editCommand?: ContextEditCommand;
@@ -31,6 +32,9 @@ const MoorhenPopoverOptions = (props: {
 
     const selectRef = useRef<HTMLSelectElement | null>(null);
     const extraInputRef = useRef(null);
+    // The default is used only when it is one of the options (a saved choice from another list)
+    const initialValue = props.options.includes(defaultValue) ? defaultValue : props.options[0];
+    const [selectedOption, setSelectedOption] = useState<string>(initialValue);
 
     const handleRightClick = useCallback((e: moorhen.AtomRightClickEvent) => {
         if (props.showContextMenu) {
@@ -60,7 +64,13 @@ const MoorhenPopoverOptions = (props: {
     return (
         <MoorhenClickAwayListener onClickAway={() => props.setShowOverlay(false)}>
             <MoorhenStack direction="vertical">
-                <MoorhenSelect label={props.label} key={props.label} ref={selectRef} defaultValue={defaultValue}>
+                <MoorhenSelect
+                    label={props.label}
+                    key={props.label}
+                    ref={selectRef}
+                    defaultValue={initialValue}
+                    onChange={e => setSelectedOption(e.target.value)}
+                >
                     {props.options.map(optionName => {
                         return (
                             <option key={optionName} value={optionName}>
@@ -70,7 +80,7 @@ const MoorhenPopoverOptions = (props: {
                     })}
                 </MoorhenSelect>
 
-                {props.extraInput?.(extraInputRef)}
+                {props.extraInput?.(extraInputRef, selectedOption)}
                 <MoorhenButton onClick={handleClick}>OK</MoorhenButton>
             </MoorhenStack>
         </MoorhenClickAwayListener>
@@ -115,6 +125,8 @@ export const MoorhenContextButtonBase = (props: {
     needsMapData?: boolean;
     ligandOnly?: boolean;
     needsAtomData?: boolean;
+    /** Disable the button for a reason of its own, shown as its tooltip */
+    disabledReason?: string;
     nonCootCommand?: (arg0: moorhen.Molecule, arg1: moorhen.ResidueSpec, arg2?: string) => Promise<void>;
     /** The edit to run (typed worker command(s)); followed by refine/redraw */
     editCommand?: ContextEditCommand;
@@ -133,7 +145,7 @@ export const MoorhenContextButtonBase = (props: {
         nonCootCommand?: (arg0: moorhen.Molecule, arg1: moorhen.ResidueSpec, arg2: string) => void;
         /** The edit to run with the option chosen in the popover */
         editCommand?: ContextEditCommand;
-        extraInput?: (arg0: React.RefObject<any>) => React.JSX.Element;
+        extraInput?: (arg0: React.RefObject<any>, selectedOption?: string) => React.JSX.Element;
         defaultValue?: string;
         setDefaultValue?: (arg0: string) => void;
     };
@@ -146,7 +158,7 @@ export const MoorhenContextButtonBase = (props: {
     const activeMap = useSelector((state: RootState) => state.generalStates.activeMap);
     const animateRefine = useSelector((state: RootState) => state.refinementSettings.animateRefine);
 
-    const isLigand = !["ALA","CYS","ASP","GLU","PHE","GLY","HIS","ILE","LYS","LEU","MET","ASN","PRO","GLN","ARG","SER","THR","VAL","TRP","TYR","WAT","HOH","THP","SEP","TPO","TYP","PTR","OH2","H2O","G","C","U","A","T"].includes(props.chosenAtom.res_name);
+    const isLigand = isLigandResidueName(props.chosenAtom.res_name);
 
     const dispatch = useDispatch();
 
@@ -213,7 +225,11 @@ export const MoorhenContextButtonBase = (props: {
         }
     }, [props]);
 
-    const disabled = (needsMapData && !activeMap) || (needsAtomData && molecules.length === 0) || (ligandOnly && !isLigand);
+    const disabled =
+        Boolean(props.disabledReason) ||
+        (needsMapData && !activeMap) ||
+        (needsAtomData && molecules.length === 0) ||
+        (ligandOnly && !isLigand);
 
     return (
         <>
@@ -223,7 +239,15 @@ export const MoorhenContextButtonBase = (props: {
                 // onMouseEnter={() => props.setToolTip(props.toolTipLabel)}
                 disabled={disabled}
                 tooltip={props.toolTipLabel}
-                disabledTooltip={needsMapData ?"An active map is required" : ligandOnly ? "Only for ligand" : "No molecule loaded"}
+                disabledTooltip={
+                    props.disabledReason
+                        ? props.disabledReason
+                        : needsMapData
+                          ? "An active map is required"
+                          : ligandOnly
+                            ? "Only for ligand"
+                            : "No molecule loaded"
+                }
             >
                 {props.icon}
             </MoorhenButton>

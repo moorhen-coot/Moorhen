@@ -15,7 +15,8 @@ export interface MapUnitCellGrid {
     isEM: boolean;
     /**
      * For an EM map, the grid points its data covers, from `min` to `max` inclusive of the point
-     * past the end (as the cell is 0 to nu): from the map file's header (`emRangeFromMrcHeader`).
+     * past the end (as the cell is 0 to nu): from Coot, which keeps the range the map file's data
+     * covered, or with an older Coot from the map file's header (`emRangeFromMrcHeader`).
      * The grid itself is periodic, so the data is there wherever the header starts it; without
      * this the cell from 0 is taken, which cuts a map whose start is not 0 in two and swaps the
      * halves (EMD-1001: 30 sections from -15). Absent, the whole cell.
@@ -170,4 +171,20 @@ export function emRangeFromMrcHeader(header: MrcGridHeader, grid: MapUnitCellGri
         max[axis - 1] = starts[i] + counts[i];
     });
     return { min, max };
+}
+
+/**
+ * `grid` with the range its data covers, if it is an EM map and `fileHeader` (MoorhenMap's: the
+ * map file's MRC header, or nothing for a map made in Coot) says. The grid itself is changed.
+ * A range Coot gave with the grid (it keeps the one the map file's data covered) is kept: it is
+ * right for maps the header is not (one made from a map, say), and the header is only needed
+ * with a Coot built before it kept the range.
+ */
+export function withEmRange(grid: MapUnitCellGrid, fileHeader: unknown): MapUnitCellGrid {
+    if (grid.emRange) return grid;
+    const header = fileHeader as Partial<MrcGridHeader> | null | undefined;
+    if (grid.isEM && header?.axisMapping && header.start && header.sampling && header.dimensions) {
+        grid.emRange = emRangeFromMrcHeader(header as MrcGridHeader, grid) ?? undefined;
+    }
+    return grid;
 }

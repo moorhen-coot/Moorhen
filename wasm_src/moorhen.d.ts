@@ -343,6 +343,7 @@ export interface molecules_container_t extends ClassHandle {
   refine_residue_range(_0: number, _1: EmbindString, _2: number, _3: number, _4: number): number;
   set_imol_refinement_map(_0: number): void;
   mutate(_0: number, _1: EmbindString, _2: EmbindString): number;
+  mutate_base(_0: number, _1: EmbindString, _2: EmbindString): number;
   fill_partial_residue(_0: number, _1: EmbindString, _2: number, _3: EmbindString): number;
   fill_partial_residues(_0: number): number;
   add_alternative_conformation(_0: number, _1: EmbindString): number;
@@ -364,7 +365,7 @@ export interface molecules_container_t extends ClassHandle {
   clear_non_drawn_bonds(_0: number): void;
   file_name_to_string(_0: EmbindString): string;
   replace_molecule_by_model_from_file(_0: number, _1: EmbindString): void;
-  replace_residue(_0: number, _1: EmbindString, _2: EmbindString, _3: number): void;
+  replace_residue(_0: number, _1: EmbindString, _2: EmbindString, _3: number): number;
   replace_map_by_mtz_from_file(_0: number, _1: EmbindString, _2: EmbindString, _3: EmbindString, _4: EmbindString, _5: boolean): number;
   replace_fragment(_0: number, _1: number, _2: EmbindString): number;
   sharpen_blur_map(_0: number, _1: number, _2: boolean): number;

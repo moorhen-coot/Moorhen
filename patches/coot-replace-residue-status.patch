@@ -1,0 +1,58 @@
+diff --git api/molecules-container.hh api/molecules-container.hh
+--- api/molecules-container.hh
++++ api/molecules-container.hh
+@@ -2899,7 +2899,9 @@
+    //! @param residue_cid is the residue selection CID e.g "//A/15" (residue 15 of chain A)
+    //! @param new_residue_type is the 3-letter code of the new residue, e.g "CYS"
+    //! @param imol_enc is the molecule index for the residue type/compound_id
+-   void replace_residue(int imol, const std::string &residue_cid, const std::string &new_residue_type, int imol_enc);
++   //!
++   //! @return 1 on success, 0 on failure (e.g. no dictionary for the current or the new residue type)
++   int replace_residue(int imol, const std::string &residue_cid, const std::string &new_residue_type, int imol_enc);
+ 
+    //! Replace a fragment
+    //!
+diff --git api/molecules-container-modelling.cc api/molecules-container-modelling.cc
+--- api/molecules-container-modelling.cc
++++ api/molecules-container-modelling.cc
+@@ -894,17 +894,19 @@
+ //! Change the type of a residue (for example, "TYR" to "PTY").
+ //! The algorithm will superpose the mainchain CA, C and N and try to set matching torsion
+ //! to the angle that they were in the reference structure.
+-void
++int
+ molecules_container_t::replace_residue(int imol, const std::string &residue_cid,
+                                        const std::string &new_residue_type, int imol_enc) {
+ 
+    int status = 0;
+    if (is_valid_model_molecule(imol)) {
+       status = molecules[imol].replace_residue(residue_cid, new_residue_type, imol_enc, geom);
++      if (status == 1)
++         set_updating_maps_need_an_update(imol);
+    } else {
+       std::cout << "WARNING:: " << __FUNCTION__ << "(): not a valid model molecule " << imol << std::endl;
+    }
+-   // return status
++   return status;
+ }
+ 
+ 
+diff --git api/coot-molecule-modelling.cc api/coot-molecule-modelling.cc
+--- api/coot-molecule-modelling.cc
++++ api/coot-molecule-modelling.cc
+@@ -20,7 +20,15 @@
+          std::pair<bool, dictionary_residue_restraints_t> rp_current = geom.get_monomer_restraints(current_residue_type, imol_enc);
+          if (rp_current.first) {
+             const auto &restraints_current_type = rp_current.second;
++            // As mutate(): a backup so that the change can be undone, and the atom selection
++            // made again afterwards, because mutate_by_overlap() deletes and adds atoms (the old
++            // selection would point at deleted atoms).
++            make_backup("replace_residue");
++            atom_sel.delete_atom_selection();
+             status = util::mutate_by_overlap(residue_p, atom_sel.mol, restraints_current_type, restraints_new_type);
++            atom_sel.mol->PDBCleanup(mmdb::PDBCLEAN_SERIAL|mmdb::PDBCLEAN_INDEX);
++            atom_sel.mol->FinishStructEdit();
++            atom_sel = make_asc(atom_sel.mol);
+          }
+       }
+    }
