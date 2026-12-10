@@ -1086,7 +1086,8 @@ export class MoorhenMolecule {
      * Turn a small-molecule CIF into an mmCIF that Coot and gemmi can read, and give Coot the
      * restraint dictionary that comes with it.
      *
-     * The structure becomes one residue in chain A, named after the CIF's data block. Coot alone
+     * The structure becomes one residue per molecule of its asymmetric unit, in chain A (a co-crystal:
+     * one residue each, with a dictionary each; see SmallMoleculeCifToMMCif). Coot alone
      * cannot read the original: it fails, and the loader then tries the file as a monomer
      * dictionary, which fails with a gemmi binding error instead of a useful message.
      * @returns {Promise<string>} The mmCIF text
