@@ -31,6 +31,7 @@
 #include <fstream>
 #include <utility>
 #include <cctype>
+#include <limits>
 #include <gemmi/mmdb.hpp>
 #include <gemmi/mmcif.hpp>
 
@@ -499,7 +500,9 @@ class molecules_container_js : public molecules_container_t {
         // cell. For an EM map the cell is the box.
         //
         // Returns [nu, nv, nw, the 3x3 fractional-to-orthogonal matrix row by row, is EM (0/1)],
-        // or an empty vector if imol is not a map.
+        // then, for an EM map read from a file (or made from one), the grid points its data
+        // covered: first u, v, w and one past the last u, v, w (the xmap is periodic and cannot
+        // say: EMD-5524 is 288 points from -144). An empty vector if imol is not a map.
         std::vector<double> get_map_unit_cell_grid_info(int imol) {
             std::vector<double> info;
             if (!is_valid_map_molecule(imol)) return info;
@@ -513,6 +516,12 @@ class molecules_container_js : public molecules_container_t {
                 for (int j = 0; j < 3; j++)
                     info.push_back(orth(i, j));
             info.push_back(is_EM_map(imol) ? 1.0 : 0.0);
+            const std::pair<bool, clipper::Grid_range> range = (*this)[imol].get_map_data_range();
+            if (range.first && is_EM_map(imol)) {
+                const clipper::Coord_grid g0 = range.second.min(), g1 = range.second.max();
+                for (int i = 0; i < 3; i++) info.push_back(g0[i]);
+                for (int i = 0; i < 3; i++) info.push_back(g1[i] + 1);
+            }
             return info;
         }
 
@@ -1578,12 +1587,10 @@ class molecules_container_js : public molecules_container_t {
             int ierr = mol_copy->WriteCIFASCII(file_name.c_str());
             return ierr;
         }
+        // Coot's write_map: an EM map is written over the grid its file's data covered, so that a
+        // map saved (and so a session, or a copy) comes back where it was.
         int writeCCP4Map(int imol, const std::string &file_name) {
-            auto xMap = (*this)[imol].xmap;
-            auto clipperMap = clipper::CCP4MAPfile();
-            clipperMap.open_write(file_name);
-            clipperMap.export_xmap(xMap);
-            return 0;
+            return write_map(imol, file_name);
         }
         int count_simple_mesh_vertices(const coot::simple_mesh_t &m) { return m.vertices.size(); }
         std::vector<float> go_to_blob_array(float x1, float y1, float z1, float x2, float y2, float z2, float contour_level){
@@ -1697,27 +1704,43 @@ std::array<float,3> find_density_center_of_mass(
 
     std::pair<std::array<float,3>,float> get_map_bounding_sphere(int imol, double threshold)
     {
-        auto xMap = (*this)[imol].xmap;
+        const clipper::Xmap<float> &xMap = (*this)[imol].xmap;
         clipper::Grid_sampling gs = xMap.grid_sampling();
         clipper::Cell cell = xMap.cell();
+
+        // Every grid point with its value: over the grid the map file's data covered when it is
+        // known (an EM map's data need not start at 0: EMD-5524 is 288 points from -144, and over
+        // the cell from 0 its density is cut into the cell's corners), else over the cell.
+        const std::pair<bool, clipper::Grid_range> data_range = (*this)[imol].get_map_data_range();
+        auto for_each_point = [&xMap, &data_range] (const auto &fn) {
+            if (data_range.first) {
+                const clipper::Coord_grid g0 = data_range.second.min(), g1 = data_range.second.max();
+                for (int w = g0.w(); w <= g1.w(); w++)
+                    for (int v = g0.v(); v <= g1.v(); v++) {
+                        clipper::Xmap<float>::Map_reference_coord ix(xMap, clipper::Coord_grid(g0.u(), v, w));
+                        for (int u = g0.u(); u <= g1.u(); u++, ix.next_u())
+                            fn(clipper::Coord_grid(u, v, w), xMap[ix]);
+                    }
+            } else {
+                for (clipper::Xmap<float>::Map_reference_index ix = xMap.first(); !ix.last(); ix.next())
+                    fn(ix.coord(), xMap[ix]);
+            }
+        };
 
         std::pair<std::array<float,3>,float> result;
         std::array<float,3> center_array;
 
-        int min_u = gs.nu(), max_u = 0;
-        int min_v = gs.nv(), max_v = 0;
-        int min_w = gs.nw(), max_w = 0;
+        int min_u = std::numeric_limits<int>::max(), max_u = std::numeric_limits<int>::min();
+        int min_v = std::numeric_limits<int>::max(), max_v = std::numeric_limits<int>::min();
+        int min_w = std::numeric_limits<int>::max(), max_w = std::numeric_limits<int>::min();
 
         bool found = false;
 
         // ---- First pass: bounding box ----
-        for (clipper::Xmap<float>::Map_reference_index ix = xMap.first();
-            !ix.last(); ix.next())
-        {
-            if (xMap[ix] >= threshold)
+        for_each_point([&] (const clipper::Coord_grid &cg, float value) {
+            if (value >= threshold)
             {
                 found = true;
-                clipper::Coord_grid cg = ix.coord();
 
                 min_u = std::min(min_u, cg.u());
                 min_v = std::min(min_v, cg.v());
@@ -1727,7 +1750,7 @@ std::array<float,3> find_density_center_of_mass(
                 max_v = std::max(max_v, cg.v());
                 max_w = std::max(max_w, cg.w());
             }
-        }
+        });
 
         if (!found) {
             result.first = {0.0, 0.0, 0.0};
@@ -1755,13 +1778,11 @@ std::array<float,3> find_density_center_of_mass(
         // ---- Second pass: max radius ----
         double r2_max = 0.0;
 
-        for (clipper::Xmap<float>::Map_reference_index ix = xMap.first();
-            !ix.last(); ix.next())
-        {
-            if (xMap[ix] >= threshold)
+        for_each_point([&] (const clipper::Coord_grid &cg, float value) {
+            if (value >= threshold)
             {
                 clipper::Coord_orth pos =
-                    ix.coord().coord_frac(gs).coord_orth(cell);
+                    cg.coord_frac(gs).coord_orth(cell);
 
                 double dx = pos.x() - center.x();
                 double dy = pos.y() - center.y();
@@ -1770,7 +1791,7 @@ std::array<float,3> find_density_center_of_mass(
                 double r2 = dx*dx + dy*dy + dz*dz;
                 r2_max = std::max(r2_max, r2);
             }
-        }
+        });
 
         double radius = std::sqrt(r2_max);
 

@@ -43,6 +43,7 @@ import { CommandSquashedError } from "@/InstanceManager/CommandCentre/CootComman
 import { fetchMonomerDictionary } from "./monomerLibrary";
 import { queueMoleculeRecord, queuedMoleculeRecord } from "./moleculeRecords";
 import { ALL_MOLECULES, findLoadedDictionary, readDictionary, splitDictionary } from "./dictionaries";
+import { symmetryOperatorCode } from "./symmetryOperatorCode";
 
 export type ResidueInfo = {
     resCode: string;
@@ -176,6 +177,8 @@ export class MoorhenMolecule {
     biomolOn: boolean;
     symmetryRadius: number;
     symmetryMatrices: number[][][];
+    /** PDB-style n_klm name of each of symmetryMatrices ("" where there is none, e.g. assemblies). */
+    symmetryOperators: string[];
     gaussianSurfaceSettings: gaussianSurfSettings;
     isDarkBackground: boolean;
     defaultBondOptions: moorhen.cootBondOptions;
@@ -239,6 +242,7 @@ export class MoorhenMolecule {
         this.biomolOn = false;
         this.symmetryRadius = 25;
         this.symmetryMatrices = [];
+        this.symmetryOperators = [];
         this.isDarkBackground = false;
         this.atomCount = null;
         this.gaussianSurfaceSettings = {
@@ -412,6 +416,7 @@ export class MoorhenMolecule {
      */
     fetchBiomoleculeMatrix(): void {
         this.symmetryMatrices = [];
+        this.symmetryOperators = [];
         if (this.biomolOn) {
             const assemblies = this.gemmiStructure.assemblies;
             const n_assembly = assemblies.size();
@@ -491,6 +496,7 @@ export class MoorhenMolecule {
                         mat16.push(matrot[15]);
 
                         this.symmetryMatrices.push(mat16);
+                        this.symmetryOperators.push("");
                         transform.delete();
                         vec.delete();
                         mat.delete();
@@ -515,6 +521,7 @@ export class MoorhenMolecule {
     async fetchSymmetryMatrix(options?: WorkerCommandOptions): Promise<void> {
         if (!this.symmetryOn) {
             this.symmetryMatrices = [];
+            this.symmetryOperators = [];
         } else {
             const originState = this.store.getState().sceneSettings.origin;
             const selectionCentre: number[] = originState.map(coord => -coord);
@@ -525,6 +532,7 @@ export class MoorhenMolecule {
                 options
             );
             this.symmetryMatrices = mates.map(symm => symm.matrix);
+            this.symmetryOperators = mates.map(symm => symmetryOperatorCode(symm) ?? "");
         }
     }
 
@@ -2077,6 +2085,11 @@ export class MoorhenMolecule {
             monomerMolNo = await getMonomer();
         }
         if (monomerMolNo !== null && monomerMolNo !== -1) {
+            if (["HOH", "WAT", "H2O"].includes(resType.toUpperCase())) {
+                // The dictionary monomer for water has its two hydrogens. Add hydrogens never
+                // puts hydrogens on waters, so a water placed by hand should be the oxygen alone.
+                await this.workerCommand.delete_hydrogen_atoms(monomerMolNo);
+            }
             const newMolecule = new MoorhenMolecule(this.moorhenInstance);
             newMolecule.setAtomsDirty(true);
             newMolecule.molNo = monomerMolNo;
