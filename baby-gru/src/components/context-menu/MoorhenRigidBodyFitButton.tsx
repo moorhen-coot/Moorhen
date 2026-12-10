@@ -50,8 +50,8 @@ export const MoorhenRigidBodyFitButton = (props: ContextButtonProps) => {
         return commandArgs;
     };
 
-    const getCootCommandInput = useCallback(
-        (
+    const editCommand = useCallback(
+        async (
             selectedMolecule: moorhen.Molecule,
             chosenAtom: moorhen.ResidueSpec,
             selectedMode: string,
@@ -59,26 +59,17 @@ export const MoorhenRigidBodyFitButton = (props: ContextButtonProps) => {
         ) => {
             const commandArgs = rigidBodyFitFormatArgs(selectedMolecule, chosenAtom, selectedMode, activeMap.molNo);
 
-            let command: string;
-            if (typeof randomJiggleModeSelectRef !== "undefined") {
-                if (randomJiggleModeSelectRef.current.checked) {
-                    command = "fit_to_map_by_random_jiggle_using_cid";
-                } else {
-                    command = "rigid_body_fit";
-                }
-            } else if (randomJiggleMode) {
-                command = "fit_to_map_by_random_jiggle_using_cid";
-            } else {
-                command = "rigid_body_fit";
-            }
+            const useRandomJiggle =
+                typeof randomJiggleModeSelectRef !== "undefined" ? randomJiggleModeSelectRef.current.checked : randomJiggleMode;
 
-            return {
-                message: "coot_command",
-                returnType: "status",
-                command: command,
-                commandArgs: command === "rigid_body_fit" ? commandArgs : [...commandArgs.slice(0, 2), 0, -1],
-                changesMolecules: [selectedMolecule.molNo],
-            };
+            if (!commandArgs) return;
+            const workerCommand = selectedMolecule.moorhenInstance.workerCommand;
+            const [imol, cid, imolMap] = commandArgs;
+            if (useRandomJiggle) {
+                // 0 trials and a negative translation scale factor: Coot's defaults
+                return workerCommand.fit_to_map_by_random_jiggle_using_cid(imol, cid, 0, -1);
+            }
+            return workerCommand.rigid_body_fit(imol, cid, imolMap);
         },
         [activeMap, randomJiggleMode]
     );
@@ -92,7 +83,7 @@ export const MoorhenRigidBodyFitButton = (props: ContextButtonProps) => {
             popoverSettings={{
                 label: "Rigid body fit",
                 options: rigidBodyModes,
-                getCootCommandInput: getCootCommandInput,
+                editCommand: editCommand,
                 defaultValue: props.defaultActionButtonSettings["rigidBodyFit"],
                 setDefaultValue: (newValue: string) => {
                     props.setDefaultActionButtonSettings({ key: "rigidBodyFit", value: newValue });

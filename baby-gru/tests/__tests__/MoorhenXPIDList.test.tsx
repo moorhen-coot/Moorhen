@@ -20,18 +20,18 @@ const interaction = (residue: number): MoorhenXPIDResult =>
     }) as unknown as MoorhenXPIDResult;
 const INTERACTIONS = [interaction(1), interaction(2)];
 
-jest.mock("../../src/InstanceManager/hooks", () => ({
-    ...jest.requireActual("../../src/InstanceManager/hooks"),
-    useCommandCentre: () => ({
-        current: {
-            cootCommand: async () => ({ data: { result: { status: "Completed", result: JSON.stringify(INTERACTIONS) } } }),
-        },
-    }),
-}));
-
 // Imported after the mock
 import { MoorhenXPIDList } from "@/components/card/MoleculeCard/list/MoorhenXPIDList";
 import { MoorhenInstanceProvider } from "@/InstanceManager";
+import { MoorhenInstance } from "@/InstanceManager/MoorhenInstance";
+import { WorkerWrapper } from "@/InstanceManager/CommandCentre/WorkerWrapper";
+
+// The instance's worker command queue, over a command centre that finds the two interactions
+beforeEach(() => {
+    const workerCommand = new WorkerWrapper(async () => ({ data: { result: { status: "Completed", result: JSON.stringify(INTERACTIONS) } } }) as never);
+    jest.spyOn(MoorhenInstance.prototype, "workerCommand", "get").mockReturnValue(workerCommand);
+});
+afterEach(() => jest.restoreAllMocks());
 
 const molecule = {
     uniqueId: "mol-1",

@@ -1,6 +1,5 @@
 import { useSelector } from "react-redux";
 import { useCallback, useRef } from "react";
-import { useCommandCentre } from "../../InstanceManager";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenButton } from "../inputs";
 import { MoorhenMoleculeSelect } from "../inputs";
@@ -12,22 +11,16 @@ import { useMoorhenInstance } from "@/hooks";
 export const AddRemoveHydrogenAtoms = () => {
     const moleculeSelectRef = useRef<null | HTMLSelectElement>(null);
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
-    const commandCentre = useCommandCentre();
     const moorhenInstance = useMoorhenInstance();
     const handleClick = useCallback(
-        async (cootCommand: string) => {
+        async (action: "add" | "delete") => {
             if (moleculeSelectRef.current !== null && moleculeSelectRef.current.value) {
                 const selectedMolNo = parseInt(moleculeSelectRef.current.value);
-                await commandCentre?.current.cootCommand(
-                    {
-                        message: "coot_command",
-                        command: cootCommand,
-                        returnType: "status",
-                        commandArgs: [selectedMolNo],
-                        changesMolecules: [selectedMolNo],
-                    },
-                    true
-                );
+                if (action === "add") {
+                    await moorhenInstance.workerCommand.add_hydrogen_atoms(selectedMolNo);
+                } else {
+                    await moorhenInstance.workerCommand.delete_hydrogen_atoms(selectedMolNo);
+                }
                 const selectedMolecule = molecules.find(molecule => molecule.molNo === selectedMolNo);
                 selectedMolecule?.setAtomsDirty(true);
                 selectedMolecule?.redraw();
@@ -37,17 +30,17 @@ export const AddRemoveHydrogenAtoms = () => {
             document.body.click();
             
         },
-        [moleculeSelectRef, molecules, commandCentre, moorhenInstance]
+        [moleculeSelectRef, molecules, moorhenInstance]
     );
 
     return (
         <>
             <MoorhenMoleculeSelect ref={moleculeSelectRef} />
             <MoorhenStack direction="line" justify="flex-start">
-                <MoorhenButton className="mx-2" variant="primary" onClick={() => handleClick("add_hydrogen_atoms")}>
+                <MoorhenButton className="mx-2" variant="primary" onClick={() => handleClick("add")}>
                     Add
                 </MoorhenButton>
-                <MoorhenButton className="mx-2" variant="danger" onClick={() => handleClick("delete_hydrogen_atoms")}>
+                <MoorhenButton className="mx-2" variant="danger" onClick={() => handleClick("delete")}>
                     Remove
                 </MoorhenButton>
             </MoorhenStack>

@@ -1,6 +1,6 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useCommandCentre, useMoorhenInstance } from "@/InstanceManager";
+import { useMoorhenInstance } from "@/InstanceManager";
 import { MoorhenButton } from "@/components/inputs";
 import { MoorhenStack } from "@/components/interface-base";
 import { enqueueSnackbar, removeMolecule, setHoveredAtom, setIsChangingRotamers, setShownControl, triggerUpdate } from "@/store";
@@ -26,7 +26,6 @@ export const RotamerChange = () => {
     const chosenAtom = shownControl?.name === "changeRotamer" ? (shownControl.payload?.chosenAtom ?? null) : null;
 
     const dispatch = useDispatch();
-    const commandCentre = useCommandCentre();
 
     useEffect(() => {
         const doRotamerChange = async () => {
@@ -56,14 +55,12 @@ export const RotamerChange = () => {
             const newMolecule = await selectedMolecule.copyFragmentUsingCid(selectedFragmentRef.current.cid, false);
 
             /* Next rotamer */
-            const rotamerInfo = (await commandCentre.current.cootCommand(
-                {
-                    returnType: "rotamer_info_t",
-                    command: "change_to_next_rotamer",
-                    commandArgs: [newMolecule.molNo, selectedFragmentRef.current.cid, selectedFragmentRef.current.alt_conf],
-                },
-                true
-            )) as moorhen.WorkerResponse<libcootApi.RotamerInfoJS>;
+            const rotamerInfo = await moorhenInstance.workerCommand.change_to_next_rotamer(
+                newMolecule.molNo,
+                selectedFragmentRef.current.cid,
+                selectedFragmentRef.current.alt_conf,
+                { journal: true }
+            );
             await newMolecule.updateAtoms();
 
             /* Redraw after delay so that the context menu does not refresh empty */
@@ -109,42 +106,40 @@ export const RotamerChange = () => {
             dispatch(setHoveredAtom({ molecule: null, cid: null, atomInfo: null }));
             dispatch(setIsChangingRotamers(true));
 
-            setRotamerName(rotamerInfo.data.result.result.name);
-            setRotamerRank(rotamerInfo.data.result.result.rank);
-            setRotamerProbability(rotamerInfo.data.result.result.richardson_probability);
+            setRotamerName(rotamerInfo.name);
+            setRotamerRank(rotamerInfo.rank);
+            setRotamerProbability(rotamerInfo.richardson_probability);
         };
         if (!chosenMolecule.current) {
             doRotamerChange();
         }
     }, []);
 
-    const changeRotamer = useCallback(async (command: string) => {
-        const rotamerInfo = (await commandCentre.current.cootCommand(
-            {
-                returnType: "rotamer_info_t",
-                command: command,
-                commandArgs: [fragmentMolecule.current.molNo, selectedFragmentRef.current.cid, selectedFragmentRef.current.alt_conf],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.RotamerInfoJS>;
+    const changeRotamer = useCallback(async (which: "next" | "previous" | "first") => {
+        const workerCommand = moorhenInstance.workerCommand;
+        const args = [fragmentMolecule.current.molNo, selectedFragmentRef.current.cid, selectedFragmentRef.current.alt_conf] as const;
+        let rotamerInfo: libcootApi.RotamerInfoJS;
+        if (which === "next") {
+            rotamerInfo = await workerCommand.change_to_next_rotamer(...args);
+        } else if (which === "previous") {
+            rotamerInfo = await workerCommand.change_to_previous_rotamer(...args);
+        } else {
+            rotamerInfo = await workerCommand.change_to_first_rotamer(...args);
+        }
 
         fragmentMolecule.current.atomsDirty = true;
         await fragmentMolecule.current.redraw();
 
-        setRotamerName(rotamerInfo.data.result.result.name);
-        setRotamerRank(rotamerInfo.data.result.result.rank);
-        setRotamerProbability(rotamerInfo.data.result.result.richardson_probability);
-    }, []);
+        setRotamerName(rotamerInfo.name);
+        setRotamerRank(rotamerInfo.rank);
+        setRotamerProbability(rotamerInfo.richardson_probability);
+    }, [moorhenInstance]);
 
     const acceptTransform = useCallback(async () => {
-        await commandCentre.current.cootCommand(
-            {
-                returnType: "status",
-                command: "replace_fragment",
-                commandArgs: [chosenMolecule.current.molNo, fragmentMolecule.current.molNo, selectedFragmentRef.current.cid],
-                changesMolecules: [chosenMolecule.current.molNo],
-            },
-            true
+        await moorhenInstance.workerCommand.replace_fragment(
+            chosenMolecule.current.molNo,
+            fragmentMolecule.current.molNo,
+            selectedFragmentRef.current.cid
         );
 
         await fragmentMolecule.current.delete(true);
@@ -181,7 +176,7 @@ export const RotamerChange = () => {
                     type="icon-only"
                     icon="MatSymFirstPage"
                     onClick={() => {
-                        changeRotamer("change_to_first_rotamer");
+                        changeRotamer("first");
                     }}
                     tooltip="First"
                 />
@@ -190,14 +185,14 @@ export const RotamerChange = () => {
                     type="icon-only"
                     icon="MatSymChevronL"
                     onClick={() => {
-                        changeRotamer("change_to_previous_rotamer");
+                        changeRotamer("previous");
                     }}
                     tooltip="Previous"
                 />
                 <MoorhenButton
                     type="icon-only"
                     icon="MatSymChevronR"
-                    onClick={() => changeRotamer("change_to_next_rotamer")}
+                    onClick={() => changeRotamer("next")}
                     tooltip="Next"
                 />
                 <MoorhenButton type="icon-only" icon="MatSymCheck" onClick={acceptTransform} tooltip="Accept" />

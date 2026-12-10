@@ -19,8 +19,8 @@ import { getCloudExitData, type CloudExitData } from "./referenceHost";
 const fs = require("fs");
 const path = require("path");
 const { ungzip } = require("node-gzip");
-const createCootModule = require("../../../public/MoorhenAssets/wasm/moorhen");
-const createGemmiModule = require("../../../public/MoorhenAssets/wasm/gemmi");
+const { createCootModule } = require("../../wasmModules.cjs");
+const { createGemmiModule } = require("../../wasmModules.cjs");
 
 export const TEST_DATA = path.join(__dirname, "..", "..", "test_data");
 /** Where the fake CCP4 Cloud server serves the job files from */
@@ -168,27 +168,35 @@ export class CloudTestCommandCentre {
         return this.commands.slice(mark).map(entry => entry.command);
     }
 
-    private async runCommand(kwargs: any, doJournal: boolean) {
+    private runOnly(kwargs: any, doJournal: boolean) {
         this.commands.push({ command: kwargs.command, commandArgs: kwargs.commandArgs, doJournal });
         // The worker code holds a single module-level container: point it at ours, so two live instances
         // (e.g. a fresh instance restoring a backup) don't run each other's commands
         setModules(this.moleculesContainer, cootModule);
-        const data = doCootCommand(kwargs);
-        // Journal after running, as CommandCentre.cootCommand does, so automatic backups include this edit
+        return doCootCommand(kwargs);
+    }
+
+    /**
+     * As CommandCentre.cootCommand: `onReplied` once the command has run, then journal it, so automatic backups
+     * include this edit. The queue (WorkerQueue.ts) sends its next command on `onReplied`: without it, an automatic
+     * backup's own commands wait behind the command whose journaling is waiting for them.
+     */
+    async cootCommand(kwargs: any, doJournal: boolean = true, onReplied?: () => void) {
+        const data = this.runOnly(kwargs, doJournal);
+        onReplied?.();
         if (doJournal) {
             await this.history.addEntry(kwargs);
         }
-        return data;
-    }
-
-    async cootCommand(kwargs: any, doJournal: boolean = true) {
-        return { data: await this.runCommand(kwargs, doJournal) };
+        return { data };
     }
 
     /** As the worker's coot_command_list: one message, one result per command in `data.resultList` */
-    async cootCommandList(commandList: any[], doJournal: boolean = true, _asOneJob: boolean = false) {
-        const resultList = [];
-        for (const kwargs of commandList) resultList.push(await this.runCommand(kwargs, doJournal));
+    async cootCommandList(commandList: any[], doJournal: boolean = true, _asOneJob: boolean = false, onReplied?: () => void) {
+        const resultList = commandList.map(kwargs => this.runOnly(kwargs, doJournal));
+        onReplied?.();
+        if (doJournal) {
+            for (const kwargs of commandList) await this.history.addEntry(kwargs);
+        }
         return { data: { resultList } };
     }
 

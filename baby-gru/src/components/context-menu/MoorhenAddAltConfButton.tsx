@@ -4,23 +4,11 @@ import { MoorhenContextButtonBase, ContextButtonProps } from "./MoorhenContextBu
 
 export const MoorhenAddAltConfButton = (props: ContextButtonProps) => {
     const moorhenInstance = useMoorhenInstance();
-    const getCootCommandInput = (
-        selectedMolecule: moorhen.Molecule,
-        chosenAtom: moorhen.ResidueSpec,
-        localParameters?: string
-    ): moorhen.cootCommandKwargs => {
-        return {
-            message: "coot_command",
-            returnType: "status",
-            command: "add_alternative_conformation",
-            commandArgs: [
-                selectedMolecule.molNo,
-                `/1/${chosenAtom.chain_id}/${chosenAtom.res_no}/*${
-                    chosenAtom.alt_conf === "" ? "" : ":" + chosenAtom.alt_conf
-                }`,
-            ],
-            changesMolecules: [selectedMolecule.molNo],
-        };
+    const editCommand = (selectedMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
+        return selectedMolecule.moorhenInstance.workerCommand.add_alternative_conformation(
+            selectedMolecule.molNo,
+            `/1/${chosenAtom.chain_id}/${chosenAtom.res_no}/*${chosenAtom.alt_conf === "" ? "" : ":" + chosenAtom.alt_conf}`
+        );
     };
 
     return (
@@ -34,7 +22,7 @@ export const MoorhenAddAltConfButton = (props: ContextButtonProps) => {
             }
             refineAfterMod={false}
             toolTipLabel="Add alternative conformation"
-            cootCommandInput={getCootCommandInput(props.selectedMolecule, props.chosenAtom)}
+            editCommand={editCommand}
             onExit={() => moorhenInstance.triggerMoleculeChanged(props.selectedMolecule.uniqueId, "modify")}
             {...props}
         />

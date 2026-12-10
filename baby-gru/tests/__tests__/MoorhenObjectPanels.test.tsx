@@ -7,7 +7,7 @@ import { Provider } from "react-redux";
 import "./testUtils";
 import { createMoorhenStore } from "@/store/MoorhenReduxStore";
 import { setOrigin } from "@/store/sceneSettingsSlice";
-import { addSvgPathOverlay, addTextOverlay, updateOverlay } from "@/store/overlaysSlice";
+import { OVERLAY_SCENE_ID, addShapeOverlay, addSvgPathOverlay, addTextOverlay, newCircleOverlay, regularPolygonPoints, updateOverlay } from "@/store/overlaysSlice";
 import { setSelected2DObject } from "@/store/generalStatesSlice";
 import { MoorhenMenuSystem } from "@/components/menu-system/MenuSystem";
 import { MoorhenInstanceProvider } from "@/InstanceManager";
@@ -112,6 +112,25 @@ describe("2D objects panel: shapes", () => {
         expect(polygon.type === "Polygon" && polygon.points).toHaveLength(12);
     });
 
+    test("after Delete, Apply makes a new regular polygon, not the deleted one again", () => {
+        const store = renderPanel(<Moorhen2DCanvasObjects />);
+        chooseType("polygon");
+        click("Apply");
+        const [first] = store.getState().overlays.shapeOverlayList;
+        // Reshaped, turned and moved by the handles.
+        act(() => {
+            store.dispatch(updateOverlay({ uniqueId: first.uniqueId, changes: { points: [-40, -40, 60, -40, 90, 70, -40, 40], rotation: 30, x: 0.2, y: 0.3 } }));
+        });
+        click("Delete");
+        expect(store.getState().overlays.shapeOverlayList).toHaveLength(0);
+        expect(store.getState().generalStates.selected2DObjectId).toBeNull();
+        click("Apply");
+        const [second] = store.getState().overlays.shapeOverlayList;
+        expect(second.uniqueId).not.toBe(first.uniqueId);
+        expect(second).toMatchObject({ type: "Polygon", sides: 4, x: 0.5, y: 0.5, rotation: 0 });
+        expect(second.type === "Polygon" && second.points).toEqual(regularPolygonPoints(4, 40));
+    });
+
     test("a new line has an arrow at its end, and one can be added at its start", () => {
         const store = renderPanel(<Moorhen2DCanvasObjects />);
         chooseType("line");
@@ -124,33 +143,52 @@ describe("2D objects panel: shapes", () => {
     });
 });
 
-describe("2D objects panel: z-depth", () => {
-    const depthSelect = () => screen.getByDisplayValue("0") as HTMLSelectElement;
+describe("2D objects panel: order", () => {
+    const texts = (store: ReturnType<typeof renderPanel>) => store.getState().overlays.textOverlayList;
+    const order = (store: ReturnType<typeof renderPanel>) => store.getState().overlays.drawOrder;
+    const position = () => screen.getByTestId("overlay-order-position").textContent;
 
-    test.each([["text"], ["polygon"]])("a new %s goes to the depth chosen", type => {
+    test("a new object goes in front of everything, even of kinds once drawn over it", () => {
         const store = renderPanel(<Moorhen2DCanvasObjects />);
-        if (type !== "text") {
-            act(() => {
-                fireEvent.change(screen.getByDisplayValue("Text"), { target: { value: type } });
-            });
-        }
         act(() => {
-            fireEvent.change(depthSelect(), { target: { value: "3" } });
+            store.dispatch(addShapeOverlay(newCircleOverlay({ uniqueId: "c" })));
         });
+        expect(position()).toBe("A new object goes in front of everything.");
         click("Apply");
-        const all = [...store.getState().overlays.textOverlayList, ...store.getState().overlays.shapeOverlayList];
-        expect(all).toHaveLength(1);
-        expect(all[0].zIndex).toBe(3);
+        // Text used to go under shapes at the same depth, whatever the order they were made in.
+        expect(order(store)).toEqual([OVERLAY_SCENE_ID, "c", texts(store)[0].uniqueId]);
+        expect(position()).toBe("In front of the 3D scene: 1 of 2 from the top.");
     });
 
-    test("an existing object moves to a new depth, and stays there", () => {
+    test("an object is sent backward behind the scene, and brought to the front again", () => {
         const store = renderPanel(<Moorhen2DCanvasObjects />);
-        click("Apply");
         act(() => {
-            fireEvent.change(depthSelect(), { target: { value: "2" } });
+            store.dispatch(addShapeOverlay(newCircleOverlay({ uniqueId: "c" })));
         });
         click("Apply");
-        expect(store.getState().overlays.textOverlayList.map(t => t.zIndex)).toEqual([2]);
+        const id = texts(store)[0].uniqueId;
+        expect(screen.getByText("Bring to front").closest("button")).toBeDisabled();
+        click("Send backward");
+        expect(order(store)).toEqual([OVERLAY_SCENE_ID, id, "c"]);
+        click("Send backward");
+        expect(order(store)).toEqual([id, OVERLAY_SCENE_ID, "c"]);
+        expect(position()).toBe("Behind the 3D scene: 1 of 1 back from it.");
+        expect(screen.getByText("Send to back").closest("button")).toBeDisabled();
+        click("Bring to front");
+        expect(order(store)).toEqual([OVERLAY_SCENE_ID, "c", id]);
+    });
+
+    test("Apply keeps an object behind the scene where it is", () => {
+        const store = renderPanel(<Moorhen2DCanvasObjects />);
+        click("Apply");
+        const id = texts(store)[0].uniqueId;
+        click("Send to back");
+        act(() => {
+            fireEvent.change(box("Position (fraction of the view)", "x:"), { target: { value: "0.3" } });
+        });
+        click("Apply");
+        expect(order(store)).toEqual([id, OVERLAY_SCENE_ID]);
+        expect(texts(store)[0].x).toBeCloseTo(0.3);
     });
 });
 
@@ -170,7 +208,7 @@ describe("2D objects panel: Apply changes an object in place", () => {
         expect(store.getState().overlays.svgPathOverlayList).toEqual([expect.objectContaining({ uniqueId: "svg", drawStyle: "fill", offset: [30, 20] })]);
     });
 
-    test("applying the lower of two objects at one depth leaves it lower, and keeps its turn", () => {
+    test("applying the lower of two objects leaves it lower, and keeps its turn", () => {
         const store = renderPanel(<Moorhen2DCanvasObjects />);
         act(() => {
             store.dispatch(addTextOverlay({ x: 0.5, y: 0.5, text: "lower", fontFamily: "serif", fontPixelSize: 20, uniqueId: "lower", rotation: 30 }));

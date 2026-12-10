@@ -1,6 +1,7 @@
 import fetch from 'node-fetch'
 import { MoorhenMolecule } from "../../src/utils/MoorhenMolecule"
 import { MockMoorhenCommandCentre } from "../__mocks__/mockMoorhenCommandCentre"
+import { WorkerWrapper } from "../../src/InstanceManager/CommandCentre/WorkerWrapper"
 import { _MoorhenReduxStore as MoorhenReduxStore} from "../../src/store/MoorhenReduxStore"
 import { MockWebGL } from "../__mocks__/mockWebGL"
 import { parseAtomInfoLabel } from "../../src/utils/utils"
@@ -11,8 +12,8 @@ jest.setTimeout(60000)
 const fs = require('fs')
 const path = require('path')
 const {gzip, ungzip} = require('node-gzip');
-const createCootModule = require('../../public/MoorhenAssets/wasm/moorhen')
-const createGemmiModule = require('../../public/MoorhenAssets/wasm/gemmi')
+const { createCootModule } = require('../wasmModules.cjs')
+const { createGemmiModule } = require('../wasmModules.cjs')
 
 let cootModule;
 
@@ -24,8 +25,8 @@ let cootModule;
             },
             commandCentre: new MockMoorhenCommandCentre(),
             triggerMoleculeChanged: jest.fn()
-
         }
+        mockMoorhenInstance.workerCommand = new WorkerWrapper(mockMoorhenInstance.commandCentre)
 
 global.fetch = (url) => {
     if (url.includes(mockMoorhenInstance.paths.monomerLibraryPath)) {
