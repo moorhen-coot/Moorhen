@@ -1038,7 +1038,8 @@ export class MoorhenTimeCapsule {
                     if (fetchExternalUrl) {
                         newMolecule.uniqueId = storedMoleculeData.uniqueId;
                         const doppioUrl = await fetchExternalUrl(storedMoleculeData.uniqueId);
-                        return newMolecule.loadToCootFromURL(doppioUrl, storedMoleculeData.name);
+                        // As for a session that holds its files: the session's list of dictionaries is what is restored
+                        return newMolecule.loadToCootFromURL(doppioUrl, storedMoleculeData.name, undefined, { readDictionaries: false });
                     }
                     console.warn("No function provided for fetchExternalUrl");
                 }

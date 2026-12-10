@@ -9,7 +9,7 @@
 import { CootCommandError } from "@/InstanceManager/CommandCentre/CootCommandError";
 import { MoleculeRevisions } from "@/InstanceManager/MoleculeRevisions";
 import type { MoorhenMolecule } from "@/utils/MoorhenMolecule";
-import { createCloudInstance, flush, jobUrl, loadCootModules, readTestData, type CloudInstance } from "./cloudHost/cloudHostHarness";
+import { createCloudInstance, createFakeHost, flush, jobUrl, loadCootModules, readTestData, type CloudInstance } from "./cloudHost/cloudHostHarness";
 
 jest.setTimeout(180_000);
 
@@ -297,6 +297,75 @@ describe("the instance tells its listeners", () => {
         const molecule = await load();
         await cloud.instance.files.replace(molecule.uniqueId, readTestData("5a3h_no_ligand.pdb") as string);
         expect(changed).toEqual([molecule.uniqueId]);
+    });
+
+    test("of files.replace when journalling it makes a backup, which reads the molecule before the replace is over", async () => {
+        const host = createFakeHost();
+        const backedUp = await createCloudInstance({ backupStorage: host.backupStorage, modificationCountBackupThreshold: 1 });
+        try {
+            const [entry] = await backedUp.instance.files.loadFiles({ url: jobUrl("5a3h_no_ligand.pdb"), filename: "5a3h_no_ligand.pdb" }, "cloud");
+            await flush(50);
+            const molecule = backedUp.instance.getMolecule(entry.uniqueID);
+            const told: string[] = [];
+            backedUp.instance.newMoleculeChangedCallback(uid => told.push(uid));
+            const updateAtoms = jest.spyOn(molecule, "updateAtoms");
+            const saved = host.backups.size;
+
+            // A file whose atoms the worker gives back exactly as gemmi read them (unchangedAtoms.test.ts): the
+            // backup's read finds the new structure and the worker's atoms the same, which is no reason not to tell
+            await backedUp.instance.files.replace(molecule.uniqueId, readTestData("5a3h.pdb") as string);
+            // The case this is about: a backup was written, and it read the atoms back from the worker
+            expect(host.backups.size).toBeGreaterThan(saved);
+            expect(updateAtoms).toHaveBeenCalled();
+            expect(told).toEqual([molecule.uniqueId]);
+            expect(molecule.ligands.map(ligand => ligand.resName)).toContain("BGC");
+        } finally {
+            await backedUp.cleanup();
+        }
+    });
+
+    test("files.replace while the atoms of the old file are being read: they are not put into the new one", async () => {
+        const molecule = await load();
+        const oldAtoms = await molecule.getAtoms();
+        let release: (text: string) => void;
+        jest.spyOn(molecule, "getAtoms").mockImplementationOnce(() => new Promise<string>(resolve => (release = resolve)));
+        // A read of the atoms that is on its way when the file is exchanged
+        await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
+        const reading = molecule.updateAtoms();
+        await flush();
+
+        // The old atoms arrive while the worker is being given the new file: the structure is the new one
+        // already, and the molecule's revision still the old one
+        const { workerCommand } = cloud.instance;
+        const replace = workerCommand.replace_molecule_by_model_from_string.bind(workerCommand);
+        jest.spyOn(workerCommand, "replace_molecule_by_model_from_string").mockImplementationOnce(async (...args: Parameters<typeof replace>) => {
+            release(oldAtoms);
+            await reading;
+            return replace(...args);
+        });
+        await cloud.instance.files.replace(molecule.uniqueId, readTestData("5a3h_no_ligand.pdb") as string);
+        await cloud.instance.whenMoleculesResolved();
+        expect(molecule.gemmiStructureStale).toBe(false);
+        expect(molecule.ligands.map(ligand => ligand.resName)).not.toContain("BGC");
+        expect(await molecule.gemmiAtomsForCid("//B")).toHaveLength(0);
+        // And the file is the new one, not an edited one
+        expect(await molecule.writeStructure()).not.toContain("Moorhen");
+    });
+
+    test("after files.replace, what the worker says of the atoms is asked again: glycans, missing dictionaries", async () => {
+        const fresh = await load("5a3h.pdb");
+        const freshRecord = () => cloud.instance.store.getState().molecules.moleculeRecords[fresh.uniqueId];
+        await flush(100);
+        const molecule = await load("5a3h_no_ligand.pdb");
+        const record = () => cloud.instance.store.getState().molecules.moleculeRecords[molecule.uniqueId];
+        await flush(100);
+        // The two files differ in what is asked of the worker
+        expect([molecule.hasGlycans, record().missingDictionaries]).not.toEqual([fresh.hasGlycans, freshRecord().missingDictionaries]);
+
+        await cloud.instance.files.replace(molecule.uniqueId, readTestData("5a3h.pdb") as string);
+        await flush(100);
+        expect(molecule.hasGlycans).toBe(fresh.hasGlycans);
+        expect(record().missingDictionaries).toEqual(freshRecord().missingDictionaries);
     });
 
     test("not of files.replace the worker refused, the molecule being put back as it was", async () => {

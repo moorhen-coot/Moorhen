@@ -6,7 +6,7 @@
  * it writes, and those who listen for molecule changes are not told.
  */
 import { version } from "@/version";
-import type { MoorhenMolecule } from "@/utils/MoorhenMolecule";
+import { MoorhenMolecule } from "@/utils/MoorhenMolecule";
 import { categoriesOf, moorhenRows, normalised } from "./cifText";
 import { createCloudInstance, flush, jobUrl, loadCootModules, readTestData, type CloudInstance } from "./cloudHost/cloudHostHarness";
 
@@ -147,4 +147,21 @@ test("an edit of the structure record that left it as it was is not recorded", a
     expect([molecule.revision, molecule.workerCopyStale]).toEqual([0, false]);
     await cloud.instance.whenMoleculesResolved();
     expect(changed).toEqual([]);
+});
+
+test("a file gemmi could not read and Coot could: the structure is made from the worker's atoms when it is needed", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    jest.spyOn(MoorhenMolecule.prototype, "updateGemmiStructure").mockRejectedValueOnce(new Error("gemmi cannot read this"));
+    // Loaded and nothing else: not drawn, which would read the atoms for its own needs
+    const molecule = new MoorhenMolecule(cloud.instance);
+    await molecule.loadToCootFromString(readTestData("5a3h.pdb") as string, "5a3h");
+    warn.mockRestore();
+    expect(molecule.molNo).toBeGreaterThanOrEqual(0);
+    expect(molecule.gemmiStructure).toBeFalsy();
+    // Not said to be current, so whoever needs it reads it from the worker: here the writer
+    expect(molecule.gemmiStructureStale).toBe(true);
+    expect(categoriesOf(await molecule.writeStructure()).has("atom_site")).toBe(true);
+    expect(molecule.gemmiStructureStale).toBe(false);
+    expect(molecule.sequences.length).toBeGreaterThan(0);
+    await molecule.delete(true);
 });

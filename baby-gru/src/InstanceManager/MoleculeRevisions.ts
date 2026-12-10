@@ -136,6 +136,16 @@ export class MoleculeRevisions<Molecule extends object = object> {
     }
 
     /**
+     * The gemmi structure of a molecule is being exchanged for another (a new file in place of the molecule's):
+     * what it holds is no revision of the molecule's atoms until it is said to be ({@link markCurrent}). Stale
+     * meanwhile, and not something a read of the worker's atoms can be found unchanged against
+     * ({@link sameAtoms}).
+     */
+    gemmiStructureExchanged(molecule: Molecule): void {
+        this.copiesOf(molecule).gemmi = null;
+    }
+
+    /**
      * The gemmi structure read the worker's atoms at this revision and they are the ones it had: the changes
      * recorded since the revision it was at changed nothing. It is now at this revision, and those who were told of
      * the atoms it had are not told again.

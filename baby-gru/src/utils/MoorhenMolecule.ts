@@ -573,7 +573,17 @@ export class MoorhenMolecule {
         // text, as at load, so that what the molecule writes is the new file and not the new atoms in the old one.
         // Before the worker is given the text: the backup that journaling the command can make is then written
         // from the new file already. The old ones are kept until the worker has accepted it.
-        const previous = { structure: this.gemmiStructure, document: this.gemmiDocument, coordsFormat: this.coordsFormat, fileRevision: this.fileRevision };
+        // Once the worker has nothing left to do: a command still on its way would change the atoms of the old
+        // file after the new one is in place, and the revision the new file is at would not be the next one
+        const queue = this.moorhenInstance?.workerCommand;
+        while (queue && !queue.idle) await queue.whenIdle();
+        const previous = {
+            structure: this.gemmiStructure,
+            document: this.gemmiDocument,
+            coordsFormat: this.coordsFormat,
+            fileRevision: this.fileRevision,
+            gemmiRevision: this.revisions.revisionOf(this, "gemmi"),
+        };
         this.gemmiStructure = null;
         this.gemmiDocument = null;
         try {
@@ -593,6 +603,10 @@ export class MoorhenMolecule {
         if (this.workerCopyStale) this.revisions.sentToWorker(this);
         // The revision the command raises the molecule to is the one of this file
         this.fileRevision = this.revision + 1;
+        // The structure is the new file's from here on, and no revision of the molecule's atoms until the worker
+        // has taken the text: whoever reads the atoms meanwhile (a backup made as the command is journalled)
+        // reads them from the worker, and is not to conclude that nothing changed
+        this.revisions.gemmiStructureExchanged(this);
         try {
             // Rejects with a CootCommandError if Coot cannot read it
             await this.workerCommand.replace_molecule_by_model_from_string(this.molNo, coordData);
@@ -606,6 +620,7 @@ export class MoorhenMolecule {
             this.fileRevision = previous.fileRevision;
             this.cachedGemmiAtoms = null;
             if (this.gemmiStructure && !this.gemmiStructure.isDeleted()) {
+                if (previous.gemmiRevision !== null) this.revisions.markCurrent(this, "gemmi", previous.gemmiRevision);
                 this.parseSequences();
                 void this.updateLigands();
             }
@@ -618,6 +633,10 @@ export class MoorhenMolecule {
         // has, which is what a change that changed nothing looks like
         if (this.gemmiStructure && !this.gemmiStructure.isDeleted()) this.markGemmiStructureCurrent();
         await this.readDictionariesOfFileOrWarn();
+        // What the worker says of the atoms, asked again now that it has the new ones: the structure asked as it
+        // was read, which the worker answered for the old file
+        void this.refreshMissingDictionaries();
+        await this.checkHasGlycans();
         await this.redraw();
     }
 
@@ -1265,15 +1284,22 @@ export class MoorhenMolecule {
      * @param {string} url - The url to the path with the data for the new molecule
      * @param {string} molName - The new molecule name
      * @param {object} [options] - Options passed to fetch API
+     * @param {object} [loadOptions] - As for {@link loadToCootFromString}: `readDictionaries: false` leaves the
+     * dictionaries the file carries unread
      * @returns {Promise<moorhen.Molecule>} The new molecule
      */
-    async loadToCootFromURL(url: RequestInfo | URL, molName: string, options?: RequestInit): Promise<moorhen.Molecule> {
+    async loadToCootFromURL(
+        url: RequestInfo | URL,
+        molName: string,
+        options?: RequestInit,
+        loadOptions: { readDictionaries?: boolean } = {}
+    ): Promise<moorhen.Molecule> {
         console.log(url);
         const response = await fetch(url, options);
         try {
             if (response.ok) {
                 const coordData = await response.text();
-                return this.loadToCootFromString(coordData, molName);
+                return this.loadToCootFromString(coordData, molName, loadOptions);
             } else {
                 return Promise.reject(`Error fetching data from url ${url}`);
             }
@@ -1415,7 +1441,9 @@ export class MoorhenMolecule {
             } catch (err) {
                 gemmiParseError = err;
             }
-            this.markGemmiStructureCurrent();
+            // Only a structure that was read: without one the molecule's structure is made from the worker's atoms
+            // the first time it is needed (updateAtoms), where Coot could read what gemmi could not
+            if (gemmiParseError === null) this.markGemmiStructureCurrent();
             this.fileRevision = this.revision;
             if (options.readDictionaries !== false) await this.readDictionariesOfFileOrWarn();
             const readResult = await this.workerCommand.read_coords_string(coordData as string, this.name);
@@ -1668,6 +1696,7 @@ export class MoorhenMolecule {
         // What the atoms fetched below are at least as new as: a command that changes them while this waits for the
         // worker raises the revision past it, and the molecule stays out of date
         const revision = this.revision;
+        const structure = this.gemmiStructure;
         // The structure is the copy with the newer atoms: the worker gets them first
         if (this.workerCopyStale) void this.sendGemmiStructureToWorker();
         // The diameter used to be fetched here too, on every atom update. It fed only the initial
@@ -1677,6 +1706,9 @@ export class MoorhenMolecule {
         // The structure was changed on the main thread while this waited (editStructureRecord, a file read): it
         // is the newer copy, and the atoms fetched are from before it
         if (this.revision !== revision && !this.gemmiStructureStale) return;
+        // The structure was exchanged for another while this waited (a file read in place of the molecule's,
+        // replaceModelWithCoordData): the atoms fetched are the old file's, and not to be put into the new one
+        if (this.gemmiStructure !== structure) return;
         const kept = Boolean(this.gemmiStructure) && !this.gemmiStructure.isDeleted();
         // Whether the worker's atoms are other than the ones the structure had
         let changed = true;

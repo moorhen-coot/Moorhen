@@ -20,7 +20,10 @@ beforeAll(loadCootModules);
 beforeEach(async () => {
     cloud = await createCloudInstance();
 });
-afterEach(() => cloud.cleanup());
+afterEach(() => {
+    jest.restoreAllMocks();
+    return cloud.cleanup();
+});
 
 const load = async (fileName: string) => {
     const [entry] = await cloud.instance.files.loadFiles({ url: jobUrl(fileName), filename: fileName }, "cloud");
@@ -130,6 +133,28 @@ describe("after files.replace", () => {
         expect(categories.has("citation")).toBe(false);
         expect(moorhenRows(categories)).toEqual([]);
         expect(categories.get("atom_site")).not.toMatch(/\bBGC\b/);
+    });
+
+    test("with a command that changes the old atoms still on its way: the file saved is the new one, not an edited one", async () => {
+        const uniqueID = await load("5a3h.mmcif");
+        const molecule = cloud.instance.getMolecule(uniqueID);
+        const replacement = readTestData("7avk.cif") as string;
+        // A command the worker takes its time over: not answered when the file is exchanged
+        const cootCommand = cloud.commandCentre.cootCommand.bind(cloud.commandCentre);
+        let answer: () => void;
+        const held = new Promise<void>(resolve => (answer = resolve));
+        jest.spyOn(cloud.commandCentre, "cootCommand").mockImplementationOnce(async (...args: Parameters<typeof cootCommand>) => {
+            await held;
+            return cootCommand(...args);
+        });
+        const pending = cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
+        const replacing = cloud.instance.files.replace(uniqueID, replacement);
+        await flush(20);
+        answer();
+        await Promise.all([pending, replacing]);
+        const text = await saved(uniqueID);
+        expect(text).not.toContain("Moorhen");
+        expect(normalised(text)).toBe(normalised(replacement));
     });
 
     test("when the worker refuses the data, the molecule and its file are as they were", async () => {
