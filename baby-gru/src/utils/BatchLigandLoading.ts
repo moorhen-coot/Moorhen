@@ -7,7 +7,7 @@ import { setJobProgress, setLigandBatchLoading } from "@/store/generalStatesSlic
 import { setBusy } from "@/store/globalUISlice";
 import { MoorhenMolecule } from "./MoorhenMolecule";
 import { fetchMonomerDictionary } from "./monomerLibrary";
-import { flushDictionaryRecords, holdDictionaryRecords, readDictionary as readDictionaryIntoCoot } from "./dictionaries";
+import { findLoadedDictionary, flushDictionaryRecords, holdDictionaryRecords, readDictionary as readDictionaryIntoCoot } from "./dictionaries";
 import { flushMoleculeRecords, holdMoleculeRecords } from "./moleculeRecords";
 import { moleculeNameFromFileName } from "./utils";
 import { MoleculeRepresentation } from "./Representation/MoorhenMoleculeRepresentation";
@@ -200,12 +200,15 @@ export const batchLoadLigands = async (
     );
     const getDictionary = (compId: string): Promise<string | undefined> => {
         if (!dictionaries.has(compId)) {
+            // The instance's own dictionaries first (one read for some molecule only, which the batch
+            // does not have yet), then the monomer libraries; read for every molecule either way
+            const known = findLoadedDictionary(instance.store, compId);
             dictionaries.set(
                 compId,
-                fetchMonomerDictionary(compId, instance.paths.monomerLibraryPath)
+                (known ? Promise.resolve(known.content) : fetchMonomerDictionary(compId, instance.paths.monomerLibraryPath))
                     .then(async text => {
                         if (text) {
-                            await readDictionary(text);
+                            await (known ? readDictionaryIntoCoot(instance, text, null, known.source) : readDictionary(text));
                             newlyReadCompIds.add(compId);
                         }
                         return text;

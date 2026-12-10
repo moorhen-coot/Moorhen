@@ -4,7 +4,16 @@
  * per change, rather than asked again after every draw of every representation.
  */
 import { MoorhenTimeCapsule } from "@/utils/MoorhenTimeCapsule";
-import { createCloudInstance, flush, jobUrl, loadCootModules, readTestData, resetFetch, type CloudInstance } from "./cloudHost/cloudHostHarness";
+import {
+    createCloudInstance,
+    fetchedUrls,
+    flush,
+    jobUrl,
+    loadCootModules,
+    readTestData,
+    resetFetch,
+    type CloudInstance,
+} from "./cloudHost/cloudHostHarness";
 
 jest.setTimeout(120_000);
 
@@ -80,5 +89,29 @@ describe("missing dictionaries", () => {
         await flush();
         expect(warnings()).toHaveLength(1);
         expect(warnings()[0]).toContain("(BGC)");
+    });
+});
+
+describe("the instance's loaded dictionaries are looked up before the monomer libraries", () => {
+    test("a structure missing a dictionary gets the one read for another molecule only", async () => {
+        const [first] = await cloud.instance.files.loadFiles(jobUrl("5a3h.pdb"));
+        await cloud.instance.getMolecule(first.uniqueID).addDict(readTestData("BGC.cif") as string);
+        await flush();
+        const entries = () =>
+            Object.values(cloud.instance.store.getState().dictionaries.loaded).map(entry => [entry.compId, entry.moleculeUid]);
+        expect(entries()).toEqual([["BGC", first.uniqueID]]);
+
+        // Offline, as in every test here: BGC can only come from the instance's list
+        resetFetch();
+        const [second] = await cloud.instance.files.loadFiles(jobUrl("5a3h.pdb"));
+        await flush();
+        expect(cloud.instance.store.getState().molecules.moleculeRecords[second.uniqueID].missingDictionaries).toEqual(["G2F"]);
+        expect(entries()).toEqual([
+            ["BGC", first.uniqueID],
+            ["BGC", second.uniqueID],
+        ]);
+        // Not looked up in the libraries, where G2F still is
+        expect(fetchedUrls().filter(url => url.includes("BGC"))).toEqual([]);
+        expect(fetchedUrls().some(url => url.includes("G2F"))).toBe(true);
     });
 });
