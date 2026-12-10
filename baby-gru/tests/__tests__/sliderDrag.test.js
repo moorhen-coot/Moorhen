@@ -7,6 +7,8 @@ import fetch from 'node-fetch'
 import { MoorhenMolecule } from "../../src/utils/MoorhenMolecule"
 import { MoleculeRepresentation } from "../../src/utils/Representation/MoorhenMoleculeRepresentation"
 import { ribbonSettings } from "../../src/utils/ribbons/moorhenRibbons"
+import { RibbonWorkerCore } from "../../src/utils/ribbons/ribbonWorkerCore"
+import { ribbonWorkerSettings, ribbonWorkerStats, setRibbonWorkerFactory } from "../../src/utils/ribbons/ribbonWorkerClient"
 import { MockMoorhenCommandCentre } from "../__mocks__/mockMoorhenCommandCentre"
 import { WorkerWrapper } from "../../src/InstanceManager/CommandCentre/WorkerWrapper"
 import { _MoorhenReduxStore as MoorhenReduxStore } from "../../src/store/MoorhenReduxStore"
@@ -44,7 +46,7 @@ const representationOf = (molecule, style) => {
     const rep = new MoleculeRepresentation(style, "/*/*/*/*", molecule.commandCentre)
     rep.setParentMolecule(molecule)
     rep.builds = 0
-    rep.buildBuffers = () => { rep.builds++; rep.buffers = [] }
+    rep.buildBuffers = objects => { rep.builds++; rep.buffers = []; rep.lastObjects = objects }
     rep.deleteBuffers = () => {}
     rep.setAtomBuffers = () => {}
     return rep
@@ -179,5 +181,81 @@ describe("dragging a slider", () => {
         rep.builds = 0
         await rep.redraw()
         expect(rep.builds).toBe(1)
+    })
+
+    /**
+     * A big molecule's ribbons are built in the ribbon worker (ribbonWorkerClient.ts), off the main thread. Jest has
+     * no Worker, so a fake one runs the worker's core a few ms later, as a busy worker would. A drag must not leave a
+     * backlog there, must keep showing meshes as they come, and must end on the last value.
+     */
+    const withRibbonWorker = async (body) => {
+        const saved = { ...ribbonWorkerSettings }
+        setRibbonWorkerFactory(() => {
+            const core = new RibbonWorkerCore()
+            const worker = {
+                onmessage: null,
+                onerror: null,
+                terminate() {},
+                postMessage(message) {
+                    const copy = structuredClone(message)
+                    // A build takes a while: 40 ms here, two or three slider steps
+                    setTimeout(async () => worker.onmessage?.({ data: await core.handle(copy) }), 40)
+                },
+            }
+            return worker
+        })
+        ribbonWorkerSettings.minResidues = 0
+        try {
+            return await body()
+        } finally {
+            Object.assign(ribbonWorkerSettings, saved)
+            setRibbonWorkerFactory(undefined)
+        }
+    }
+
+    const positionsOf = rep => rep.lastObjects?.[rep.lastObjects.length - 1]?.vert_tri?.[0]?.[0]
+
+    test("Moorhen's ribbons in the ribbon worker: a drag builds no backlog, shows meshes as they come, ends on its last value", async () => {
+        await withRibbonWorker(async () => {
+            const molecule = await load('3L1P.pdb')
+            const rep = representationOf(molecule, "CRs")
+            await rep.redraw()
+            rep.builds = 0
+            const before = ribbonWorkerStats().built
+            const width = k => 1.0 + 0.05 * k
+            const result = await drag(rep, k => {
+                molecule.defaultM2tParams = { ...molecule.defaultM2tParams, ribbonStyleHelixWidth: width(k) }
+            })
+            const built = ribbonWorkerStats().built - before
+            console.log("3L1P ribbons in the ribbon worker, 20 redraws a frame apart:", JSON.stringify({ ...result, workerBuilt: built }))
+            expect(result.commands).toBe(0)
+            expect(built).toBeLessThan(12)
+            // Meshes were shown during the drag, not only at its end
+            expect(result.builds).toBeGreaterThan(2)
+            // ... and the last one shown is the last width's, as the main thread draws it
+            ribbonWorkerSettings.enabled = false
+            const expected = (await rep.buildRibbons("CRs", "/*/*/*/*")).mesh.positions
+            expect(Array.from(positionsOf(rep))).toEqual(Array.from(expected))
+        })
+    })
+
+    test("Moorhen's ribbons in the ribbon worker: of a burst of redraws, the worker builds the first and the last", async () => {
+        await withRibbonWorker(async () => {
+            const molecule = await load('3L1P.pdb')
+            const rep = representationOf(molecule, "CRs")
+            await rep.redraw()
+            rep.builds = 0
+            const before = ribbonWorkerStats().built
+            const result = await burst(rep, k => {
+                molecule.defaultM2tParams = { ...molecule.defaultM2tParams, ribbonStyleHelixWidth: 1.0 + 0.05 * k }
+            })
+            const built = ribbonWorkerStats().built - before
+            console.log("3L1P ribbons in the ribbon worker, 20 redraws at once:", JSON.stringify({ ...result, workerBuilt: built }))
+            expect(result.commands).toBe(0)
+            expect(built).toBeLessThanOrEqual(2)
+            ribbonWorkerSettings.enabled = false
+            const expected = (await rep.buildRibbons("CRs", "/*/*/*/*")).mesh.positions
+            expect(Array.from(positionsOf(rep))).toEqual(Array.from(expected))
+        })
     })
 })

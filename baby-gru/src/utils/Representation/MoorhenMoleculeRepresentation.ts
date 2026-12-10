@@ -22,7 +22,8 @@ import { CommandSquashedError } from "@/InstanceManager/CommandCentre/CootComman
 import { wholeMeshPickInfo } from "../../WebGLgComponents/wholeMeshPick";
 import { type OwnerNumbering, newOwnerNumbering, ownedMeshPickInfo } from "../../WebGLgComponents/ownedMeshPick";
 import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwners";
-import { atomKey, buildRibbonMesh } from "../ribbons/ribbonBuilder";
+import { RibbonBuildOptions, atomKey, buildRibbonMesh } from "../ribbons/ribbonBuilder";
+import { RibbonWorkerSuperseded, buildRibbonMeshInBackground } from "../ribbons/ribbonWorkerClient";
 import { RibbonMesh, RibbonShape, RibbonStyle, defaultRibbonStyle } from "../ribbons/ribbonGeometry";
 import { exportRibbonMesh } from "../ribbons/ribbonExport";
 import type { NucleotideBaseStyle } from "../ribbons/ribbonBases";
@@ -1850,7 +1851,7 @@ export class MoleculeRepresentation {
         const basesOnly = style === "DishyBases";
         const baseKind = basesOnly ? "DishyBases" : this.nucleotideRibbonStyle;
         const bases = isWorm || baseKind === "None" ? null : { kind: baseKind, sides: ribbonStyle.profileVertices };
-        return buildRibbonMesh(trace, {
+        const buildOptions: RibbonBuildOptions = {
             style: ribbonStyle,
             bases,
             ribbon: !basesOnly,
@@ -1865,7 +1866,20 @@ export class MoleculeRepresentation {
                 const selected = await molecule.gemmiAtomsForCid(cid);
                 return new Set(selected.map(atom => atomKey(atom.mol_name, atom.chain_id, atom.res_no, atom.name)));
             },
-        });
+        };
+        // A big molecule is built in the ribbon worker (ribbonWorkerClient.ts), off the main thread. The key makes a
+        // burst of redraws (a slider) latest-wins there: a request replaced by a newer draw's settles as that draw
+        // does (throwIfStale). A mesh that arrives after a newer draw has started is still shown: it is newer than
+        // what is on the screen, and the newer draw replaces it when its own arrives.
+        const key = options?.drawGeneration !== undefined ? `${this.uniqueId}|${style}|${cidSelection}|${restrictSelection ?? ""}` : undefined;
+        try {
+            return await buildRibbonMeshInBackground(trace, buildOptions, { urlPrefix: molecule.moorhenInstance?.paths?.urlPrefix, key });
+        } catch (err) {
+            if (!(err instanceof RibbonWorkerSuperseded)) throw err;
+            this.throwIfStale(options);
+            // Replaced, but not by a newer draw of this representation (not expected): build it here
+            return buildRibbonMesh(trace, buildOptions);
+        }
     }
 
     /**
