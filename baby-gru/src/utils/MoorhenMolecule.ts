@@ -2185,6 +2185,18 @@ export class MoorhenMolecule {
             result = await getMonomer();
         }
         if (result.data.result.status === "Completed" && result.data.result.result !== -1) {
+            if (["HOH", "WAT", "H2O"].includes(resType.toUpperCase())) {
+                // The dictionary monomer for water has its two hydrogens. Add hydrogens never
+                // puts hydrogens on waters, so a water placed by hand should be the oxygen alone.
+                await this.commandCentre.cootCommand(
+                    {
+                        returnType: "status",
+                        command: "delete_hydrogen_atoms",
+                        commandArgs: [result.data.result.result],
+                    },
+                    true
+                );
+            }
             const newMolecule = new MoorhenMolecule(this.moorhenInstance);
             newMolecule.setAtomsDirty(true);
             newMolecule.molNo = result.data.result.result;
