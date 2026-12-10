@@ -9,6 +9,7 @@ import { getVectorsBuffers } from '../../WebGLgComponents/vectorsDraw'
 import { getAnnotationLabels } from '../../WebGLgComponents/annotationsDraw'
 import { getThreeDObjectsBuffers } from '../../WebGLgComponents/threeDObjectsDraw'
 import { getGizmoBuffers } from '../../WebGLgComponents/gizmoDraw'
+import { currentRadius } from '../../utils/Representation/mapRepresentationData'
 import { MoorhenContextMenu } from "../context-menu/MoorhenContextMenu"
 import type { ActionButtonSettings } from '../context-menu/MoorhenContextMenu';
 import { useCommandCentre, useMoorhenInstance } from '../../InstanceManager';
@@ -295,8 +296,17 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
     const movingMapSlice = useSelector((state: moorhen.State) => state.generalStates.movingMapSlice)
     const movingSlice = useSelector((state: moorhen.State) =>
         state.mapRepresentations.representations[state.generalStates.movingMapSlice ?? ""]?.slice)
-    // Shown or not, how (slice) and how big: the maps' display records (map-display.md)
-    const mapRepresentations = useSelector((state: moorhen.State) => state.mapRepresentations.representations)
+    // Only what the handles read of that representation's record (map-display.md), as plain values: the whole set of
+    // records changes at every level tick, opacity drag or colour pick of any map, and the handles (and this
+    // component) were rebuilt each time.
+    const movingSliceShown = useSelector((state: moorhen.State) => {
+        const record = state.mapRepresentations.representations[state.generalStates.movingMapSlice ?? ""]
+        return !!record && record.visible && record.style === "slice"
+    })
+    const movingSliceRadius = useSelector((state: moorhen.State) => {
+        const record = state.mapRepresentations.representations[state.generalStates.movingMapSlice ?? ""]
+        return record ? currentRadius(record) : null
+    })
     useEffect(() => {
         if (glRef === null || typeof glRef === 'function') return
         let superseded = false
@@ -315,7 +325,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
 
         rebuildGizmo()
         return () => { superseded = true }
-    }, [selectedThreeDObjectId, threeDObjects, movingMapSlice, movingSlice, mapRepresentations, zoom, backgroundColor, glRef, store, buildDisplayBuffers, publishDisplayBuffers])
+    }, [selectedThreeDObjectId, threeDObjects, movingMapSlice, movingSlice, movingSliceShown, movingSliceRadius, zoom, backgroundColor, glRef, store, buildDisplayBuffers, publishDisplayBuffers])
 
     const commandCentre = useCommandCentre()
 

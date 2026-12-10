@@ -6,6 +6,9 @@
  * or map in place from contents it already holds.
  */
 import pako from "pako";
+import { selectIsMapVisible, selectMapRepresentationsOfMap } from "../../../src/store/mapRepresentationsSlice";
+import { addMap } from "../../../src/store/mapsSlice";
+import { loadCubeFile } from "../../../src/utils/loadCubeFile";
 import { createCloudInstance, jobUrl, loadCootModules, readTestData, resetFetch, type CloudInstance } from "./cloudHostHarness";
 
 jest.setTimeout(120_000);
@@ -19,6 +22,12 @@ beforeEach(async () => {
 afterEach(() => cloud.cleanup());
 
 const bytesOf = (fileName: string) => new Uint8Array(readTestData(fileName, null) as Buffer);
+
+/** A map's display records (map-display.md), by map unique ID. They are what is drawn: `showOnLoad` only says what
+ * was asked for at load */
+const recordsOf = (mapUid: string) => selectMapRepresentationsOfMap(cloud.store.getState(), mapUid);
+const isMapShown = (mapUid: string) => selectIsMapVisible(cloud.store.getState(), mapUid);
+const allRecords = () => Object.values(cloud.store.getState().mapRepresentations.representations);
 
 /** The console warnings of `run`, joined. Messages are checked here rather than in the snackbar list,
  * where an untagged message replaces the one before it. */
@@ -93,6 +102,54 @@ describe("loadFiles options", () => {
     });
 });
 
+describe("maps drawn whole", () => {
+    // The origin lock is a representation's (map-display.md): the map has no isOriginLocked / drawOrigin of its own,
+    // and a session never held either. A map that is drawn whole gets its lock from what it is, in its first record.
+    const lockOf = (mapUid: string) => recordsOf(mapUid)[0].originLock;
+    const negated = (point: number[]) => point.map(coord => -coord);
+
+    test("an EM map is locked at its centre", async () => {
+        const [loaded] = await cloud.instance.files.loadFiles({ data: bytesOf("low-res-emd-32143.map") });
+        const map = cloud.instance.getMap(loaded.uniqueID);
+        expect(map.isEM).toBe(true);
+        expect(lockOf(loaded.uniqueID)).not.toBeNull();
+        lockOf(loaded.uniqueID).centre.forEach((coord, i) => expect(coord).toBeCloseTo(negated(map.mapCentre)[i], 5));
+    });
+
+    test("a crystallographic map follows the view", async () => {
+        const result = await cloud.instance.files.loadFiles(jobUrl("5a3h_sigmaa.mtz"));
+        expect(result.length).toBeGreaterThan(0);
+        expect(result.map(item => lockOf(item.uniqueID))).toEqual(result.map(() => null));
+    });
+
+    test("a Gaussian cube is locked at the centre of its grid, though Coot does not call it an EM map", async () => {
+        const n = 12;
+        const step = 0.5;
+        const values = Array.from({ length: n * n * n }, (_, i) => Math.sin(i / 7) * Math.exp(-i / 900));
+        const cube = [
+            "orbital",
+            "Isocontour range for 85% of the density: (0.3,-0.3)",
+            "    1   -3.0  -3.0  -3.0",
+            `   -${n}   ${step}  0.0  0.0`,
+            `   -${n}   0.0  ${step}  0.0`,
+            `   -${n}   0.0  0.0  ${step}`,
+            "    8   0.0   0.0  0.0  0.0",
+            ...values.map(value => ` ${value.toExponential(6)}`),
+            "",
+        ].join("\n");
+        // As files.loadFiles does for a cube, whose branch ends with a document click (no document here)
+        const [map] = await loadCubeFile(new File([cube], "orbital.cube"), cloud.instance);
+        cloud.instance.dispatch(addMap(map));
+        expect(map.isCube).toBe(true);
+        expect(map.isEM).toBe(false);
+        expect(lockOf(map.uniqueId)).not.toBeNull();
+        lockOf(map.uniqueId).centre.forEach((coord, i) => expect(coord).toBeCloseTo(negated(map.mapCentre)[i], 5));
+        // And that is where "centre on map" goes
+        await map.centreOnMap();
+        cloud.store.getState().sceneSettings.origin.forEach((coord, i) => expect(coord).toBeCloseTo(map.mapCentre[i], 5));
+    });
+});
+
 describe("visible", () => {
     test("a molecule loaded with visible: false is listed but hidden, and does not move the view", async () => {
         const origin = [...cloud.store.getState().sceneSettings.origin];
@@ -115,6 +172,18 @@ describe("visible", () => {
         ]);
         expect(cloud.instance.getMap(hidden.uniqueID).showOnLoad).toBe(false);
         expect(cloud.instance.getMap(shown.uniqueID).showOnLoad).toBe(true);
+        expect(isMapShown(hidden.uniqueID)).toBe(false);
+        expect(isMapShown(shown.uniqueID)).toBe(true);
+    });
+
+    test("a map loaded hidden has its display record, ready for when it is shown", async () => {
+        const [hidden] = await cloud.instance.files.loadFiles({ data: bytesOf("low-res-emd-32143.map"), visible: false });
+        const records = recordsOf(hidden.uniqueID);
+        expect(records).toHaveLength(1);
+        expect(records[0].visible).toBe(false);
+        expect(records[0].contourLevel).toBeGreaterThan(0);
+        expect(records[0].radius.local).toBeGreaterThan(0);
+        expect(records[0].radius.full).toBeGreaterThan(0);
     });
 
     test("a local-resolution map is hidden by default, and shown if asked for", async () => {
@@ -125,12 +194,16 @@ describe("visible", () => {
         ]);
         expect(cloud.instance.getMap(byDefault.uniqueID).showOnLoad).toBe(false);
         expect(cloud.instance.getMap(asked.uniqueID).showOnLoad).toBe(true);
+        expect(isMapShown(byDefault.uniqueID)).toBe(false);
+        expect(isMapShown(asked.uniqueID)).toBe(true);
     });
 
     test("the maps of an MTZ in loadFiles follow visible", async () => {
         const result = await cloud.instance.files.loadFiles({ url: jobUrl("5a3h_sigmaa.mtz"), visible: false });
         expect(result.length).toBeGreaterThan(0);
         expect(result.map(item => cloud.instance.getMap(item.uniqueID).showOnLoad)).toEqual(result.map(() => false));
+        expect(result.map(item => recordsOf(item.uniqueID).length)).toEqual(result.map(() => 1));
+        expect(result.map(item => isMapShown(item.uniqueID))).toEqual(result.map(() => false));
     });
 
     test("loadMtz takes visible per map", async () => {
@@ -139,6 +212,7 @@ describe("visible", () => {
             { columns: { F: "DELFWT", PHI: "PHDELWT" }, isDifference: true, visible: false },
         ]);
         expect(result.map(item => cloud.instance.getMap(item.uniqueID).showOnLoad)).toEqual([true, false]);
+        expect(result.map(item => isMapShown(item.uniqueID))).toEqual([true, false]);
     });
 });
 
@@ -151,6 +225,9 @@ describe("unique IDs given by the caller", () => {
         expect(result.map(item => item.uniqueID)).toEqual(["molecule-1", "map-1"]);
         expect(cloud.instance.getMolecule("molecule-1").molNo).toBe(result[0].molNo);
         expect(cloud.instance.getMap("map-1").molNo).toBe(result[1].molNo);
+        // The map's display record is under the unique ID asked for
+        expect(recordsOf("map-1")).toHaveLength(1);
+        expect(allRecords()).toHaveLength(1);
     });
 
     test("a monomer from a dictionary takes it, and its dictionary is recorded against it", async () => {
@@ -184,6 +261,8 @@ describe("unique IDs given by the caller", () => {
         // The reflection data is stored under the map's own unique ID
         expect(cloud.instance.getMap("2fofc").hasReflectionData).toBe(true);
         expect(cloud.instance.getMap("2fofc").associatedReflectionFileName).toContain("2fofc");
+        // So is each map's display record
+        expect(allRecords().map(record => record.mapUid)).toEqual(["2fofc", "fofc"]);
     });
 
     test("loadMtz with a unique ID in use, or twice, loads nothing", async () => {
@@ -197,6 +276,7 @@ describe("unique IDs given by the caller", () => {
             ])
         ).rejects.toThrow(/twice/);
         expect(cloud.instance.getMapList()).toHaveLength(0);
+        expect(allRecords()).toHaveLength(0);
     });
 });
 
@@ -221,6 +301,7 @@ describe("MTZ maps requested in loadFiles", () => {
         expect(map.showOnLoad).toBe(true);
         expect(diff.isDifference).toBe(true);
         expect(diff.showOnLoad).toBe(false);
+        expect([isMapShown("2fofc"), isMapShown("fofc")]).toEqual([true, false]);
         expect(diff.selectedColumns).toMatchObject({ F: "DELFWT", PHI: "PHDELWT" });
         expect(notified).toEqual([3]);
     });
@@ -240,6 +321,7 @@ describe("MTZ maps requested in loadFiles", () => {
         });
         expect(result.map(item => item.uniqueID)).toEqual(["model"]);
         expect(cloud.instance.getMapList()).toHaveLength(0);
+        expect(allRecords()).toHaveLength(0);
         expect(warnings).toMatch(/Missing columns/);
     });
 
@@ -297,6 +379,20 @@ describe("replace", () => {
         expect(cloud.instance.getMap(loaded.uniqueID)).toBe(map);
         expect(map.selectedColumns).toEqual(columns);
         expect(map.hasReflectionData).toBe(true);
+    });
+
+    test("a replaced MTZ map keeps its display: colour, level and visibility are the user's", async () => {
+        const colour = { r: 0.3, g: 0.4, b: 0.9 };
+        const [shown, hidden] = await cloud.instance.files.loadMtz(jobUrl("5a3h_sigmaa.mtz"), [
+            { name: "map", columns: { F: "FWT", PHI: "PHWT" }, style: { colour } },
+            { name: "diff", columns: { F: "DELFWT", PHI: "PHDELWT" }, isDifference: true, visible: false },
+        ]);
+        const before = [recordsOf(shown.uniqueID), recordsOf(hidden.uniqueID)];
+        expect(before[0][0].colour).toEqual(colour);
+        await cloud.instance.files.replace(shown.uniqueID, bytesOf("5a3h_sigmaa.mtz"));
+        await cloud.instance.files.replace(hidden.uniqueID, bytesOf("5a3h_sigmaa.mtz"));
+        expect([recordsOf(shown.uniqueID), recordsOf(hidden.uniqueID)]).toEqual(before);
+        expect([isMapShown(shown.uniqueID), isMapShown(hidden.uniqueID)]).toEqual([true, false]);
     });
 
     test("an MTZ map refuses text", async () => {

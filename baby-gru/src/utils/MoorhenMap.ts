@@ -7,23 +7,20 @@ import { setDisplayBuffers, setOrigin, setZoom } from "../store";
 import {
     selectMapRepresentation,
     selectMapRepresentationsOfMap,
+    selectOriginLockedRepresentation,
     selectPrimaryMapRepresentation,
-    setMapRepresentation,
     setMapRepresentationSlice,
     setMapVisible,
 } from "../store/mapRepresentationsSlice";
 import {
     type MapInitialDisplay,
     type MapRepresentationData,
-    type Vec3,
     createDefaultMapRepresentationData,
     currentAlpha,
     currentRadius,
-    defaultColourByMapGradient,
     withChanges,
 } from "./Representation/mapRepresentationData";
 import { drawnColours } from "./Representation/colourShift";
-import type { GradientColourTable } from "../components/inputs/MoorhenGradientPicker/gradientPresets";
 import type { MapStyle } from "../store/mapContourSettingsSlice";
 import type { MapUnitCellGrid } from "../WebGPUComponents/mapContour/mapContourBox";
 import { makeMapGridSampler, type MapGridSampler } from "./mapSlice/mapGridSampler";
@@ -39,9 +36,6 @@ import { CommandCentre } from "@/InstanceManager/CommandCentre";
 import { MoorhenInstance } from "@/InstanceManager";
 import { CootCommandError } from "@/InstanceManager/CommandCentre/CootCommandError";
 import type { WorkerCommandOptions } from "@/InstanceManager/CommandCentre/WorkerQueue";
-
-/** The map whose values colour another map's contour, from `min` to `max` along `gradient` */
-export type ColouringMap = { molNo: number; min: number; max: number; gradient?: GradientColourTable };
 
 /**
  * A successful WorkerResponse holding `fields`, for the public methods documented as returning one (getMap,
@@ -123,10 +117,6 @@ export class MoorhenMap {
      * it before adding the map. After that, change the map's record (`setPrimaryMapRepresentation`).
      */
     initialDisplay: MapInitialDisplay | null = null;
-    /** Before the map has a display record (map-display.md): the origin lock, draw origin and colouring map */
-    private ownOriginLocked = false;
-    private ownDrawOrigin: [number, number, number] | null = null;
-    private ownOtherMapForColouring: ColouringMap | null = null;
     mapCentre: [number, number, number];
     suggestedContourLevel: number;
     suggestedRadius: number;
@@ -674,78 +664,18 @@ export class MoorhenMap {
         return state?.mapRepresentations ? selectMapRepresentationsOfMap(state, this.uniqueId).find(record => record.style === "slice") : undefined;
     }
 
-    private changePrimaryRepresentation(record: MapRepresentationData, changes: Parameters<typeof setMapRepresentation>[0]["changes"]): void {
-        this.store.dispatch(setMapRepresentation({ id: record.id, changes }));
-    }
-
-    /** Whether the map is drawn around a fixed centre ("Draw full map", EM maps) rather than following the view */
-    get isOriginLocked(): boolean {
-        const record = this.primaryRepresentation;
-        return record ? record.originLock !== null : this.ownOriginLocked;
-    }
-
-    set isOriginLocked(locked: boolean) {
-        this.ownOriginLocked = locked;
-        const record = this.primaryRepresentation;
-        if (!record || locked === (record.originLock !== null)) {
-            return;
+    /**
+     * The representation that says where the map is drawn when it is drawn around a fixed centre ("Draw full map"),
+     * undefined when what is shown follows the view (`selectOriginLockedRepresentation`). The origin lock is a
+     * representation's, not the map's. Before the map has its records: from the record it will get.
+     */
+    private get originLockedRepresentation(): MapRepresentationData | undefined {
+        const state = this.store?.getState?.();
+        if (state?.mapRepresentations && selectPrimaryMapRepresentation(state, this.uniqueId)) {
+            return selectOriginLockedRepresentation(state, this.uniqueId);
         }
-        if (!locked) {
-            // Kept for locking again: the centre the record had (a scene's or a session's, not only one set here)
-            this.ownDrawOrigin = record.originLock.centre.map(coord => -coord) as [number, number, number];
-        } else if (!this.ownDrawOrigin) {
-            this.ownDrawOrigin = [...this.store.getState().sceneSettings.origin] as [number, number, number];
-        }
-        this.changePrimaryRepresentation(record, { originLock: locked ? { centre: this.ownDrawOrigin.map(coord => -coord) as Vec3 } : null });
-    }
-
-    /** Where a locked map is drawn around, as a scene origin (negated world coordinates); kept while unlocked */
-    get drawOrigin(): [number, number, number] | null {
-        const centre = this.primaryRepresentation?.originLock?.centre;
-        return centre ? (centre.map(coord => -coord) as [number, number, number]) : this.ownDrawOrigin;
-    }
-
-    set drawOrigin(origin: [number, number, number] | null) {
-        this.ownDrawOrigin = origin ? ([...origin] as [number, number, number]) : null;
-        const record = this.primaryRepresentation;
-        if (origin && record?.originLock) {
-            const centre = origin.map(coord => -coord) as Vec3;
-            if (centre.some((coord, i) => coord !== record.originLock.centre[i])) {
-                this.changePrimaryRepresentation(record, { originLock: { centre } });
-            }
-        }
-    }
-
-    /** The map whose values colour this one's contour, or null */
-    get otherMapForColouring(): ColouringMap | null {
-        const record = this.primaryRepresentation;
-        if (!record) {
-            return this.ownOtherMapForColouring;
-        }
-        if (!record.colourByMap) {
-            return null;
-        }
-        const otherMap = (this.store.getState().maps as MoorhenMap[]).find(map => map.uniqueId === record.colourByMap.mapUid);
-        const { min, max, gradient } = record.colourByMap;
-        return otherMap ? { molNo: otherMap.molNo, min, max, gradient } : null;
-    }
-
-    set otherMapForColouring(other: ColouringMap | null) {
-        this.ownOtherMapForColouring = other ? { ...other } : null;
-        const record = this.primaryRepresentation;
-        if (!record) {
-            return;
-        }
-        let colourByMap: MapRepresentationData["colourByMap"] = null;
-        if (other) {
-            const otherMap = (this.store.getState().maps as MoorhenMap[]).find(map => map.molNo === other.molNo);
-            // Without a gradient of its own, the one it has, else the default
-            const gradient = other.gradient ?? record.colourByMap?.gradient ?? defaultColourByMapGradient();
-            colourByMap = otherMap ? { mapUid: otherMap.uniqueId, min: other.min, max: other.max, gradient } : null;
-        }
-        if (JSON.stringify(colourByMap) !== JSON.stringify(record.colourByMap)) {
-            this.changePrimaryRepresentation(record, { colourByMap });
-        }
+        const prospective = this.prospectiveRepresentation();
+        return prospective.originLock ? prospective : undefined;
     }
 
     /**
@@ -947,22 +877,6 @@ export class MoorhenMap {
         });
         this.displayObjects[style] = [];
         return newBuffers;
-    }
-
-    /**
-     * Set colouring for this map instance based on another map
-     * @param {number} molNo - The imol for the other map
-     * @param {number} min - The min value
-     * @param {number} max - The max value
-     * @param gradient - The colours from min to max, as the gradient picker gives them (stops 0-1, colours 0-255);
-     * by default the one the map already has, else "Pool Party"
-     */
-    setOtherMapForColouring(molNo: number, min: number = -0.9, max: number = 0.9, gradient?: GradientColourTable) {
-        if (molNo === null) {
-            this.otherMapForColouring = null;
-        } else {
-            this.otherMapForColouring = { molNo, min, max, gradient };
-        }
     }
 
     /**
@@ -1250,9 +1164,6 @@ export class MoorhenMap {
         ) {
             this.isEM = true;
         }
-        if (this.isEM) {
-            this.isOriginLocked = true;
-        }
         await Promise.all([
             this.fetchMapRmsd(),
             this.setDefaultColour(),
@@ -1274,7 +1185,6 @@ export class MoorhenMap {
                     const densityCenter = await this.get_map_density_center_of_mass();
                     
                     this.originShift = densityCenter.map(coord => -coord) as [number, number, number];
-                    this.drawOrigin = densityCenter.map(coord => -coord) as [number, number, number];
                     this.mapCentre = densityCenter.map(coord => -coord) as [number, number, number];
 
                     //This is not great but get map bounding sphere doesn't work on repetitive cells
@@ -1283,7 +1193,6 @@ export class MoorhenMap {
                     console.log("Trying to find bounding sphere for EM map with non-MTZ origin");
                     const result = await this.getMapBoundingSphere(this.suggestedContourLevel);
                     this.mapCentre = result.center.map(coord => -coord) as [number, number, number];
-                    this.drawOrigin = result.center.map(coord => -coord) as [number, number, number];
                 this.suggestedRadius = result.radius;}
         }
     }}
@@ -1312,9 +1221,12 @@ export class MoorhenMap {
      * Set the view in the centre of this map instance
      */
     async centreOnMap(): Promise<void> {
-        if (this.isOriginLocked) {
-            this.store.dispatch(setOrigin(this.drawOrigin ?? this.mapCentre ?? this.cellCentre));
-            this.store.dispatch(setZoom(this.getMapContourParams().mapRadius / 22));
+        // Drawn around a fixed centre: that is where the map is, whatever its header says
+        const locked = this.originLockedRepresentation;
+        if (locked) {
+            const [x, y, z] = locked.originLock.centre;
+            this.store.dispatch(setOrigin([-x, -y, -z]));
+            this.store.dispatch(setZoom(currentRadius(locked) / 22));
             return;
         }
         if (this.mapCentre === null) {
@@ -1352,16 +1264,9 @@ export class MoorhenMap {
         let posX: number, posY: number, posZ: number;
         if (at) {
             [posX, posY, posZ] = at.centre ?? (this.store.getState().sceneSettings.origin.map(coord => -coord) as [number, number, number]);
-        } else if (this.isOriginLocked) {
-            // Negated, not made positive. Both drawOrigin and mapCentre are stored the same way
-            // round as the scene origin - the negative of the point they refer to - so the way
-            // back is a sign change. Math.abs happens to agree whenever that point lies in the
-            // positive octant, and silently queries the wrong place for anything that does not,
-            // which a structure with negative coordinates does on at least one axis.
-            const origin = this.drawOrigin ?? this.mapCentre;
-            posX = -origin[0];
-            posY = -origin[1];
-            posZ = -origin[2];
+        } else if (this.primaryRepresentation?.originLock) {
+            // The record's centre is in world coordinates, as Coot takes it: not negated like the scene origin
+            [posX, posY, posZ] = this.primaryRepresentation.originLock.centre;
         } else {
             [posX, posY, posZ] = this.store.getState().sceneSettings.origin.map(coord => -coord) as [number, number, number];
         }
@@ -1445,11 +1350,6 @@ export class MoorhenMap {
         // winding). The same is true of metaballs and not of M2T or bonds, so the correction is
         // applied per path rather than to every glTF export.
         return fileType === "gltf" ? correctExportedGltf(exported) : exported;
-    }
-
-    /** Lock (draw the whole map around a fixed centre: the last one, else the view) or unlock the map's origin */
-    toggleOriginLock(val: boolean = !this.isOriginLocked): void {
-        this.isOriginLocked = val;
     }
 
 }

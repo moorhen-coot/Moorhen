@@ -17,7 +17,7 @@ import { quatToMat4 } from "../../src/WebGLgComponents/quatToMat4.js";
 import { moorhen } from "../../src/types/moorhen";
 import "./testUtils";
 
-const orbital = { molNo: 7, uniqueId: "orbital-7", isEM: false, isDifference: true, headerInfo: null, isOriginLocked: false } as unknown as moorhen.Map;
+const orbital = { molNo: 7, uniqueId: "orbital-7", isEM: false, isDifference: true, headerInfo: null } as unknown as moorhen.Map;
 const density = { ...orbital, isDifference: false } as unknown as moorhen.Map;
 
 const renderSettings = async (offerSlice: boolean, map = orbital) => {

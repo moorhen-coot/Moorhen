@@ -323,6 +323,15 @@ describe("setting a map's level from its card (the histogram)", () => {
         expect(levels(store)).toEqual([2.5, 4.5]);
     });
 
+    test("several representations: a bin at or below zero moves nothing (the lowest level stays positive)", () => {
+        const store = makeStore();
+        [record("a", "map-1", { contourLevel: 1 }), record("b", "map-1", { contourLevel: 3 })].forEach(item => store.dispatch(addMapRepresentation(item)));
+        click(store, 0, true);
+        click(store, -0.4, true);
+        click(store, Number.NaN, true);
+        expect(levels(store)).toEqual([1, 3]);
+    });
+
     test("one representation: it goes to the level, whichever record is first now", () => {
         const store = makeStore();
         store.dispatch(addMapRepresentation(record("a", "map-1", { contourLevel: 1 })));

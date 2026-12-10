@@ -10,7 +10,7 @@ import { MapRepresentation } from "../utils/Representation/MapRepresentation";
 import { type MapRepresentationData, createDefaultMapRepresentationData } from "../utils/Representation/mapRepresentationData";
 import { guid } from "../utils/utils";
 import { onGpuMapContoursChanged } from "../WebGPUComponents/mapContour/setting";
-import { ensureLockedDrawOrigin, followViewWithLockedCell, initialMapRepresentationData } from "./mapDisplayRecords";
+import { initialMapRepresentationData, lockedCentreFollowingView } from "./mapDisplayRecords";
 import type { MoorhenInstance } from "./MoorhenInstance";
 
 /**
@@ -29,8 +29,11 @@ import type { MoorhenInstance } from "./MoorhenInstance";
 export class MapDisplayDriver {
     private readonly instance: MoorhenInstance;
     private readonly representations = new Map<string, MapRepresentation>();
-    /** Smaller radius while the user drags the contour level (useFastContourMode), per map uid: transient, not in the store */
-    private readonly fastRadii = new Map<string, number>();
+    /**
+     * Smaller radius while the user drags the contour level (useFastContourMode), per map uid and per control asking
+     * for it: transient, not in the store
+     */
+    private readonly fastRadii = new Map<string, Map<unknown, number>>();
     private knownMapUids = new Set<string>();
 
     private lastRecordsSeen: RootState["mapRepresentations"]["representations"] | null = null;
@@ -112,12 +115,22 @@ export class MapDisplayDriver {
      * Draw a map's representations with a smaller radius around the view, even when its origin is locked, while the
      * user changes its contour level quickly (useFastContourMode); null to go back to the records. Not a setting:
      * nothing is written to the store. Ignored by GPU contours, which are fast enough at any radius.
+     *
+     * Several controls change a map's level (the scroll wheel, the card's slider, each chip's), each ending its own
+     * fast mode after its own delay: the map stays small while any of them asks for it (the smallest radius asked),
+     * so one ending does not take it from another still in use.
+     * @param owner - Who asks, to give it back with null: any value of its own (one per hook instance)
      */
-    setFastRadius(mapUid: string, radius: number | null): void {
+    setFastRadius(mapUid: string, radius: number | null, owner: unknown = "default"): void {
+        const asked = this.fastRadii.get(mapUid) ?? new Map<unknown, number>();
         if (radius && radius > 0) {
-            this.fastRadii.set(mapUid, radius);
+            asked.set(owner, radius);
+            this.fastRadii.set(mapUid, asked);
         } else {
-            this.fastRadii.delete(mapUid);
+            asked.delete(owner);
+            if (asked.size === 0) {
+                this.fastRadii.delete(mapUid);
+            }
         }
         this.onStoreChange();
     }
@@ -141,6 +154,22 @@ export class MapDisplayDriver {
         }
     }
 
+    /**
+     * EM maps read from an MTZ repeat: each of their locked representations draws the cell the view is in. Writes the
+     * records that move (re-entrant dispatch: handled in the next loop).
+     */
+    private followViewWithLockedCells(state: RootState, origin: RootState["sceneSettings"]["origin"]): void {
+        const maps = state.maps.filter(map => map.isEM && map.dataOrigin === "mtz");
+        if (maps.length === 0) return;
+        Object.values(state.mapRepresentations.representations).forEach(record => {
+            const map = record.originLock ? maps.find(item => item.uniqueId === record.mapUid) : undefined;
+            const centre = map ? lockedCentreFollowingView(map, record, origin) : null;
+            if (centre) {
+                this.instance.dispatch(setMapRepresentation({ id: record.id, changes: { originLock: { centre } } }));
+            }
+        });
+    }
+
     private process(): void {
         const store = this.instance.store;
         let state = store.getState();
@@ -157,8 +186,7 @@ export class MapDisplayDriver {
         }
 
         if (viewMoved) {
-            // Moves `drawOrigin`, which writes the record (re-entrant dispatch: handled in the next loop)
-            state.maps.forEach(map => followViewWithLockedCell(map, origin));
+            this.followViewWithLockedCells(state, origin);
             state = store.getState();
         }
 
@@ -195,10 +223,6 @@ export class MapDisplayDriver {
         const uids = new Set(maps.map(map => map.uniqueId));
         maps.forEach(map => {
             const isNew = !this.knownMapUids.has(map.uniqueId);
-            if (isNew) {
-                // Before the record exists the map fields are the map's own; the record takes them from here on
-                ensureLockedDrawOrigin(map, this.instance.store.getState().sceneSettings.origin);
-            }
             const state = this.instance.store.getState();
             if (selectPrimaryMapRepresentation(state, map.uniqueId)) return;
             if (isNew) {
@@ -225,7 +249,9 @@ export class MapDisplayDriver {
     /** One `MapRepresentation` per record: create, update or dispose */
     /**
      * @param mapsChanged - The map list changed: records already there for a map just added (a host may set a map's
-     * display before adding it) get their representation now, though the records did not change.
+     * display before adding it) get their representation now, though the records did not change. So do those
+     * coloured by another map: it may be the one that just arrived (a scene naming a map loaded after it), and until
+     * then they were drawn in their own colour.
      */
     private syncRepresentations(records: Record<string, MapRepresentationData>, mapsChanged = false): void {
         if (records === this.lastRecords && !mapsChanged) {
@@ -245,7 +271,7 @@ export class MapDisplayDriver {
         ordered.forEach(record => {
             const existing = this.representations.get(record.id);
             if (existing) {
-                if (record !== this.lastRecords[record.id]) {
+                if (record !== this.lastRecords[record.id] || (mapsChanged && record.colourByMap)) {
                     existing.update();
                 }
                 return;
@@ -263,7 +289,8 @@ export class MapDisplayDriver {
     /** The fast-contour radius during interaction (`setFastRadius`) */
     private syncFastRadii(state: RootState): void {
         state.maps.forEach(map => {
-            const radius = this.fastRadii.get(map.uniqueId) ?? null;
+            const asked = this.fastRadii.get(map.uniqueId);
+            const radius = asked ? Math.min(...asked.values()) : null;
             if (radius !== (this.lastFastRadii.get(map.uniqueId) ?? null)) {
                 this.lastFastRadii.set(map.uniqueId, radius);
                 this.getRepresentations(map.uniqueId).forEach(representation => representation.setFastRadius(radius));

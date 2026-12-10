@@ -76,6 +76,8 @@ export const useFastContourMode = ({
     }
 
     const [isInFastMode, setIsInFastMode, isInFastModeRef] = useStateWithRef<boolean>(false);
+    // This control's own claim on the map's fast radius: the driver keeps the map small while any control asks
+    const fastRadiusOwner = useRef({}).current;
     const fastModeTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
     const endFastMode = () => {
@@ -84,7 +86,7 @@ export const useFastContourMode = ({
             fastModeTimeoutRef.current = null;
         }
         if (!isInFastModeRef.current) return;
-        moorhenInstance?.mapDisplay?.setFastRadius(map.uniqueId, null);
+        moorhenInstance?.mapDisplay?.setFastRadius(map.uniqueId, null, fastRadiusOwner);
         setIsInFastMode(false);
     };
 
@@ -120,7 +122,7 @@ export const useFastContourMode = ({
 
         if (!isInFastModeRef.current) {
             // Before the level, so that the new level is drawn small at once
-            moorhenInstance?.mapDisplay?.setFastRadius(map.uniqueId, radius);
+            moorhenInstance?.mapDisplay?.setFastRadius(map.uniqueId, radius, fastRadiusOwner);
             setIsInFastMode(true);
         }
         setLevel(newContourLevel);

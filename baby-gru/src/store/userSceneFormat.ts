@@ -145,8 +145,10 @@ const readMapRecords = (value: unknown): MapRepresentationData[] =>
                       typeof item.radius.full === "number" &&
                       isNumberRecord(item.alpha)
               )
-              .map(item => ({
+              .map(({ unlockedCentre, ...item }) => ({
                   ...(item as unknown as MapRepresentationData),
+                  // Only while unlocked, and only a point
+                  ...(!isObject(item.originLock) && isNumberArray(unlockedCentre, 3) && { unlockedCentre: unlockedCentre as [number, number, number] }),
                   visible: item.visible !== false,
                   alpha: { lines: 1, "lit-lines": 1, solid: 1, slice: 1, ...(item.alpha as Record<string, number>) },
                   colour: isColour(item.colour) ? (item.colour as MapRepresentationData["colour"]) : null,
