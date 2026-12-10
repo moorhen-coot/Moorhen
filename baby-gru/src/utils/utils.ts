@@ -3,7 +3,7 @@ import * as mat3 from "gl-matrix/mat3";
 import * as vec3 from "gl-matrix/vec3";
 import JSZip from "jszip";
 import pako from "pako";
-import { CommandCentre, WorkerResponse } from "@/InstanceManager/CommandCentre";
+import type { CommandCentre } from "@/InstanceManager/CommandCentre";
 import { MoorhenReduxStoreType } from "@/store/MoorhenReduxStore";
 import type { MoorhenMolecule, ResidueInfo } from "@/utils//MoorhenMolecule";
 import { Shortcut } from "../InstanceManager/Preferences";
@@ -95,10 +95,12 @@ export const parseAtomInfoLabel = (atomInfo: moorhen.AtomInfo) => {
  *     copy, which is right whenever the store is current. A movie export passes the camera's live
  *     origin instead: during an export the store is deliberately left behind, because the export
  *     drives the origin-dependent updates itself rather than through the listeners that watch it.
+ * @param _commandCentre unused: the worker is reached through the molecules' instance. Kept so that
+ *     callers need not change.
  */
 export const getCentreAtom = async (
     molecules: MoorhenMolecule[],
-    commandCentre: CommandCentre,
+    _commandCentre: CommandCentre,
     store: MoorhenReduxStoreType,
     origin?: readonly [number, number, number]
 ): Promise<[MoorhenMolecule, string]> => {
@@ -107,16 +109,12 @@ export const getCentreAtom = async (
     if (visibleMolecules.length === 0) {
         return [null, null];
     }
-    const response = (await commandCentre.cootCommand(
-        {
-            returnType: "int_string_pair",
-            command: "get_active_atom",
-            commandArgs: [...originState.map(coord => coord * -1), visibleMolecules.map(molecule => molecule.molNo).join(":")],
-        },
-        false
-    )) as WorkerResponse<libcootApi.PairType<number, string>>;
-    const moleculeMolNo: number = response.data.result.result.first;
-    const residueCid: string = response.data.result.result.second;
+    const { first: moleculeMolNo, second: residueCid } = await visibleMolecules[0].moorhenInstance.workerCommand.get_active_atom(
+        -originState[0],
+        -originState[1],
+        -originState[2],
+        visibleMolecules.map(molecule => molecule.molNo).join(":")
+    );
     const selectedMolecule = visibleMolecules.find((molecule: MoorhenMolecule) => molecule.molNo === moleculeMolNo);
     return [selectedMolecule, residueCid];
 };

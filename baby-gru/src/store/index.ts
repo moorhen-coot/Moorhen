@@ -1,56 +1,9 @@
 // Auto-generated file. Do not edit directly.
 //Use scripts/CreateStoreExport.py to regenerate.
 
-export { enqueueSnackbar, closeSnackbar, clearSnackbar }  from "./snackbarSlice";
-export { addAnnotation, addAnnotations, updateAnnotation, removeAnnotationById, removeAnnotationsByTag, emptyAnnotations }  from "./annotationsSlice";
-export {
-    addObject,
-    removeObject,
-    removeObjectById,
-    removeObjectsByTag,
-    updateObject,
-    emptyObjects,
-
-}  from "./threeDObjectsSlice";
-export {
-    setSelectedThreeDObject,
-    setSelected2DObject,
-    setEdit2DPoints,
-    setMovingMapSlice,
-    setActiveMap,
-    setViewOnly,
-    setTheme,
-    setIsDraggingAtoms,
-    setAppTittle,
-    setUserPreferencesMounted,
-    setDevMode,
-    setCootInitialized,
-    setStopResidueSelection,
-    setStartResidueSelection,
-    clearResidueSelection,
-    setMoleculeResidueSelection,
-    setResidueSelection,
-    setCidResidueSelection,
-    setIsRotatingAtoms,
-    setIsChangingRotamers,
-    setShowResidueSelection,
-    toggleCootCommandExit,
-    toggleCootCommandStart,
-    setIsAnimatingTrajectory,
-    resetGeneralStates,
-    setIsShowingTomograms,
-    setJobProgress,
-    setLigandBatchLoading,
-    setDefaultExpandDisplayCards,
-    setTransparentModalsOnMouseOut,
-    setUseGemmi,
-    setShowHoverInfo,
-    setAllowScripting,
-    setAllowAddNewFittedLigand,
-    setAllowMergeFittedLigand,
-    setDisableFileUpload,
-}  from "./generalStatesSlice";
-export { resetLhasaSettings, addRdkitMoleculePickle, removeRdkitMoleculePickle, emptyRdkitMoleculePickleList }  from "./lhasaSlice";
+export { setMenuSetting, resetMenuSetting, resetMenu }  from "./menusSlice";
+export { setEnableTimeCapsule, setMakeBackups, setMaxBackupCount, setModificationCountBackupThreshold, resetBackupSettings }  from "./backupSettingsSlice";
+export { setValidationJson }  from "./jsonValidation";
 export {
     emptyAvailableFonts,
     addAvailableFontList,
@@ -59,25 +12,68 @@ export {
     setGLLabelsFontSize,
     resetLabelSettings,
 }  from "./labelSettingsSlice";
+export { resetLhasaSettings, addRdkitMoleculePickle, removeRdkitMoleculePickle, emptyRdkitMoleculePickleList }  from "./lhasaSlice";
 export {
-    setBusy,
-    setTimeCapsuleBusy,
-    setGlobalInstanceReady,
-    setSearchBarActive,
-    setMainMenuOpen,
-    setSceneSelectorOpen,
-    setShortCutsBlocked,
-    setShownSidePanel,
-    setSidePanelWidth,
-    setBottomPanelHeight,
-    setShownControl,
-    lockControls,
-    unlockControls,
-    closeResidueSelectionTools,
-    pauseClickAwayListener,
-    resumeClickAwayListener,
-}  from "./globalUISlice";
-export { setValidationJson }  from "./jsonValidation";
+    setConnectedMolecule,
+    enableUpdatingMaps,
+    disableUpdatingMaps,
+    setReflectionMap,
+    setFoFcMap,
+    setTwoFoFcMap,
+    setReflectionMapMolNo,
+    overwriteMapUpdatingScores,
+    setCurrentScores,
+    setConnectedMoleculeMolNo,
+    setFoFcMapMolNo,
+    setTwoFoFcMapMolNo,
+    removeMapUpdatingScore,
+    setShowScoresToast,
+    addMapUpdatingScore,
+    triggerUpdate,
+    resetMoleculeMapUpdates,
+}  from "./moleculeMapUpdateSlice";
+export { setContourWheelSensitivityFactor, setZoomWheelSensitivityFactor, setMouseSensitivity, resetDefaultMouseSettings }  from "./mouseSettings";
+export {
+    setMrParseModels,
+    setTargetSequence,
+    setAfJson,
+    setEsmJson,
+    setHomologsJson,
+    setAfSortField,
+    setHomologsSortField,
+    setAfSortReversed,
+    setHomologsSortReversed,
+    setAFDisplaySettings,
+    setHomologsDisplaySettings,
+}  from "./mrParseSlice";
+export {
+    setAnimateRefine,
+    setEnableRefineAfterMod,
+    setUseRamaRefinementRestraints,
+    setuseTorsionRefinementRestraints,
+    setRefinementSelection,
+    resetRefinementSettings,
+}  from "./refinementSettingsSlice";
+export { setIsInSharedSession, setSharedSessionToken, setShowSharedSessionManager, resetSharedSession }  from "./sharedSessionSlice";
+export { setShowShortcutToast, setShortcutOnHoveredAtom, setShortCuts, resetShortcutSettings }  from "./shortCutsSlice";
+export {
+    resetSliceNDiceSlice,
+    setPaeFileIsUploaded,
+    setThresholdType,
+    setMoleculeBfactors,
+    setSlicingResults,
+    setMoleculeMaxBfactor,
+    setMoleculeMinBfactor,
+    setBFactorThreshold,
+    setNClusters,
+    setClusteringType,
+    setPAEFileContents,
+}  from "./sliceNDiceSlice";
+export { showModal, hideModal, focusOnModal, unFocusModal, resetActiveModals }  from "./modalsSlice";
+export { addMap, removeMap, emptyMaps, addMapList }  from "./mapsSlice";
+export { addAnnotation, addAnnotations, updateAnnotation, removeAnnotationById, removeAnnotationsByTag, emptyAnnotations }  from "./annotationsSlice";
+export { setSeqViewerOption, setValidationOption, setValidationGradient, setShownBottomPanel }  from "./bottomPanelsSlice";
+export { addDictionaries, emptyDictionaries }  from "./dictionariesSlice";
 export {
     setRequestDrawScene,
     setCameraSnap,
@@ -100,6 +96,41 @@ export {
     setElementsIndicesRestrict,
 }  from "./glRefSlice";
 export {
+    setBusy,
+    setTimeCapsuleBusy,
+    setGlobalInstanceReady,
+    setSearchBarActive,
+    setMainMenuOpen,
+    setSceneSelectorOpen,
+    setShortCutsBlocked,
+    setShownSidePanel,
+    setSidePanelWidth,
+    setBottomPanelHeight,
+    setShownControl,
+    lockControls,
+    unlockControls,
+    closeResidueSelectionTools,
+    pauseClickAwayListener,
+    resumeClickAwayListener,
+}  from "./globalUISlice";
+export { setCursorStyle, setEnableAtomHovering, setHoveredAtom, setHoveredSection, resetHoveringStates }  from "./hoveringStatesSlice";
+export {
+    addMolecule,
+    removeMolecule,
+    emptyMolecules,
+    addMoleculeList,
+    setMoleculeRecords,
+    removeMoleculeRecord,
+    addGeneralRepresentation,
+    setMoleculesVisible,
+    showMolecule,
+    hideMolecule,
+    addCustomRepresentation,
+    addCustomRepresentationList,
+    removeCustomRepresentation,
+    removeGeneralRepresentation,
+}  from "./moleculesSlice";
+export {
     setMovieDocument, setMovieName, setMovieFileName, newMovie,
     setMoviePlaying, selectKeyframe,
     appendKeyframe, insertKeyframe, updateKeyframe, removeKeyframe, reorderKeyframe,
@@ -109,27 +140,46 @@ export {
     updateObjectOpacity, addObjectToMovie, removeObjectFromMovie,
 }  from "./movieSlice";
 export {
-    setMrParseModels,
-    setTargetSequence,
-    setAfJson,
-    setEsmJson,
-    setHomologsJson,
-    setAfSortField,
-    setHomologsSortField,
-    setAfSortReversed,
-    setHomologsSortReversed,
-    setAFDisplaySettings,
-    setHomologsDisplaySettings,
-}  from "./mrParseSlice";
-export { setSeqViewerOption, setValidationOption, setValidationGradient, setShownBottomPanel }  from "./bottomPanelsSlice";
+    addObject,
+    removeObject,
+    removeObjectById,
+    removeObjectsByTag,
+    updateObject,
+    emptyObjects,
+
+}  from "./threeDObjectsSlice";
 export {
-    setAnimateRefine,
-    setEnableRefineAfterMod,
-    setUseRamaRefinementRestraints,
-    setuseTorsionRefinementRestraints,
-    setRefinementSelection,
-    resetRefinementSettings,
-}  from "./refinementSettingsSlice";
+    addUserScene,
+    addUserSnapshot,
+    removeUserScene,
+    renameUserScene,
+    setSelectedScene,
+    setSceneChanging,
+    sceneShown,
+    setSceneContent,
+    setUserSceneState,
+    setSavedSceneSetting,
+    saveSceneSettings,
+}  from "./userScenesSlice";
+export {
+    setDefaultMapSamplingRate,
+    setDefaultMapLitLines,
+    setMapLineWidth,
+    setDefaultMapSurface,
+    setReContourMapOnlyOnMouseUp,
+    resetMapContourSettings,
+}  from "./mapContourSettingsSlice";
+export {
+    addVector,
+    removeVector,
+    emptyVectors,
+    addVectors,
+    removeVectors,
+    removeVectorsMatchingIDString,
+    removeVectorsByTag,
+    removeVectorById,
+    removeVectorsByIds
+}  from "./vectorsSlice";
 export {
     addImageOverlay,
     addTextOverlay,
@@ -149,36 +199,6 @@ export {
     reorderOverlay,
     setOverlayDrawOrder,
 }  from "./overlaysSlice";
-export {
-    addUserScene,
-    addUserSnapshot,
-    removeUserScene,
-    renameUserScene,
-    setSelectedScene,
-    setSceneChanging,
-    sceneShown,
-    setSceneContent,
-    setUserSceneState,
-    setSavedSceneSetting,
-    saveSceneSettings,
-}  from "./userScenesSlice";
-export { setShowShortcutToast, setShortcutOnHoveredAtom, setShortCuts, resetShortcutSettings }  from "./shortCutsSlice";
-export {
-    addMolecule,
-    removeMolecule,
-    emptyMolecules,
-    addMoleculeList,
-    setMoleculeRecords,
-    removeMoleculeRecord,
-    addGeneralRepresentation,
-    setMoleculesVisible,
-    showMolecule,
-    hideMolecule,
-    addCustomRepresentation,
-    addCustomRepresentationList,
-    removeCustomRepresentation,
-    removeGeneralRepresentation,
-}  from "./moleculesSlice";
 export {
     setOrigin,
     setDrawCrosshairs,
@@ -242,85 +262,68 @@ export {
     setFogEnd,
     setClipStart,
     setClipEnd,
+    setClipAndFog,
     setZoom,
     autoClipFogByZoom,
     applySceneSettingsSnapshot,
 }  from "./sceneSettingsSlice";
-export { setCursorStyle, setEnableAtomHovering, setHoveredAtom, setHoveredSection, resetHoveringStates }  from "./hoveringStatesSlice";
 export {
-    resetSliceNDiceSlice,
-    setPaeFileIsUploaded,
-    setThresholdType,
-    setMoleculeBfactors,
-    setSlicingResults,
-    setMoleculeMaxBfactor,
-    setMoleculeMinBfactor,
-    setBFactorThreshold,
-    setNClusters,
-    setClusteringType,
-    setPAEFileContents,
-}  from "./sliceNDiceSlice";
-export { setIsInSharedSession, setSharedSessionToken, setShowSharedSessionManager, resetSharedSession }  from "./sharedSessionSlice";
-export { setEnableTimeCapsule, setMakeBackups, setMaxBackupCount, setModificationCountBackupThreshold, resetBackupSettings }  from "./backupSettingsSlice";
-export { addMap, removeMap, emptyMaps, addMapList }  from "./mapsSlice";
-export { showModal, hideModal, focusOnModal, unFocusModal, resetActiveModals }  from "./modalsSlice";
-export { addDictionaries, emptyDictionaries }  from "./dictionariesSlice";
+    setSelectedThreeDObject,
+    setSelected2DObject,
+    setEdit2DPoints,
+    setMovingMapSlice,
+    setActiveMap,
+    setMapMultiRepresentation,
+    setViewOnly,
+    setTheme,
+    setIsDraggingAtoms,
+    setAppTittle,
+    setUserPreferencesMounted,
+    setDevMode,
+    setCootInitialized,
+    setStopResidueSelection,
+    setStartResidueSelection,
+    clearResidueSelection,
+    setMoleculeResidueSelection,
+    setResidueSelection,
+    setCidResidueSelection,
+    setIsRotatingAtoms,
+    setIsChangingRotamers,
+    setShowResidueSelection,
+    toggleCootCommandExit,
+    toggleCootCommandStart,
+    setIsAnimatingTrajectory,
+    resetGeneralStates,
+    setIsShowingTomograms,
+    setJobProgress,
+    setLigandBatchLoading,
+    setDefaultExpandDisplayCards,
+    setTransparentModalsOnMouseOut,
+    setUseGemmi,
+    setShowHoverInfo,
+    setAllowScripting,
+    setAllowAddNewFittedLigand,
+    setAllowMergeFittedLigand,
+    setDisableFileUpload,
+}  from "./generalStatesSlice";
+export { enqueueSnackbar, closeSnackbar, closeSnackbarByTag, clearSnackbar }  from "./snackbarSlice";
 export {
-    addVector,
-    removeVector,
-    emptyVectors,
-    addVectors,
-    removeVectors,
-    removeVectorsMatchingIDString,
-    removeVectorsByTag,
-    removeVectorById,
-    removeVectorsByIds
-}  from "./vectorsSlice";
-export { setMenuSetting, resetMenuSetting, resetMenu }  from "./menusSlice";
-export {
-    showMap,
-    hideMap,
-    setContourLevel,
-    setMapRadius,
-    setMapFastRadius,
-    setMapAlpha,
-    setMapViewDependentTransparency,
-    setMapStyle,
-    setMapSlice,
-    setMapSliceNodalLines,
-    setMapSliceContourSpacing,
-    changeMapRadius,
-    setDefaultMapSamplingRate,
-    setDefaultMapLitLines,
-    setMapLineWidth,
-    setDefaultMapSurface,
-    setMapColours,
-    setNegativeMapColours,
-    setPositiveMapColours,
-    changeContourLevel,
-    setReContourMapOnlyOnMouseUp,
-    resetMapContourSettings,
-}  from "./mapContourSettingsSlice";
-export {
-    setConnectedMolecule,
-    enableUpdatingMaps,
-    disableUpdatingMaps,
-    setReflectionMap,
-    setFoFcMap,
-    setTwoFoFcMap,
-    setReflectionMapMolNo,
-    overwriteMapUpdatingScores,
-    setCurrentScores,
-    setConnectedMoleculeMolNo,
-    setFoFcMapMolNo,
-    setTwoFoFcMapMolNo,
-    removeMapUpdatingScore,
-    setShowScoresToast,
-    addMapUpdatingScore,
-    triggerUpdate,
-    resetMoleculeMapUpdates,
-}  from "./moleculeMapUpdateSlice";
-export { setContourWheelSensitivityFactor, setZoomWheelSensitivityFactor, setMouseSensitivity, resetDefaultMouseSettings }  from "./mouseSettings";
+    addMapRepresentation,
+    removeMapRepresentation,
+    removeMapRepresentationsOfMap,
+    emptyMapRepresentations,
+    replaceMapRepresentationsOfMaps,
+    setMapRepresentation,
+    setMapRepresentationAlpha,
+    setMapRepresentationRadius,
+    setMapRepresentationSlice,
+    setMapVisible,
+    shiftMapRepresentationLevels,
+    changeMapRepresentationRadii,
+    setPrimaryMapRepresentation,
+    setPrimaryMapRepresentationAlpha,
+    setPrimaryMapRepresentationRadius,
+}  from "./mapRepresentationsSlice";
 
 // Export store configuration and types
 export { reducers, type MoorhenReduxStoreType, type RootState, type AppDispatch } from "./MoorhenReduxStore";

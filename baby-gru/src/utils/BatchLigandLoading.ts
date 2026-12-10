@@ -7,7 +7,7 @@ import { setJobProgress, setLigandBatchLoading } from "@/store/generalStatesSlic
 import { setBusy } from "@/store/globalUISlice";
 import { MoorhenMolecule } from "./MoorhenMolecule";
 import { fetchMonomerDictionary } from "./monomerLibrary";
-import { flushDictionaryRecords, holdDictionaryRecords, readDictionary as readDictionaryIntoCoot } from "./dictionaries";
+import { findLoadedDictionary, flushDictionaryRecords, holdDictionaryRecords, readDictionary as readDictionaryIntoCoot } from "./dictionaries";
 import { flushMoleculeRecords, holdMoleculeRecords } from "./moleculeRecords";
 import { moleculeNameFromFileName } from "./utils";
 import { MoleculeRepresentation } from "./Representation/MoorhenMoleculeRepresentation";
@@ -171,7 +171,7 @@ export const batchLoadLigands = async (
     /** Run commands in one worker message, without journaling, reported as one job. */
     const runList = async (commands: cootCommandKwargs[]) => {
         if (commands.length === 0) return [];
-        const reply = (await commandCentre.cootCommandList(commands, false, true)) as WorkerResponse & {
+        const reply = (await instance.workerCommand.commandList(commands, false, true)) as WorkerResponse & {
             data: { resultList: { result: { status: string; result: any } }[] };
         };
         return reply.data.resultList;
@@ -200,12 +200,15 @@ export const batchLoadLigands = async (
     );
     const getDictionary = (compId: string): Promise<string | undefined> => {
         if (!dictionaries.has(compId)) {
+            // The instance's own dictionaries first (one read for some molecule only, which the batch
+            // does not have yet), then the monomer libraries; read for every molecule either way
+            const known = findLoadedDictionary(instance.store, compId);
             dictionaries.set(
                 compId,
-                fetchMonomerDictionary(compId, instance.paths.monomerLibraryPath)
+                (known ? Promise.resolve(known.content) : fetchMonomerDictionary(compId, instance.paths.monomerLibraryPath))
                     .then(async text => {
                         if (text) {
-                            await readDictionary(text);
+                            await (known ? readDictionaryIntoCoot(instance, text, null, known.source) : readDictionary(text));
                             newlyReadCompIds.add(compId);
                         }
                         return text;

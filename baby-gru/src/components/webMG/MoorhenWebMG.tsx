@@ -9,6 +9,7 @@ import { getVectorsBuffers } from '../../WebGLgComponents/vectorsDraw'
 import { getAnnotationLabels } from '../../WebGLgComponents/annotationsDraw'
 import { getThreeDObjectsBuffers } from '../../WebGLgComponents/threeDObjectsDraw'
 import { getGizmoBuffers } from '../../WebGLgComponents/gizmoDraw'
+import { currentRadius } from '../../utils/Representation/mapRepresentationData'
 import { MoorhenContextMenu } from "../context-menu/MoorhenContextMenu"
 import type { ActionButtonSettings } from '../context-menu/MoorhenContextMenu';
 import { useCommandCentre, useMoorhenInstance } from '../../InstanceManager';
@@ -294,10 +295,18 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
     // as a slice and how big (handleTargetOf).
     const movingMapSlice = useSelector((state: moorhen.State) => state.generalStates.movingMapSlice)
     const movingSlice = useSelector((state: moorhen.State) =>
-        state.mapContourSettings.mapSlices.find(item => item.molNo === state.generalStates.movingMapSlice))
-    const mapStyles = useSelector((state: moorhen.State) => state.mapContourSettings.mapStyles)
-    const visibleMaps = useSelector((state: moorhen.State) => state.mapContourSettings.visibleMaps)
-    const mapRadii = useSelector((state: moorhen.State) => state.mapContourSettings.mapRadii)
+        state.mapRepresentations.representations[state.generalStates.movingMapSlice ?? ""]?.slice)
+    // Only what the handles read of that representation's record (map-display.md), as plain values: the whole set of
+    // records changes at every level tick, opacity drag or colour pick of any map, and the handles (and this
+    // component) were rebuilt each time.
+    const movingSliceShown = useSelector((state: moorhen.State) => {
+        const record = state.mapRepresentations.representations[state.generalStates.movingMapSlice ?? ""]
+        return !!record && record.visible && record.style === "slice"
+    })
+    const movingSliceRadius = useSelector((state: moorhen.State) => {
+        const record = state.mapRepresentations.representations[state.generalStates.movingMapSlice ?? ""]
+        return record ? currentRadius(record) : null
+    })
     useEffect(() => {
         if (glRef === null || typeof glRef === 'function') return
         let superseded = false
@@ -316,7 +325,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
 
         rebuildGizmo()
         return () => { superseded = true }
-    }, [selectedThreeDObjectId, threeDObjects, movingMapSlice, movingSlice, mapStyles, visibleMaps, mapRadii, zoom, backgroundColor, glRef, store, buildDisplayBuffers, publishDisplayBuffers])
+    }, [selectedThreeDObjectId, threeDObjects, movingMapSlice, movingSlice, movingSliceShown, movingSliceRadius, zoom, backgroundColor, glRef, store, buildDisplayBuffers, publishDisplayBuffers])
 
     const commandCentre = useCommandCentre()
 
@@ -331,15 +340,11 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
     }, [glRef])
 
     const handleGoToBlobDoubleClick = useCallback(async (evt) => {
-        const response = await commandCentre.current.cootCommand({
-            returnType: "float_array",
-            command: "go_to_blob_array",
-            commandArgs: [evt.detail.front[0], evt.detail.front[1], evt.detail.front[2], evt.detail.back[0], evt.detail.back[1], evt.detail.back[2], 0.5]
-        }, false) as moorhen.WorkerResponse<[number, number, number]>;
-        const newOrigin = response.data.result.result;
+        const { front, back } = evt.detail
+        const newOrigin = await moorhenInstance.workerCommand.go_to_blob_array([front[0], front[1], front[2]], [back[0], back[1], back[2]], 0.5)
         if(newOrigin.length===3)
            dispatch(setOrigin([-newOrigin[0], -newOrigin[1], -newOrigin[2]]))
-    }, [commandCentre, glRef])
+    }, [moorhenInstance, glRef])
 
     const handleMiddleClickGoToAtom = useCallback(evt => {
         if (hoveredAtom?.molecule && hoveredAtom?.cid){
@@ -943,7 +948,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
             showShortcutToast,
             shortcutOnHoveredAtom
         )
-    }, [molecules, activeMap, hoveredAtom, props.viewOnly, shortCuts, showShortcutToast, shortcutOnHoveredAtom, isChangingRotamers, isRotatingAtoms, isDraggingAtoms, commandCentre.current, shortcutsBlocked])
+    }, [molecules, activeMap, hoveredAtom, props.viewOnly, shortCuts, showShortcutToast, shortcutOnHoveredAtom, isChangingRotamers, isRotatingAtoms, isDraggingAtoms, moorhenInstance, shortcutsBlocked])
 
 
     const getCanvasRef = (() => {

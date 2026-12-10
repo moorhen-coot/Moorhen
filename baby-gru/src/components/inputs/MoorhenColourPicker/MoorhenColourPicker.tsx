@@ -26,6 +26,8 @@ type MoorhenColourPickerBase = {
     asPopoverButton?: boolean;
     hexFormat?: boolean;
     showColourSwatches?: boolean;
+    /** More in the popover, below the picker (e.g. a map's "Colour by another map") */
+    extra?: React.ReactNode;
     /**
      * Show "(Opacity 0.53)" beside the swatch while the colour is see-through.
      *
@@ -194,6 +196,7 @@ export const MoorhenColourPicker = (props: MoorhenColourPickerType) => {
                         ))}
                 </MoorhenStack>
                 {onApply && <MoorhenButton onClick={() => onApply(internalColourRef.current)}>Apply</MoorhenButton>}
+                {props.extra}
         </> 
     );
 

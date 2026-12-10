@@ -3,7 +3,8 @@ import { useDispatch, useSelector } from "react-redux";
 import { Dispatch, useCallback } from "react";
 import { CommandCentre } from "@/InstanceManager/CommandCentre";
 import { setShownControl } from "@/store";
-import { useCommandCentre, useMoorhenInstance } from "../../InstanceManager";
+import { MoorhenInstance, useMoorhenInstance } from "../../InstanceManager";
+import type { WorkerCommandOptions } from "../../InstanceManager/CommandCentre/WorkerQueue";
 import { usePersistentState } from "../../store/menusSlice";
 import { hideModal } from "../../store/modalsSlice";
 import { triggerUpdate } from "../../store/moleculeMapUpdateSlice";
@@ -19,31 +20,16 @@ export const flipPeptide = async (
     chainId: string,
     seqNum: number,
     insCode: string,
-    commandCentre: React.RefObject<CommandCentre>,
+    /** Unused: the commands go through `moorhenInstance.workerCommand`. Kept for the callers' sake. */
+    _commandCentre: React.RefObject<CommandCentre>,
     enableRefineAfterMod: boolean,
     dispatch: Dispatch<UnknownAction>,
-    moorhenInstance
+    moorhenInstance: MoorhenInstance
 ) => {
-    await commandCentre.current.cootCommand(
-        {
-            returnType: "status",
-            command: "flipPeptide_cid",
-            commandArgs: [selectedMolecule.molNo, `//${chainId}/${seqNum}/C`, ""],
-            changesMolecules: [selectedMolecule.molNo],
-        },
-        true
-    );
+    await moorhenInstance.workerCommand.flipPeptide_cid(selectedMolecule.molNo, `//${chainId}/${seqNum}/C`, "");
 
     if (enableRefineAfterMod) {
-        await commandCentre.current.cootCommand(
-            {
-                returnType: "status",
-                command: "refine_residues_using_atom_cid",
-                commandArgs: [selectedMolecule.molNo, `//${chainId}/${seqNum}`, "TRIPLE", 4000],
-                changesMolecules: [selectedMolecule.molNo],
-            },
-            true
-        );
+        await moorhenInstance.workerCommand.refine_residues_using_atom_cid(selectedMolecule.molNo, `//${chainId}/${seqNum}`, "TRIPLE", 4000);
     }
 
     selectedMolecule.setAtomsDirty(true);
@@ -55,7 +41,6 @@ export const MoorhenPepflipsDifferenceMap = () => {
     const modalId = modalKeys.PEPTIDE_FLIPS;
     const [selectedRmsd, setSelectedRmsd] = usePersistentState<number>(modalId, "selectedRmsd", 3.5, true);
     const dispatch = useDispatch();
-    const commandCentre = useCommandCentre();
     const moorhenInstance = useMoorhenInstance();
 
     const enableRefineAfterMod = useSelector((state: moorhen.State) => state.refinementSettings.enableRefineAfterMod);
@@ -65,26 +50,16 @@ export const MoorhenPepflipsDifferenceMap = () => {
 
     const handleFlip = (...args: [moorhen.Molecule, string, number, string]) => {
         if (args.every(arg => arg !== null)) {
-            flipPeptide(...args, commandCentre, enableRefineAfterMod, dispatch, moorhenInstance);
+            flipPeptide(...args, null, enableRefineAfterMod, dispatch, moorhenInstance);
         }
     };
 
-    const fetchCardData = async (selectedModel: number, selectedMap: number): Promise<libcootApi.InterestingPlaceDataJS[]> => {
+    const fetchCardData = async (selectedModel: number, selectedMap: number, options?: WorkerCommandOptions): Promise<libcootApi.InterestingPlaceDataJS[]> => {
         if (selectedRmsd === null) {
             return null;
         }
 
-        const inputData: moorhen.cootCommandKwargs = {
-            message: "coot_command",
-            command: "pepflips_using_difference_map",
-            returnType: "interesting_places_data",
-            commandArgs: [selectedModel, selectedMap, selectedRmsd],
-        };
-
-        const response = (await commandCentre.current.cootCommand(inputData, false)) as moorhen.WorkerResponse<
-            libcootApi.InterestingPlaceDataJS[]
-        >;
-        const newPepflips = response.data.result.result;
+        const newPepflips = await moorhenInstance.workerCommand.pepflips_using_difference_map(selectedModel, selectedMap, selectedRmsd, options);
 
         return newPepflips;
     };

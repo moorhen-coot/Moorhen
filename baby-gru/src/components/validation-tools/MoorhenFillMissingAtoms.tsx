@@ -2,7 +2,9 @@ import { UnknownAction } from "@reduxjs/toolkit";
 import { useDispatch, useSelector } from "react-redux";
 import React, { Dispatch, useCallback } from "react";
 import { setShownControl } from "@/store/globalUISlice";
-import { useCommandCentre } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
+import type { WorkerCommandOptions } from "../../InstanceManager/CommandCentre/WorkerQueue";
+import type { MoorhenInstance } from "../../InstanceManager/MoorhenInstance";
 import { CommandCentre } from "../../InstanceManager/CommandCentre/MoorhenCommandCentre";
 import { hideModal } from "../../store/modalsSlice";
 import { triggerUpdate } from "../../store/moleculeMapUpdateSlice";
@@ -18,31 +20,16 @@ export const fillPartialResidue = async (
     chainId: string,
     resNum: number,
     insCode: string,
-    commandCentre: React.RefObject<CommandCentre>,
+    /** Unused: commands go through `moorhenInstance.workerCommand`. Kept for the callers' argument order. */
+    _commandCentre: React.RefObject<CommandCentre>,
     dispatch: Dispatch<UnknownAction>,
     enableRefineAfterMod: boolean,
-    moorhenInstance
+    moorhenInstance: MoorhenInstance
 ) => {
-    await commandCentre.current.cootCommand(
-        {
-            returnType: "status",
-            command: "fill_partial_residue",
-            commandArgs: [selectedMolecule.molNo, chainId, resNum, insCode],
-            changesMolecules: [selectedMolecule.molNo],
-        },
-        true
-    );
+    await moorhenInstance.workerCommand.fill_partial_residue(selectedMolecule.molNo, chainId, resNum, insCode);
 
     if (enableRefineAfterMod) {
-        await commandCentre.current.cootCommand(
-            {
-                returnType: "status",
-                command: "refine_residues_using_atom_cid",
-                commandArgs: [selectedMolecule.molNo, `//${chainId}/${resNum}`, "TRIPLE", 4000],
-                changesMolecules: [selectedMolecule.molNo],
-            },
-            true
-        );
+        await moorhenInstance.workerCommand.refine_residues_using_atom_cid(selectedMolecule.molNo, `//${chainId}/${resNum}`, "TRIPLE", 4000);
     }
     selectedMolecule.setAtomsDirty(true);
     await selectedMolecule.redraw();
@@ -55,25 +42,17 @@ export const MoorhenFillMissingAtoms = (props) => {
 
     const enableRefineAfterMod = useSelector((state: moorhen.State) => state.refinementSettings.enableRefineAfterMod);
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
-    const commandCentre = useCommandCentre();
+    const contextInstance = useMoorhenInstance();
+    const moorhenInstance: MoorhenInstance = props.moorhenInstance ?? contextInstance;
 
     const handleAtomFill = (...args: [moorhen.Molecule, string, number, string]) => {
         if (args.every(arg => arg !== null)) {
-            fillPartialResidue(...args, commandCentre, dispatch, enableRefineAfterMod, props.moorhenInstance);
+            fillPartialResidue(...args, null, dispatch, enableRefineAfterMod, moorhenInstance);
         }
     };
 
-    async function fetchCardData(selectedModel: number, selectedMap: number): Promise<libcootApi.ResidueSpecJS[]> {
-        const inputData = {
-            message: "coot_command",
-            command: "residues_with_missing_atoms",
-            returnType: "residue_specs",
-            commandArgs: [selectedModel],
-        };
-
-        const response = (await commandCentre.current.cootCommand(inputData, false)) as moorhen.WorkerResponse<libcootApi.ResidueSpecJS[]>;
-        const newResidueList = response.data.result.result;
-        return newResidueList;
+    async function fetchCardData(selectedModel: number, selectedMap: number, options?: WorkerCommandOptions): Promise<libcootApi.ResidueSpecJS[]> {
+        return moorhenInstance.workerCommand.residues_with_missing_atoms(selectedModel, options);
     }
 
     const handleFillAll = useCallback(

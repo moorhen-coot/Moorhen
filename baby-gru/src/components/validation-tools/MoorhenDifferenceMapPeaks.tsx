@@ -2,7 +2,8 @@ import { Chart, ChartEvent, ChartType, TooltipItem, registerables } from "chart.
 import annotationPlugin from "chartjs-plugin-annotation";
 import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useRef, useState } from "react";
-import { useCommandCentre } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
+import type { WorkerCommandOptions } from "../../InstanceManager/CommandCentre/WorkerQueue";
 import { setOrigin } from "../../store";
 import { libcootApi } from "../../types/libcoot";
 import { moorhen } from "../../types/moorhen";
@@ -15,7 +16,7 @@ Chart.register(annotationPlugin);
 
 export const MoorhenDifferenceMapPeaks = (props: { chartId: string }) => {
     const dispatch = useDispatch();
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
     const chartRef = useRef(null);
 
     const [selectedRmsd, setSelectedRmsd] = useState<number>(4.5);
@@ -67,36 +68,18 @@ export const MoorhenDifferenceMapPeaks = (props: { chartId: string }) => {
         }
     };
 
-    const fetchData = async (selectedModel: number, selectedMap: number, selectedChain: string) => {
+    const fetchData = async (selectedModel: number, selectedMap: number, selectedChain: string, options?: WorkerCommandOptions) => {
         if (selectedModel === null || selectedMap === null || selectedRmsd === null) {
             setMapRmsd(null);
             return null;
         }
 
-        const promises = [
-            commandCentre.current.cootCommand(
-                {
-                    message: "coot_command",
-                    command: "difference_map_peaks",
-                    returnType: "interesting_places_data",
-                    commandArgs: [selectedMap, selectedModel, selectedRmsd],
-                },
-                false
-            ),
-            commandCentre.current.cootCommand(
-                {
-                    message: "coot_command",
-                    command: "get_map_rmsd_approx",
-                    returnType: "float",
-                    commandArgs: [selectedMap],
-                },
-                false
-            ),
-        ] as [Promise<moorhen.WorkerResponse<libcootApi.InterestingPlaceDataJS[]>>, Promise<moorhen.WorkerResponse<number>>];
-
-        const responses = await Promise.all(promises);
-        const newPlotData = responses[0].data.result.result.reverse();
-        const newMapRmsd = responses[1].data.result.result;
+        // Only the peaks squash: two commands sent together with one key would squash each other
+        const [peaks, newMapRmsd] = await Promise.all([
+            moorhenInstance.workerCommand.difference_map_peaks(selectedMap, selectedModel, selectedRmsd, options),
+            moorhenInstance.workerCommand.get_map_rmsd_approx(selectedMap),
+        ]);
+        const newPlotData = peaks.reverse();
         setMapRmsd(newMapRmsd);
         return newPlotData;
     };

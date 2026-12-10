@@ -30,7 +30,7 @@ EMSCRIPTEN_BINDINGS(moorhen_types) {
       .field("influence_weights", &PickableMesh::influence_weights)
     ;
 
-    value_object<std::pair<unsigned,float>>("pair_position_value")
+    value_object<std::pair<unsigned,float>>("pair_point_index_weight")
     .field("point_index", &std::pair<unsigned,float>::first)
     .field("weight", &std::pair<unsigned,float>::second)
     ;
