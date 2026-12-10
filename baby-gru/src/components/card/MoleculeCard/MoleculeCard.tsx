@@ -216,13 +216,22 @@ export const MoleculeCard = (props: MoleculeCardProps) => {
     const canUndo = useSyncExternalStore(subscribeToHistory, () => structureHistory.canUndo(props.molecule.uniqueId));
     const canRedo = useSyncExternalStore(subscribeToHistory, () => structureHistory.canRedo(props.molecule.uniqueId));
 
+    // An undo that fails is logged, as from the keyboard and the History menu, and the panels are refreshed either way
     const handleUndo = async () => {
-        await props.molecule.undo();
+        try {
+            await props.molecule.undo();
+        } catch (err) {
+            console.error(`Could not undo the last change of ${props.molecule.name}`, err);
+        }
         dispatch(triggerUpdate(props.molecule.molNo));
     };
 
     const handleRedo = async () => {
-        await props.molecule.redo();
+        try {
+            await props.molecule.redo();
+        } catch (err) {
+            console.error(`Could not redo the last change undone of ${props.molecule.name}`, err);
+        }
         dispatch(triggerUpdate(props.molecule.molNo));
     };
 

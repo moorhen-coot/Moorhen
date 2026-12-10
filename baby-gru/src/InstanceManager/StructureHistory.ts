@@ -128,7 +128,7 @@ export class StructureHistory {
             restoresFile,
             atoms: diff.atom_count(),
         });
-        this.trim();
+        this.trim(this.undoEntries[this.undoEntries.length - 1]);
         this.notify();
     }
 
@@ -267,7 +267,13 @@ export class StructureHistory {
             }
             // Its atoms changed in the worker since they were read: read now, which makes the entry of that change
             if (molecule.gemmiStructureStale) {
+                const revision = molecule.revision;
                 await molecule.updateAtoms();
+                // Read, nothing changed it meanwhile, and still not the worker's atoms: reading again would not
+                // end. Said, not waited for
+                if (molecule.gemmiStructureStale && molecule.revision === revision && (!queue || queue.idle)) {
+                    throw new Error(`Molecule ${molecule.name}: its structure could not be brought up to date with the worker's atoms`);
+                }
                 continue;
             }
             // From here to the entry in the other list, nothing is awaited
@@ -282,7 +288,7 @@ export class StructureHistory {
             } finally {
                 entry.diff.delete();
             }
-            (direction === "undo" ? this.redoEntries : this.undoEntries).push({
+            const other: StructureHistoryEntry = {
                 id: entry.id,
                 commands: entry.commands,
                 residues: entry.residues,
@@ -290,8 +296,9 @@ export class StructureHistory {
                 diff: back.diff,
                 restoresFile: back.restoresFile,
                 atoms: back.diff.atom_count(),
-            });
-            this.trim();
+            };
+            (direction === "undo" ? this.redoEntries : this.undoEntries).push(other);
+            this.trim(other);
             this.notify();
             await this.instance.whenMoleculesResolved();
             return molecule;
@@ -307,17 +314,20 @@ export class StructureHistory {
         });
     }
 
-    /** Within {@link maxEntries} and {@link maxAtoms}: the oldest steps to undo go first, then the oldest to redo */
-    private trim(): void {
+    /**
+     * Within {@link maxEntries} and {@link maxAtoms}: the oldest steps to undo go first, then the steps to redo
+     * that are furthest from being redone. Never `latest`, the step just made, undone or redone, whatever it holds.
+     */
+    private trim(latest: StructureHistoryEntry): void {
         const over = () => {
             const { undo, redo, atoms } = this.size;
-            return undo + redo > 1 && (undo + redo > this.maxEntries || atoms > this.maxAtoms);
+            return undo + redo > this.maxEntries || atoms > this.maxAtoms;
         };
         while (over()) {
-            const dropped =
-                this.undoEntries.length > 1 || this.redoEntries.length === 0 ? this.undoEntries.shift() : this.redoEntries.shift();
-            if (!dropped) break;
-            dropped.diff.delete();
+            // Each list has what goes first at its start; the latest is at the end of the one it was put in
+            const list = [this.undoEntries, this.redoEntries].find(entries => entries.length > 0 && entries[0] !== latest);
+            if (!list) break;
+            list.shift().diff.delete();
         }
     }
 

@@ -340,6 +340,30 @@ describe("undo and redo", () => {
         expect(history().size.atoms).toBeGreaterThan(0);
     });
 
+    test("a step just undone is kept to be redone, however many atoms it holds", async () => {
+        const molecule = await load();
+        await molecule.deleteCid("//A/10", true);
+        await cloud.instance.workerCommand.multiply_residue_temperature_factors(molecule.molNo, "/", 1.5);
+        await cloud.instance.whenMoleculesResolved();
+        const edited = await workerAtoms(molecule);
+        // Less than the whole molecule, which the last step holds
+        history().maxAtoms = 100;
+        await history().undo();
+        // The deletion before it went, to make room; not what was just undone
+        expect(history().steps.map(step => [step.commands, step.undone])).toEqual([[["multiply_residue_temperature_factors"], true]]);
+        expect(await history().redo()).toBe(molecule);
+        expect(await workerAtoms(molecule)).toEqual(edited);
+    });
+
+    test("an undo says so when the structure cannot be brought up to date, and does not wait for ever", async () => {
+        const molecule = await load();
+        await molecule.deleteCid("//A/10", true);
+        await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/20", "LITERAL");
+        // The atoms are read and the structure is left behind all the same
+        jest.spyOn(molecule, "updateAtoms").mockResolvedValue(undefined);
+        await expect(history().undo()).rejects.toThrow(/could not be brought up to date/);
+    });
+
     test("a file read in place of a molecule's, and closing a molecule, empty its history", async () => {
         const first = await load();
         const second = await load("5a3h_no_ligand.pdb");
