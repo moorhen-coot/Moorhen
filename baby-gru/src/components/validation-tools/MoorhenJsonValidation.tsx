@@ -37,7 +37,6 @@ export const MoorhenJsonValidation = (props: {isDocked?: boolean}) => {
 
         await selectedMolecule.redraw();
         dispatch(triggerUpdate(selectedMolecule.molNo));
-        moorhenInstance.triggerMoleculeChanged(selectedMolecule.uniqueId, "modify");
     };
 
     const handleRefine = async (
@@ -70,7 +69,6 @@ export const MoorhenJsonValidation = (props: {isDocked?: boolean}) => {
 
         await selectedMolecule.redraw();
         dispatch(triggerUpdate(selectedMolecule.molNo));
-        moorhenInstance.triggerMoleculeChanged(selectedMolecule.uniqueId, "refine");
     };
 
     const handleFlipSide = (...args: [moorhen.Molecule, string, number, string]) => {

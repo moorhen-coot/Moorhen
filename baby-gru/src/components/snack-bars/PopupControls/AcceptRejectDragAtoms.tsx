@@ -59,8 +59,6 @@ export const AcceptRejectDragAtoms = () => {
         } else {
             dispatch(setShownControl(null));
         }
-        if (acceptTransform) {
-        moorhenInstance.triggerMoleculeChanged(molecule.uniqueId, "refine");}
     };
 
     const atomDraggedCallback = useCallback(

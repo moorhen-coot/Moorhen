@@ -24,7 +24,6 @@ export const AddRemoveHydrogenAtoms = () => {
                 const selectedMolecule = molecules.find(molecule => molecule.molNo === selectedMolNo);
                 selectedMolecule?.redraw();
                 document.body.click();
-                moorhenInstance.triggerMoleculeChanged(selectedMolNo, "modify");
             }
             document.body.click();
             

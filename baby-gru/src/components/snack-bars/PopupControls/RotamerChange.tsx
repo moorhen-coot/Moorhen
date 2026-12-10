@@ -147,7 +147,6 @@ export const RotamerChange = () => {
         dispatch(triggerUpdate(chosenMolecule.current.molNo));
         dispatch(setIsChangingRotamers(false));
         dispatch(setShownControl(null));
-        moorhenInstance.triggerMoleculeChanged(chosenMolecule.current.uniqueId, "modify");
     }, []);
 
     const rejectTransform = async () => {

@@ -413,8 +413,9 @@ export class MoorhenMolecule {
      * (.roadmaps/structure-record.md). Residues that are still there keep their entity, subchain and
      * `label_seq_id`; new ones are given them.
      *
-     * Raises the {@link revision}; the worker is sent the record ahead of its next command, so several edits in a
-     * row cost one transfer. The molecule's sequences and ligands are read again.
+     * Raises the {@link revision}; the worker is sent the record ahead of its next command, or when the molecule is
+     * next drawn ({@link redraw}), so several edits in a row cost one transfer. The molecule's sequences and ligands
+     * are read again. Those who listen for molecule changes are told once the worker has the record too.
      *
      * Waits for the worker to have replied to everything queued, so that no command changes the worker's copy of
      * the atoms meanwhile. `edit` runs without interruption (it cannot be async); if it throws, the molecule is
@@ -492,13 +493,15 @@ export class MoorhenMolecule {
                     : window.gemmiModule.get_pdb_string_from_gemmi_struct(this.gemmiStructure);
             // Now, not on the reply: the command is queued ahead of whatever follows, so the worker's copy is at
             // this revision for every command queued from here on
-            this.revisions.markCurrent(this, "worker", revision);
+            this.revisions.sentToWorker(this, revision);
             // The generic command: the typed one reports a change, and this is the worker catching up with one
             await this.workerCommand.command({
                 command: "replace_molecule_by_model_from_string",
                 commandArgs: [this.molNo, text],
                 returnType: "status",
             });
+            // Both copies have the edit: those who listen for molecule changes are told
+            this.revisions.workerAnswered(this, revision);
             void this.refreshMissingDictionaries();
         } catch (err) {
             console.error(`Molecule ${this.name}: the worker could not read the edited structure`, err);
@@ -506,6 +509,7 @@ export class MoorhenMolecule {
             // the revision before, unless a command has changed its atoms since
             this.workerRefusedRevision = revision;
             if (this.revision === revision) this.revisions.markCurrent(this, "worker", revision - 1);
+            this.revisions.workerAnswered(this, revision);
             this.store.dispatch(
                 enqueueSnackbar({
                     message: `The change made to ${this.name} could not be given to Coot: its commands still run on the atoms from before`,
@@ -577,8 +581,9 @@ export class MoorhenMolecule {
             // As at load: Coot may read what gemmi cannot. The structure is then made from the worker's text
             console.warn(`Replacing ${this.name}: gemmi could not read the new coordinates`, err);
         }
-        // An edit of the old structure the worker was not given yet is of no use to it now
-        if (this.workerCopyStale) this.revisions.markCurrent(this, "worker");
+        // An edit of the old structure the worker was not given yet is of no use to it now. Sent, not current: the
+        // new file is what the worker is given for it, and there is nothing to tell of the edit by itself
+        if (this.workerCopyStale) this.revisions.sentToWorker(this);
         // The revision the command raises the molecule to is the one of this file
         this.fileRevision = this.revision + 1;
         try {
@@ -602,8 +607,6 @@ export class MoorhenMolecule {
         if (previous.structure && !previous.structure.isDeleted()) previous.structure.delete();
         if (previous.document && !previous.document.isDeleted()) previous.document.delete();
         await this.readDictionariesOfFileOrWarn();
-        // as these call are often chained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "new"));
         await this.redraw();
     }
 
@@ -1244,8 +1247,6 @@ export class MoorhenMolecule {
 
         await this.unhideAll();
         await fragmentMolecule.delete(true);
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "new")
     }
 
     /**
@@ -2236,6 +2237,10 @@ export class MoorhenMolecule {
                 console.log(err);
                 return;
             }
+        } else if (this.workerCopyStale) {
+            // An edit of the structure the worker was not given yet: now, whatever draws the representations, so
+            // that a molecule that has been drawn again is one whose change is resolved
+            await this.sendGemmiStructureToWorker();
         }
 
         for (const representation of this.representations) {
@@ -2371,8 +2376,6 @@ export class MoorhenMolecule {
         this.displayObjectsTransformation.quat = null;
         this.displayObjectsTransformation.centre = [0, 0, 0];
         await this.redraw();
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
     }
 
     /**
@@ -2437,8 +2440,6 @@ export class MoorhenMolecule {
             if (doRedraw) {
                 await this.redraw();
             }
-                    // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
         } catch (err) {
             console.log(err);
         }
@@ -2512,7 +2513,9 @@ export class MoorhenMolecule {
         for (const [compId, block] of splitDictionary(fileContent)) {
             this.ligandDicts[compId] = block;
         }
-        this.moorhenInstance.triggerMoleculeChanged(this.uniqueId)
+        // Not a change of the atoms, which is told by itself (MoleculeRevisions.onChangeResolved): what is drawn
+        // of the molecule's ligands depends on its dictionaries too
+        this.moorhenInstance.triggerMoleculeChanged(this.uniqueId);
     }
 
     /**
@@ -2536,8 +2539,6 @@ export class MoorhenMolecule {
      */
     async undo(): Promise<void> {
         await this.workerCommand.undo(this.molNo);
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
         return this.redraw();
     }
 
@@ -2546,8 +2547,6 @@ export class MoorhenMolecule {
      */
     async redo(): Promise<void> {
         await this.workerCommand.redo(this.molNo);
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
         return this.redraw();
     }
 
@@ -2744,8 +2743,6 @@ export class MoorhenMolecule {
         if (redraw) {
             await this.redraw();
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
     }
 
     /**
@@ -2876,8 +2873,6 @@ export class MoorhenMolecule {
         if (redraw) {
             await this.redraw();
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "refine", cid)
     }
 
     /**
@@ -2894,8 +2889,6 @@ export class MoorhenMolecule {
         if (redraw) {
             await this.redraw();
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "refine", `//${chainId}/${start}-${stop}`)
     }
 
     /**
@@ -2928,8 +2921,6 @@ export class MoorhenMolecule {
         const newMolecule = await this.copyFragmentForRefinement(cidList, activeMap, redraw, redrawFragmentFirst);
         await newMolecule.animateRefine(50, 30, 50);
         await this.mergeFragmentFromRefinement(cidList.join("||"), newMolecule, true, true);
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "refine", cidList.join("||"))
     }
     
 
@@ -2967,8 +2958,6 @@ export class MoorhenMolecule {
             await this.redraw();
         }
 
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "delete", cid)
 
         return result;
     }
@@ -2989,8 +2978,6 @@ export class MoorhenMolecule {
             await this.redraw();
             await this.centreOn("/*/*/*/*", true);
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
     }
 
     /**
@@ -3108,8 +3095,6 @@ export class MoorhenMolecule {
         } else {
             console.warn("Something went wrong when finding ligands...");
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "add")
         return newMolecules;
     }
 

@@ -19,6 +19,12 @@
  *    belongs to is known from {@link MoleculeRevisions.bind}, which a molecule calls when the worker numbers it;
  *  - anything else calls {@link MoleculeRevisions.recordChange} with the molecule.
  *
+ * It is also where the rest of Moorhen learns that a molecule changed ({@link MoleculeRevisions.onChangeResolved}):
+ * told once a change is resolved, which is when both copies hold the changed atoms and the worker has answered for
+ * its own. Not when the change is made: what listens draws the molecule again, from the gemmi structure (sequences,
+ * ligands) and from the worker (validation), and one of the two does not have the atoms yet. So nothing that
+ * changes a molecule needs to say so itself.
+ *
  * Counted per molecule object, not per unique id (a restored session gives a new molecule object the id it was
  * saved with) and not per worker number (the worker gives the number of a closed molecule to a new one).
  */
@@ -36,6 +42,29 @@ export class MoleculeRevisions<Molecule extends object = object> {
     private readonly molNos = new WeakMap<Molecule, number>();
     /** The molecules in the worker whose copy there is stale, in the order they became so */
     private readonly staleInWorker = new Set<Molecule>();
+
+    /** The revision each molecule's listeners were last told of; 0, the atoms it was made with, until then */
+    private readonly told = new WeakMap<Molecule, number>();
+    /** The revision of the structure the worker was sent and has not answered for ({@link sentToWorker}) */
+    private readonly unanswered = new WeakMap<Molecule, number>();
+
+    /**
+     * Called when a change to a molecule's atoms is resolved: both copies are at the molecule's revision, and the
+     * worker has answered for the structure it was sent, if it was. Once per revision that gets there (changes made
+     * one after the other before the copies meet are told as one), and not for the atoms a molecule is made with.
+     * Set by the instance, which tells whoever listens for molecule changes.
+     */
+    onChangeResolved: ((molecule: Molecule, revision: number) => void) | null = null;
+
+    /** Tells {@link onChangeResolved}, if the molecule's last change is resolved and was not told yet */
+    private tellIfResolved(molecule: Molecule): void {
+        const revision = this.get(molecule);
+        if ((this.told.get(molecule) ?? 0) === revision) return;
+        if (this.isStale(molecule, "gemmi") || this.isStale(molecule, "worker")) return;
+        if (this.unanswered.get(molecule) === revision) return;
+        this.told.set(molecule, revision);
+        this.onChangeResolved?.(molecule, revision);
+    }
 
     private copiesOf(molecule: Molecule): CopyRevisions {
         let copies = this.copies.get(molecule);
@@ -66,6 +95,8 @@ export class MoleculeRevisions<Molecule extends object = object> {
         this.counts.set(molecule, revision);
         this.copiesOf(molecule)[changedCopy] = revision;
         this.noteWorkerCopy(molecule);
+        // Resolved already when the molecule has one copy only: a gemmi structure the worker does not have
+        this.tellIfResolved(molecule);
         return revision;
     }
 
@@ -76,6 +107,26 @@ export class MoleculeRevisions<Molecule extends object = object> {
     markCurrent(molecule: Molecule, copy: MoleculeCopy, revision: number = this.get(molecule)): void {
         this.copiesOf(molecule)[copy] = revision;
         this.noteWorkerCopy(molecule);
+        this.tellIfResolved(molecule);
+    }
+
+    /**
+     * The worker was sent the gemmi structure at this revision, as a command queued ahead of whatever follows: its
+     * copy is at that revision for every command queued from here on ({@link markCurrent}), but the change is not
+     * resolved until the worker has answered ({@link workerAnswered}).
+     */
+    sentToWorker(molecule: Molecule, revision: number = this.get(molecule)): void {
+        this.unanswered.set(molecule, revision);
+        this.markCurrent(molecule, "worker", revision);
+    }
+
+    /**
+     * The worker answered for the structure it was sent at this revision. If it refused it, the caller has first
+     * said which revision the worker's copy is at ({@link markCurrent}).
+     */
+    workerAnswered(molecule: Molecule, revision: number): void {
+        if (this.unanswered.get(molecule) === revision) this.unanswered.delete(molecule);
+        this.tellIfResolved(molecule);
     }
 
     /**

@@ -21,7 +21,6 @@ const apresEdit = (molecule: moorhen.Molecule, moorhenInstance: MoorhenInstance 
     molecule.redraw()
     moorhenInstance.dispatch( setHoveredAtom({ molecule: null, cid: null,  atomInfo: null }) )
     moorhenInstance.dispatch( triggerUpdate(molecule.molNo) )
-    moorhenInstance.triggerMoleculeChanged(molecule.uniqueId, "refine");
 }
 
 

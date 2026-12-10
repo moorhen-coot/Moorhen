@@ -76,7 +76,6 @@ export const MoorhenMutateButton = (props: ContextButtonProps) => {
                     props.setDefaultActionButtonSettings({ key: "mutate", value: newValue });
                 },
             }}
-            onExit={() => moorhenInstance.triggerMoleculeChanged(props.selectedMolecule.uniqueId, "modify")}
             {...props}
         />
     );

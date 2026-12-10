@@ -38,7 +38,6 @@ export const AddWaters = () => {
         const selectedMolecule = molecules.find(molecule => molecule.molNo === moleculeMolNo);
         await selectedMolecule.redraw();
         dispatch(triggerUpdate(moleculeMolNo));
-        moorhenInstance.triggerMoleculeChanged(selectedMolecule.uniqueId, "refine");
     };
 
     return (

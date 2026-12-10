@@ -33,7 +33,6 @@ export const fillPartialResidue = async (
     }
     await selectedMolecule.redraw();
     dispatch(triggerUpdate(selectedMolecule.molNo));
-    moorhenInstance.triggerMoleculeChanged(selectedMolecule.uniqueId, "modify");
 };
 
 export const MoorhenFillMissingAtoms = (props) => {

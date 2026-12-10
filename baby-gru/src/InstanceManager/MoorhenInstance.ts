@@ -242,6 +242,12 @@ export class MoorhenInstance extends StoreExtension {
         this._menuSystem = menuSystem || null;
         this.containerRef = containerRef;
         this._userScene = new MoorhenUserSceneManager(this);
+        // The one place molecule-changed callbacks are fired from for a change of atoms: a molecule of this
+        // instance, once the change is resolved (its gemmi structure and the worker both have the atoms). Not a
+        // molecule made on the side (a fragment being refined, a copy not yet added), which nobody was shown
+        this.moleculeRevisions.onChangeResolved = molecule => {
+            if (this.getMolecule(molecule.uniqueId) === molecule) this.triggerMoleculeChanged(molecule.uniqueId, "modify");
+        };
     }
 
     /**
@@ -710,7 +716,6 @@ export class MoorhenInstance extends StoreExtension {
                     if (molecule) {
                         const coordData = typeof data === "string" ? data : await new Blob([data as BlobPart]).text();
                         await molecule.replaceModelWithCoordData(coordData);
-                        moorhenInstance.triggerMoleculeChanged(uniqueID, "modify");
                         return;
                     }
                     const map = moorhenInstance.getMap(uniqueID);
@@ -1900,8 +1905,15 @@ export class MoorhenInstance extends StoreExtension {
     private _moleculeChangedCallbacks: { [callbackUID: string]: { applyTo: string; callback: (moleculeUID: string, action?: moleculeChangeAction, cid?: string) => void } } = {};
 
     /**
-     * Register a callback that fires whenever a molecule changes (new, added,
-     * deleted, modified or refined).
+     * Register a callback that fires whenever a molecule changes.
+     *
+     * It fires by itself, with the action "modify", each time the atoms of one of the instance's molecules
+     * have changed and the change is resolved: the molecule on the main thread (its sequences, ligands and
+     * atoms) and the one in the worker both hold the new atoms, so a callback may read either. That is when the
+     * molecule is next read or drawn (`molecule.redraw()`), not when the command that changes it returns; several
+     * changes before that are told as one. Nothing that changes a molecule needs to call
+     * {@link triggerMoleculeChanged} for it. The other actions ("new", "add", "delete", "refine") and the CID
+     * are passed only by code that calls `triggerMoleculeChanged` itself.
      *
      * If `moleculeUID` is provided the callback only runs for that molecule;
      * otherwise it runs for any molecule change.
@@ -1926,7 +1938,9 @@ export class MoorhenInstance extends StoreExtension {
     }
 
     /**
-     * Notify all registered molecule-change callbacks that a molecule changed.
+     * Notify all registered molecule-change callbacks that a molecule changed. Not needed after a change to a
+     * molecule's atoms, which is told by itself (see {@link newMoleculeChangedCallback}): for what the atoms
+     * do not say, such as a molecule that was just added.
      *
      * `UIDorMolNo` can be either a molecule unique ID or a molecule number. When a
      * number is provided it is resolved to the current molecule unique ID before
@@ -1934,6 +1948,8 @@ export class MoorhenInstance extends StoreExtension {
      *
      * @param UIDorMolNo - The unique ID (string) or molecule number (number) of the
      * molecule that changed.
+     * A callback that throws is logged and does not stop the others.
+     *
      * @param action - Optional change action ("new", "add", "delete", "modify", "refine").
      * @param cid - Optional CID of the region that changed.
      */
@@ -1945,7 +1961,13 @@ export class MoorhenInstance extends StoreExtension {
 
         Object.values(this._moleculeChangedCallbacks).forEach(callbackInfo => {
             if (callbackInfo.applyTo === "any" || callbackInfo.applyTo === resolvedMoleculeUID) {
-                callbackInfo.callback(resolvedMoleculeUID, action, cid);
+                // Called from where the molecule is updated: what a listener throws must stop neither that nor
+                // the other listeners
+                try {
+                    callbackInfo.callback(resolvedMoleculeUID, action, cid);
+                } catch (err) {
+                    console.error(`A molecule-changed callback failed for molecule ${resolvedMoleculeUID}`, err);
+                }
             }
         });
     }
@@ -2126,9 +2148,6 @@ export class MoorhenInstance extends StoreExtension {
                 onCommandStart: () => {
                     if (!this.store.getState().generalStates.jobProgress) this.dispatch(toggleCootCommandStart());
                 },
-                // onMoleculeChanged: (cootMolNo: number) => {
-                //     this.triggerMoleculeChanged(cootMolNo);
-                // },
             });
             // Only when it changes: called twice per command, and each dispatch notifies every subscriber.
             // Kept on while a task shows its progress: its worker queue empties for a moment between
