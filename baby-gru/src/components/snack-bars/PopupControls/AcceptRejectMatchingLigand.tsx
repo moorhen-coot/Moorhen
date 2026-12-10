@@ -2,7 +2,8 @@ import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useEffect, useRef } from "react";
 import { MoorhenButton } from "@/components/inputs/MoorhenButton/MoorhenButton";
 import { enqueueSnackbar } from "@/store";
-import { useCommandCentre } from "../../../InstanceManager";
+import { useMoorhenInstance } from "../../../InstanceManager";
+import { CootCommandError } from "@/InstanceManager/CommandCentre/CootCommandError";
 import { setShownControl } from "../../../store/globalUISlice";
 import { triggerUpdate } from "../../../store/moleculeMapUpdateSlice";
 import { moorhen } from "../../../types/moorhen";
@@ -12,7 +13,7 @@ export const AcceptRejectMatchingLigand = () => {
     const copyMovingMoleculeRef = useRef<moorhen.Molecule | null>(null);
 
     const dispatch = useDispatch();
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
 
     const isDark = useSelector((state: moorhen.State) => state.sceneSettings.isDark);
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
@@ -34,17 +35,20 @@ export const AcceptRejectMatchingLigand = () => {
 
         copyMovingMoleculeRef.current = await movingMolecule.copyFragmentUsingCid(props.movingLigandCid, false);
 
-        const result = (await commandCentre.current.cootCommand(
-            {
-                command: "match_ligand_torsions_and_position_using_cid",
-                commandArgs: [copyMovingMoleculeRef.current.molNo, referenceMolecule.molNo, props.refLigandCid],
-                returnType: "boolean",
-            },
-            false
-        )) as moorhen.WorkerResponse<boolean>;
+        let matched = false;
+        try {
+            matched = await moorhenInstance.workerCommand.match_ligand_torsions_and_position_using_cid(
+                copyMovingMoleculeRef.current.molNo,
+                referenceMolecule.molNo,
+                props.refLigandCid
+            );
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
+            console.warn(err);
+        }
 
-        console.log("match result", result);
-        if (result.data.result.result) {
+        console.log("match result", matched);
+        if (matched) {
             copyMovingMoleculeRef.current.setAtomsDirty(true);
             await copyMovingMoleculeRef.current.fetchIfDirtyAndDraw("ligands");
             await copyMovingMoleculeRef.current.centreOn("/*/*/*/*", true, true);
@@ -82,14 +86,7 @@ export const AcceptRejectMatchingLigand = () => {
             await copyMovingMoleculeRef.current.delete();
         }
 
-        await commandCentre.current.cootCommand(
-            {
-                command: "end_delete_closed_molecules",
-                commandArgs: [],
-                returnType: "void",
-            },
-            false
-        );
+        await moorhenInstance.workerCommand.end_delete_closed_molecules();
 
         dispatch(setShownControl(null));
     }, []);

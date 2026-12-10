@@ -1,8 +1,9 @@
 
 import { useSelector } from "react-redux";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { MoorhenStack } from "@/components/interface-base";
-import { useCommandCentre } from "../../../../InstanceManager";
+import { useMoorhenInstance } from "../../../../InstanceManager";
+import { LatestRun } from "../../../../InstanceManager/CommandCentre/LatestRun";
 import { moorhen } from "../../../../types/moorhen";
 import { LigandInfo } from "../../../../utils/MoorhenMolecule";
 import { MoorhenLigandCard } from "../../MoorhenLigandCard";
@@ -16,54 +17,44 @@ export const MoorhenLigandList = (props: {
 }) => {
     const updateMolNo = useSelector((state: moorhen.State) => state.moleculeMapUpdate.moleculeUpdate.molNo);
     const updateSwitch = useSelector((state: moorhen.State) => state.moleculeMapUpdate.moleculeUpdate.switch);
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
 
     const [ligandList, setLigandList] = useState<LigandInfo[]>(null);
+    // Re-listed after every edit of the molecule: only the latest listing is wanted, one LatestRun per list
+    const instanceId = useId();
+    const [listRun] = useState(() => new LatestRun(`ligand-list:${instanceId}`));
 
     async function updateLigandList() {
         props.setBusy?.(true);
-        if (props.molecule.gemmiStructure === null || props.molecule.atomsDirty || props.molecule.ligands === null) {
-            await props.molecule.updateAtoms();
-        }
-        if (props.molecule.gemmiStructure === null || props.molecule.ligands === null) {
-            return;
-        }
+        await listRun.run(async options => {
+            if (props.molecule.gemmiStructure === null || props.molecule.atomsDirty || props.molecule.ligands === null) {
+                await props.molecule.updateAtoms();
+            }
+            if (props.molecule.gemmiStructure === null || props.molecule.ligands === null) {
+                return;
+            }
 
-        const ligandList: LigandInfo[] = [];
+            const ligandList: LigandInfo[] = [];
 
-        for (const ligand of props.molecule.ligands) {
-            const svg = await props.molecule.getLigandSVG(ligand.resName, true);
-            const chemCompInfo = await commandCentre.current.cootCommand(
-                    {
-                        returnType: "string_string_pair_vector",
-                        command: "get_gphl_chem_comp_info",
-                        commandArgs: [ligand.resName, props.molecule.molNo],
-                    },
-                    false
-                ) as moorhen.WorkerResponse<{ first: string; second: string }[]>;
+            for (const ligand of props.molecule.ligands) {
+                const svg = await props.molecule.getLigandSVG(ligand.resName, true);
+                const chemCompInfo = await moorhenInstance.workerCommand.get_gphl_chem_comp_info(ligand.resName, props.molecule.molNo, options);
+                const smiles = await moorhenInstance.workerCommand.get_SMILES_for_residue_type(ligand.resName, props.molecule.molNo, options);
+                const flev_svg = await props.molecule.getFLEVSVG(ligand.cid);
 
-            const smilesInfo = await commandCentre.current.cootCommand(
-                    {
-                        returnType: "string",
-                        command: "get_SMILES_for_residue_type",
-                        commandArgs: [ligand.resName, props.molecule.molNo],
-                    },
-                    false
-                ) as moorhen.WorkerResponse<string>;
-            const flev_svg = await props.molecule.getFLEVSVG(ligand.cid);
+                ligandList.push({
+                    svg,
+                    smiles,
+                    chem_comp_info: chemCompInfo,
+                    flev_svg,
+                    ...ligand,
+                });
+                // console.log('Ligand gphl :', chemCompInfo);
+            }
 
-            ligandList.push({
-                svg,
-                smiles: smilesInfo.data.result.result,
-                chem_comp_info: chemCompInfo.data.result.result,
-                flev_svg,
-                ...ligand,
-            });
-            // console.log('Ligand gphl :', chemCompInfo);
-        }
-        
-        setLigandList(ligandList);
-        props.setBusy?.(false);
+            setLigandList(ligandList);
+            props.setBusy?.(false);
+        });
     }
 
     useEffect(() => {

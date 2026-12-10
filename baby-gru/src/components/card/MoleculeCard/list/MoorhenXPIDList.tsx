@@ -1,14 +1,15 @@
 import { MoorhenLinearProgress } from "@/components/icons"
 import { useDispatch, useSelector } from "react-redux";
 import { SOURCE_XPID, TAG_MOLECULE, TAG_SOURCE } from "../../../../utils/tags";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { MoorhenButton, MoorhenColourPicker } from "@/components/inputs";
 import { MoorhenAccordion, MoorhenInfoCard, MoorhenStack } from "@/components/interface-base";
 import { moorhen } from "../../../../types/moorhen";
 import { MoorhenToggle } from "@/components/inputs/MoorhenToggle/Toggle"
 import type { RootState } from "@/store";
 import { addVector, addVectors, removeVectorById, removeVectorsByIds, MoorhenVector } from "../../../../store/vectorsSlice";
-import { useCommandCentre, useMoorhenInstance } from "../../../../InstanceManager";
+import { useMoorhenInstance } from "../../../../InstanceManager";
+import { LatestRun } from "../../../../InstanceManager/CommandCentre/LatestRun";
 
 export interface MoorhenXPIDResult {
     H_atom : string
@@ -113,7 +114,9 @@ export const MoorhenXPIDList = (props: {
     const [xpidList, setXpidList] = useState<MoorhenXPIDResult[] | null>(null);
     const [xpidFirstVisibleIndex, setXpidFirstVisibleIndex] = useState(0);
     const xpidVirtualListRef = useRef<HTMLDivElement | null>(null);
-    const commandCentre = useCommandCentre();
+    // Detected again after every edit of the molecule: only the latest detection is wanted, one LatestRun per list
+    const instanceId = useId();
+    const [detectRun] = useState(() => new LatestRun(`xpid-list:${instanceId}`));
     const moorhenGlobalInstance = useMoorhenInstance();
 
     const ids = useMemo(
@@ -178,27 +181,20 @@ export const MoorhenXPIDList = (props: {
     const validate = async () => {
         props.setBusy?.(true);
         try {
-            const ligandDicts = await getXpidMoleculeDictionaries(props.molecule);
-            const coordString = props.molecule.gemmiStructure && !props.molecule.gemmiStructure.isDeleted()
-                ? props.molecule.gemmiStructure.as_string()
-                : null;
-            const response = (await commandCentre.current.cootCommand(
-                {
-                    returnType: "string",
-                    command: "shim_detect_xhpi_interactions",
-                    commandArgs: [props.molecule.molNo, ligandDicts, coordString],
-                },
-                false
-            )) as moorhen.WorkerResponse<string>;
-            if (response.data.result.status !== "Completed") {
-                throw new Error(`XPID failed with status ${response.data.result.status}`);
-            }
-            // Rows already drawn are recognised by their vector id: nothing else to restore
-            setXpidList(JSON.parse(response.data.result.result) as MoorhenXPIDResult[]);
-            setXpidFirstVisibleIndex(0);
-            if (xpidVirtualListRef.current) {
-                xpidVirtualListRef.current.scrollTop = 0;
-            }
+            // A detection squashed by a newer one resolves once that one is shown
+            await detectRun.run(async options => {
+                const ligandDicts = await getXpidMoleculeDictionaries(props.molecule);
+                const coordString = props.molecule.gemmiStructure && !props.molecule.gemmiStructure.isDeleted()
+                    ? props.molecule.gemmiStructure.as_string()
+                    : null;
+                const interactions = await moorhenGlobalInstance.workerCommand.detect_xhpi_interactions(props.molecule.molNo, ligandDicts, coordString, options);
+                // Rows already drawn are recognised by their vector id: nothing else to restore
+                setXpidList(interactions as MoorhenXPIDResult[]);
+                setXpidFirstVisibleIndex(0);
+                if (xpidVirtualListRef.current) {
+                    xpidVirtualListRef.current.scrollTop = 0;
+                }
+            });
         } finally {
             props.setBusy?.(false);
         }

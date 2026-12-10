@@ -1,6 +1,5 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useCommandCentre } from "../../InstanceManager";
 import { triggerRedrawEnv } from "../../store/glRefSlice";
 import { triggerUpdate } from "../../store/moleculeMapUpdateSlice";
 import { moorhen } from "../../types/moorhen";
@@ -24,7 +23,6 @@ export const SetOccupancy = () => {
     const [selectionType, setSelectionType] = useState<string>("ligand");
     const [selectedModel, setSelectedModel] = useState<number | number>(null);
     const [occupancy, setOccupancy] = useState<number>(1.0);
-    const commandCentre = useCommandCentre();
 
     const menuItemText = "Set occupancy...";
 
@@ -82,14 +80,7 @@ export const SetOccupancy = () => {
 
         const isValid = cid && (await selectedMolecule.isValidSelection(cid));
         if (isValid) {
-            await commandCentre.current.cootCommand(
-                {
-                    command: "set_occupancy",
-                    commandArgs: [selectedMolecule.molNo, cid, occupancy],
-                    returnType: "status",
-                },
-                false
-            );
+            await selectedMolecule.moorhenInstance.workerCommand.set_occupancy(selectedMolecule.molNo, cid, occupancy);
             dispatch(triggerUpdate(selectedMolecule.molNo));
             selectedMolecule.setAtomsDirty(true);
             await selectedMolecule.redraw();

@@ -6,6 +6,7 @@
  * must take the moment as an argument and resolve when it is finished rather than when it is
  * started. These are the two properties, plus the question of what gets left out.
  */
+import { WorkerWrapper } from "@/InstanceManager/CommandCentre/WorkerWrapper";
 import { describe, expect, it, jest } from "@jest/globals";
 import {
     contourMapsAtOrigin, followOrigin, redrawOriginRepresentations,
@@ -49,14 +50,22 @@ const moleculeStub = (flags: {
 const sceneOf = (
     mapDisplay: ReturnType<typeof mapDisplayStub> | null,
     molecules: ReturnType<typeof moleculeStub>[],
-): OriginFollowingScene => ({
-    molecules: molecules as never,
-    contourMaps: mapDisplay ? origin => mapDisplay.contourMapsAt(origin) : null,
-    commandCentre: {
-        cootCommand: async () => ({ data: { result: { result: { first: 0, second: "/1/A/42" } } } }),
-    } as never,
-    store: { getState: () => ({ sceneSettings: { origin: [0, 0, 0] } }) } as never,
-});
+): OriginFollowingScene => {
+    const scene: OriginFollowingScene = {
+        molecules: molecules as never,
+        contourMaps: mapDisplay ? origin => mapDisplay.contourMapsAt(origin) : null,
+        commandCentre: {
+            cootCommand: async () => ({ data: { result: { status: "Completed", result: { first: 0, second: "/1/A/42" } } } }),
+        } as never,
+        store: { getState: () => ({ sceneSettings: { origin: [0, 0, 0] } }) } as never,
+    };
+    // The molecules reach the worker through their instance's queue, over the scene's (replaceable) command centre
+    const workerCommand = new WorkerWrapper({
+        cootCommand: (...args) => (scene.commandCentre as unknown as { cootCommand: (...a: unknown[]) => never }).cootCommand(...args),
+    });
+    molecules.forEach(molecule => Object.assign(molecule, { moorhenInstance: { workerCommand } }));
+    return scene;
+};
 
 // Which maps are contoured, with what level and radius, and which are left alone (hidden, locked, on the GPU) is
 // the map display driver's (MapDisplayDriver.contourMapsAt, MapRepresentation.contourAround); here only that it is
@@ -116,7 +125,7 @@ describe("the representations drawn about the centre", () => {
         const molecule = moleculeStub({ symmetry: true, environment: true });
         const scene = sceneOf(null, [molecule]);
         (scene.commandCentre as unknown as { cootCommand: unknown }).cootCommand =
-            async () => ({ data: { result: { result: { first: -1, second: "" } } } });
+            async () => ({ data: { result: { status: "Completed", result: { first: -1, second: "" } } } });
         await redrawOriginRepresentations(scene, [0, 0, 0]);
         expect(molecule.calls).toEqual(["symmetry"]);
     });

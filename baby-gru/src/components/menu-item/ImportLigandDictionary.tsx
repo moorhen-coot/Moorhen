@@ -2,10 +2,10 @@ import { useDispatch, useSelector, useStore } from "react-redux";
 import { useCallback, useRef, useState } from "react";
 import { RootState, enqueueSnackbar } from "@/store/";
 import { parseCifDict } from "@/utils/FileLoading";
-import { useCommandCentre, useMoorhenInstance, usePaths } from "../../InstanceManager";
+import { useMoorhenInstance, usePaths } from "../../InstanceManager";
+import { CootCommandError } from "@/InstanceManager/CommandCentre/CootCommandError";
 import { triggerUpdate } from "../../store/moleculeMapUpdateSlice";
 import { addMolecule } from "../../store/moleculesSlice";
-import { libcootApi } from "../../types/libcoot";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenMolecule } from "../../utils/MoorhenMolecule";
 import { ALL_MOLECULES, readDictionary } from "../../utils/dictionaries";
@@ -35,7 +35,6 @@ const ImportLigandDictionary = (props: {
     const backgroundColor = useSelector((state: moorhen.State) => state.sceneSettings.backgroundColor);
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
     const moorhenInstance = useMoorhenInstance();
-    const commandCentre = moorhenInstance.commandCentre;
     const {
         createInstance,
         setCreateInstance,
@@ -84,17 +83,22 @@ const ImportLigandDictionary = (props: {
 
             if (createRef.current&&createInstance) {
                 const instanceName = tlc;
-                const result = (await commandCentre.cootCommand(
-                    {
-                        returnType: "status",
-                        command: "get_monomer_and_position_at",
-                        commandArgs: [instanceName, selectedMoleculeIndex, ...originState.map(coord => -coord)],
-                    },
-                    true
-                )) as moorhen.WorkerResponse<number>;
-                if (result.data.result.status === "Completed") {
+                let monomerMolNo: number | null = null;
+                try {
+                    monomerMolNo = await moorhenInstance.workerCommand.get_monomer_and_position_at(
+                        instanceName,
+                        selectedMoleculeIndex,
+                        -originState[0],
+                        -originState[1],
+                        -originState[2]
+                    );
+                } catch (err) {
+                    if (!(err instanceof CootCommandError)) throw err;
+                    console.warn(err);
+                }
+                if (monomerMolNo !== null) {
                     newMolecule = new MoorhenMolecule(moorhenInstance);
-                    newMolecule.molNo = result.data.result.result;
+                    newMolecule.molNo = monomerMolNo;
                     newMolecule.name = instanceName;
                     newMolecule.setBackgroundColour(backgroundColor);
                     newMolecule.defaultBondOptions.smoothness = defaultBondSmoothness;
@@ -118,7 +122,7 @@ const ImportLigandDictionary = (props: {
 
             [...new Set(molNosToUpdate)].map(molNo => dispatch(triggerUpdate(molNo)));
         },
-        [moleculeSelectValueRef, createRef, molecules, commandCentre, tlc, backgroundColor, defaultBondSmoothness, addToMoleculeValueRef, createInstance]
+        [moleculeSelectValueRef, createRef, molecules, moorhenInstance, tlc, backgroundColor, defaultBondSmoothness, addToMoleculeValueRef, createInstance]
     );
 
     const popoverContent = (
@@ -185,7 +189,7 @@ const ImportLigandDictionary = (props: {
 };
 
 export const SMILESToLigand = () => {
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
     const [smile, setSmile] = useState<string>("");
     const [tlc, setTlc] = useState<string>("NewLig");
     const [createInstance, setCreateInstance] = useState<boolean>(true);
@@ -255,15 +259,7 @@ export const SMILESToLigand = () => {
             return;
         }
 
-        const response = (await commandCentre.current.cootCommand(
-            {
-                command: "smiles_to_pdb",
-                commandArgs: [smilesText, tlc, n_conformer, n_iteration],
-                returnType: "str_str_pair",
-            },
-            true
-        )) as moorhen.WorkerResponse<libcootApi.PairType<string, string>>;
-        const result = response.data.result.result.second;
+        const result = await moorhenInstance.workerCommand.get_pdb_from_smiles(smilesText, tlc, n_conformer, n_iteration);
 
         if (result) {
             return result;

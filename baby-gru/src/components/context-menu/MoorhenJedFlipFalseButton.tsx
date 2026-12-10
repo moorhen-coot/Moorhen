@@ -4,24 +4,8 @@ import { useMoorhenInstance } from "@/hooks";
 
 export const MoorhenJedFlipFalseButton = (props: ContextButtonProps) => {
     const moorhenInstance = useMoorhenInstance();
-    const getCootCommandInput = (
-        selectedMolecule: moorhen.Molecule,
-        chosenAtom: moorhen.ResidueSpec,
-        localParameters?: string
-    ): moorhen.cootCommandKwargs => {
-        return {
-            message: "coot_command",
-            returnType: "status",
-            command: "jed_flip",
-            commandArgs: [
-                selectedMolecule.molNo,
-                `//${chosenAtom.chain_id}/${chosenAtom.res_no}/${chosenAtom.atom_name}${
-                    chosenAtom.alt_conf === "" ? "" : ":" + chosenAtom.alt_conf
-                }`,
-                false,
-            ],
-            changesMolecules: [selectedMolecule.molNo],
-        };
+    const editCommand = (selectedMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
+        return selectedMolecule.moorhenInstance.workerCommand.jed_flip(selectedMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}/${chosenAtom.atom_name}${chosenAtom.alt_conf === "" ? "" : ":" + chosenAtom.alt_conf}`, false);
     };
 
     return (
@@ -35,7 +19,7 @@ export const MoorhenJedFlipFalseButton = (props: ContextButtonProps) => {
             }
             ligandOnly={true}
             toolTipLabel="JED Flip: wag the tail"
-            cootCommandInput={getCootCommandInput(props.selectedMolecule, props.chosenAtom)}
+            editCommand={editCommand}
             onExit={() => moorhenInstance.triggerMoleculeChanged(props.selectedMolecule.uniqueId, "modify")}
             {...props}
         />
