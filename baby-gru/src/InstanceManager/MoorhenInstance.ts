@@ -73,6 +73,12 @@ import type { AppDispatch, MoorhenReduxStoreType } from "@/store/MoorhenReduxSto
 
 
 /**
+ * What `MoorhenInstance.files.save` writes: a molecule as `"mmcif"` or `"pdb"` text, a map as the bytes of a
+ * CCP4/MRC `"map"` file.
+ */
+export type SaveFormat = "mmcif" | "pdb" | "map";
+
+/**
  * Result of a file-loading operation: one entry per successfully loaded file,
  * describing the kind of object created and how to refer to it afterwards.
  * @property {string} type - "molecule" when a model was loaded, "map" when a map was loaded
@@ -159,7 +165,7 @@ export type moleculeChangeAction = "new" | "add" | "delete" | "modify" | "refine
  *
  * High-level operations are grouped behind getters that each return an object of
  * related methods:
- * - `files` - loading molecules and maps (from files, URLs, strings or SMILES), and saving molecules
+ * - `files` - loading molecules and maps (from files, URLs, strings or SMILES), and saving them
  * - `session` - restoring data from a saved session
  * - `representation` - creating, editing, deleting and styling representations
  *
@@ -530,7 +536,7 @@ export class MoorhenInstance extends StoreExtension {
      *
      * The loading methods return a {@link LoadFilesResult}: one entry per successfully
      * loaded file. Loaded objects are automatically added to the store and drawn.
-     * `save` gives a loaded molecule back as a file.
+     * `save` gives a loaded molecule or map back as a file.
      */
     public get files() {
         const moorhenInstance = this;
@@ -722,10 +728,11 @@ export class MoorhenInstance extends StoreExtension {
             },
 
             /**
-             * A loaded molecule as a file, in its current state: what a host stores, or sends back to where the
-             * model came from.
+             * A loaded molecule or map as a file, in its current state: what a host stores, or sends back to
+             * where the data came from.
              *
-             * By default an mmCIF file, the one Moorhen writes everywhere (downloads, sessions, backups):
+             * A molecule is by default an mmCIF file, the one Moorhen writes everywhere (downloads, sessions,
+             * backups):
              * - a molecule whose atoms have not changed is the file it was read from;
              * - one whose atoms changed keeps what its file said beside the atoms (cell, entities, sequences,
              *   citations...), is named as edited by Moorhen (`_software`), and no longer has the tables that
@@ -736,27 +743,41 @@ export class MoorhenInstance extends StoreExtension {
              * `format: "pdb"` gives a PDB file of the atoms instead, as Coot writes it: nothing of the above,
              * and no dictionaries. Residue names longer than three characters do not fit that format.
              *
-             * Maps cannot be saved yet.
+             * A map is a CCP4/MRC map file (`format: "map"`), whatever it was read from: the map as Coot
+             * holds it, not the reflection data of an MTZ.
              *
-             * @param uniqueID - The unique ID of the molecule, as returned by `loadFiles`.
-             * @param options.format - `"mmcif"` (default) or `"pdb"`.
-             * @returns A promise that resolves to the text of the file, and rejects if there is no such molecule.
+             * The format need not be given. Giving it says what is expected back, text or bytes, and the call
+             * rejects if the object is not of that kind.
+             *
+             * @param uniqueID - The unique ID of the molecule or map, as returned by `loadFiles`.
+             * @param options.format - `"mmcif"` (default for a molecule) or `"pdb"`; `"map"` for a map.
+             * @returns A promise that resolves to the contents of the file, text for a molecule and bytes for a
+             * map, and rejects if there is no such molecule or map, or if it cannot be saved in that format.
              * @example
-             * const mmcif = await instance.files.save(moleculeID);
+             * const mmcif = await instance.files.save(moleculeID, { format: "mmcif" });
              * await fetch(`${jobUrl}/model.mmcif`, { method: "PUT", body: mmcif });
+             * const map = await instance.files.save(mapID, { format: "map" });
              */
-            async save(uniqueID: string, options: { format?: "mmcif" | "pdb" } = {}): Promise<string> {
+            save: (async (uniqueID: string, options: { format?: SaveFormat } = {}): Promise<string | Uint8Array> => {
                 return execWhenReady(async () => {
+                    const { format } = options;
                     const molecule = moorhenInstance.getMolecule(uniqueID);
-                    if (!molecule) {
-                        if (moorhenInstance.getMap(uniqueID)) throw new Error(`${uniqueID} is a map: maps cannot be saved yet`);
-                        throw new Error(`No molecule with uniqueID ${uniqueID}`);
+                    if (molecule) {
+                        if (format === "pdb") return molecule.getAtoms("pdb");
+                        if (format === undefined || format === "mmcif") return molecule.writeStructure();
+                        throw new Error(`Molecule ${molecule.name} is saved as "mmcif" or "pdb", not as "${format}"`);
                     }
-                    const format = options.format ?? "mmcif";
-                    if (format === "pdb") return molecule.getAtoms("pdb");
-                    if (format !== "mmcif") throw new Error(`A molecule is saved as "mmcif" or "pdb", not as "${format}"`);
-                    return molecule.writeStructure();
+                    const map = moorhenInstance.getMap(uniqueID);
+                    if (map) {
+                        if (format === undefined || format === "map") return new Uint8Array(await workerCommand.get_map(map.molNo));
+                        throw new Error(`Map ${map.name} is saved as "map", not as "${format}"`);
+                    }
+                    throw new Error(`No molecule or map with uniqueID ${uniqueID}`);
                 });
+            }) as {
+                (uniqueID: string, options: { format: "mmcif" | "pdb" }): Promise<string>;
+                (uniqueID: string, options: { format: "map" }): Promise<Uint8Array>;
+                (uniqueID: string, options?: { format?: SaveFormat }): Promise<string | Uint8Array>;
             },
 
             /**

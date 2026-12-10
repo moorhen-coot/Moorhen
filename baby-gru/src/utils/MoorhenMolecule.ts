@@ -170,6 +170,13 @@ export class MoorhenMolecule {
     gemmiStructure: gemmi.Structure;
     private _numberOfModels: number;
     gemmiDocument: gemmi.cifDocument;
+    /**
+     * The {@link revision} at which the structure and its document were read from a file. At another revision the
+     * atoms have changed since, and the file written says so ({@link writeStructure}).
+     */
+    private fileRevision = 0;
+    /** The revision of an edited structure the worker could not read ({@link sendGemmiStructureToWorker}) */
+    private workerRefusedRevision: number | null = null;
     sequences: Sequence[];
     representations: moorhen.MoleculeRepresentation[];
     ligands: LigandInfo[];
@@ -476,14 +483,16 @@ export class MoorhenMolecule {
             return;
         }
         const revision = this.revision;
-        const text =
-            this.coordsFormat === "mmcif"
-                ? window.gemmiModule.get_mmcif_string_from_gemmi_struct(this.gemmiStructure)
-                : window.gemmiModule.get_pdb_string_from_gemmi_struct(this.gemmiStructure);
-        // Now, not on the reply: the command is queued ahead of whatever follows, so the worker's copy is at this
-        // revision for every command queued from here on
-        this.revisions.markCurrent(this, "worker", revision);
+        // Refused already: not sent again until the structure changes
+        if (this.workerRefusedRevision === revision) return;
         try {
+            const text =
+                this.coordsFormat === "mmcif"
+                    ? window.gemmiModule.get_mmcif_string_from_gemmi_struct(this.gemmiStructure)
+                    : window.gemmiModule.get_pdb_string_from_gemmi_struct(this.gemmiStructure);
+            // Now, not on the reply: the command is queued ahead of whatever follows, so the worker's copy is at
+            // this revision for every command queued from here on
+            this.revisions.markCurrent(this, "worker", revision);
             // The generic command: the typed one reports a change, and this is the worker catching up with one
             await this.workerCommand.command({
                 command: "replace_molecule_by_model_from_string",
@@ -493,6 +502,16 @@ export class MoorhenMolecule {
             void this.refreshMissingDictionaries();
         } catch (err) {
             console.error(`Molecule ${this.name}: the worker could not read the edited structure`, err);
+            // The worker still has the atoms from before the edit, and is not said to have these: its copy is at
+            // the revision before, unless a command has changed its atoms since
+            this.workerRefusedRevision = revision;
+            if (this.revision === revision) this.revisions.markCurrent(this, "worker", revision - 1);
+            this.store.dispatch(
+                enqueueSnackbar({
+                    message: `The change made to ${this.name} could not be given to Coot: its commands still run on the atoms from before`,
+                    variant: "warning",
+                })
+            );
         }
     }
 
@@ -538,8 +557,50 @@ export class MoorhenMolecule {
      * @param {string} coordData - The coord data for new model
      */
     async replaceModelWithCoordData(coordData: string): Promise<void> {
-        // Rejects with a CootCommandError if Coot cannot read it
-        await this.workerCommand.replace_molecule_by_model_from_string(this.molNo, coordData);
+        // The file is exchanged whole, not its atoms alone: the structure and the document are read from the new
+        // text, as at load, so that what the molecule writes is the new file and not the new atoms in the old one.
+        // Before the worker is given the text: the backup that journaling the command can make is then written
+        // from the new file already. The old ones are kept until the worker has accepted it.
+        const previous = { structure: this.gemmiStructure, document: this.gemmiDocument, coordsFormat: this.coordsFormat, fileRevision: this.fileRevision };
+        this.gemmiStructure = null;
+        this.gemmiDocument = null;
+        try {
+            this.gemmiDocument = readGemmiCifDocument(coordData);
+        } catch (err) {
+            // Not CIF: a PDB file
+        }
+        this.coordsFormat = this.gemmiDocument ? "mmcif" : "pdb";
+        try {
+            await this.updateGemmiStructure(coordData);
+        } catch (err) {
+            // As at load: Coot may read what gemmi cannot. The structure is then made from the worker's text
+            console.warn(`Replacing ${this.name}: gemmi could not read the new coordinates`, err);
+        }
+        // An edit of the old structure the worker was not given yet is of no use to it now
+        if (this.workerCopyStale) this.revisions.markCurrent(this, "worker");
+        // The revision the command raises the molecule to is the one of this file
+        this.fileRevision = this.revision + 1;
+        try {
+            // Rejects with a CootCommandError if Coot cannot read it
+            await this.workerCommand.replace_molecule_by_model_from_string(this.molNo, coordData);
+        } catch (err) {
+            // The molecule is as it was
+            this.freeGemmiStructure();
+            this.freeGemmiDocument();
+            this.gemmiStructure = previous.structure;
+            this.gemmiDocument = previous.document;
+            this.coordsFormat = previous.coordsFormat;
+            this.fileRevision = previous.fileRevision;
+            this.cachedGemmiAtoms = null;
+            if (this.gemmiStructure && !this.gemmiStructure.isDeleted()) {
+                this.parseSequences();
+                void this.updateLigands();
+            }
+            throw err;
+        }
+        if (previous.structure && !previous.structure.isDeleted()) previous.structure.delete();
+        if (previous.document && !previous.document.isDeleted()) previous.document.delete();
+        await this.readDictionariesOfFileOrWarn();
         // as these call are often chained, we should do the trigger refine from the caller, not here
         // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "new"));
         await this.redraw();
@@ -966,6 +1027,7 @@ export class MoorhenMolecule {
         }
         this.revisions.unbind(this);
         this.freeGemmiStructure();
+        this.freeGemmiDocument();
     }
 
     /**
@@ -976,6 +1038,7 @@ export class MoorhenMolecule {
         this.closeRecord();
         this.revisions.unbind(this);
         this.freeGemmiStructure();
+        this.freeGemmiDocument();
     }
 
     /**
@@ -992,6 +1055,14 @@ export class MoorhenMolecule {
             this.gemmiStructure.delete();
         }
         this.gemmiStructure = null;
+    }
+
+    /** Free the document the molecule was read from and drop the reference to it, as {@link freeGemmiStructure} */
+    private freeGemmiDocument(): void {
+        if (this.gemmiDocument && !this.gemmiDocument.isDeleted()) {
+            this.gemmiDocument.delete();
+        }
+        this.gemmiDocument = null;
     }
 
     /** No more record for this molecule, and none written back by a refresh still in flight */
@@ -1307,6 +1378,8 @@ export class MoorhenMolecule {
         options: { readDictionaries?: boolean } = {}
     ): Promise<moorhen.Molecule> {
         this.freeGemmiStructure();
+        // Of a file read into this molecule before: the document is the one of the file read now
+        this.freeGemmiDocument();
 
         if (MoorhenMolecule.isSmallMoleculeCif(coordData)) {
             coordData = await this.smallMoleculeCifToMMCif(coordData as string, name);
@@ -1330,7 +1403,8 @@ export class MoorhenMolecule {
                 gemmiParseError = err;
             }
             this.markGemmiStructureCurrent();
-            if (options.readDictionaries !== false) await this.readDictionariesOfFile();
+            this.fileRevision = this.revision;
+            if (options.readDictionaries !== false) await this.readDictionariesOfFileOrWarn();
             const readResult = await this.workerCommand.read_coords_string(coordData as string, this.name);
             this.molNo = readResult.first;
             this.coordsFormat = readResult.second as moorhen.coorFormats;
@@ -1456,7 +1530,8 @@ export class MoorhenMolecule {
         const dictionaries = new window.gemmiModule.VectorString();
         try {
             if (options.dictionaries !== false) this.dictionariesToWrite().forEach(text => dictionaries.push_back(text));
-            return window.gemmiModule.write_structure(this.gemmiStructure, document, this.revision > 0, "Moorhen", moorhenVersion, dictionaries);
+            const changed = this.revision !== this.fileRevision;
+            return window.gemmiModule.write_structure(this.gemmiStructure, document, changed, "Moorhen", moorhenVersion, dictionaries);
         } finally {
             dictionaries.delete();
         }
@@ -1492,6 +1567,18 @@ export class MoorhenMolecule {
         if (!this.gemmiDocument || this.gemmiDocument.isDeleted()) return;
         const dictionaries = window.gemmiModule.document_dictionaries(this.gemmiDocument);
         if (dictionaries && !isReadForEveryMolecule(this.store, dictionaries)) await readDictionary(this, dictionaries, null, this.name);
+    }
+
+    /**
+     * {@link readDictionariesOfFile} for a load: a dictionary that cannot be read is no reason not to read the
+     * coordinates. The ligand is then looked for like any other without a dictionary.
+     */
+    private async readDictionariesOfFileOrWarn(): Promise<void> {
+        try {
+            await this.readDictionariesOfFile();
+        } catch (err) {
+            console.warn(`The dictionaries in the file of ${this.name} could not be read: its coordinates are read without them`, err);
+        }
     }
 
     /**
@@ -1572,6 +1659,9 @@ export class MoorhenMolecule {
         // zoom, which now measures the atoms directly, so this is one fewer round trip to the
         // worker after every modification.
         const [_hasGlycans, coordString] = await Promise.all([this.checkHasGlycans(), this.getAtoms()]);
+        // The structure was changed on the main thread while this waited (editStructureRecord, a file read): it
+        // is the newer copy, and the atoms fetched are from before it
+        if (this.revision !== revision && !this.gemmiStructureStale) return;
         const kept = Boolean(this.gemmiStructure) && !this.gemmiStructure.isDeleted();
         try {
             if (kept) {
@@ -1595,6 +1685,10 @@ export class MoorhenMolecule {
             // count is fetched only on this path, so a normal update costs nothing extra.
             if ((await this.getNumberOfAtoms()) > 0) {
                 this.warnGemmiParseFailure(err);
+                // The structure does not have these atoms: none is better than one that would be written,
+                // edited or read as if it had them. The next change reads it again from the worker's text
+                this.freeGemmiStructure();
+                this.cachedGemmiAtoms = null;
             } else {
                 console.warn("Issue parsing coordinates into Gemmi structure (molecule has no atoms)", err);
                 // The kept structure has no atoms either then; its metadata stays
