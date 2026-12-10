@@ -2,6 +2,7 @@ import fetch from 'node-fetch'
 import { MoorhenMolecule } from "../../src/utils/MoorhenMolecule"
 import { MoorhenMap } from "../../src/utils/MoorhenMap"
 import { MockMoorhenCommandCentre } from "../__mocks__/mockMoorhenCommandCentre"
+import { WorkerWrapper } from "../../src/InstanceManager/CommandCentre/WorkerWrapper"
 import { _MoorhenReduxStore as MoorhenReduxStore} from "../../src/store/MoorhenReduxStore"
 import { MockWebGL } from "../__mocks__/mockWebGL"
 import { getCidAltConf, parseAtomInfoLabel, residueCidForRefinement, restrictCidToAltConf } from "../../src/utils/utils"
@@ -18,8 +19,8 @@ jest.setTimeout(60000)
             },
             commandCentre: new MockMoorhenCommandCentre(),
             triggerMoleculeChanged: jest.fn()
-
         }
+        mockMoorhenInstance.workerCommand = new WorkerWrapper(mockMoorhenInstance.commandCentre)
 
 const fs = require('fs')
 const path = require('path')

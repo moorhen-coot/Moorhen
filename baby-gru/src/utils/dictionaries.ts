@@ -1,5 +1,5 @@
 import type { Store } from "@reduxjs/toolkit";
-import type { CommandCentre } from "@/InstanceManager/CommandCentre";
+import type { WorkerWrapper } from "@/InstanceManager/CommandCentre/WorkerWrapper";
 import { type LoadedDictionary, addDictionaries } from "@/store/dictionariesSlice";
 
 /**
@@ -113,25 +113,19 @@ export const splitDictionary = (text: string): [string, string][] => {
  * whatever loaded it and whichever molecules are deleted later. Recorded at the end of the tick, with
  * the other dictionaries read in it (one dispatch). Caching on molecules
  * (molecule.ligandDicts) is still the caller's, as before.
+ * @param target - The instance, or a molecule (its instance's)
  * @param molecule - The molecule to read it for; every molecule if omitted
  * @param source - Where it came from, for display
  */
 export const readDictionary = async (
-    target: { store: Store; commandCentre: CommandCentre },
+    target: { store: Store; workerCommand: WorkerWrapper } | { store: Store; moorhenInstance: { workerCommand: WorkerWrapper } },
     text: string,
     molecule?: { molNo: number; uniqueId?: string } | null,
     source?: string
 ): Promise<void> => {
     if (!text) return;
-    await target.commandCentre.cootCommand(
-        {
-            returnType: "status",
-            command: "read_dictionary_string",
-            commandArgs: [text, molecule ? molecule.molNo : ALL_MOLECULES],
-            changesMolecules: [],
-        },
-        false
-    );
+    const workerCommand = "moorhenInstance" in target ? target.moorhenInstance.workerCommand : target.workerCommand;
+    await workerCommand.read_dictionary_string(text, molecule ? molecule.molNo : ALL_MOLECULES);
     const blocks = splitDictionary(text);
     // A molecule Moorhen does not know (only its Coot number): read for it, as asked, but not
     // recorded, as no molecule would save it

@@ -253,18 +253,13 @@ export class GpuMapLayer {
         entry.loading = true;
         entry.revision = map.dataRevision;
         const started = performance.now();
-        map.commandCentre.cootCommand({
-            returnType: "unit_cell_grid",
-            command: "shim_get_map_unit_cell_grid",
-            commandArgs: [map.molNo],
-        }, false).then(response => {
+        // A failed export throws (CootCommandError): the catch below
+        map.moorhenInstance.workerCommand.get_map_unit_cell_grid(map.molNo).then((grid: MapUnitCellGrid | undefined) => {
             entry.loading = false;
             if (this.destroyed || this.maps.get(map) !== entry) return;
-            const result = response.data.result as { status: string; result?: MapUnitCellGrid };
-            if (result.status !== "Completed" || !result.result) {
+            if (!grid) {
                 this.fetchFailed(map, entry, "the Coot worker could not export its grid (is the WASM rebuilt with get_map_unit_cell_grid?)");
             } else {
-                const grid = result.result;
                 // Where an EM map's data starts, which the grid (periodic) does not say: from the
                 // map file's header. Maps made in Coot have none, and get the whole cell.
                 const header = map.fileHeader as Partial<MrcGridHeader> | null;

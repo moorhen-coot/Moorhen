@@ -14,7 +14,12 @@ const mapAskingCoot = () => {
         molNo: 4,
         uniqueId: "map-4",
         dataRevision: 0,
-        commandCentre: { cootCommand: async (command: { command: string; commandArgs: unknown[] }) => commands.push(command) },
+        moorhenInstance: {
+            workerCommand: {
+                get_map_contours_mesh: async (imol: number, centre: [number, number, number], radius: number, contourLevel: number) =>
+                    commands.push({ command: "get_map_contours_mesh", commandArgs: [imol, ...centre, radius, contourLevel] }),
+            },
+        },
         store: { getState: () => ({ sceneSettings: { origin: [-1, -2, -3] } }) },
         // The representations contour nothing (hidden): no other command goes to Coot
         drawMapContour: async () => {},

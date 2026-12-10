@@ -340,15 +340,11 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
     }, [glRef])
 
     const handleGoToBlobDoubleClick = useCallback(async (evt) => {
-        const response = await commandCentre.current.cootCommand({
-            returnType: "float_array",
-            command: "go_to_blob_array",
-            commandArgs: [evt.detail.front[0], evt.detail.front[1], evt.detail.front[2], evt.detail.back[0], evt.detail.back[1], evt.detail.back[2], 0.5]
-        }, false) as moorhen.WorkerResponse<[number, number, number]>;
-        const newOrigin = response.data.result.result;
+        const { front, back } = evt.detail
+        const newOrigin = await moorhenInstance.workerCommand.go_to_blob_array([front[0], front[1], front[2]], [back[0], back[1], back[2]], 0.5)
         if(newOrigin.length===3)
            dispatch(setOrigin([-newOrigin[0], -newOrigin[1], -newOrigin[2]]))
-    }, [commandCentre, glRef])
+    }, [moorhenInstance, glRef])
 
     const handleMiddleClickGoToAtom = useCallback(evt => {
         if (hoveredAtom?.molecule && hoveredAtom?.cid){
@@ -952,7 +948,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
             showShortcutToast,
             shortcutOnHoveredAtom
         )
-    }, [molecules, activeMap, hoveredAtom, props.viewOnly, shortCuts, showShortcutToast, shortcutOnHoveredAtom, isChangingRotamers, isRotatingAtoms, isDraggingAtoms, commandCentre.current, shortcutsBlocked])
+    }, [molecules, activeMap, hoveredAtom, props.viewOnly, shortCuts, showShortcutToast, shortcutOnHoveredAtom, isChangingRotamers, isRotatingAtoms, isDraggingAtoms, moorhenInstance, shortcutsBlocked])
 
 
     const getCanvasRef = (() => {

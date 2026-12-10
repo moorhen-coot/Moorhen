@@ -15,6 +15,10 @@ import { defaultWormOptions, wormM2tIntParameters, wormOptions, wormResiduePrope
 import { centreOnGemmiAtoms, cidToSpec, copyStructureSelection, countResiduesInSelection, gemmiAtomPairsToCylindersInfo, gemmiAtomsToCirclesSpheresInfo, getCubeLines, guid, hexToRGB } from "../utils";
 import { ResidueSelectionRuleType } from "@/components/card/MoleculeCard/addRepresentation/components/ResidueSelectionSection";
 import { CommandCentre } from "@/InstanceManager/CommandCentre";
+import type { MeshFileType, WorkerWrapper } from "@/InstanceManager/CommandCentre/WorkerWrapper";
+import type { WorkerCommandOptions } from "@/InstanceManager/CommandCentre/WorkerQueue";
+import { LatestRun } from "@/InstanceManager/CommandCentre/LatestRun";
+import { CommandSquashedError } from "@/InstanceManager/CommandCentre/CootCommandError";
 import { wholeMeshPickInfo } from "../../WebGLgComponents/wholeMeshPick";
 import { type OwnerNumbering, newOwnerNumbering, ownedMeshPickInfo } from "../../WebGLgComponents/ownedMeshPick";
 import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwners";
@@ -22,6 +26,14 @@ import {
     METABALLS_GRID_SIZE, METABALLS_ISO_LEVEL, METABALLS_RADIUS, METABALLS_SPHERE_ARGS,
     gpuMetaBallsSetting, metaballsInputFromSpheres, metaballsMeshData, sharedGpuMetaBalls,
 } from "../../WebGPUComponents/metaballs";
+
+/**
+ * For the catches that turn a failed mesh into an empty one: a mesh read squashed by a newer draw of the same
+ * representation is not a failure, and must stop this (stale) draw rather than let it draw nothing (see LatestRun).
+ */
+const rethrowIfSquashed = (err: unknown): void => {
+    if (err instanceof CommandSquashedError) throw err;
+};
 
 /**
  * The styles that actually put individual atoms on the screen, and so the only ones a per-atom
@@ -217,6 +229,26 @@ export class MoleculeRepresentation {
     /** Snapshot of the lossy build parameters (see BuildRepresentationParams). Null for legacy/deserialized reps. */
     buildParams: BuildRepresentationParams | null;
     cavities: {index: number, mesh: libcootApi.SimpleMeshJS[]} | null;
+
+    /** The worker commands, through the parent molecule's Moorhen instance */
+    private get workerCommand(): WorkerWrapper {
+        return this.parentMolecule.moorhenInstance.workerCommand;
+    }
+
+    private _drawRun: LatestRun | null = null;
+
+    /**
+     * Drawing this representation, latest wins: a draw or redraw started while an older one still waits for its
+     * mesh replaces that mesh request in the worker queue, and the older call resolves once the newer one has drawn.
+     * Keyed on uniqueId, which can be reassigned after construction (RepresentationBuilder), hence made on demand.
+     */
+    private get drawRun(): LatestRun {
+        const key = `molecule-representation:${this.uniqueId}`;
+        if (this._drawRun?.squashKey !== key) {
+            this._drawRun = new LatestRun(key);
+        }
+        return this._drawRun;
+    }
 
     constructor(style: RepresentationStyles, cid: string, commandCentre: CommandCentre) {
         this.uniqueId = guid();
@@ -731,10 +763,14 @@ export class MoleculeRepresentation {
     /**
      * Draw this molecule representation (typically for the first time)
      */
-    async draw() {
+    draw(): Promise<void> {
+        return this.drawRun.run(options => this.drawOnce(options));
+    }
+
+    private async drawOnce(options: WorkerCommandOptions) {
         this.visible = true;
         await this.applyColourRules();
-        const objects = await this.getBufferObjects();
+        const objects = await this.getBufferObjects(undefined, undefined, options);
         this.buildBuffers(objects);
         const atomBuffers = await this.parentMolecule.gemmiAtomsForCid(this.styleIsCombinedRepresentation ? "/*/*/*/*" : this.cid, true);
         if (this.styleHasAtomBuffers) {
@@ -767,10 +803,14 @@ export class MoleculeRepresentation {
     /**
      * Redraw this molecule representation (typically not the first time)
      */
-    async redraw() {
+    redraw(): Promise<void> {
+        return this.drawRun.run(options => this.redrawOnce(options));
+    }
+
+    private async redrawOnce(options: WorkerCommandOptions) {
         this.visible = true;
         await this.applyColourRules();
-        const objects = await this.getBufferObjects();
+        const objects = await this.getBufferObjects(undefined, undefined, options);
         this.deleteBuffers();
         this.buildBuffers(objects);
         const atomBuffers = await this.parentMolecule.gemmiAtomsForCid(this.styleIsCombinedRepresentation ? "/*/*/*/*" : this.cid, true);
@@ -901,26 +941,30 @@ export class MoleculeRepresentation {
      * Use libcoot API to get the buffers for this molecule representation
      * @param {moorhen.RepresentationStyles} [style=undefined] - The style of the representation (MoorhenMoleculeRepresentation.style attribute will be used if left undefined)
      * @param {string} [cid=undefined] - The CID selection (MoorhenMoleculeRepresentation.cid attribute will be used if left undefined)
+     * @param [options] - Passed to the commands that read what is drawn, so that a newer draw of this
+     * representation can squash them (draw/redraw pass their LatestRun's). None: every call is computed.
      * @returns {object[]} The buffer objects for this molecule representation
      */
-    async getBufferObjects(style?: moorhen.RepresentationStyles, cid?: string) : Promise<PickableMesh[]> {
-        const _style = style ?? this.style;
-        let _cid = cid ?? this.cid;
-        let restrictedCid = "";
-
+    async getBufferObjects(style?: moorhen.RepresentationStyles, cid?: string, options?: WorkerCommandOptions) : Promise<PickableMesh[]> {
         const drawMissingLoops = this.parentMolecule.store.getState().sceneSettings.drawMissingLoops;
 
         if (this.restrictToNeighbours || this.hbondedToCid) {
-            await this.commandCentre.cootCommand(
-                {
-                    command: "set_draw_missing_residue_loops",
-                    returnType: "status",
-                    commandArgs: [false],
-                },
-                false
-            );
+            await this.workerCommand.set_draw_missing_residue_loops(false);
             console.log("Set set_draw_missing_residue_loops to false");
         }
+
+        try {
+            return await this.getBufferObjectsOfStyle(style ?? this.style, cid ?? this.cid, options);
+        } finally {
+            // In finally: a squashed read stops the draw, and the loops must be put back all the same
+            if (this.restrictToNeighbours && drawMissingLoops) {
+                await this.workerCommand.set_draw_missing_residue_loops(true);
+            }
+        }
+    }
+
+    private async getBufferObjectsOfStyle(_style: moorhen.RepresentationStyles, _cid: string, options?: WorkerCommandOptions) : Promise<PickableMesh[]> {
+        let restrictedCid = "";
 
         if (this.hbondedTo&&this.hbondedToCid) {
             const oldCid = this.restrictToNeighbours ? _cid : ""
@@ -928,15 +972,7 @@ export class MoleculeRepresentation {
             const hBonds = [];
             const splitHBondedToCids = this.hbondedToCid.split("||");
             for (let isplit = 0; isplit < splitHBondedToCids.length; isplit++) {
-                const response = await this.commandCentre.cootCommand(
-                    {
-                        returnType: "vector_hbond",
-                        command: "get_h_bonds",
-                        commandArgs: [this.parentMolecule.molNo, splitHBondedToCids[isplit], false],
-                    },
-                    false
-                );
-                const splitHBonds = response.data.result.result;
+                const splitHBonds = await this.workerCommand.get_h_bonds(this.parentMolecule.molNo, splitHBondedToCids[isplit], false, options);
                 hBonds.push(...splitHBonds);
             }
 
@@ -1012,29 +1048,29 @@ export class MoleculeRepresentation {
             case "ligands":
             case "CAs":
             case "CBs":
-                objects = await this.getCootSelectionBondBuffers(_style, _cid);
+                objects = await this.getCootSelectionBondBuffers(_style, _cid, options);
                 break;
             case "CDs":
-                objects = await this.getCootContactDotsBuffers();
+                objects = await this.getCootContactDotsBuffers(options);
                 break;
             case "gaussian":
-                objects = await this.getCootGaussianSurfaceBuffers();
+                objects = await this.getCootGaussianSurfaceBuffers(options);
                 break;
             case "cavities":
-                objects = await this.getCootCavitiesBuffers();
+                objects = await this.getCootCavitiesBuffers(options);
                 break;
             case "allHBonds":
-                if (this.restrictToNeighbours) objects = await this.getHBondBuffers(this.neighboursCid);
-                else objects = await this.getHBondBuffers(_cid);
+                if (this.restrictToNeighbours) objects = await this.getHBondBuffers(this.neighboursCid, false, options);
+                else objects = await this.getHBondBuffers(_cid, false, options);
                 break;
             case "rama":
-                objects = await this.getRamachandranBallBuffers();
+                objects = await this.getRamachandranBallBuffers(options);
                 break;
             case "rotamer":
-                objects = await this.getRotamerDodecahedraBuffers();
+                objects = await this.getRotamerDodecahedraBuffers(options);
                 break;
             case "glycoBlocks":
-                objects = await this.getGlycoBlockBuffers(_cid);
+                objects = await this.getGlycoBlockBuffers(_cid, options);
                 break;
             case "CRs":
             case "Worm":
@@ -1044,7 +1080,7 @@ export class MoleculeRepresentation {
             case "VdWSurface":
             case "AccessibleSurface":
             case "Calpha":
-                objects = await this.getM2TRepresentationBuffers(_style, _cid, restrictedCid);
+                objects = await this.getM2TRepresentationBuffers(_style, _cid, restrictedCid, options);
                 break;
             case "unitCell":
                 objects = this.getUnitCellRepresentationBuffers();
@@ -1057,34 +1093,35 @@ export class MoleculeRepresentation {
                 break;
             case "environment":
             case "ligand_environment":
-                objects = await this.getEnvironmentBuffers(_cid);
+                objects = await this.getEnvironmentBuffers(_cid, options);
                 break;
             case "residue_environment":
-                objects = await this.getResidueEnvironmentBuffers(_cid);
+                objects = await this.getResidueEnvironmentBuffers(_cid, options);
                 break;
             case "contact_dots":
-                objects = await this.getCootContactDotsCidBuffers(_cid);
+                objects = await this.getCootContactDotsCidBuffers(_cid, options);
                 break;
             case "chemical_features":
-                objects = await this.getCootChemicalFeaturesCidBuffers(_cid);
+                objects = await this.getCootChemicalFeaturesCidBuffers(_cid, options);
                 break;
             case "ligand_validation":
-                objects = await this.getLigandValidationBuffers(_cid);
+                objects = await this.getLigandValidationBuffers(_cid, options);
                 break;
             case "restraints":
-                objects = await this.getRestraintsMeshBuffers();
+                objects = await this.getRestraintsMeshBuffers(options);
                 break;
             case "MetaBalls":
-                objects = await this.getMetaBallBuffers(_cid);
+                objects = await this.getMetaBallBuffers(_cid, options);
                 break;
             case "bloboids":
-                objects = await this.getBloboidsBuffers(_cid);
+                objects = await this.getBloboidsBuffers(_cid, options);
                 break;
             case "adaptativeBonds":
                 objects = await this.getAdaptativeBondBuffers(
                     _cid,
                     this.residueEnvironmentOptions.focusRepresentation,
-                    this.residueEnvironmentOptions.backgroundRepresentation
+                    this.residueEnvironmentOptions.backgroundRepresentation,
+                    options
                 );
                 break;
             case "NEFRestraints":
@@ -1094,17 +1131,6 @@ export class MoleculeRepresentation {
             default:
                 console.log(`Unrecognised style ${_style}...`);
                 break;
-        }
-
-        if (this.restrictToNeighbours && drawMissingLoops) {
-            await this.commandCentre.cootCommand(
-                {
-                    command: "set_draw_missing_residue_loops",
-                    returnType: "status",
-                    commandArgs: [true],
-                },
-                false
-            );
         }
 
         // Monomers with no dictionary are warned about from the molecule's record (StoreSync), once per
@@ -1157,12 +1183,13 @@ export class MoleculeRepresentation {
      * @param {string} cid - The CID selection for the representation
      * @returns {object[]} An array with the buffer objects for this representation
      */
-    async getResidueEnvironmentBuffers(cid: string): Promise<PickableMesh[]> {
-        const envBuffers = await this.getEnvironmentBuffers(cid);
+    async getResidueEnvironmentBuffers(cid: string, options?: WorkerCommandOptions): Promise<PickableMesh[]> {
+        const envBuffers = await this.getEnvironmentBuffers(cid, options);
         const bufferObj = await this.getAdaptativeBondBuffers(
             cid,
             this.residueEnvironmentOptions.focusRepresentation,
-            this.residueEnvironmentOptions.backgroundRepresentation
+            this.residueEnvironmentOptions.backgroundRepresentation,
+            options
         );
         return [...bufferObj, ...envBuffers];
     }
@@ -1177,7 +1204,8 @@ export class MoleculeRepresentation {
     async getAdaptativeBondBuffers(
         cid: string,
         focusRepresentation: moorhen.RepresentationStyles = "CBs",
-        backgroundRepresentation: moorhen.RepresentationStyles = "CAs"
+        backgroundRepresentation: moorhen.RepresentationStyles = "CAs",
+        options?: WorkerCommandOptions
     ) : Promise<PickableMesh[]> {
         if (!cid) {
             console.warn("No selection string provided when drawing origin bonds");
@@ -1187,7 +1215,7 @@ export class MoleculeRepresentation {
         const maxDist = this.useDefaultResidueEnvironmentOptions
             ? this.parentMolecule.defaultResidueEnvironmentOptions.adaptiveDist
             : this.residueEnvironmentOptions.adaptiveDist;
-        let neighBoringResidues = await this.parentMolecule.getNeighborResiduesCids(cid, maxDist);
+        let neighBoringResidues = await this.parentMolecule.getNeighborResiduesCids(cid, maxDist, options);
         let focusCids = neighBoringResidues.join("||");
 
         if (!focusCids) {
@@ -1197,7 +1225,7 @@ export class MoleculeRepresentation {
                 return [];
             }
             const currentActiveAtom = await this.parentMolecule.getActiveAtom();
-            neighBoringResidues = await this.parentMolecule.getNeighborResiduesCids(currentActiveAtom, maxDist);
+            neighBoringResidues = await this.parentMolecule.getNeighborResiduesCids(currentActiveAtom, maxDist, options);
             focusCids = neighBoringResidues.join("||");
             if (!focusCids) {
                 console.warn(`Cannot find neighboring residues for ${cid}`);
@@ -1209,77 +1237,44 @@ export class MoleculeRepresentation {
         const drawMissingLoops = this.parentMolecule.store.getState().sceneSettings.drawMissingLoops;
 
         if (COOT_BOND_REPRESENTATIONS.includes(focusRepresentation) && drawMissingLoops) {
-            await this.commandCentre.cootCommand(
-                {
-                    command: "set_draw_missing_residue_loops",
-                    returnType: "status",
-                    commandArgs: [false],
-                },
-                false
-            );
+            await this.workerCommand.set_draw_missing_residue_loops(false);
         }
 
-        const focusBufferObjects = await this.getBufferObjects(focusRepresentation, focusCids);
-
-        if (COOT_BOND_REPRESENTATIONS.includes(focusRepresentation) && drawMissingLoops) {
-            await this.commandCentre.cootCommand(
-                {
-                    command: "set_draw_missing_residue_loops",
-                    returnType: "status",
-                    commandArgs: [true],
-                },
-                false
-            );
+        // The focus and background are two different things drawn in one run: their reads share this
+        // representation's key, but are sent one after the other, so never squash each other.
+        // The state changed around each read is put back in finally, as a squashed read stops the draw.
+        let focusBufferObjects: PickableMesh[];
+        try {
+            focusBufferObjects = await this.getBufferObjects(focusRepresentation, focusCids, options);
+        } finally {
+            if (COOT_BOND_REPRESENTATIONS.includes(focusRepresentation) && drawMissingLoops) {
+                await this.workerCommand.set_draw_missing_residue_loops(true);
+            }
         }
 
         let originalExcludedSelections: string[];
-        if (M2T_REPRESENTATIONS.includes(backgroundRepresentation)) {
-            originalExcludedSelections = [...this.parentMolecule.excludedSelections];
-            this.parentMolecule.excludedSelections = [...neighBoringResidues];
-        } else {
-            await Promise.all(
-                neighBoringResidues.map(i => {
-                    this.commandCentre.cootCommand(
-                        {
-                            message: "coot_command",
-                            command: "add_to_non_drawn_bonds",
-                            returnType: "status",
-                            commandArgs: [this.parentMolecule.molNo, i],
-                        },
-                        false
-                    );
-                })
-            );
-        }
+        let backgroundBufferObjects: PickableMesh[];
+        try {
+            if (M2T_REPRESENTATIONS.includes(backgroundRepresentation)) {
+                originalExcludedSelections = [...this.parentMolecule.excludedSelections];
+                this.parentMolecule.excludedSelections = [...neighBoringResidues];
+            } else {
+                await Promise.all(
+                    neighBoringResidues.map(i => this.workerCommand.add_to_non_drawn_bonds(this.parentMolecule.molNo, i))
+                );
+            }
 
-        const backgroundBufferObjects = await this.getBufferObjects(backgroundRepresentation, "/*/*/*/*");
+            backgroundBufferObjects = await this.getBufferObjects(backgroundRepresentation, "/*/*/*/*", options);
+        } finally {
+            if (M2T_REPRESENTATIONS.includes(backgroundRepresentation)) {
+                if (originalExcludedSelections) this.parentMolecule.excludedSelections = [...originalExcludedSelections];
+            } else {
+                await this.workerCommand.clear_non_drawn_bonds(this.parentMolecule.molNo);
 
-        if (M2T_REPRESENTATIONS.includes(backgroundRepresentation)) {
-            this.parentMolecule.excludedSelections = [...originalExcludedSelections];
-        } else {
-            await this.commandCentre.cootCommand(
-                {
-                    message: "coot_command",
-                    command: "clear_non_drawn_bonds",
-                    returnType: "status",
-                    commandArgs: [this.parentMolecule.molNo],
-                },
-                false
-            );
-
-            await Promise.all(
-                this.parentMolecule.excludedSelections.map(i => {
-                    this.commandCentre.cootCommand(
-                        {
-                            message: "coot_command",
-                            command: "add_to_non_drawn_bonds",
-                            returnType: "status",
-                            commandArgs: [this.parentMolecule.molNo, i],
-                        },
-                        false
-                    );
-                })
-            );
+                await Promise.all(
+                    this.parentMolecule.excludedSelections.map(i => this.workerCommand.add_to_non_drawn_bonds(this.parentMolecule.molNo, i))
+                );
+            }
         }
 
         return [...focusBufferObjects, ...backgroundBufferObjects];
@@ -1289,19 +1284,13 @@ export class MoleculeRepresentation {
      * Get buffer objects for restraints mesh representation
      * @returns {object[]} An array with the buffer objects for this representation
     */
-    async getRestraintsMeshBuffers(): Promise<PickableMesh[]> {
+    async getRestraintsMeshBuffers(options?: WorkerCommandOptions): Promise<PickableMesh[]> {
         try {
-            const response = (await this.commandCentre.cootCommand(
-                {
-                   returnType: "instanced_mesh",
-                   command: "get_extra_restraints_mesh",
-                   commandArgs: [this.parentMolecule.molNo, 0],
-                },
-              false
-            )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
-            const objects = [{ ...response.data.result.result, pick_info: {} }];
+            const restraintsMesh = await this.workerCommand.get_extra_restraints_mesh(this.parentMolecule.molNo, 0, options);
+            const objects = [{ ...restraintsMesh, pick_info: {} }];
             return objects;
         } catch (err) {
+            rethrowIfSquashed(err);
             console.log(err);
             return [];
         }
@@ -1312,25 +1301,18 @@ export class MoleculeRepresentation {
      * @param {string} cid - The CID selection for this representation
      * @returns {object[]} An array with the buffer objects for this representation
      */
-    async getEnvironmentBuffers(cid: string): Promise<PickableMesh[]> {
+    async getEnvironmentBuffers(cid: string, options?: WorkerCommandOptions): Promise<PickableMesh[]> {
         const resSpec = cidToSpec(cid);
         console.log(this.residueEnvironmentOptions.maxDist);
 
-        const response = await this.commandCentre.cootCommand(
-            {
-                returnType: "generic_3d_lines_bonds_box",
-                command: "make_exportable_environment_bond_box",
-                commandArgs: [
-                    this.parentMolecule.molNo,
-                    resSpec.chain_id,
-                    resSpec.res_no,
-                    resSpec.alt_conf,
-                    this.residueEnvironmentOptions.maxDist,
-                ],
-            },
-            false
+        const envDistances = await this.workerCommand.make_exportable_environment_bond_box(
+            this.parentMolecule.molNo,
+            resSpec.chain_id,
+            resSpec.res_no,
+            resSpec.alt_conf,
+            this.residueEnvironmentOptions.maxDist,
+            options
         );
-        const envDistances = response.data.result.result;
 
         const labelled = this.useDefaultResidueEnvironmentOptions
             ? this.parentMolecule.defaultResidueEnvironmentOptions.labelled
@@ -1342,6 +1324,8 @@ export class MoleculeRepresentation {
             ? this.parentMolecule.defaultResidueEnvironmentOptions.showHBonds
             : this.residueEnvironmentOptions.showHBonds;
 
+        // The pair ends carry no serial: their colours all share the key "undefined" (getGemmiAtomPairsBuffers)
+        type AtomPairs = Parameters<MoleculeRepresentation["getGemmiAtomPairsBuffers"]>[0];
         // Coot sorts environment distances into three lists (Bond_lines_container, the residue
         // environment constructor):
         //   0 - untyped: any pair not in Coot's donor/acceptor table, which lists heavy atoms
@@ -1375,7 +1359,7 @@ export class MoleculeRepresentation {
             return pair;
         });
 
-        const originNeighboursBump = this.getGemmiAtomPairsBuffers(bumpAtomsPairs, [0.7, 0.4, 0.25, 1.0], labelled);
+        const originNeighboursBump = this.getGemmiAtomPairsBuffers(bumpAtomsPairs as unknown as AtomPairs, [0.7, 0.4, 0.25, 1.0], labelled);
 
         const hbondAtomsPairs = hbonds.map(hbond => {
             const start = hbond.start;
@@ -1399,7 +1383,7 @@ export class MoleculeRepresentation {
             return pair;
         });
 
-        const originNeighboursHBond = this.getGemmiAtomPairsBuffers(hbondAtomsPairs, [0.7, 0.2, 0.7, 1.0], labelled);
+        const originNeighboursHBond = this.getGemmiAtomPairsBuffers(hbondAtomsPairs as unknown as AtomPairs, [0.7, 0.2, 0.7, 1.0], labelled);
 
         return originNeighboursBump.concat(originNeighboursHBond);
     }
@@ -1594,22 +1578,10 @@ export class MoleculeRepresentation {
             Object.keys(this.m2tParams)
                 .filter(param => param !== "nucleotideRibbonStyle")
                 .map(param => {
-                    return this.commandCentre.cootCommand(
-                        {
-                            returnType: "status",
-                            command: ["ribbonStyleAxialSampling", "cylindersStyleAngularSampling", "dishStyleAngularSampling"].includes(
-                                param
-                            )
-                                ? "M2T_updateIntParameter"
-                                : "M2T_updateFloatParameter",
-                            commandArgs: [
-                                this.parentMolecule.molNo,
-                                param,
-                                this.useDefaultM2tParams ? this.parentMolecule.defaultM2tParams[param] : this.m2tParams[param],
-                            ],
-                        },
-                        false
-                    );
+                    const value = this.useDefaultM2tParams ? this.parentMolecule.defaultM2tParams[param] : this.m2tParams[param];
+                    return ["ribbonStyleAxialSampling", "cylindersStyleAngularSampling", "dishStyleAngularSampling"].includes(param)
+                        ? this.workerCommand.M2T_updateIntParameter(this.parentMolecule.molNo, param, value)
+                        : this.workerCommand.M2T_updateFloatParameter(this.parentMolecule.molNo, param, value);
                 })
         );
     }
@@ -1619,74 +1591,44 @@ export class MoleculeRepresentation {
      * @param {string} cidSelection - The CID selection for this representation
      * @returns {libcootApi.InstancedMeshJS[]} The buffer objects for this representation
      */
-    async getNucleotideRepresentationBuffers(cidSelection: string, numbering?: OwnerNumbering): Promise<PickableMesh[]> {
+    async getNucleotideRepresentationBuffers(cidSelection: string, numbering?: OwnerNumbering, options?: WorkerCommandOptions): Promise<PickableMesh[]> {
         const style = this.useDefaultM2tParams
             ? this.parentMolecule.defaultM2tParams.nucleotideRibbonStyle
             : this.m2tParams.nucleotideRibbonStyle;
 
         await Promise.all([
-            this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "M2T_updateFloatParameter",
-                    commandArgs: [this.parentMolecule.molNo, "cylindersStyleCylinderRadius", style === "StickBases" ? 0.35 : 0.2],
-                },
-                false
-            ),
-            this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "M2T_updateFloatParameter",
-                    commandArgs: [this.parentMolecule.molNo, "cylindersStyleBallRadius", style === "StickBases" ? 0.5 : 0.2],
-                },
-                false
-            ),
+            this.workerCommand.M2T_updateFloatParameter(this.parentMolecule.molNo, "cylindersStyleCylinderRadius", style === "StickBases" ? 0.35 : 0.2),
+            this.workerCommand.M2T_updateFloatParameter(this.parentMolecule.molNo, "cylindersStyleBallRadius", style === "StickBases" ? 0.5 : 0.2),
         ]);
 
-        const result = (await this.commandCentre.cootCommand(
-            {
-                returnType: "mesh_perm3",
-                command: "get_molecular_representation_mesh",
-                commandArgs: [this.parentMolecule.molNo, cidSelection, "", style, 2],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
-
-        await Promise.all([
-            this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "M2T_updateFloatParameter",
-                    commandArgs: [
-                        this.parentMolecule.molNo,
-                        "cylindersStyleCylinderRadius",
-                        this.useDefaultM2tParams
-                            ? this.parentMolecule.defaultM2tParams.cylindersStyleCylinderRadius
-                            : this.m2tParams.cylindersStyleCylinderRadius,
-                    ],
-                },
-                false
-            ),
-            this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "M2T_updateFloatParameter",
-                    commandArgs: [
-                        this.parentMolecule.molNo,
-                        "cylindersStyleBallRadius",
-                        this.useDefaultM2tParams
-                            ? this.parentMolecule.defaultM2tParams.cylindersStyleBallRadius
-                            : this.m2tParams.cylindersStyleBallRadius,
-                    ],
-                },
-                false
-            ),
-        ]);
+        let nucleotideMesh: Awaited<ReturnType<WorkerWrapper["get_molecular_representation_mesh"]>>;
+        try {
+            nucleotideMesh = await this.workerCommand.get_molecular_representation_mesh(
+                this.parentMolecule.molNo, cidSelection, "", style, 2, null, null, "mesh_perm3", options
+            );
+        } finally {
+            // In finally: a squashed read stops the draw, and the radii must be put back all the same
+            await Promise.all([
+                this.workerCommand.M2T_updateFloatParameter(
+                    this.parentMolecule.molNo,
+                    "cylindersStyleCylinderRadius",
+                    this.useDefaultM2tParams
+                        ? this.parentMolecule.defaultM2tParams.cylindersStyleCylinderRadius
+                        : this.m2tParams.cylindersStyleCylinderRadius
+                ),
+                this.workerCommand.M2T_updateFloatParameter(
+                    this.parentMolecule.molNo,
+                    "cylindersStyleBallRadius",
+                    this.useDefaultM2tParams
+                        ? this.parentMolecule.defaultM2tParams.cylindersStyleBallRadius
+                        : this.m2tParams.cylindersStyleBallRadius
+                ),
+            ]);
+        }
 
         // Nucleotide bases are drawn with cylinders, and cylinders name the atom behind each
         // vertex, so these carry ownership like any other mesh that knows - which means the
         // bases are hoverable on the same terms as the ribbon beside them.
-        const nucleotideMesh = result.data.result.result as libcootApi.SimpleMeshJS
         if (this.meshFailedToBuild(nucleotideMesh)) {
             return [];
         }
@@ -1712,7 +1654,8 @@ export class MoleculeRepresentation {
     async getM2TRepresentationBuffers(
         style: string,
         cidSelection?: string,
-        restrictSelection?: string
+        restrictSelection?: string,
+        options?: WorkerCommandOptions
     ): Promise<PickableMesh[]> {
         const { m2tStyle, m2tSelection } = this.getM2tArgs(style, cidSelection, restrictSelection);
 
@@ -1727,24 +1670,16 @@ export class MoleculeRepresentation {
         // The residues' secondary structure as ssUsageScheme says, and a worm's radii, are the
         // molecule's: set and put back around the mesh in one worker command (see
         // withM2tMoleculeState in CootWorker).
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "mesh",
-                command: "shim_get_molecular_representation_mesh",
-                commandArgs: [
-                    this.parentMolecule.molNo, m2tSelection, colorStyle, m2tStyle, ssUsageScheme,
-                    this.getWormResidueProperties(), this.getWormM2tIntParameters(),
-                ],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
+        const m2tMesh = await this.workerCommand.get_molecular_representation_mesh(
+            this.parentMolecule.molNo, m2tSelection, colorStyle, m2tStyle, ssUsageScheme,
+            this.getWormResidueProperties(), this.getWormM2tIntParameters(), undefined, options
+        );
 
         // A mesh that knows which residue made each of its vertices is hoverable per residue.
         //
         // Coot fills this in for the molecular surface and for nothing else so far, so this is
         // a question about the mesh rather than about the style: ask what arrived. Ribbons and
         // the rest simply have no owners and fall through unchanged.
-        const m2tMesh = response.data.result.result as libcootApi.SimpleMeshJS
         if (this.meshFailedToBuild(m2tMesh)) {
             return [];
         }
@@ -1791,7 +1726,7 @@ export class MoleculeRepresentation {
             // this keeps the draw order unchanged from before the split - buffers are drawn in
             // the order given here, and coincident geometry is decided by depth on LESS, so
             // the order is not free in general even if nothing is known to depend on it.
-            const nucleotideBufferObjects = (await this.getNucleotideRepresentationBuffers(m2tSelection, numbering))
+            const nucleotideBufferObjects = (await this.getNucleotideRepresentationBuffers(m2tSelection, numbering, options))
                 .map(object => Object.keys(object.pick_info ?? {}).length > 0
                     ? { ...object, pick_info: { ...object.pick_info, highlight_group: highlightGroup } }
                     : object);
@@ -1857,40 +1792,22 @@ export class MoleculeRepresentation {
      * @param {string} cid - The CID selection for this representation
      * @returns {libcootApi.InstancedMeshJS[]} The representation buffers
      */
-    async getCootSelectionBondBuffers(name: string, cid: null | string): Promise<PickableMesh[]> {
+    async getCootSelectionBondBuffers(name: string, cid: null | string, options?: WorkerCommandOptions): Promise<PickableMesh[]> {
         const drawMissingLoops = this.parentMolecule.store.getState().sceneSettings.drawMissingLoops;
         console.log("getCootSelectionBondBuffers", drawMissingLoops);
         const bondArgs = this.getBondArgs(name);
-        let meshCommand: Promise<moorhen.WorkerResponse<libcootApi.InstancedMeshJS>>;
-        const returnType = name === "VdwSpheres" ? "instanced_mesh_perfect_spheres" : "instanced_mesh";
+        const meshType = name === "VdwSpheres" ? "instanced_mesh_perfect_spheres" : "instanced_mesh";
 
         if (name === "ligands") {
             this.cid =
                 this.parentMolecule.ligands.length > 0 ? this.parentMolecule.ligands.map(ligand => ligand.cid).join("||") : this.ligandsCid;
         }
 
-        if (typeof cid !== "string" || cid === "/*/*/*/*") {
-            meshCommand = this.commandCentre.cootCommand(
-                {
-                    returnType: returnType,
-                    command: "get_bonds_mesh_instanced",
-                    commandArgs: [this.parentMolecule.molNo, ...bondArgs],
-                },
-                false
-            );
-        } else {
-            meshCommand = this.commandCentre.cootCommand(
-                {
-                    returnType: returnType,
-                    command: "get_bonds_mesh_for_selection_instanced",
-                    commandArgs: [this.parentMolecule.molNo, cid, ...bondArgs],
-                },
-                false
-            );
-        }
-
-        const response = await meshCommand;
-        const objects = [{ ...response.data.result.result, pick_info: {} }];
+        const bondsMesh =
+            typeof cid !== "string" || cid === "/*/*/*/*"
+                ? await this.workerCommand.get_bonds_mesh_instanced(this.parentMolecule.molNo, bondArgs, meshType, options)
+                : await this.workerCommand.get_bonds_mesh_for_selection_instanced(this.parentMolecule.molNo, cid, bondArgs, meshType, options);
+        const objects = [{ ...bondsMesh, pick_info: {} }];
         return objects
     }
 
@@ -1979,19 +1896,13 @@ export class MoleculeRepresentation {
      * @param {string} cid - The CID selection for this representation
      * @returns {libcootApi.InstancedMeshJS[]} The representation buffers
      */
-    async getCootContactDotsCidBuffers(cid: string) : Promise<PickableMesh[]>{
+    async getCootContactDotsCidBuffers(cid: string, options?: WorkerCommandOptions) : Promise<PickableMesh[]>{
         try {
-            const response = (await this.commandCentre.cootCommand(
-                {
-                    returnType: "instanced_mesh",
-                    command: "contact_dots_for_ligand",
-                    commandArgs: [this.parentMolecule.molNo, cid, this.bondOptions.smoothness],
-                },
-                false
-            )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
-            const objects = [{ ...response.data.result.result, pick_info: {} }];
+            const contactDotsMesh = await this.workerCommand.contact_dots_for_ligand(this.parentMolecule.molNo, cid, this.bondOptions.smoothness, options);
+            const objects = [{ ...contactDotsMesh, pick_info: {} }];
             return objects;
         } catch (err) {
+            rethrowIfSquashed(err);
             console.log(err);
             return []
         }
@@ -2032,19 +1943,13 @@ export class MoleculeRepresentation {
      * @param {string} cid - The CID selection for this representation
      * @returns {libcootApi.SimpleMeshJS[]} The representation buffers
      */
-    async getBloboidsBuffers(cid: string): Promise<PickableMesh[]> {
+    async getBloboidsBuffers(cid: string, options?: WorkerCommandOptions): Promise<PickableMesh[]> {
         const colours = (this.colourRules ?? []).flatMap(rule => rule.getUserDefinedColours());
         try {
-            const response = (await this.commandCentre.cootCommand(
-                {
-                    returnType: "mesh",
-                    command: "shim_draw_bloboids",
-                    commandArgs: [this.parentMolecule.molNo, cid, colours],
-                },
-                false
-            )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
-            return [{ ...response.data.result.result, pick_info: {} }];
+            const bloboidsMesh = await this.workerCommand.draw_bloboids(this.parentMolecule.molNo, cid, colours, options);
+            return [{ ...bloboidsMesh, pick_info: {} }];
         } catch (err) {
+            rethrowIfSquashed(err);
             console.log(err);
             return [];
         }
@@ -2055,19 +1960,13 @@ export class MoleculeRepresentation {
      * @param {string} cid - The CID selection for this representation
      * @returns {libcootApi.InstancedMeshJS[]} The representation buffers
      */
-    async getGlycoBlockBuffers(cid: string) : Promise<PickableMesh[]>{
+    async getGlycoBlockBuffers(cid: string, options?: WorkerCommandOptions) : Promise<PickableMesh[]>{
         try {
-            const response = (await this.commandCentre.cootCommand(
-                {
-                    returnType: "instanced_mesh",
-                    command: "DrawGlycoBlocks",
-                    commandArgs: [this.parentMolecule.molNo, cid],
-                },
-                false
-            )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
-            const objects = [{...response.data.result.result,pick_info:{}}];
+            const glycoBlocksMesh = await this.workerCommand.DrawGlycoBlocks(this.parentMolecule.molNo, cid, options);
+            const objects = [{...glycoBlocksMesh,pick_info:{}}];
             return objects;
         } catch (err) {
+            rethrowIfSquashed(err);
             console.log(err);
             return []
         }
@@ -2079,19 +1978,11 @@ export class MoleculeRepresentation {
      * @param {boolean} [labelled=false] - Indicates whether the representation should include labels with the distance between the atom pairs
      * @returns {libcootApi.InstancedMeshJS[]} The representation buffers
      */
-    async getHBondBuffers(cid: string, labelled: boolean = false) : Promise<PickableMesh[]> {
+    async getHBondBuffers(cid: string, labelled: boolean = false, options?: WorkerCommandOptions) : Promise<PickableMesh[]> {
         const hBonds = [];
         const splitHBondedToCids = cid.split("||");
         for (let isplit = 0; isplit < splitHBondedToCids.length; isplit++) {
-            const response = await this.commandCentre.cootCommand(
-                {
-                    returnType: "vector_hbond",
-                    command: "get_h_bonds",
-                    commandArgs: [this.parentMolecule.molNo, splitHBondedToCids[isplit], false],
-                },
-                false
-            );
-            const splitHBonds = response.data.result.result;
+            const splitHBonds = await this.workerCommand.get_h_bonds(this.parentMolecule.molNo, splitHBondedToCids[isplit], false, options);
             hBonds.push(...splitHBonds);
         }
 
@@ -2128,17 +2019,10 @@ export class MoleculeRepresentation {
      * @param {string} cid - The CID selection for this representation
      * @returns {libcootApi.InstancedMeshJS[]} The representation buffers
      */
-    async getLigandValidationBuffers(cid: string) : Promise<PickableMesh[]>{
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "mesh",
-                command: "get_mesh_for_ligand_validation_vs_dictionary",
-                commandArgs: [this.parentMolecule.molNo, cid],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
+    async getLigandValidationBuffers(cid: string, options?: WorkerCommandOptions) : Promise<PickableMesh[]>{
+        const mesh = await this.workerCommand.get_mesh_for_ligand_validation_vs_dictionary(this.parentMolecule.molNo, cid, options);
         try {
-            const objects = [{...response.data.result.result,pick_info:{}}];
+            const objects = [{...mesh,pick_info:{}}];
             return objects;
         } catch (err) {
             console.log(err);
@@ -2150,17 +2034,10 @@ export class MoleculeRepresentation {
      * @param {string} cid - The CID selection for this representation
      * @returns {libcootApi.InstancedMeshJS[]} The representation buffers
      */
-    async getCootChemicalFeaturesCidBuffers(cid: string) : Promise<PickableMesh[]>{
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "mesh",
-                command: "get_chemical_features_mesh",
-                commandArgs: [this.parentMolecule.molNo, cid],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
+    async getCootChemicalFeaturesCidBuffers(cid: string, options?: WorkerCommandOptions) : Promise<PickableMesh[]>{
+        const mesh = await this.workerCommand.get_chemical_features_mesh(this.parentMolecule.molNo, cid, options);
         try {
-            const objects = [{...response.data.result.result,pick_info:{}}];
+            const objects = [{...mesh,pick_info:{}}];
             return objects;
         } catch (err) {
             console.log(err);
@@ -2172,24 +2049,20 @@ export class MoleculeRepresentation {
      * @param {string} cid - The CID selection for this representation
      * @returns {libcootApi.SimpleMeshJS[]} The representation buffers
      */
-    async getMetaBallBuffers(cid: string) : Promise<PickableMesh[]>{
+    async getMetaBallBuffers(cid: string, options?: WorkerCommandOptions) : Promise<PickableMesh[]>{
         if (gpuMetaBallsSetting.enabled) {
             try {
-                const objects = await this.getMetaBallBuffersOnGpu(cid);
+                const objects = await this.getMetaBallBuffersOnGpu(cid, options);
                 if (objects) return objects;
             } catch (err) {
+                rethrowIfSquashed(err);
                 console.warn("GPU MetaBalls failed; making them with Coot instead.", err);
             }
         }
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "PickableMeshPerm",
-                command: "DrawMoorhenMetaBalls",
-                commandArgs: [this.parentMolecule.molNo, cid, METABALLS_GRID_SIZE, METABALLS_RADIUS, METABALLS_ISO_LEVEL, 4],
-            },
-            false
-        )) as moorhen.WorkerResponse<{mesh:libcootApi.SimpleMeshJS,pick_info:{pick_points:number[][]}}>;
-        const objects = [{ ...response.data.result.result.mesh, pick_info: response.data.result.result.pick_info }];
+        const metaBalls = await this.workerCommand.DrawMoorhenMetaBalls(
+            this.parentMolecule.molNo, cid, METABALLS_GRID_SIZE, METABALLS_RADIUS, METABALLS_ISO_LEVEL, 4, options
+        );
+        const objects = [{ ...metaBalls.mesh, pick_info: metaBalls.pick_info }];
         return objects;
     }
 
@@ -2198,20 +2071,15 @@ export class MoleculeRepresentation {
      * DrawMoorhenMetaBalls, and the field, marching cubes and per-vertex pass run on the GPU.
      * Null when WebGPU is not available. See WebGPUComponents/metaballs.
      */
-    async getMetaBallBuffersOnGpu(cid: string) : Promise<PickableMesh[] | null>{
+    async getMetaBallBuffersOnGpu(cid: string, options?: WorkerCommandOptions) : Promise<PickableMesh[] | null>{
         const generator = await sharedGpuMetaBalls();
         if (!generator) return null;
         const started = performance.now();
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "instanced_mesh_perfect_spheres",
-                command: "get_bonds_mesh_for_selection_instanced",
-                commandArgs: [this.parentMolecule.molNo, cid, ...METABALLS_SPHERE_ARGS],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
+        const spheres = await this.workerCommand.get_bonds_mesh_for_selection_instanced(
+            this.parentMolecule.molNo, cid, [...METABALLS_SPHERE_ARGS], "instanced_mesh_perfect_spheres", options
+        );
         const spheresMs = performance.now() - started;
-        const { input, pickPoints } = metaballsInputFromSpheres(response.data.result.result as never, METABALLS_RADIUS);
+        const { input, pickPoints } = metaballsInputFromSpheres(spheres as never, METABALLS_RADIUS);
         const mesh = await generator.generate(input, {
             gridSize: METABALLS_GRID_SIZE, isoLevel: METABALLS_ISO_LEVEL, splitField: gpuMetaBallsSetting.splitField, pickable: true,
         });
@@ -2236,16 +2104,9 @@ export class MoleculeRepresentation {
      * @param {string} cid - The CID selection for this representation
      * @returns {libcootApi.SimpleMeshJS[]} The representation buffers
      */
-    async getRamachandranBallBuffers() : Promise<PickableMesh[]> {
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "mesh",
-                command: "get_ramachandran_validation_markup_mesh",
-                commandArgs: [this.parentMolecule.molNo],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.SimpleMeshJS>;
-        const objects = [{...response.data.result.result,pick_info:{}}];
+    async getRamachandranBallBuffers(options?: WorkerCommandOptions) : Promise<PickableMesh[]> {
+        const ramaMesh = await this.workerCommand.get_ramachandran_validation_markup_mesh(this.parentMolecule.molNo, options);
+        const objects = [{...ramaMesh,pick_info:{}}];
         return objects;
     }
 
@@ -2254,22 +2115,17 @@ export class MoleculeRepresentation {
      * @param {string} cid - The CID selection for this representation
      * @returns {libcootApi.InstancedMeshJS[]} The representation buffers
      */
-    async getCootGaussianSurfaceBuffers(): Promise<PickableMesh[]> {
+    async getCootGaussianSurfaceBuffers(options?: WorkerCommandOptions): Promise<PickableMesh[]> {
         const args = this.useDefaultGaussianSurfaceSettings ? this.parentMolecule.gaussianSurfaceSettings : this.gaussianSurfaceSettings;
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "mesh",
-                command: "get_gaussian_surface",
-                commandArgs: [this.parentMolecule.molNo, args.sigma, args.countourLevel, args.boxRadius, args.gridScale, args.bFactor],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
+        const surfaceMesh = await this.workerCommand.get_gaussian_surface(
+            this.parentMolecule.molNo, args.sigma, args.countourLevel, args.boxRadius, args.gridScale, args.bFactor, options
+        );
         try {
-            const objects = [{ ...response.data.result.result, pick_info: {} }];
+            const objects = [{ ...surfaceMesh, pick_info: {} }];
             if (objects.length > 0 && this.parentMolecule.gemmiStructure && !this.parentMolecule.gemmiStructure.isDeleted()) {
                 const flippedNormalsObjects = objects.map(object => {
                     const flippedNormalsObject = { ...object };
-                    flippedNormalsObject.idx_tri = object.idx_tri.map(element => element.map(subElement => subElement.reverse()));
+                    flippedNormalsObject.idx_tri = object.idx_tri.map(element => element.map(subElement => subElement.reverse())) as typeof object.idx_tri;
                     return flippedNormalsObject;
                 });
                 //Empty existing buffers of this type
@@ -2284,30 +2140,24 @@ export class MoleculeRepresentation {
      * Get representation buffers for the cavities surf. representation
      * @returns {libcootApi.InstancedMeshJS[]} The representation buffers
      */
-    async getCootCavities(): Promise<void> {
+    async getCootCavities(options?: WorkerCommandOptions): Promise<void> {
         try {
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "mesh_array",
-                command: "get_cavities",
-                commandArgs: [this.parentMolecule.molNo],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.SimpleMeshJS[]>;
-            const meshes = response.data.result.result.map(object => {
+            const cavityMeshes = await this.workerCommand.get_cavities(this.parentMolecule.molNo, options);
+            const meshes = cavityMeshes.map(object => {
                  const flippedNormalsObject = { ...object };
-                 flippedNormalsObject.idx_tri = object.idx_tri.map(element => element.map(subElement => subElement.reverse()));
+                 flippedNormalsObject.idx_tri = object.idx_tri.map(element => element.map(subElement => subElement.reverse())) as typeof object.idx_tri;
                  return flippedNormalsObject;
             });
             this.cavities = {index: 1, mesh: meshes };
         } catch (err) {
+            rethrowIfSquashed(err);
             console.log(err);
         }
     }
 
-    async getCootCavitiesBuffers() {
+    async getCootCavitiesBuffers(options?: WorkerCommandOptions) {
         if (!this.cavities) {
-            await this.getCootCavities();
+            await this.getCootCavities(options);
         }
         if (this.cavities) {
             const _objects = this.cavities.mesh;
@@ -2335,17 +2185,10 @@ export class MoleculeRepresentation {
      * Get representation buffers for the molecule-wide contact dots representation
      * @returns {libcootApi.InstancedMeshJS[]} The representation buffers
      */
-    async getCootContactDotsBuffers() : Promise<PickableMesh[]>{
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "instanced_mesh",
-                command: "all_molecule_contact_dots",
-                commandArgs: [this.parentMolecule.molNo, this.bondOptions.smoothness],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
+    async getCootContactDotsBuffers(options?: WorkerCommandOptions) : Promise<PickableMesh[]>{
+        const contactDotsMesh = await this.workerCommand.all_molecule_contact_dots(this.parentMolecule.molNo, this.bondOptions.smoothness, options);
         try {
-            const objects = [{...response.data.result.result,pick_info:{}}];
+            const objects = [{...contactDotsMesh,pick_info:{}}];
             return objects;
         } catch (err) {
             console.log(err);
@@ -2356,17 +2199,10 @@ export class MoleculeRepresentation {
      * Get representation buffers for the molecule-wide rotamer dodec. representation
      * @returns {libcootApi.InstancedMeshJS[]} The representation buffers
      */
-    async getRotamerDodecahedraBuffers() : Promise<PickableMesh[]>{
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "instanced_mesh_perm",
-                command: "get_rotamer_dodecs_instanced",
-                commandArgs: [this.parentMolecule.molNo],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
+    async getRotamerDodecahedraBuffers(options?: WorkerCommandOptions) : Promise<PickableMesh[]>{
+        const dodecsMesh = await this.workerCommand.get_rotamer_dodecs_instanced(this.parentMolecule.molNo, options);
         try {
-            const objects = [{...response.data.result.result,pick_info:{}}];
+            const objects = [{...dodecsMesh,pick_info:{}}];
             return objects;
         } catch (err) {
             console.log(err);
@@ -2396,15 +2232,7 @@ export class MoleculeRepresentation {
             return;
         }
 
-        await this.commandCentre.cootCommand(
-            {
-                message: "coot_command",
-                command: "delete_colour_rules",
-                returnType: "status",
-                commandArgs: [this.parentMolecule.molNo],
-            },
-            false
-        );
+        await this.workerCommand.delete_colour_rules(this.parentMolecule.molNo);
 
         if (this.colourRules?.length > 0) {
             if (this.styleIsCootBondRepresentation || this.styleIsCombinedRepresentation) {
@@ -2412,17 +2240,9 @@ export class MoleculeRepresentation {
                 this.colourRules.forEach(rule => {
                     colourObjectList.push(...rule.getUserDefinedColours());
                 });
-                await this.commandCentre.cootCommand(
-                    {
-                        message: "coot_command",
-                        command: "shim_set_bond_colours",
-                        returnType: "status",
-                        // FIXME: Here we just take applyColourToNonCarbonAtoms from the first colour rule but this needs
-                        // to be done in a colour by colour basis.
-                        commandArgs: [this.parentMolecule.molNo, colourObjectList, colourObjectList[0].applyColourToNonCarbonAtoms],
-                    },
-                    false
-                );
+                // FIXME: Here we just take applyColourToNonCarbonAtoms from the first colour rule but this needs
+                // to be done in a colour by colour basis.
+                await this.workerCommand.set_bond_colours(this.parentMolecule.molNo, colourObjectList, colourObjectList[0].applyColourToNonCarbonAtoms);
             }
             if (!this.styleIsCootBondRepresentation || this.styleIsCombinedRepresentation) {
                 for (let colourRuleIndex = 0; colourRuleIndex < this.colourRules.length; colourRuleIndex++) {
@@ -2444,27 +2264,13 @@ export class MoleculeRepresentation {
             const bondArgs = this.getBondArgs(this.style);
             const state = this.parentMolecule.store.getState();
             const drawMissingLoops = state.sceneSettings.drawMissingLoops;
-            const result = (await this.commandCentre.cootCommand(
-                {
-                    returnType: "string",
-                    command: "shim_export_molecule_as_obj",
-                    commandArgs: [this.parentMolecule.molNo, this.cid, ...bondArgs, drawMissingLoops],
-                },
-                false
-            )) as moorhen.WorkerResponse<ArrayBuffer>;
-            gltfData = result.data.result.result;
+            gltfData = await this.workerCommand.export_molecule_as_mesh_file(this.parentMolecule.molNo, this.cid, bondArgs, drawMissingLoops, "obj");
         } else if (this.styleIsM2tRepresentation || this.styleIsCombinedRepresentation) {
             const { m2tStyle, m2tSelection } = this.getM2tArgs(this.style, this.cid);
             const ssUsageScheme = this.getM2tSsUsageScheme();
-            const result = (await this.commandCentre.cootCommand(
-                {
-                    returnType: "string",
-                    command: "shim_export_molecular_representation_as_obj",
-                    commandArgs: [this.parentMolecule.molNo, m2tSelection, "", m2tStyle, ssUsageScheme],
-                },
-                false
-            )) as moorhen.WorkerResponse<ArrayBuffer>;
-            gltfData = result.data.result.result;
+            gltfData = await this.workerCommand.export_molecular_representation_as_mesh_file(
+                this.parentMolecule.molNo, m2tSelection, "", m2tStyle, ssUsageScheme, "obj"
+            );
         } else {
             console.warn(`Unable to export molecule representation of style ${this.style} as gltf`);
         }
@@ -2497,40 +2303,18 @@ export class MoleculeRepresentation {
             const bondArgs = this.getBondArgs(this.style);
             const state = this.parentMolecule.store.getState();
             const drawMissingLoops = state.sceneSettings.drawMissingLoops;
-            const result = (await this.commandCentre.cootCommand(
-                {
-                    returnType: "string",
-                    command: "shim_export_molecule_as_mesh_file",
-                    commandArgs: [this.parentMolecule.molNo, this.cid, ...bondArgs, drawMissingLoops, fileType],
-                },
-                false
-            )) as moorhen.WorkerResponse<ArrayBuffer>;
-            gltfData = result.data.result.result;
+            gltfData = await this.workerCommand.export_molecule_as_mesh_file(
+                this.parentMolecule.molNo, this.cid, bondArgs, drawMissingLoops, fileType as MeshFileType
+            );
         } else if (!(this.style === "MetaBalls") && (this.styleIsM2tRepresentation || this.styleIsCombinedRepresentation)) {
             const { m2tStyle, m2tSelection } = this.getM2tArgs(this.style, this.cid);
             const ssUsageScheme = this.getM2tSsUsageScheme();
-            const result = (await this.commandCentre.cootCommand(
-                {
-                    returnType: "string",
-                    command: "shim_export_molecular_representation_as_mesh_file",
-                    commandArgs: [
-                        this.parentMolecule.molNo, m2tSelection, "", m2tStyle, ssUsageScheme, fileType,
-                        this.getWormResidueProperties(), this.getWormM2tIntParameters(),
-                    ],
-                },
-                false
-            )) as moorhen.WorkerResponse<ArrayBuffer>;
-            gltfData = result.data.result.result;
+            gltfData = await this.workerCommand.export_molecular_representation_as_mesh_file(
+                this.parentMolecule.molNo, m2tSelection, "", m2tStyle, ssUsageScheme, fileType as MeshFileType,
+                this.getWormResidueProperties(), this.getWormM2tIntParameters()
+            );
         } else if (this.style === "MetaBalls") {
-            const result = (await this.commandCentre.cootCommand(
-                {
-                    returnType: "string",
-                    command: "shim_export_metaballs_as_mesh_file",
-                    commandArgs: [this.parentMolecule.molNo, this.cid, 0.2, 0.67, 1.8, fileType],
-                },
-                false
-            )) as moorhen.WorkerResponse<ArrayBuffer>;
-            gltfData = result.data.result.result;
+            gltfData = await this.workerCommand.export_metaballs_as_mesh_file(this.parentMolecule.molNo, this.cid, 0.2, 0.67, 1.8, fileType as MeshFileType);
             // Measured: export_metaballs_as_gltf produces an inside-out mesh.
             windingIsInverted = true;
         } else {

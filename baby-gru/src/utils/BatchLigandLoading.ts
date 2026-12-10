@@ -171,7 +171,7 @@ export const batchLoadLigands = async (
     /** Run commands in one worker message, without journaling, reported as one job. */
     const runList = async (commands: cootCommandKwargs[]) => {
         if (commands.length === 0) return [];
-        const reply = (await commandCentre.cootCommandList(commands, false, true)) as WorkerResponse & {
+        const reply = (await instance.workerCommand.commandList(commands, false, true)) as WorkerResponse & {
             data: { resultList: { result: { status: string; result: any } }[] };
         };
         return reply.data.resultList;
