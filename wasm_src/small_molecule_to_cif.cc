@@ -93,16 +93,32 @@ std::pair<std::string,std::string> SmallMoleculeCifToMMCif(const std::string &sm
         xyz << n_sites << "\n\n";
         for (const auto &site : sites) xyz << site.element << " " << site.pos.x << " " << site.pos.y << " " << site.pos.z << "\n";
         mol = RDKit::v2::FileParsers::MolFromXYZBlock(xyz.str());
-        RDKit::determineConnectivity(*mol);
-        // A bond between two different disorder groups is not one
-        std::vector<std::pair<unsigned int, unsigned int>> across;
-        for (const auto bond : mol->bonds()) {
-            const int d1 = sites[bond->getBeginAtomIdx()].disorder_group;
-            const int d2 = sites[bond->getEndAtomIdx()].disorder_group;
-            if (d1 != d2 && d1 != 0 && d2 != 0) across.push_back({bond->getBeginAtomIdx(), bond->getEndAtomIdx()});
+        // A bond between two different disorder groups is not one. The bonds are found for each
+        // disorder configuration on its own (the ordered sites and one group), not for all the
+        // sites and then thinned: connectivity gives a hydrogen one bond, to its nearest atom,
+        // and when that atom is in the other group the hydrogen would be left with none (COD
+        // 2103462: a hydrogen of the minor dioxane position split off as a molecule of its own).
+        std::set<int> groups;
+        for (const auto &site : sites)
+            if (site.disorder_group != 0) groups.insert(site.disorder_group);
+        if (groups.empty()) groups.insert(0);
+        for (const int group : groups) {
+            std::vector<int> members;
+            for (int i = 0; i < n_sites; i++)
+                if (sites[i].disorder_group == 0 || sites[i].disorder_group == group) members.push_back(i);
+            std::ostringstream part;
+            part << members.size() << "\n\n";
+            for (int i : members) part << sites[i].element << " " << sites[i].pos.x << " " << sites[i].pos.y << " " << sites[i].pos.z << "\n";
+            std::unique_ptr<RDKit::RWMol> configuration = RDKit::v2::FileParsers::MolFromXYZBlock(part.str());
+            if (!configuration) throw std::runtime_error("could not read the sites of a disorder configuration");
+            RDKit::determineConnectivity(*configuration);
+            for (const auto bond : configuration->bonds()) {
+                const int a1 = members[bond->getBeginAtomIdx()];
+                const int a2 = members[bond->getEndAtomIdx()];
+                if (!mol->getBondBetweenAtoms(a1, a2)) mol->addBond(a1, a2, RDKit::Bond::SINGLE);
+            }
         }
-        for (const auto &[a1, a2] : across) mol->removeBond(a1, a2);
-        have_bonds = mol->getNumAtoms() == static_cast<unsigned int>(n_sites);
+        have_bonds = mol && mol->getNumAtoms() == static_cast<unsigned int>(n_sites);
     } catch (...) {
         have_bonds = false;
     }
