@@ -52,9 +52,11 @@ describe.each(["5a3h.mmcif", "5a3h.pdb", "7avk.cif"])("%s", fileName => {
     test("the atoms the worker gives back for the file are the ones the structure read from it", async () => {
         const molecule = await load(fileName);
         const incoming = window.gemmiModule.read_structure_from_string(await molecule.getAtoms(), molecule.name);
+        const diff = window.gemmiModule.replace_structure_record(molecule.gemmiStructure, incoming);
         try {
-            expect(window.gemmiModule.replace_structure_record(molecule.gemmiStructure, incoming)).toBe(false);
+            expect(diff.changed).toBe(false);
         } finally {
+            diff.delete();
             incoming.delete();
         }
     });
@@ -95,17 +97,32 @@ test("an mmCIF file nothing changed is still written as it was read, after a com
     expect(normalised(await cloud.instance.files.save(molecule.uniqueId, { format: "mmcif" }))).toBe(normalised(readTestData("5a3h.mmcif") as string));
 });
 
-test("an edit and its undo, with nothing read in between, are no change", async () => {
+test("a change and the change back, with nothing read in between, are no change", async () => {
     const molecule = await load("5a3h.mmcif");
     const { workerCommand } = cloud.instance;
-    await workerCommand.set_make_backups(true);
     const before = await molecule.writeStructure();
-    await workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
-    await workerCommand.undo(molecule.molNo, { journal: false });
+    await workerCommand.set_occupancy(molecule.molNo, "//A/10", 0.5);
+    await workerCommand.set_occupancy(molecule.molNo, "//A/10", 1);
     await cloud.instance.whenMoleculesResolved();
     expect(molecule.revision).toBe(2);
     expect(changed).toEqual([]);
     expect(await molecule.writeStructure()).toBe(before);
+});
+
+test("after an edit that emptied chains of the structure, a command that changed nothing tells nobody", async () => {
+    const molecule = await load("5a3h.pdb");
+    // The ligands are a chain of their own, the waters another: both are left with no residue
+    await molecule.editStructureRecord(record => window.gemmiModule.remove_ligands_and_waters_structure(record));
+    await cloud.instance.whenMoleculesResolved();
+    expect(changed).toEqual([molecule.uniqueId]);
+    const structure = molecule.gemmiStructure;
+    const written = await molecule.writeStructure();
+
+    await changeNothing(molecule);
+    await cloud.instance.whenMoleculesResolved();
+    expect(changed).toEqual([molecule.uniqueId]);
+    expect(molecule.gemmiStructure).toBe(structure);
+    expect(await molecule.writeStructure()).toBe(written);
 });
 
 test("after a change that did change the atoms, one that changed nothing leaves the file an edited one and tells nobody again", async () => {

@@ -403,6 +403,8 @@ export class MoorhenMolecule {
      * given), so it does not need reading again.
      */
     markGemmiStructureCurrent(): void {
+        // Whatever commands changed the worker's atoms since they were last read are no step of the history
+        this.moorhenInstance?.structureHistory?.noChange(this);
         this.revisions.markCurrent(this, "gemmi");
     }
 
@@ -464,13 +466,64 @@ export class MoorhenMolecule {
      * serial numbers of the atoms aside), and the structure and what was read from it are then left as they are
      */
     private putStructureRecord(incoming: gemmi.Structure, askWorker: boolean): boolean {
-        if (!window.gemmiModule.replace_structure_record(this.gemmiStructure, incoming)) return false;
+        // Whether the record about to be replaced is the one the file was read with
+        const restoresFile = this.fileRevision === this.revisions.revisionOf(this, "gemmi");
+        // What the replacement takes out, as what puts it back: the step of the history this change is
+        const diff = window.gemmiModule.replace_structure_record(this.gemmiStructure, incoming);
+        const history = this.moorhenInstance?.structureHistory;
+        if (!diff.changed) {
+            diff.delete();
+            history?.noChange(this);
+            return false;
+        }
+        if (history) {
+            // From the worker's atoms, the step is named after the commands that changed them
+            history.record(this, diff, restoresFile, askWorker ? undefined : "structure edit");
+        } else {
+            diff.delete();
+        }
+        this.structureRecordChanged(askWorker);
+        return true;
+    }
+
+    /** What is read from the gemmi structure (sequences, ligands, cached atoms) is read again: its record changed */
+    private structureRecordChanged(askWorker: boolean): void {
         this.cachedGemmiAtoms = null;
         this.cachedPrivateerValidation = null;
         this.cachedPrivateerCremerPopleParameters = null;
         this.parseSequences();
         void this.updateLigands(askWorker);
-        return true;
+    }
+
+    /**
+     * Put the molecule's record back as it was before a change, from the diff that change left
+     * (InstanceManager/StructureHistory.ts, which is what calls this: use `undo()` and `redo()`). An edit of the
+     * gemmi structure on the main thread, as {@link editStructureRecord}: the {@link revision} is raised, the
+     * worker is sent the record, those who listen for molecule changes are told once it has it.
+     *
+     * Not async, so that nothing changes the molecule between the choice of the diff and its use. Throws when the
+     * structure is not the molecule's atoms (a worker command changed them, or is on its way), and when the diff
+     * was not made from the record the structure holds; the structure is then as it was.
+     * @param diff - Emptied by this; still to be deleted by the caller
+     * @param restoresFile - Whether the record the diff puts back is the one the molecule's file was read with:
+     * the molecule is then written as its file again
+     * @returns The diff that undoes this, to be deleted by the caller, and whether the record it puts back is the
+     * file's
+     */
+    applyStructureRecordDiff(diff: gemmi.StructureRecordDiff, restoresFile: boolean): { diff: gemmi.StructureRecordDiff; restoresFile: boolean } {
+        const queue = this.moorhenInstance?.workerCommand;
+        if (!this.gemmiStructure || this.gemmiStructure.isDeleted()) {
+            throw new Error(`Molecule ${this.name} has no structure to put a change back into`);
+        }
+        if (this.gemmiStructureStale || (queue && !queue.idle)) {
+            throw new Error(`Molecule ${this.name}: its structure is not up to date with the worker's atoms`);
+        }
+        const wasFile = this.fileRevision === this.revision;
+        const back = window.gemmiModule.apply_structure_record_diff(this.gemmiStructure, diff);
+        this.structureRecordChanged(false);
+        const revision = this.revisions.recordChange(this, "gemmi");
+        if (restoresFile) this.fileRevision = revision;
+        return { diff: back, restoresFile: wasFile };
     }
 
     /**
@@ -1085,6 +1138,8 @@ export class MoorhenMolecule {
      * track - it walks inherited enumerable keys, which embind getters are.
      */
     private freeGemmiStructure(): void {
+        // The steps of the history were made from this structure, and fit no other
+        this.moorhenInstance?.structureHistory?.forget(this.uniqueId);
         if (this.gemmiStructure && !this.gemmiStructure.isDeleted()) {
             this.gemmiStructure.delete();
         }
@@ -2584,19 +2639,19 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Undo last action performed on this molecule
+     * Undo the last change made to this molecule's atoms, whatever made it, and redraw the molecule. Does nothing
+     * when there is none to undo. From the instance's history (`instance.structureHistory`), which also undoes
+     * the changes of all the molecules in the order they were made.
      */
     async undo(): Promise<void> {
-        await this.workerCommand.undo(this.molNo);
-        return this.redraw();
+        if (await this.moorhenInstance.structureHistory.undo(this.uniqueId)) await this.redraw();
     }
 
     /**
-     * Redo last action performed on this molecule
+     * Redo the last change undone on this molecule, and redraw it. Does nothing when there is none to redo.
      */
     async redo(): Promise<void> {
-        await this.workerCommand.redo(this.molNo);
-        return this.redraw();
+        if (await this.moorhenInstance.structureHistory.redo(this.uniqueId)) await this.redraw();
     }
 
     /**

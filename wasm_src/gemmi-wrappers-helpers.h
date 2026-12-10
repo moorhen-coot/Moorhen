@@ -274,6 +274,257 @@ inline bool same_models(const std::vector<gemmi::Model> &a, const std::vector<ge
 
 } // namespace structure_record_impl
 
+// What a change of a structure's record took out of it: what to put back, and where, for the record to be again
+// what it was before the change. The history of a molecule is a list of these (baby-gru/src/.roadmaps/
+// undo-snapshots.md), one per change, so that a step costs the residues it changed and not a copy of the structure.
+//
+// Made by replace_structure_record, and by apply_structure_record_diff, which gives the diff that undoes what it
+// did. A diff applies to the record it was made from and to no other.
+struct StructureRecordDiff {
+    // A run of residues to exchange, in the residues of a model taken as one list, chain after chain
+    struct Hunk {
+        size_t pos = 0;                      // where, in the list as it is before the diff is applied
+        size_t remove = 0;                   // how many residues to take out from there
+        std::vector<gemmi::Residue> insert;  // what to put in their place
+    };
+    struct ModelDiff {
+        std::vector<std::pair<std::string, size_t>> chains;  // once applied: each chain's name and number of residues
+        std::vector<Hunk> hunks;                             // in the order of the list, none overlapping another
+    };
+
+    bool changed = false;                    // false: nothing was replaced, and there is nothing to put back
+    bool whole = false;                      // the list of models is not the same one: `whole_models` replaces it
+    std::vector<gemmi::Model> whole_models;
+    std::vector<ModelDiff> models;           // else one per model, in their order
+    // The short lists, each put back whole when it changed
+    bool has_connections = false;
+    std::vector<gemmi::Connection> connections;
+    bool has_cispeps = false;
+    std::vector<gemmi::CisPep> cispeps;
+    bool has_entities = false;
+    std::vector<gemmi::Entity> entities;
+
+    // What the change did that this diff was made by, for those who show a history its steps: how many residues
+    // it left in place and changed, put in, and took out, and the first and the last of them in the order of the
+    // model ("A/10": chain, number and insertion code). Not known when the list of models itself changed
+    // (`whole`), and not filled in by apply_structure_record_diff.
+    int residues_changed = 0;
+    int residues_added = 0;
+    int residues_removed = 0;
+    std::string first_residue;
+    std::string last_residue;
+
+    // How many residues and atoms the diff holds: what it costs to keep
+    size_t residue_count() const {
+        size_t n = 0;
+        for (const gemmi::Model &model : whole_models)
+            for (const gemmi::Chain &chain : model.chains) n += chain.residues.size();
+        for (const ModelDiff &model : models)
+            for (const Hunk &hunk : model.hunks) n += hunk.insert.size();
+        return n;
+    }
+    size_t atom_count() const {
+        size_t n = 0;
+        for (const gemmi::Model &model : whole_models)
+            for (const gemmi::Chain &chain : model.chains)
+                for (const gemmi::Residue &res : chain.residues) n += res.atoms.size();
+        for (const ModelDiff &model : models)
+            for (const Hunk &hunk : model.hunks)
+                for (const gemmi::Residue &res : hunk.insert) n += res.atoms.size();
+        return n;
+    }
+};
+
+namespace structure_record_impl {
+
+typedef std::tuple<std::string, int, char, std::string> ResidueKey;  // chain name, number, insertion code, name
+
+inline bool same_entities(const std::vector<gemmi::Entity> &a, const std::vector<gemmi::Entity> &b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (a[i].name != b[i].name || a[i].subchains != b[i].subchains || a[i].entity_type != b[i].entity_type ||
+            a[i].polymer_type != b[i].polymer_type || a[i].reflects_microhetero != b[i].reflects_microhetero ||
+            a[i].full_sequence != b[i].full_sequence || a[i].sifts_unp_acc != b[i].sifts_unp_acc ||
+            a[i].dbrefs.size() != b[i].dbrefs.size())
+            return false;
+    return true;
+}
+
+// The diff that makes `current` into `target`: the residues of `target` that `current` does not have as they are
+// (moved out of `target`, which is not to be used afterwards), and the places of those of `current` they replace.
+// Residues are paired by chain, number, insertion code and name, in the order the two models have them: one that
+// changed place is taken out where it was and put in where it is.
+inline StructureRecordDiff::ModelDiff model_diff(gemmi::Model &target, const gemmi::Model &current, StructureRecordDiff &summary) {
+    StructureRecordDiff::ModelDiff diff;
+    auto concerns = [&](const std::string *chain_name, const gemmi::Residue &res) {
+        summary.last_residue = *chain_name + "/" + res.seqid.str();
+        if (summary.first_residue.empty()) summary.first_residue = summary.last_residue;
+    };
+    std::vector<std::pair<const std::string *, gemmi::Residue *>> to;
+    std::vector<std::pair<const std::string *, const gemmi::Residue *>> from;
+    for (gemmi::Chain &chain : target.chains) {
+        diff.chains.emplace_back(chain.name, chain.residues.size());
+        for (gemmi::Residue &res : chain.residues) to.emplace_back(&chain.name, &res);
+    }
+    for (const gemmi::Chain &chain : current.chains)
+        for (const gemmi::Residue &res : chain.residues) from.emplace_back(&chain.name, &res);
+
+    auto key_of = [](const std::string *chain_name, const gemmi::Residue &res) {
+        return ResidueKey(*chain_name, res.seqid.num ? *res.seqid.num : INT_MIN, res.seqid.icode, res.name);
+    };
+    // How many residues of each key are still to come in each list
+    std::map<ResidueKey, int> left_to, left_from;
+    std::vector<ResidueKey> keys_to, keys_from;
+    keys_to.reserve(to.size());
+    keys_from.reserve(from.size());
+    for (const auto &item : to) { keys_to.push_back(key_of(item.first, *item.second)); ++left_to[keys_to.back()]; }
+    for (const auto &item : from) { keys_from.push_back(key_of(item.first, *item.second)); ++left_from[keys_from.back()]; }
+
+    bool open = false;
+    auto hunk_at = [&](size_t pos) -> StructureRecordDiff::Hunk & {
+        if (!open) {
+            diff.hunks.emplace_back();
+            diff.hunks.back().pos = pos;
+            open = true;
+        }
+        return diff.hunks.back();
+    };
+    size_t i = 0, j = 0;  // in `from` and in `to`
+    while (i < from.size() || j < to.size()) {
+        if (i < from.size() && j < to.size() && keys_from[i] == keys_to[j]) {
+            if (same_residue_record(*from[i].second, *to[j].second)) {
+                open = false;
+            } else {
+                StructureRecordDiff::Hunk &hunk = hunk_at(i);
+                ++hunk.remove;
+                ++summary.residues_changed;
+                concerns(to[j].first, *to[j].second);
+                hunk.insert.push_back(std::move(*to[j].second));
+            }
+            --left_from[keys_from[i]];
+            --left_to[keys_to[j]];
+            ++i;
+            ++j;
+        } else if (j < to.size() && (i == from.size() || left_from[keys_to[j]] == 0)) {
+            // A residue `current` does not have (any more)
+            ++summary.residues_removed;
+            concerns(to[j].first, *to[j].second);
+            hunk_at(i).insert.push_back(std::move(*to[j].second));
+            --left_to[keys_to[j]];
+            ++j;
+        } else {
+            // A residue `target` does not have, or has further on or further back: taken out here
+            ++summary.residues_added;
+            concerns(from[i].first, *from[i].second);
+            ++hunk_at(i).remove;
+            --left_from[keys_from[i]];
+            ++i;
+        }
+    }
+    return diff;
+}
+
+// The diff that makes a structure holding `current` (and the three lists it has now) hold `target` and the
+// lists given. `target` is emptied of the residues the diff takes.
+inline void fill_models_diff(StructureRecordDiff &diff, std::vector<gemmi::Model> &target, const std::vector<gemmi::Model> &current) {
+    bool same_list = target.size() == current.size();
+    for (size_t m = 0; same_list && m < target.size(); ++m) same_list = target[m].num == current[m].num;
+    if (!same_list) {
+        diff.whole = true;
+        diff.whole_models = std::move(target);
+        return;
+    }
+    for (size_t m = 0; m < target.size(); ++m) diff.models.push_back(model_diff(target[m], current[m], diff));
+}
+
+} // namespace structure_record_impl
+
+// Apply a diff to the structure whose record it was made from: the record is again what it was before the change
+// the diff was made by. Returns the diff that undoes this (what redoes the change). The diff applied is emptied.
+//
+// Throws, with the structure untouched, when the diff does not fit the structure's residues: it was made from
+// another record, and applying it would give atoms that never were.
+inline StructureRecordDiff apply_structure_record_diff(gemmi::Structure &kept, StructureRecordDiff &diff) {
+    using namespace structure_record_impl;
+    StructureRecordDiff inverse;
+    inverse.changed = diff.changed;
+    if (!diff.changed) return inverse;
+
+    if (!diff.whole) {
+        if (diff.models.size() != kept.models.size()) gemmi::fail("apply_structure_record_diff: the structure has not the models of the diff");
+        for (size_t m = 0; m < diff.models.size(); ++m) {
+            size_t count = 0, at = 0, wanted = 0;
+            for (const gemmi::Chain &chain : kept.models[m].chains) count += chain.residues.size();
+            size_t result = count;
+            for (const StructureRecordDiff::Hunk &hunk : diff.models[m].hunks) {
+                if (hunk.pos < at || hunk.pos + hunk.remove > count) gemmi::fail("apply_structure_record_diff: the structure has not the residues of the diff");
+                at = hunk.pos + hunk.remove;
+                result = result - hunk.remove + hunk.insert.size();
+            }
+            for (const auto &chain : diff.models[m].chains) wanted += chain.second;
+            if (wanted != result) gemmi::fail("apply_structure_record_diff: the structure has not the residues of the diff");
+        }
+    }
+
+    if (diff.whole) {
+        inverse.whole = true;
+        inverse.whole_models = std::move(kept.models);
+        kept.models = std::move(diff.whole_models);
+        diff.whole_models.clear();
+    } else {
+        for (size_t m = 0; m < diff.models.size(); ++m) {
+            gemmi::Model &model = kept.models[m];
+            StructureRecordDiff::ModelDiff &model_diff = diff.models[m];
+            inverse.models.emplace_back();
+            StructureRecordDiff::ModelDiff &back = inverse.models.back();
+            std::vector<gemmi::Residue> before, after;
+            for (gemmi::Chain &chain : model.chains) {
+                back.chains.emplace_back(chain.name, chain.residues.size());
+                for (gemmi::Residue &res : chain.residues) before.push_back(std::move(res));
+            }
+            size_t at = 0;
+            for (StructureRecordDiff::Hunk &hunk : model_diff.hunks) {
+                for (; at < hunk.pos; ++at) after.push_back(std::move(before[at]));
+                back.hunks.emplace_back();
+                back.hunks.back().pos = after.size();
+                back.hunks.back().remove = hunk.insert.size();
+                for (size_t n = 0; n < hunk.remove; ++n, ++at) back.hunks.back().insert.push_back(std::move(before[at]));
+                for (gemmi::Residue &res : hunk.insert) after.push_back(std::move(res));
+            }
+            for (; at < before.size(); ++at) after.push_back(std::move(before[at]));
+            model_diff.hunks.clear();
+
+            std::vector<gemmi::Chain> chains;
+            size_t next = 0;
+            for (const auto &layout : model_diff.chains) {
+                chains.emplace_back(layout.first);
+                for (size_t n = 0; n < layout.second; ++n) chains.back().residues.push_back(std::move(after[next++]));
+            }
+            model.chains = std::move(chains);
+        }
+    }
+    if (diff.has_connections) {
+        inverse.has_connections = true;
+        inverse.connections = std::move(kept.connections);
+        kept.connections = std::move(diff.connections);
+    }
+    if (diff.has_cispeps) {
+        inverse.has_cispeps = true;
+        inverse.cispeps = std::move(kept.cispeps);
+        kept.cispeps = std::move(diff.cispeps);
+    }
+    if (diff.has_entities) {
+        inverse.has_entities = true;
+        inverse.entities = std::move(kept.entities);
+        kept.entities = std::move(diff.entities);
+    }
+    diff.changed = false;
+    // As what comes back from the worker is numbered: residues put back still had the numbers of another time
+    gemmi::assign_serial_numbers(kept);
+    kept.setup_cell_images();
+    return inverse;
+}
+
 // Replace the record of `kept` with that of `incoming` (coordinates from the worker or from
 // anywhere else), and nothing else: the metadata of `incoming` is ignored, that of `kept` stays.
 //
@@ -295,13 +546,27 @@ inline bool same_models(const std::vector<gemmi::Model> &a, const std::vector<ge
 // source that went through mmdb has LINK records only, and would lose disulfides, metal
 // coordination and their details.)
 //
-// Returns whether anything was replaced. When the record that would be put in is the one `kept`
-// has already (the same atoms in the same residues and chains, the same links and cis peptides),
-// `kept` is left untouched and false is returned: what the worker hands back after a command that
-// changed nothing. The serial numbers of the atoms do not count, which the worker numbers afresh.
-inline bool replace_structure_record(gemmi::Structure &kept, const gemmi::Structure &incoming) {
+// Returns what the replacement took out, as the diff that puts it back (StructureRecordDiff), whose
+// `changed` says whether anything was replaced. When the record that would be put in is the one
+// `kept` has already (the same atoms in the same residues and chains, the same links and cis
+// peptides), `kept` is left untouched and the diff is empty, `changed` false: what the worker hands
+// back after a command that changed nothing. The serial numbers of the atoms do not count, which
+// the worker numbers afresh.
+inline StructureRecordDiff replace_structure_record(gemmi::Structure &kept, const gemmi::Structure &incoming) {
     using namespace structure_record_impl;
+    StructureRecordDiff diff;
     std::vector<gemmi::Model> models = incoming.models;
+    // A chain an edit emptied holds nothing of the record, and the worker gives none back: left in, the next
+    // read of the worker's atoms would not be the record the structure has
+    for (gemmi::Model &model : models) gemmi::remove_empty_children(model);
+    // The entities as they are before a new residue is given one, for the diff
+    std::vector<gemmi::Entity> old_entities;
+    bool entities_kept = false;
+    auto keep_entities = [&]() {
+        if (entities_kept) return;
+        old_entities = kept.entities;
+        entities_kept = true;
+    };
 
     for (size_t model_index = 0; model_index < models.size(); ++model_index) {
         gemmi::Model &model = models[model_index];
@@ -386,6 +651,7 @@ inline bool replace_structure_record(gemmi::Structure &kept, const gemmi::Struct
             if (fresh.empty() || fresh.size() == chain.residues.size()) continue;
 
             gemmi::add_entity_types(chain, /*overwrite=*/false);
+            keep_entities();
             for (gemmi::Residue *res : fresh) {
                 if (res->entity_type == gemmi::EntityType::Polymer && chain_polymer) {
                     res->subchain = chain_polymer->subchain;
@@ -494,7 +760,16 @@ inline bool replace_structure_record(gemmi::Structure &kept, const gemmi::Struct
     // that are new, which makes the models differ
     if (connections.size() == kept.connections.size() && connections.size() == kept_connections &&
         cispeps.size() == kept.cispeps.size() && cispeps.size() == kept_cispeps && same_models(kept.models, models))
-        return false;
+        return diff;
+
+    diff.changed = true;
+    keep_entities();
+    // The links and cis peptides are the same lists when all were kept and none was added
+    diff.has_connections = connections.size() != kept.connections.size() || connections.size() != kept_connections;
+    diff.has_cispeps = cispeps.size() != kept.cispeps.size() || cispeps.size() != kept_cispeps;
+    std::vector<gemmi::Model> old_models = std::move(kept.models);
+    if (diff.has_connections) diff.connections = std::move(kept.connections);
+    if (diff.has_cispeps) diff.cispeps = std::move(kept.cispeps);
 
     kept.models = std::move(models);
     kept.connections = std::move(connections);
@@ -528,7 +803,14 @@ inline bool replace_structure_record(gemmi::Structure &kept, const gemmi::Struct
             }
     gemmi::ensure_entities(kept);
     kept.setup_cell_images();
-    return true;
+
+    // What was taken out, once the record is as it stays: the residues that are not in it as they were
+    if (!same_entities(old_entities, kept.entities)) {
+        diff.has_entities = true;
+        diff.entities = std::move(old_entities);
+    }
+    fill_models_diff(diff, old_models, kept.models);
+    return diff;
 }
 
 // ---------------------------------------------------------------------------------------------

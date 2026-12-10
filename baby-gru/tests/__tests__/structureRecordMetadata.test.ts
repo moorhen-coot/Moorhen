@@ -251,7 +251,7 @@ test("what replacing the record costs", async () => {
     const incoming = window.gemmiModule.read_structure_from_string(text, "incoming");
     const parse = performance.now() - parseStart;
     const replaceStart = performance.now();
-    window.gemmiModule.replace_structure_record(molecule.gemmiStructure, incoming);
+    window.gemmiModule.replace_structure_record(molecule.gemmiStructure, incoming).delete();
     const replace = performance.now() - replaceStart;
     incoming.delete();
     console.info(`Record replacement 3j2w.pdb: ${text.split("\n").length} lines, parse ${parse.toFixed(0)} ms, replace ${replace.toFixed(0)} ms`);

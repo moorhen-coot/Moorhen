@@ -74,7 +74,6 @@ test("commands that change atoms name the molecules they change", async () => {
     const differenceMap = store.getState().maps.find(item => item.isDifference);
     await flush(100);
     const imol = model.molNo;
-    await workerCommand.set_make_backups(true);
     await workerCommand.set_imol_refinement_map(map.molNo);
 
     audit = auditChangedMolecules(cloud);
@@ -107,8 +106,6 @@ test("commands that change atoms name the molecules they change", async () => {
     await step("delete_hydrogen_atoms", () => workerCommand.delete_hydrogen_atoms(imol));
     await step("eigen_flip_ligand", () => workerCommand.eigen_flip_ligand(imol, "//B/2"));
     await step("change_chain_id", () => workerCommand.change_chain_id(imol, "B", "L", false, 0, 0));
-    await step("undo", () => workerCommand.undo(imol));
-    await step("redo", () => workerCommand.redo(imol));
     await step("new_positions_for_residue_atoms", async () => {
         const atoms = await model.gemmiAtomsForCid("//A/70");
         // Atom names padded as in a PDB file, which is how Coot finds the atoms (as transformedCachedAtomsAsMovedAtoms)
@@ -190,8 +187,6 @@ test("commands that change atoms name the molecules they change", async () => {
         "delete_hydrogen_atoms",
         "eigen_flip_ligand",
         "change_chain_id",
-        "undo",
-        "redo",
         "shim_new_positions_for_residue_atoms",
         "change_to_next_rotamer",
         "change_to_previous_rotamer",

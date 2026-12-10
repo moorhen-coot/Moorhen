@@ -227,10 +227,9 @@ describe("editing the gemmi structure, with the real Coot", () => {
         expect(after).toEqual(before);
     });
 
-    test("the transfer keeps the worker's extra restraints, and is not a step of the worker's undo", async () => {
+    test("the transfer keeps the worker's extra restraints", async () => {
         const molecule = await loadModel();
         const { workerCommand } = cloud.instance;
-        await workerCommand.set_make_backups(true);
         const loaded = (await workerAtoms(molecule)).length;
         await workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
         await molecule.generateSelfRestraints("//A/20-40", 4.2);
@@ -241,13 +240,6 @@ describe("editing the gemmi structure, with the real Coot", () => {
         await molecule.editStructureRecord(removeLigandsAndWaters);
         expect((await workerAtoms(molecule)).length).toBeLessThan(loaded);
         expect(await restraints()).toBe(restraintsBefore);
-
-        // The worker's undo knows its own edits only: one undo goes back to before the deletion, over the edit of
-        // the structure. Undoing an edit of the structure needs Moorhen's own history (undo-snapshots.md).
-        await workerCommand.undo(molecule.molNo, { journal: false });
-        expect((await workerAtoms(molecule)).length).toBe(loaded);
-        // The undo is a change in the worker like another: the gemmi structure is read again
-        expect([molecule.revision, molecule.gemmiStructureStale, molecule.workerCopyStale]).toEqual([3, true, false]);
     });
 
     // Not a check: prints what sending a structure costs here, for .roadmaps/worker-state.md decision 2

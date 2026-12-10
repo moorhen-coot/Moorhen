@@ -524,53 +524,18 @@ describe('Testing molecules_container_js', () => {
         cleanUpVariables.push(instanceMesh, geom)
     })
 
-    test.skip('backups', () => {
-        const coordMolNo = molecules_container.read_pdb('./5a3h.pdb')
-        const mapMolNo = molecules_container.read_mtz('./5a3h_sigmaa.mtz', 'FWT', 'PHWT', "", false, false)
-        const resSpec = new cootModule.residue_spec_t("A", 32, "");
-        const res = molecules_container.get_residue(coordMolNo, resSpec)
-        const atom = res.GetAtom(2);
-        expect(atom.x).toBeCloseTo(67.271, 3)
-        expect(atom.y).toBeCloseTo(45.492, 3)
-        expect(atom.z).toBeCloseTo(24.559, 3)
-        molecules_container.flipPeptide_cid(coordMolNo, "A/33", "")
-        expect(atom.x).toBeCloseTo(67.623, 3)
-        expect(atom.y).toBeCloseTo(45.837, 3)
-        expect(atom.z).toBeCloseTo(25.588, 3)
-        molecules_container.undo(coordMolNo)
-        // We seemingly need to re-get the residue after restore.
-        const res2 = molecules_container.get_residue(coordMolNo, resSpec)
-        const atom2 = res2.GetAtom(2);
-        expect(atom2.x).toBeCloseTo(67.271, 3)
-        expect(atom2.y).toBeCloseTo(45.492, 3)
-        expect(atom2.z).toBeCloseTo(24.559, 3)
-        cleanUpVariables.push(resSpec)
-    })
+    test('coot makes no backup of a molecule: its undo has nothing to go back to', () => {
+        // Undo and redo are Moorhen's own (src/InstanceManager/StructureHistory.ts). Coot is built to make no
+        // backup (patches/coot-no-backups.patch): each was the whole molecule written to a file at every
+        // modification, whatever set_make_backups() was given, which no code reads.
+        const imol = molecules_container.read_pdb('./5a3h.pdb')
+        const nAtoms = molecules_container.get_number_of_atoms(imol)
+        molecules_container.delete_using_cid(imol, "//A/10", "RESIDUE")
+        const nAtomsEdited = molecules_container.get_number_of_atoms(imol)
+        expect(nAtomsEdited).toBeLessThan(nAtoms)
 
-    test('undo restores the right molecule when two molecules have been edited', () => {
-        // Every molecule used to back up to coot-backup/placeholder-<n>, so the
-        // second molecule's backup overwrote the first's, and undo() on the
-        // first molecule loaded the second (fixed in coot by pemsley/coot#416).
-        const imolA = molecules_container.read_pdb('./5a3h.pdb')
-        const imolB = molecules_container.read_pdb('./tm-A.pdb')
-        const nAtomsA = molecules_container.get_number_of_atoms(imolA)
-        const nAtomsB = molecules_container.get_number_of_atoms(imolB)
-        expect(nAtomsA).not.toBe(nAtomsB)
-
-        molecules_container.delete_using_cid(imolA, "//A/10", "RESIDUE")
-        molecules_container.delete_using_cid(imolB, "//A/20", "RESIDUE")
-        const nAtomsAEdited = molecules_container.get_number_of_atoms(imolA)
-        const nAtomsBEdited = molecules_container.get_number_of_atoms(imolB)
-        expect(nAtomsAEdited).toBeLessThan(nAtomsA)
-        expect(nAtomsBEdited).toBeLessThan(nAtomsB)
-
-        molecules_container.undo(imolA)
-        expect(molecules_container.get_number_of_atoms(imolA)).toBe(nAtomsA)
-        expect(molecules_container.get_number_of_atoms(imolB)).toBe(nAtomsBEdited)
-
-        molecules_container.undo(imolB)
-        expect(molecules_container.get_number_of_atoms(imolB)).toBe(nAtomsB)
-        expect(molecules_container.get_number_of_atoms(imolA)).toBe(nAtomsA)
+        molecules_container.undo(imol)
+        expect(molecules_container.get_number_of_atoms(imol)).toBe(nAtomsEdited)
     })
 
     test('validation_information_t type is a readable string', () => {

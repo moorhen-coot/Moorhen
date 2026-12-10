@@ -1,0 +1,16 @@
+diff --git api/coot-molecule.hh api/coot-molecule.hh
+--- api/coot-molecule.hh
++++ api/coot-molecule.hh
+@@ -434,7 +434,11 @@
+          original_r_free_flags_p = nullptr;
+          refmac_r_free_flag_sensible = false;
+          use_bespoke_grey_colour_for_carbon_atoms = false;
+-         really_do_backups = true;
++         // Moorhen keeps its own history of a molecule's changes and does not use undo() and
++         // redo(), so no backup is made: each was the whole molecule written to a file, at every
++         // modification, and never removed. molecules_container_t::set_make_backups() does not
++         // turn them on or off (its flag is not read by make_backup()).
++         really_do_backups = false;
+          // Backup file names are built from this stub. Left as the default
+          // "placeholder", every molecule wrote coot-backup/placeholder-<n>, so
+          // molecules overwrote each other's backups and undo() could restore a
