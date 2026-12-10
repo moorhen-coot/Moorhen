@@ -269,7 +269,12 @@ const detectXhpiInteractions = (imol: number, ligandDicts: Record<string, string
     }
 }
 
-const instancedMeshToMeshData = (instanceMesh: libcootApi.InstancedMeshT, perm: boolean, toSpheres: boolean = false, maxZSize: number = 10000.0): libcootApi.InstancedMeshJS => {
+/**
+ * @param keepGeometry - Which of the mesh's named geometries to convert. Coot names them ("atoms",
+ * "cylinder-00" ... "cylinder-11", ...), and the names do not survive the conversion, so a caller
+ * that wants only some of them has to say so here. Everything is kept when left out.
+ */
+const instancedMeshToMeshData = (instanceMesh: libcootApi.InstancedMeshT, perm: boolean, toSpheres: boolean = false, maxZSize: number = 10000.0, keepGeometry?: (name: string) => boolean): libcootApi.InstancedMeshJS => {
     //maxZSize is arguably a hack to deal with overlong bonds. It is set to 5 incall to this function.
 
     let totIdxs: number[][] = []
@@ -295,6 +300,7 @@ const instancedMeshToMeshData = (instanceMesh: libcootApi.InstancedMeshT, perm: 
         let thisInstance_origins: number[] = []
         let thisInstance_orientations: number[] = []
         const inst = geom.get(i);
+        if (keepGeometry && !keepGeometry(inst.name)) continue
         if (inst.name === "spherical-atoms") thisToSpheres = true;
         const vertices = inst.vertices;
         const triangles = inst.triangles;
@@ -2132,6 +2138,11 @@ const doCootCommand = (messageData: {
                 break;
             case 'instanced_mesh':
                 returnResult = instancedMeshToMeshData(cootResult, false, false, 5)
+                break;
+            case 'instanced_mesh_bonds_only':
+                // The bond cylinders of a bonds mesh without its atoms: what a link between two
+                // representations needs, since each end's atom is already drawn by its own.
+                returnResult = instancedMeshToMeshData(cootResult, false, false, 5, name => name.startsWith("cylinder-"))
                 break;
             case 'mesh_perm3':
                 returnResult = simpleMeshToMeshData(cootResult, true, true)

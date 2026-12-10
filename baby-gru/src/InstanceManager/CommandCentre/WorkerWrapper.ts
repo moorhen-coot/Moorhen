@@ -189,7 +189,8 @@ export type BondMeshArgs = [
 ];
 
 /** How the worker returns a bonds mesh: instanced as is, or with its spheres as perfect (impostor) spheres */
-export type BondMeshType = "instanced_mesh" | "instanced_mesh_perfect_spheres";
+/** `instanced_mesh_bonds_only`: the bond cylinders without the atoms (links between two representations) */
+export type BondMeshType = "instanced_mesh" | "instanced_mesh_perfect_spheres" | "instanced_mesh_bonds_only";
 
 /** A mesh file format the exporters write: binary glTF, Wavefront OBJ or 3MF (its 3dmodel.model XML) */
 export type MeshFileType = "gltf" | "obj" | "3mf";

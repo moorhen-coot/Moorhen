@@ -11,6 +11,7 @@ import { ColourRule, ColourRuleType } from "../MoorhenColourRule";
 import { createRepresentation, extractRepresentationParams, neighbourResidues, withCidModel } from "./RepresentationBuilder";
 import type { BuildRepresentationParams, CreateRepresentationParams, RepresentationBackup } from "./RepresentationBuilder";
 import { COOT_BOND_REPRESENTATIONS, M2T_REPRESENTATIONS } from "../enums";
+import { LINK_BOND_STYLES } from "./crossRepresentationLinks";
 import { defaultWormOptions, wormM2tIntParameters, wormOptions, wormResidueProperties, wormResidueRadii } from "./wormRadii";
 import { centreOnGemmiAtoms, cidToSpec, copyStructureSelection, countResiduesInSelection, gemmiAtomPairsToCylindersInfo, gemmiAtomsToCirclesSpheresInfo, getCubeLines, guid, hexToRGB } from "../utils";
 import { ResidueSelectionRuleType } from "@/components/card/MoleculeCard/addRepresentation/components/ResidueSelectionSection";
@@ -36,6 +37,43 @@ const rethrowIfSquashed = (err: unknown): void => {
 };
 
 /**
+ * A bond representation has been drawn, shown, hidden, cleared or made more or less opaque, which
+ * can change the links drawn between it and the others: ask its molecule to look again. The
+ * molecule waits a moment and looks once, so a redraw (which clears and then builds) asks twice
+ * and costs one.
+ *
+ * So does one that held an end of a link at the molecule's last look, whatever its style is now:
+ * editing a representation changes its style in place, and a CBs representation turned into
+ * MetaBalls has stopped holding its end - but would not say so if only bond styles reported.
+ * Other representations (and the molecule's own hover, selection and environment layers, which
+ * redraw constantly) stay quiet.
+ *
+ * A function, not a method: the representation methods that call it are also called on plain
+ * objects shaped like a representation (tests do, through the prototype), which have no methods
+ * of their own and may have no molecule.
+ */
+const notifyCrossRepresentationLinks = (representation: {
+    style?: string;
+    uniqueId?: string;
+    parentMolecule?: {
+        scheduleCrossRepresentationLinksUpdate?: () => void;
+        crossRepresentationLinkParticipants?: Set<string>;
+    } | null;
+}) => {
+    const molecule = representation.parentMolecule;
+    if (!molecule) return;
+    const isBondStyle = !!representation.style && LINK_BOND_STYLES.includes(representation.style);
+    const heldALinkEnd = !!representation.uniqueId && !!molecule.crossRepresentationLinkParticipants?.has(representation.uniqueId);
+    if (isBondStyle || heldALinkEnd) {
+        molecule.scheduleCrossRepresentationLinksUpdate?.();
+    }
+};
+
+/** The molecule's lock on its colour state in Coot (MoorhenMolecule.withCootColourState), or none for one without it. */
+const withCootColourState = <T,>(molecule: { withCootColourState?: <U>(work: () => Promise<U>) => Promise<U> } | null | undefined, work: () => Promise<T>): Promise<T> =>
+    molecule?.withCootColourState ? molecule.withCootColourState(work) : work();
+
+/**
  * The styles that actually put individual atoms on the screen, and so the only ones a per-atom
  * highlight such as the hover ball can sit on.
  */
@@ -52,6 +90,8 @@ export type PickableMesh = MeshType & {
 };
 
 export type RepresentationStyles =
+    /** Internal: links between two bond representations (see crossRepresentationLinks.ts). */
+    | "crossRepresentationLinks"
     | "VdwSpheres"
     | "ligands"
     | "CAs"
@@ -229,6 +269,8 @@ export class MoleculeRepresentation {
     /** Snapshot of the lossy build parameters (see BuildRepresentationParams). Null for legacy/deserialized reps. */
     buildParams: BuildRepresentationParams | null;
     cavities: {index: number, mesh: libcootApi.SimpleMeshJS[]} | null;
+    /** How many times buffers have been built: changes whenever what is drawn may have. */
+    buildCount: number = 0;
 
     /** The worker commands, through the parent molecule's Moorhen instance */
     private get workerCommand(): WorkerWrapper {
@@ -438,6 +480,7 @@ export class MoleculeRepresentation {
             buildBuffers(this.buffers, this.parentMolecule.store);
         }
         this.parentMolecule.store.dispatch(setRequestDrawScene(true));
+        notifyCrossRepresentationLinks(this);
     }
 
     /**
@@ -451,6 +494,7 @@ export class MoleculeRepresentation {
         this.viewDependentTransparency = enabled;
         this.buffers?.forEach(buffer => { buffer.viewDependentTransparency = enabled; });
         this.parentMolecule?.store.dispatch(setRequestDrawScene(true));
+        notifyCrossRepresentationLinks(this);
     }
 
     /**
@@ -517,7 +561,8 @@ export class MoleculeRepresentation {
             "hover",
             "CDs",
             "restraints",
-            "NEFRestraints"
+            "NEFRestraints",
+            "crossRepresentationLinks"
         ].includes(style);
         this.styleHasSymmetry = ![
             "residueSelection",
@@ -533,7 +578,8 @@ export class MoleculeRepresentation {
             "ligand_environment",
             "CDs",
             "ligand_validation",
-            "NEFRestraints"
+            "NEFRestraints",
+            "crossRepresentationLinks"
         ].includes(style);
         this.styleHasColourRules = ![
             "Tubes",
@@ -733,6 +779,7 @@ export class MoleculeRepresentation {
      */
     buildBuffers(
         objects: PickableMesh[]) {
+        this.buildCount++;
         const displayBuffers = this.parentMolecule.store.getState().glRef.displayBuffers;
         let newBuffers = [];
         if (objects.length > 0 && !this.parentMolecule.gemmiStructure?.isDeleted()) {
@@ -769,8 +816,10 @@ export class MoleculeRepresentation {
 
     private async drawOnce(options: WorkerCommandOptions) {
         this.visible = true;
-        await this.applyColourRules();
-        const objects = await this.getBufferObjects(undefined, undefined, options);
+        const objects = await withCootColourState(this.parentMolecule, async () => {
+            await this.applyColourRules();
+            return this.getBufferObjects(undefined, undefined, options);
+        });
         this.buildBuffers(objects);
         const atomBuffers = await this.parentMolecule.gemmiAtomsForCid(this.styleIsCombinedRepresentation ? "/*/*/*/*" : this.cid, true);
         if (this.styleHasAtomBuffers) {
@@ -798,6 +847,7 @@ export class MoleculeRepresentation {
             const rgb = hexToRGB(this.colourRules[0].color)
             this.setBufferColour(rgb[0]/255,rgb[1]/255,rgb[2]/255)
         }
+        notifyCrossRepresentationLinks(this);
     }
 
     /**
@@ -809,8 +859,10 @@ export class MoleculeRepresentation {
 
     private async redrawOnce(options: WorkerCommandOptions) {
         this.visible = true;
-        await this.applyColourRules();
-        const objects = await this.getBufferObjects(undefined, undefined, options);
+        const objects = await withCootColourState(this.parentMolecule, async () => {
+            await this.applyColourRules();
+            return this.getBufferObjects(undefined, undefined, options);
+        });
         this.deleteBuffers();
         this.buildBuffers(objects);
         const atomBuffers = await this.parentMolecule.gemmiAtomsForCid(this.styleIsCombinedRepresentation ? "/*/*/*/*" : this.cid, true);
@@ -837,6 +889,7 @@ export class MoleculeRepresentation {
             const rgb = hexToRGB(this.colourRules[0].color)
             this.setBufferColour(rgb[0]/255,rgb[1]/255,rgb[2]/255)
         }
+        notifyCrossRepresentationLinks(this);
     }
 
     /**
@@ -872,6 +925,7 @@ export class MoleculeRepresentation {
                 this.parentMolecule.store.dispatch(setRequestDrawScene(true));
             }
         });
+        notifyCrossRepresentationLinks(this);
     }
 
     /**
@@ -907,6 +961,7 @@ export class MoleculeRepresentation {
         } else if (requestDraw) {
             this.parentMolecule.store.dispatch(setRequestDrawScene(true));
         }
+        notifyCrossRepresentationLinks(this);
     }
 
     /**
@@ -935,6 +990,7 @@ export class MoleculeRepresentation {
         } else if (requestDraw) {
             this.parentMolecule.store.dispatch(setRequestDrawScene(true));
         }
+        notifyCrossRepresentationLinks(this);
     }
 
     /**
