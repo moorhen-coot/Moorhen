@@ -1,5 +1,7 @@
 import { useSelector } from "react-redux";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
+import { LatestRun } from "../../InstanceManager/CommandCentre/LatestRun";
+import type { WorkerCommandOptions } from "../../InstanceManager/CommandCentre/WorkerQueue";
 import { usePersistentState } from "../../store/menusSlice";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenMoleculeSelect } from "../inputs";
@@ -9,7 +11,11 @@ import { MoorhenLinearProgress } from "../icons";
 
 export const MoorhenValidationListWidgetBase = (props: {
     filterMapFunction?: (arg0: moorhen.Map) => boolean;
-    fetchData: (arg0: number, arg1: number) => Promise<any>;
+    /**
+     * Pass `options` to the worker reads whose result is shown: a newer fetch (selection changed) squashes them, and
+     * the older fetch then settles with the newer one's data, so results are never shown out of order.
+     */
+    fetchData: (arg0: number, arg1: number, options?: WorkerCommandOptions) => Promise<any>;
     getCards: (arg0: number, arg1: number, arg2: any) => React.JSX.Element[];
     extraControlForm?: React.JSX.Element;
     extraControlFormValue?: any;
@@ -34,6 +40,9 @@ export const MoorhenValidationListWidgetBase = (props: {
     const [cardData, setCardData] = useState<any[]>([]);
     const [cardList, setCardList] = useState<React.JSX.Element[]>([]);
     const [busy, setBusy] = useState<boolean>(false);
+    // Only the latest fetch is wanted: one LatestRun per widget instance
+    const instanceId = useId();
+    const [fetchRun] = useState(() => new LatestRun(`validation-list:${instanceId}`));
 
     const updateMolNo = useSelector((state: moorhen.State) => state.moleculeMapUpdate.moleculeUpdate.molNo);
     const updateSwitch = useSelector((state: moorhen.State) => state.moleculeMapUpdate.moleculeUpdate.switch);
@@ -76,8 +85,10 @@ export const MoorhenValidationListWidgetBase = (props: {
         if (selectedModel === null || (enableMapSelect && selectedMap === null)) {
             setCardData(null);
         } else {
-            const newData = await props.fetchData(selectedModel, selectedMap);
-            setCardData(newData);
+            await fetchRun.run(async options => {
+                const newData = await props.fetchData(selectedModel, selectedMap, options);
+                setCardData(newData);
+            });
         }
         setBusy(false);
     }

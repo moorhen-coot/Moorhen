@@ -20,3 +20,13 @@
     opacity: 0.8;
     pointer-events: none;
 }
+
+/* View-only context menu: a menu panel, styled like the menu item popovers */
+.moorhen__context-menu-stack {
+    padding: 0.5rem;
+    border-radius: 1rem;
+    border: 1px solid var(--moorhen-border);
+    background: var(--moorhen-background);
+    color: var(--moorhen-primary);
+    min-width: 12rem;
+}

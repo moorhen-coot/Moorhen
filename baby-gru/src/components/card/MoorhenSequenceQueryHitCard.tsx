@@ -75,16 +75,7 @@ export const MoorhenQueryHitCard = (props: { data: GetPolimerInfoQuery; idx: num
             colourRule.setParentMolecule(newMolecule);
             newMolecule.defaultColourRules = [colourRule];
         }
-        await moorhenInstance.commandCentre.cootCommand(
-            {
-                message: "coot_command",
-                command: "SSM_superpose",
-                returnType: "superpose_results",
-                commandArgs: [selectedMolNo, selectedChain, newMolecule.molNo, chainId],
-                changesMolecules: [newMolecule.molNo],
-            },
-            true
-        );
+        await moorhenInstance.workerCommand.SSM_superpose(selectedMolNo, selectedChain, newMolecule.molNo, chainId);
         newMolecule.setAtomsDirty(true);
         await newMolecule.fetchIfDirtyAndDraw(newMolecule.atomCount >= 50000 ? "CRs" : "CBs");
         await newMolecule.centreOn("/*/*/*/*", true);

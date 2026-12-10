@@ -57,9 +57,12 @@ import type { CreateRepresentationParams, PublicRepresentationStyles } from "@/u
 import { guid } from "@/utils/utils";
 import { moorhen } from "../types/moorhen";
 import { CommandCentre } from "./CommandCentre";
-import { CootCommandWrapper } from "./CommandCentre/CootCommandWrapper";
+import { WorkerWrapper } from "./CommandCentre/WorkerWrapper";
 import { StoreExtension } from "./StoreExtension";
 import { startStoreSyncs } from "./StoreSync";
+import { MapDisplayDriver } from "./MapDisplayDriver";
+import { makeMapRepresentationApi } from "./mapRepresentationApi";
+import type { MapRepresentationApi } from "./mapRepresentationApi";
 import { MoorhenUserSceneManager } from "./UserSceneManager";
 import { type DefaultRepresentationStyle, setDefaultRepresentationStyle } from "../store/sceneSettingsSlice";
 import { initPreferencePersistence } from "./Preferences/PreferencePersistence";
@@ -82,6 +85,58 @@ export type LoadFilesResult = {
     molNo: number;
     fileName: string;
 }[];
+
+/**
+ * Facts about one file passed to `files.loadFiles`, set by the caller instead of taken from the file
+ * name. Anything left out is still taken from the file name.
+ *
+ * `name` and `uniqueId` apply to a file that makes one molecule or map: a structure, a map file, a
+ * single-orbital cube. For a file that makes several (an MTZ, ligand poses, a cube of several orbitals)
+ * the objects get new unique IDs and a warning says so; give MTZ maps their IDs with `maps` (see
+ * {@link LoadFileSource}) or `files.loadMtz`.
+ * @property visible - Show what the file makes once loaded (default true; false for a local-resolution
+ * map). Hidden, it is loaded and listed but not drawn, does not move the view, and can be shown from
+ * its card.
+ * @property isDifference - For a map file: whether it is a difference map.
+ * @property name - The name of the molecule or map in Moorhen.
+ * @property uniqueId - The unique ID of the molecule or map, e.g. to restore one saved earlier. If a
+ * molecule or map already has it, the file is not loaded and a warning is shown.
+ */
+export type LoadFileOptions = {
+    visible?: boolean;
+    isDifference?: boolean;
+    name?: string;
+    uniqueId?: string;
+};
+
+/** Where a {@link LoadFileSource} comes from: a URL to fetch, a `File`, or contents already in memory */
+export type LoadFileFrom =
+    | { url: string | URL; filename?: string }
+    | { file: File }
+    | { data: string | ArrayBuffer | ArrayBufferView; filename?: string };
+
+/**
+ * One file for `files.loadFiles`: where it comes from ({@link LoadFileFrom}), with either
+ * - its {@link LoadFileOptions}, or
+ * - for an MTZ file, `maps`: the maps to read from it, each with its own columns, name, unique ID,
+ *   visibility... ({@link MtzMapRequest}, as `files.loadMtz` takes them). The file-level options do not
+ *   apply then, and cannot be given.
+ *
+ * `filename` names the file when Moorhen has to make one. When the file name does not say what the file
+ * is (no or an unknown extension), Moorhen tells from its contents: an MTZ, a CCP4/MRC map (gzipped or
+ * not), or else coordinates.
+ */
+export type LoadFileSource = LoadFileFrom &
+    (
+        | (LoadFileOptions & { maps?: never })
+        | { maps: MtzMapRequest[]; visible?: never; isDifference?: never; name?: never; uniqueId?: never }
+    );
+
+/** What `files.loadFiles` passes on about one file it was given as a {@link LoadFileSource}: its options or its MTZ maps */
+export type LoadFileSettings = LoadFileOptions & { maps?: MtzMapRequest[] };
+
+/** One input accepted by `files.loadFiles`: a `File`, a URL (string or `URL`) or a {@link LoadFileSource}. */
+export type LoadFileInput = File | string | URL | LoadFileSource;
 
 /**
  * User preferences as exchanged with a host application: what Moorhen keeps in its preference storage,
@@ -129,7 +184,7 @@ export class MoorhenInstance extends StoreExtension {
     private _preferencesChangeCallbacks = new Set<(stored: StoredPreferences) => void>();
     private moleculesRef: React.RefObject<MoorhenMolecule[] | null>;
     private mapsRef: React.RefObject<MoorhenMap[] | null>;
-    private _cootCommand: CootCommandWrapper;
+    private _workerCommand: WorkerWrapper;
     private _menuSystem: MoorhenMenuSystem;
     private _uiExtensions = new MoorhenUiExtensions();
     private ready: boolean = false;
@@ -137,6 +192,7 @@ export class MoorhenInstance extends StoreExtension {
     private readyCallbacks: Array<() => void | Promise<void>> = [];
     private preferencesUnsubscribe: (() => void) | null = null;
     private storeSyncsUnsubscribe: (() => void) | null = null;
+    private _mapDisplay: MapDisplayDriver | null = null;
     private _userScene: MoorhenUserSceneManager;
 
     /**
@@ -229,13 +285,27 @@ export class MoorhenInstance extends StoreExtension {
     public setCommandCentre(commandCentre: CommandCentre): void {
         this._commandCentre = commandCentre;
         this.commandCentreRef.current = commandCentre;
-        this._cootCommand = new CootCommandWrapper(this.commandCentre.cootCommand.bind(this.commandCentre));
+        this._workerCommand = new WorkerWrapper(this.commandCentre);
     }
     /**
-     * The low-level wrapper used to send commands to the Coot worker.
+     * The typed API to send commands to the worker, queued and sent one at a time (see {@link WorkerWrapper}).
      */
-    public get cootCommand(): CootCommandWrapper {
-        return this._cootCommand;
+    public get workerCommand(): WorkerWrapper {
+        return this._workerCommand;
+    }
+
+    /**
+     * Draws the maps from their representation records (see {@link MapDisplayDriver}); null before `startInstance`.
+     */
+    public get mapDisplay(): MapDisplayDriver | null {
+        return this._mapDisplay;
+    }
+
+    /**
+     * @deprecated Renamed {@link MoorhenInstance.workerCommand}.
+     */
+    public get cootCommand(): WorkerWrapper {
+        return this._workerCommand;
     }
 
     /**
@@ -452,9 +522,8 @@ export class MoorhenInstance extends StoreExtension {
     public get files() {
         const moorhenInstance = this;
         const store = this.store;
-        const cootCommand = this.cootCommand;
+        const workerCommand = this.workerCommand;
         const dispatch = this.dispatch;
-        const commandCentreRef = this.commandCentreRef;
         const paths = this.paths;
         const timeCapsuleRef = this.timeCapsuleRef;
         const execWhenReady = this.execWhenReady.bind(this);
@@ -464,50 +533,52 @@ export class MoorhenInstance extends StoreExtension {
             /**
              * Load one or more structure/map files into Moorhen.
              *
-             * Files can be supplied in several forms:
-             * - a `File`, `File[]` or `FileList` (e.g. from an `<input type="file">`)
-             * - a `string`/`string[]` or `URL`/`URL[]` pointing at a file to fetch
+             * Files can be supplied in several forms, alone or in an array (which may mix them):
+             * - a `File` or a `FileList` (e.g. from an `<input type="file">`)
+             * - a `string` or `URL` pointing at a file to fetch
              *   (`http(s)://`, `blob:`, `file://` or, in a Node context, a local path)
-             * - an object `{ url, filename }` (or an array of them) to fetch a URL and
-             *   give the downloaded file a specific name
+             * - a {@link LoadFileSource}: `{ url }`, `{ file }` or `{ data }` (text or bytes already
+             *   in memory), with an optional `filename` and the {@link LoadFileOptions} `visible`,
+             *   `isDifference`, `name` and `uniqueId`; or, for an MTZ, `maps`: the maps to read, as
+             *   `loadMtz` takes them ({@link MtzMapRequest})
              *
-             * The kind of object created is detected from the file name extension:
+             * What is created is decided from the file name:
              * - `.pdb`, `.ent`, `.cif`, `.mmcif` are read as structures (a `.cif` that
              *   is not a structure is attempted as a ligand dictionary)
              * - `.mtz` reflection data are read into one or more maps
              * - `.mrc`, `.map`, `.ccp4` (optionally `.gz`) are read as maps; names
-             *   containing `_fofc.mrc`/`_diff.ccp4` are treated as difference maps and
+             *   containing `fofc`, `diff`, `delfwt` or `mfo-dfc` are treated as difference maps and
              *   `_locres.mrc` as local-resolution maps
              * - `.cube`, `.cub` are Gaussian Cubes, converted in memory and read as maps;
              *   a cube holding several orbitals becomes one map per orbital
+             * A file whose name has no or an unknown extension is recognised from its contents: an MTZ,
+             * a CCP4/MRC map (gzipped or not), or else text read as coordinates.
+             * Unless set in the options, the molecule or map is named after the file, without its
+             * extension, and difference maps are recognised from their file name.
              *
-             * @param files - The file(s), URL(s) or file-like object(s) to load. A
-             * single value and an array of the same value type are both accepted.
+             * @param files - The file(s), URL(s) or source(s) to load.
              * @param origin - Optional label describing where the load came from; it is
              * forwarded to subscribers registered via `newFilesLoadedCallback`.
              * @returns A promise resolving to a {@link LoadFilesResult}.
              * @example
              * await instance.files.loadFiles([
              *   "https://example.com/model.pdb",
-             *   { url: "https://example.com/emd.map", filename: "my-map.map" }
+             *   { url: "https://example.com/emd.map", filename: "my-map.map" },
+             *   { url: "https://example.com/job/42/diff", isDifference: true, name: "Fo-Fc" },
+             *   { data: coordinatesText, name: "refined", uniqueId: savedMoleculeId },
+             *   { url: mtzUrl, maps: [
+             *     { columns: { F: "FWT", PHI: "PHWT" }, uniqueId: "2fofc" },
+             *     { columns: { F: "DELFWT", PHI: "PHDELWT" }, isDifference: true, visible: false, uniqueId: "fofc" },
+             *   ] },
              * ]);
              */
             async loadFiles(
-                files:
-                    | File[]
-                    | File
-                    | FileList
-                    | string
-                    | string[]
-                    | URL
-                    | URL[]
-                    | { url: string | URL; filename: string }[]
-                    | { url: string | URL; filename: string },
+                files: LoadFileInput | LoadFileInput[] | FileList,
                 origin?: string
             ): Promise<LoadFilesResult> {
-                let filesArray: File[] = [];
                 const getFileFromURL = async (url: string | URL, filename?: string): Promise<File | null> => {
                     const urlString = url instanceof URL ? url.toString() : url;
+                    const finalFilename = filename || urlString.split(/[?#]/)[0].split("/").pop() || "downloaded_file";
 
                     // Handle Node.js file system paths or it bugs in testing
                     if (
@@ -522,7 +593,6 @@ export class MoorhenInstance extends StoreExtension {
                             const fsPromises = fs.promises;
                             const fileBuffer = await fsPromises.readFile(urlString);
                             const blob = new Blob([fileBuffer]);
-                            const finalFilename = filename || urlString.split("/").pop() || "downloaded_file";
                             return new File([blob], finalFilename, { type: blob.type });
                         } catch (err) {
                             // fs not available or file not found, fall back to fetch
@@ -530,7 +600,6 @@ export class MoorhenInstance extends StoreExtension {
                         }
                     }
                     const response = await fetch(urlString);
-                    const finalFilename = filename || urlString.split("/").pop() || "downloaded_file";
                     // Skip a failed download rather than passing an empty file to Coot
                     if (!response.ok) {
                         const message = `Could not fetch ${finalFilename} (${response.status} ${response.statusText})`;
@@ -541,49 +610,102 @@ export class MoorhenInstance extends StoreExtension {
                     const blob = await response.blob();
                     return new File([blob], finalFilename, { type: blob.type });
                 };
-                const defaultBondSmoothness = store.getState().sceneSettings.defaultBondSmoothness;
-                const backgroundColor = store.getState().sceneSettings.backgroundColor;
 
-                if (files instanceof File) {
-                    filesArray = [files];
-                } else if (typeof FileList !== "undefined" && files instanceof FileList) {
-                    filesArray = Array.from(files);
-                } else if (typeof files === "string") {
-                    filesArray = [await getFileFromURL(files)];
-                } else if (typeof files === "object" && "url" in files) {
-                    filesArray = [
-                        await getFileFromURL(
-                            (files as { url: string | URL; filename: string }).url,
-                            (files as { url: string | URL; filename: string }).filename
-                        ),
-                    ];
-                } else if (Array.isArray(files)) {
-                    if (typeof files[0] === "string" || files[0] instanceof URL) {
-                        filesArray = await Promise.all((files as (string | URL)[]).map(file => getFileFromURL(file)));
-                    } else if (files[0] instanceof File) {
-                        filesArray = files as File[];
-                    } else if (typeof files[0] === "object" && "url" in files[0]) {
-                        filesArray = await Promise.all(
-                            (files as { url: string | URL; filename: string }[]).map(file => getFileFromURL(file.url, file.filename))
-                        );
-                    } else {
-                        console.warn(
-                            "Unrecognized file input format, expected array of strings, URLs, Files, or objects with url and filename properties."
-                        );
+                // Each input as a File, with the options it came with
+                const toFile = async (input: LoadFileInput): Promise<{ file: File; options?: LoadFileSettings } | null> => {
+                    if (input instanceof File) {
+                        return { file: input };
                     }
-                }
+                    if (typeof input === "string" || input instanceof URL) {
+                        const file = await getFileFromURL(input);
+                        return file ? { file } : null;
+                    }
+                    if (input && typeof input === "object") {
+                        const { visible, isDifference, name, uniqueId, maps } = input;
+                        const options: LoadFileSettings = { visible, isDifference, name, uniqueId, maps };
+                        let file: File | null = null;
+                        if ("file" in input) {
+                            file = input.file;
+                        } else if ("url" in input) {
+                            file = await getFileFromURL(input.url, input.filename);
+                        } else if ("data" in input) {
+                            file = new File([input.data as BlobPart], input.filename || "data");
+                        }
+                        return file ? { file, options } : null;
+                    }
+                    console.warn("Unrecognized file input, expected a File, a string, a URL or a { url | file | data } object:", input);
+                    return null;
+                };
 
-                filesArray = filesArray.filter(Boolean);
+                const inputs: LoadFileInput[] =
+                    typeof FileList !== "undefined" && files instanceof FileList
+                        ? Array.from(files)
+                        : Array.isArray(files)
+                          ? files
+                          : [files as LoadFileInput];
+                const sources = (await Promise.all(inputs.map(toFile))).filter(Boolean);
+                const filesArray = sources.map(source => source.file);
+                const fileOptions = new Map<File, LoadFileSettings>();
+                for (const source of sources) {
+                    if (source.options) fileOptions.set(source.file, source.options);
+                }
                 console.log("Files to load: ", filesArray);
 
+                const defaultBondSmoothness = store.getState().sceneSettings.defaultBondSmoothness;
+                const backgroundColor = store.getState().sceneSettings.backgroundColor;
                 const createdObjects = await execWhenReady(() =>
-                    autoOpenFiles(filesArray, moorhenInstance, backgroundColor, defaultBondSmoothness)
+                    autoOpenFiles(filesArray, moorhenInstance, backgroundColor, defaultBondSmoothness, fileOptions)
                 );
 
                 for (const callbacks of Object.values(filesLoadedCallbacks)) {
                     callbacks.callback(createdObjects as LoadFilesResult, origin ?? "unknown");
                 }
                 return createdObjects as LoadFilesResult;
+            },
+
+            /**
+             * Replace the contents of a loaded molecule or map in place, keeping its unique ID,
+             * name, representations and display settings.
+             *
+             * - A molecule takes new coordinates (PDB or mmCIF), as text or bytes.
+             * - A map read from an MTZ file takes new MTZ data, as bytes, and is recalculated
+             *   from the same columns. Its reflection data (for R-factors and updating maps) is
+             *   replaced too, if it had any.
+             *
+             * Maps read from a map file (CCP4/MRC) or a cube file cannot be replaced: remove them and
+             * load the new file instead.
+             *
+             * @param uniqueID - The unique ID of the molecule or map, as returned by `loadFiles`.
+             * @param data - The new file contents, never a URL: fetch the file first.
+             * @returns A promise that resolves once the new contents are drawn, and rejects if
+             * there is no such molecule or map, if it cannot be replaced, or if Coot cannot read the data.
+             * @example
+             * const response = await fetch(`${jobUrl}/refined.pdb`);
+             * await instance.files.replace(moleculeID, await response.text());
+             */
+            async replace(uniqueID: string, data: string | ArrayBuffer | ArrayBufferView | Blob): Promise<void> {
+                return execWhenReady(async () => {
+                    const molecule = moorhenInstance.getMolecule(uniqueID);
+                    if (molecule) {
+                        const coordData = typeof data === "string" ? data : await new Blob([data as BlobPart]).text();
+                        await molecule.replaceModelWithCoordData(coordData);
+                        moorhenInstance.triggerMoleculeChanged(uniqueID, "modify");
+                        return;
+                    }
+                    const map = moorhenInstance.getMap(uniqueID);
+                    if (map) {
+                        if (map.dataOrigin !== "mtz" || !map.selectedColumns?.F) {
+                            throw new Error(`Map ${map.name} was not read from an MTZ file and cannot be replaced`);
+                        }
+                        if (typeof data === "string") {
+                            throw new Error(`Map ${map.name} is replaced from MTZ data, which must be given as bytes`);
+                        }
+                        const mtzData = new Uint8Array(await new Blob([data as BlobPart]).arrayBuffer());
+                        await map.replaceMapWithMtzData(mtzData);
+                        return;
+                    }
+                    throw new Error(`No molecule or map with uniqueID ${uniqueID}`);
+                });
             },
 
             /**
@@ -678,7 +800,7 @@ export class MoorhenInstance extends StoreExtension {
              * @returns A promise resolving to a {@link LoadFilesResult}.
              */
             async ligandFromSmiles(smiles: string, ligname: string): Promise<LoadFilesResult> {
-                const pdbString = await cootCommand.get_pdb_from_smiles(smiles, ligname ?? "LIG", 10, 100);
+                const pdbString = await workerCommand.get_pdb_from_smiles(smiles, ligname ?? "LIG", 10, 100);
                 return this.loadCifString(pdbString, ligname);
             },
 
@@ -1581,6 +1703,23 @@ export class MoorhenInstance extends StoreExtension {
     }
 
     /**
+     * Map representation API for this instance: get, create, edit and delete the representations of a map (a mesh,
+     * a surface, a 2D slice..., each at its own level, colour and opacity), and run the map wizard. The counterpart
+     * of {@link representation} for maps. See {@link MapRepresentationApi}.
+     *
+     * A map representation is a plain record ({@link MapRepresentationData}); a map gets its first one when it is
+     * loaded, and always has at least one.
+     * @example
+     * const [first] = instance.mapRepresentation.getList(mapUid);
+     * const repUid = await instance.mapRepresentation.create(mapUid, { style: "solid", contourLevel: 2 * first.contourLevel, alpha: 0.4 });
+     * await instance.mapRepresentation.edit(repUid, { colour: { r: 1, g: 0.5, b: 0 } });
+     * await instance.mapRepresentation.delete(repUid);
+     */
+    public get mapRepresentation(): MapRepresentationApi {
+        return makeMapRepresentationApi(this);
+    }
+
+    /**
      * Get the {@link MoorhenMap} whose unique ID matches `uid`.
      * @param uid - The unique ID of the map to look up.
      * @returns The matching map, or undefined if no loaded map has that ID.
@@ -1931,9 +2070,12 @@ export class MoorhenInstance extends StoreExtension {
             await newCommandCentre.init();
         }
 
-        this.cootCommand.set_max_number_of_simple_mesh_vertices(10000000);
+        this.workerCommand.set_max_number_of_simple_mesh_vertices(10000000);
         this.storeSyncsUnsubscribe?.();
         this.storeSyncsUnsubscribe = startStoreSyncs(this);
+        this._mapDisplay?.stop();
+        this._mapDisplay = new MapDisplayDriver(this);
+        this._mapDisplay.start();
         this.dispatch(setGlobalInstanceReady(true));
         this.ready = true;
         await Promise.all(this.readyCallbacks.map(callback => callback()));
@@ -1955,6 +2097,8 @@ export class MoorhenInstance extends StoreExtension {
         }
         this.storeSyncsUnsubscribe?.();
         this.storeSyncsUnsubscribe = null;
+        this._mapDisplay?.stop();
+        this._mapDisplay = null;
         if (this._commandCentre) {
             this.commandCentre.close();
             this._commandCentre = undefined;

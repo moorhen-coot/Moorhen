@@ -141,15 +141,7 @@ export const MonomerPicker = (props: { onChange: (choice: MonomerChoice) => void
             const response = await fetch("https://raw.githubusercontent.com/MonomerLibrary/monomers/master/list/mon_lib_list.cif");
             if (response.ok) {
                 const fileContents = await response.text();
-                const table = (await moorhenInstance.commandCentre.cootCommand(
-                    {
-                        command: "parse_mon_lib_list_cif",
-                        commandArgs: [fileContents],
-                        returnType: "status",
-                    },
-                    false
-                )) as moorhen.WorkerResponse<libcootApi.compoundInfo[]>;
-                setMonLibList(table.data.result.result);
+                setMonLibList(await moorhenInstance.workerCommand.parse_mon_lib_list_cif(fileContents));
             } else {
                 dispatch(enqueueSnackbar({ message: "Unable to fetch ligand names", variant: "warning" }));
             }

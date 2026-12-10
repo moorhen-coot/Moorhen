@@ -8,7 +8,7 @@ import { vec3Create } from '../WebGLgComponents/mgMaths';
 import { moorhen } from "../types/moorhen";
 import { webGL } from "../types/mgWebGL";
 import { setHoveredAtom } from "../store/hoveringStatesSlice";
-import { changeMapRadius } from "../store/mapContourSettingsSlice";
+import { changeMapRepresentationRadii } from "../store/mapRepresentationsSlice";
 import { triggerUpdate } from "../store/moleculeMapUpdateSlice";
 import { setOrigin, setZoom, setQuat, setShortCutHelp,setClipStart, setClipEnd, triggerClearLabels } from "../store";
 import { Shortcut } from '../InstanceManager/Preferences';
@@ -89,10 +89,9 @@ export const moorhenKeyPress = (
         }
     }
 
-    // cootCommand is either a coot command name, called with formatArgs, or a function doing the edit itself
+    // edit runs the typed worker command(s) on the chosen atom's molecule
     const doShortCut = async (
-        cootCommand: string | ((arg0: moorhen.Molecule, arg1: moorhen.ResidueSpec) => Promise<unknown>),
-        formatArgs?: (arg0: moorhen.Molecule, arg1: moorhen.ResidueSpec) => any[]
+        edit: (arg0: moorhen.Molecule, arg1: moorhen.ResidueSpec) => Promise<unknown>
     ): Promise<boolean> => {
         let chosenMolecule: moorhen.Molecule
         let chosenAtom: moorhen.ResidueSpec
@@ -111,15 +110,7 @@ export const moorhenKeyPress = (
         }
         
         if (chosenAtom && chosenMolecule) {
-            const edit = typeof cootCommand === "function"
-                ? cootCommand(chosenMolecule, chosenAtom)
-                : commandCentre.cootCommand({
-                    returnType: "status",
-                    command: cootCommand,
-                    commandArgs: formatArgs(chosenMolecule, chosenAtom),
-                    changesMolecules: [chosenMolecule.molNo]
-                }, true)
-            return edit
+            return edit(chosenMolecule, chosenAtom)
             .then(_ => {
                 apresEdit(chosenMolecule, moorhenInstance)
             })
@@ -167,13 +158,13 @@ export const moorhenKeyPress = (
     }
 
     if (action === 'sphere_refine' && activeMap && !viewOnly) {
-        const formatArgs = (chosenMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
-            return [chosenMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}`, "SPHERE", 4000]
+        const sphereRefine = (chosenMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
+            return moorhenInstance.workerCommand.refine_residues_using_atom_cid(chosenMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}`, "SPHERE", 4000)
         }
         if (showShortcutToast) {
             dispatch(enqueueSnackbar({ message:"Sphere refine",  variant: "info"}))
         }
-        return doShortCut('refine_residues_using_atom_cid', formatArgs)
+        return doShortCut(sphereRefine)
     }
 
     else if ((action === 'undo' || action === 'redo') && !viewOnly) {
@@ -194,19 +185,19 @@ export const moorhenKeyPress = (
     }
 
     else if (action === 'flip_peptide' && activeMap && !viewOnly) {
-        const formatArgs = (chosenMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
-            return [chosenMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}/${chosenAtom.atom_name}`, '']
+        const flipPeptide = (chosenMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
+            return moorhenInstance.workerCommand.flipPeptide_cid(chosenMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}/${chosenAtom.atom_name}`, '')
         }
         if (showShortcutToast) dispatch(enqueueSnackbar({ message:"Flip peptide",  variant: "info"}))
-        return doShortCut('flipPeptide_cid', formatArgs)
+        return doShortCut(flipPeptide)
     }
 
     else if (action === 'triple_refine' && activeMap && !viewOnly) {
-        const formatArgs = (chosenMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
-            return [chosenMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}`, "TRIPLE", 4000]
+        const tripleRefine = (chosenMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
+            return moorhenInstance.workerCommand.refine_residues_using_atom_cid(chosenMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}`, "TRIPLE", 4000)
         }
         if (showShortcutToast) dispatch(enqueueSnackbar({ message:"Triple refine",  variant: "info"}))
-        return doShortCut('refine_residues_using_atom_cid', formatArgs)
+        return doShortCut(tripleRefine)
     }
 
     else if (action === 'auto_fit_rotamer' && activeMap && !viewOnly) {
@@ -219,31 +210,32 @@ export const moorhenKeyPress = (
     }
 
     else if (action === 'add_terminal_residue' && activeMap && !viewOnly) {
-        const formatArgs = (chosenMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
-            return [chosenMolecule.molNo,  `//${chosenAtom.chain_id}/${chosenAtom.res_no}`]
+        const addTerminalResidue = (chosenMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
+            return moorhenInstance.workerCommand.add_terminal_residue_directly_using_cid(chosenMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}`)
         }
         if (showShortcutToast) dispatch(enqueueSnackbar({ message:"Add residue",  variant: "info"}))
-        return doShortCut('add_terminal_residue_directly_using_cid', formatArgs)
+        return doShortCut(addTerminalResidue)
     }
 
     else if (action === 'delete_residue' && !viewOnly) {
-        const formatArgs = (chosenMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
-            return [
-                chosenMolecule.molNo, 
-                `/1/${chosenAtom.chain_id}/${chosenAtom.res_no}/*${chosenAtom.alt_conf === "" ? "" : ":" + chosenAtom.alt_conf}`, 
+        const deleteResidue = (chosenMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
+            return moorhenInstance.workerCommand.delete_using_cid(
+                chosenMolecule.molNo,
+                `/1/${chosenAtom.chain_id}/${chosenAtom.res_no}/*${chosenAtom.alt_conf === "" ? "" : ":" + chosenAtom.alt_conf}`,
                 'LITERAL'
-            ]
+            )
         }
         if (showShortcutToast) dispatch(enqueueSnackbar({ message:"Delete residue",  variant: "info"}))
-        return doShortCut('delete_using_cid', formatArgs)
+        return doShortCut(deleteResidue)
     }
 
     else if (action === 'eigen_flip' && !viewOnly) {
-        const formatArgs = (chosenMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
-            return [chosenMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}`]
+        // A residue CID here, where the context menu button passes an atom CID
+        const eigenFlip = (chosenMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
+            return moorhenInstance.workerCommand.eigen_flip_ligand(chosenMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}`)
         }
         if (showShortcutToast) dispatch(enqueueSnackbar({ message:"Eigen flip",  variant: "info"}))
-        return doShortCut('eigen_flip_ligand', formatArgs)
+        return doShortCut(eigenFlip)
     }
 
     else if (action === 'go_to_residue' && molecules.length > 0) {
@@ -260,13 +252,12 @@ export const moorhenKeyPress = (
             windowY: frontAndBack[3],
         };
 
-        commandCentre.cootCommand({
-            returnType: "float_array",
-            command: "go_to_blob_array",
-            commandArgs: [goToBlobEvent.front[0], goToBlobEvent.front[1], goToBlobEvent.front[2], goToBlobEvent.back[0], goToBlobEvent.back[1], goToBlobEvent.back[2], 0.5]
-        }, false)
-        .then(response => {
-            const newOrigin = response.data.result.result;
+        moorhenInstance.workerCommand.go_to_blob_array(
+            [goToBlobEvent.front[0], goToBlobEvent.front[1], goToBlobEvent.front[2]],
+            [goToBlobEvent.back[0], goToBlobEvent.back[1], goToBlobEvent.back[2]],
+            0.5
+        )
+        .then(newOrigin => {
             if (newOrigin.length === 3) {
                 dispatch(setOrigin([-newOrigin[0], -newOrigin[1], -newOrigin[2]]))
             }
@@ -337,7 +328,8 @@ export const moorhenKeyPress = (
 
     else if (action === 'increase_map_radius' || action === 'decrease_map_radius') {
         if (activeMap) {
-            dispatch( changeMapRadius({ molNo: activeMap.molNo, factor: action === 'increase_map_radius' ? 2 : -2 }) )
+            // Every shown representation of the active map, each in the draw mode it is in (map-display.md)
+            dispatch( changeMapRepresentationRadii({ mapUid: activeMap.uniqueId, by: action === 'increase_map_radius' ? 2 : -2 }) )
         }
     }
 

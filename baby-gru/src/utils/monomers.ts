@@ -1,5 +1,5 @@
 import type { MoorhenInstance } from "@/InstanceManager/MoorhenInstance";
-import type { moorhen } from "@/types/moorhen";
+import { CootCommandError } from "@/InstanceManager/CommandCentre/CootCommandError";
 import type { LoadedDictionary } from "@/store/dictionariesSlice";
 import { ALL_MOLECULES, dictionaryCompoundName, readDictionary } from "./dictionaries";
 import { fetchMonomerDictionary } from "./monomerLibrary";
@@ -93,17 +93,14 @@ export const getMonomerMolecule = async (
     const tlc = code.toUpperCase();
     const fromMolecule = instance.getMoleculeList().find(molecule => molecule.molNo === fromMolNo);
 
-    const getMonomer = async (molNo: number) => {
-        const response = (await instance.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "get_monomer_and_position_at",
-                commandArgs: [tlc, molNo, ...position],
-            },
-            true
-        )) as moorhen.WorkerResponse<number>;
-        const result = response.data.result;
-        return result.status === "Completed" && result.result !== -1 ? result.result : null;
+    const getMonomer = async (dictionaryMolNo: number) => {
+        try {
+            const molNo = await instance.workerCommand.get_monomer_and_position_at(tlc, dictionaryMolNo, ...position);
+            return molNo !== -1 ? molNo : null;
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
+            return null;
+        }
     };
 
     /** Read a dictionary for the molecule asked for (cached on it), or for every molecule */

@@ -1,6 +1,6 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useEffect, useRef, useState } from "react";
-import { useCommandCentre, useMoorhenInstance, usePaths } from "../../InstanceManager";
+import { useMoorhenInstance, usePaths } from "../../InstanceManager";
 import { triggerUpdate } from "../../store/moleculeMapUpdateSlice";
 import { moorhen } from "../../types/moorhen";
 import { hsvToRgb, rgbToHsv } from "../../utils/utils";
@@ -16,7 +16,6 @@ export const MoorhenJsonValidation = (props: {isDocked?: boolean}) => {
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
     const useRamaRestraints = useSelector((state: moorhen.State) => state.refinementSettings.useRamaRefinementRestraints);
     const activeMap = useSelector((state: moorhen.State) => state.generalStates.activeMap);
-    const commandCentre = useCommandCentre();
     const urlPrefix = usePaths().urlPrefix;
 
     const filterMapFunction = (map: moorhen.Map) => map.isDifference;
@@ -32,15 +31,7 @@ export const MoorhenJsonValidation = (props: {isDocked?: boolean}) => {
     const validationJson = useSelector((state: moorhen.State) => state.jsonValidation.validationJson);
 
     const flipSide = async (selectedMolecule: moorhen.Molecule, chainId: string, seqNum: number, insCode: string) => {
-        await commandCentre.current.cootCommand(
-            {
-                returnType: "status",
-                command: "side_chain_180",
-                commandArgs: [selectedMolecule.molNo, `//${chainId}/${seqNum}/C`],
-                changesMolecules: [selectedMolecule.molNo],
-            },
-            true
-        );
+        await moorhenInstance.workerCommand.side_chain_180(selectedMolecule.molNo, `//${chainId}/${seqNum}/C`);
 
         await selectedMolecule.refineResiduesUsingAtomCidAnimated(`//${chainId}/${seqNum}`, activeMap, 2, true, false);
 
@@ -59,28 +50,14 @@ export const MoorhenJsonValidation = (props: {isDocked?: boolean}) => {
         tripleWithRama: boolean
     ) => {
         if (tripleWithRama) {
-            await commandCentre.current.cootCommand(
-                {
-                    command: "set_use_rama_plot_restraints",
-                    commandArgs: [true],
-                    returnType: "status",
-                },
-                false
-            );
+            await moorhenInstance.workerCommand.set_use_rama_plot_restraints(true);
         }
 
         await selectedMolecule.refineResiduesUsingAtomCid(`//${chainId}/${seqNum}`, method, 4000, true);
 
         if (tripleWithRama) {
             //Restore previous setting, whether true or false
-            await commandCentre.current.cootCommand(
-                {
-                    command: "set_use_rama_plot_restraints",
-                    commandArgs: [useRamaRestraints],
-                    returnType: "status",
-                },
-                false
-            );
+            await moorhenInstance.workerCommand.set_use_rama_plot_restraints(useRamaRestraints);
         }
 
         selectedMolecule.setAtomsDirty(true);
@@ -89,15 +66,7 @@ export const MoorhenJsonValidation = (props: {isDocked?: boolean}) => {
     };
 
     const handleAutoFitRotamer = async (selectedMolecule: moorhen.Molecule, chainId: string, seqNum: number, insCode: string) => {
-        await commandCentre.current.cootCommand(
-            {
-                returnType: "status",
-                command: "fill_partial_residue",
-                commandArgs: [selectedMolecule.molNo, chainId, seqNum, insCode],
-                changesMolecules: [selectedMolecule.molNo],
-            },
-            true
-        );
+        await moorhenInstance.workerCommand.fill_partial_residue(selectedMolecule.molNo, chainId, seqNum, insCode);
 
         await selectedMolecule.refineResiduesUsingAtomCidAnimated(`//${chainId}/${seqNum}`, activeMap, 2, true, false);
 

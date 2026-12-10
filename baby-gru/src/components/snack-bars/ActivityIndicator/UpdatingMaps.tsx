@@ -1,6 +1,7 @@
 import { useDispatch, useSelector } from "react-redux";
-import { useCallback, useEffect, useState } from "react";
-import { useCommandCentre } from "../../../InstanceManager";
+import { useCallback, useEffect, useId, useState } from "react";
+import { useMoorhenInstance } from "../../../InstanceManager";
+import { LatestRun } from "../../../InstanceManager/CommandCentre/LatestRun";
 import { disableUpdatingMaps, setCurrentScores } from "../../../store/moleculeMapUpdateSlice";
 import { moorhen } from "../../../types/moorhen";
 import { MoorhenStack } from "../../interface-base";
@@ -17,29 +18,31 @@ export const UpdatingMapsManager = () => {
     const foFcMap = useSelector((state: moorhen.State) => state.moleculeMapUpdate.foFcMap);
     const twoFoFcMap = useSelector((state: moorhen.State) => state.moleculeMapUpdate.twoFoFcMap);
     const uniqueMaps = useSelector((state: moorhen.State) => state.moleculeMapUpdate.uniqueMaps);
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
 
     const dispatch = useDispatch();
+
+    // Scores after each model change: a newer fetch squashes an older one still waiting, whose caller then goes on
+    // with the newer scores (the toast shows the change since the last scores shown)
+    const instanceId = useId();
+    const [scoresRun] = useState(() => new LatestRun(`r-factor-stats:${instanceId}`));
+    const fetchScores = () =>
+        scoresRun.run(async options => {
+            const currentScores = await moorhenInstance.workerCommand.get_r_factor_stats(options);
+
+            dispatch(
+                setCurrentScores({
+                    rFactor: currentScores.r_factor,
+                    rFree: currentScores.free_r_factor,
+                    moorhenPoints: currentScores.rail_points_total,
+                })
+            );
+        });
 
     useEffect(() => {
         const handleConnectMaps = async () => {
             if (updatingMapsIsEnabled) {
-                const currentScores = (await commandCentre.current.cootCommand(
-                    {
-                        returnType: "r_factor_stats",
-                        command: "get_r_factor_stats",
-                        commandArgs: [],
-                    },
-                    false
-                )) as moorhen.WorkerResponse<{ r_factor: number; free_r_factor: number; rail_points_total: number }>;
-
-                dispatch(
-                    setCurrentScores({
-                        rFactor: currentScores.data.result.result.r_factor,
-                        rFree: currentScores.data.result.result.free_r_factor,
-                        moorhenPoints: currentScores.data.result.result.rail_points_total,
-                    })
-                );
+                await fetchScores();
 
                 const selectedMolecule = molecules.find(molecule => molecule.molNo === connectedMoleculeMolNo);
                 selectedMolecule.connectedToMaps = [reflectionMap, twoFoFcMap, foFcMap];
@@ -60,22 +63,7 @@ export const UpdatingMapsManager = () => {
                         })
                 );
 
-                const currentScores = (await commandCentre.current.cootCommand(
-                    {
-                        returnType: "r_factor_stats",
-                        command: "get_r_factor_stats",
-                        commandArgs: [],
-                    },
-                    false
-                )) as moorhen.WorkerResponse<{ r_factor: number; free_r_factor: number; rail_points_total: number }>;
-
-                dispatch(
-                    setCurrentScores({
-                        rFactor: currentScores.data.result.result.r_factor,
-                        rFree: currentScores.data.result.result.free_r_factor,
-                        moorhenPoints: currentScores.data.result.result.rail_points_total,
-                    })
-                );
+                await fetchScores();
             }
         };
         handleScoresUpdate();
