@@ -40,6 +40,22 @@ describe("the map grid sampler", () => {
         expect(box.value(14, 1, 1)).toBeCloseTo(9.75, 4);
     });
 
+    it("finds an EM map's data where its file starts it, not in the cell from 0", () => {
+        // A map whose file starts its data half a cell back (as EMD-5524: 288 points from -144):
+        // the grid holds x in -5..5 with -5..0 wrapped to 5..10. Values are the true x.
+        const n = 40, side = 10;
+        const grid = cubicGrid(side, n, x => (x >= 5 ? x - side : x), true);
+        grid.emRange = { min: [-20, 0, 0], max: [20, n, n] };
+        const sampler = makeMapGridSampler(grid);
+        // Across the true origin, smoothly, where the cell from 0 would have an edge.
+        expect(sampler.value(0.1, 1, 1)).toBeCloseTo(0.1, 4);
+        expect(sampler.value(-1.3, 1, 1)).toBeCloseTo(-1.3, 4);
+        expect(sampler.value(4.3, 1, 1)).toBeCloseTo(4.3, 4);
+        // Beyond the data, the edge carries on: the first point (-5) and the last (4.75).
+        expect(sampler.value(-7, 1, 1)).toBeCloseTo(-5, 4);
+        expect(sampler.value(6, 1, 1)).toBeCloseTo(4.75, 4);
+    });
+
     it("lets a slice of an orbital-like grid be contoured finely and quickly", () => {
         // An antibonding pair of 1s-like functions on a 0.2 A grid, contoured at levels doubling
         // towards the nuclei, where the highest are loops smaller than the grid spacing.

@@ -808,7 +808,13 @@ const getMapUnitCellGrid = (imol: number) => {
     const [nu, nv, nw] = info;
     const data = new Float32Array(nu * nv * nw);
     container.get_map_unit_cell_grid(imol, data);
-    return { nu, nv, nw, orth: info.slice(3, 12), isEM: info[12] !== 0, data };
+    // For an EM map read from a file, the grid points its data covered (first, and one past the
+    // last): the grid is periodic and cannot say. Builds before this have no such numbers.
+    const emRange = info.length >= 19 ? {
+        min: info.slice(13, 16) as [number, number, number],
+        max: info.slice(16, 19) as [number, number, number],
+    } : undefined;
+    return { nu, nv, nw, orth: info.slice(3, 12), isEM: info[12] !== 0, data, ...(emRange ? { emRange } : {}) };
 }
 
 const textureAsFloatsToJSTextureAsFloats = (data: libcootApi.textureAsFloats): libcootApi.textureAsFloatsJS => {
