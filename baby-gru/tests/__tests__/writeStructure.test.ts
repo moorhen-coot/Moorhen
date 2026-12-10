@@ -3,8 +3,8 @@
  *
  * The file is written from the gemmi structure and the document the molecule was read from: a molecule nothing
  * changed is written as it was read; one whose atoms changed has the categories that follow from the atoms brought
- * up to date, is without those that described the atoms and cannot be, has every other category as it was, and
- * says Moorhen changed it (_software); a PDB file is written by gemmi with its remarks. The dictionaries of its residue types follow, from the instance's list.
+ * up to date, keeps the categories known to stay true whatever the atoms and no other, and says Moorhen changed
+ * it (_software); a PDB file is written by gemmi with its remarks. The dictionaries of its residue types follow, from the instance's list.
  */
 import { version } from "@/version";
 import { readDictionary } from "@/utils/dictionaries";
@@ -79,15 +79,23 @@ describe("a deposited mmCIF (5a3h)", () => {
         const after = categoriesOf(written);
 
         // Gone: which residues were seen, the geometry and the refinement of the model as it was, the sites of
-        // its ligands. They are in the file, and are no longer true of these atoms
+        // its ligands, which subchain is which known molecule. They are in the file, and are not among what
+        // the writer knows to stay true of other atoms
         expect(LEFT_OUT_ONCE_EDITED["5a3h"].filter(category => !before.has(category))).toEqual([]);
         expect([...after.keys()].sort()).toEqual(keptOnceEdited(before, "5a3h"));
         expect(after.size).toBe(75 - 12);
         const changed = [...after.keys()].filter(category => after.get(category) !== before.get(category));
-        // What a deleted residue changes beside: its atoms, and who edited the file. Entities, subchains, residue
-        // types, links, sequences, the statistics of the data, citations... are as the file had them
-        expect(changed.sort()).toEqual(["atom_site", "software"]);
+        // What a deleted residue changes beside: its atoms, who edited the file, and what the file says of the
+        // refinement. Entities, subchains, residue types, links, sequences, the statistics of the data,
+        // citations... are as the file had them
+        expect(changed.sort()).toEqual(["atom_site", "refine", "software"]);
         expect(after.has("reflns")).toBe(true);
+        // Of the refinement: the data it used, the resolution first; not what it gave
+        expect(before.get("refine")).toMatch(/^_refine\.ls_R_factor_R_work\s/m);
+        const refineItems = after.get("refine").split("\n").map(line => line.split(/\s+/)[0]);
+        expect(refineItems).toContain("_refine.ls_d_res_high");
+        expect(refineItems.filter(item => /R_factor|B_iso|aniso_B|correlation|SU_|ESU|solvent/.test(item))).toEqual([]);
+        expect(after.get("refine")).toContain(before.get("refine").split("\n").find(line => line.startsWith("_refine.ls_d_res_high")));
         expect(after.get("atom_site")).not.toMatch(/ A 1 10 /);
         expect(after.get("atom_site").split("\n").length).toBeLessThan(before.get("atom_site").split("\n").length);
         expect(moorhenRows(after)).toEqual([`Moorhen 'model building' ${version} ? 6`]);
@@ -98,6 +106,65 @@ describe("a deposited mmCIF (5a3h)", () => {
         const reread = window.gemmiModule.read_structure_from_string(written, "reread");
         expect(reread.get_info("_struct.title")).toContain("ENDOGLUCANASE");
         reread.delete();
+    });
+
+    test("a category the writer does not know is kept in an unchanged file, and not passed on once the atoms change", async () => {
+        const text = `${readTestData("5a3h.mmcif") as string}\n_some_program.note 'of the model as it was'\n_em_3d_reconstruction.resolution 3.2\n_em_3d_fitting.method 'rigid body'\n`;
+        const molecule = new MoorhenMolecule(cloud.instance);
+        await molecule.loadToCootFromString(text, "with-more");
+        const added = ["em_3d_fitting", "em_3d_reconstruction", "some_program"];
+        const unchanged = categoriesOf(await molecule.writeStructure());
+        expect(added.filter(category => unchanged.has(category))).toEqual(added);
+
+        await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
+        const edited = categoriesOf(await molecule.writeStructure());
+        // The experiment stays true; the fit of the model to the map and what nobody has looked at do not
+        expect(added.filter(category => edited.has(category))).toEqual(["em_3d_reconstruction"]);
+        await molecule.delete(true);
+    });
+
+    test("the operators of a symmetric assembly are kept through an edit, as they are, with the resolution", async () => {
+        // As Servalcat writes an EM model refined with a point group: the copy the file has (given) and the
+        // operators that make the others (generate). Its resolution is in _refine and nowhere else
+        const operators = [
+            "loop_",
+            "_struct_ncs_oper.id",
+            "_struct_ncs_oper.code",
+            ...["matrix[1][1]", "matrix[1][2]", "matrix[1][3]", "vector[1]", "matrix[2][1]", "matrix[2][2]", "matrix[2][3]", "vector[2]", "matrix[3][1]", "matrix[3][2]", "matrix[3][3]", "vector[3]"].map(item => `_struct_ncs_oper.${item}`),
+            "1 given    1  0  0 0         0  1  0 0         0 0 1  0",
+            "2 generate 0  -1 0 324.44742 1  0  0 0         0 0 1  0",
+            "3 generate -1 0  0 324.44742 0  -1 0 324.44742 0 0 1  0",
+            "4 generate 0  1  0 0         -1 0  0 324.44742 0 0 1  0",
+        ].join("\n");
+        const file = (readTestData("5a3h.mmcif") as string)
+            .split("\n")
+            .filter(line => !/^_reflns\.d_resolution_high\s/.test(line))
+            .join("\n");
+        const molecule = new MoorhenMolecule(cloud.instance);
+        await molecule.loadToCootFromString(`${file}\n${operators}\n`, "symmetric");
+        const before = categoriesOf(await molecule.writeStructure());
+        expect(before.get("struct_ncs_oper").split("\n").filter(line => /^\d /.test(line))).toHaveLength(4);
+
+        await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
+        const written = await molecule.writeStructure();
+        const after = categoriesOf(written);
+        expect(after.get("struct_ncs_oper")).toBe(before.get("struct_ncs_oper"));
+        expect(moorhenRows(after)).toHaveLength(1);
+
+        // Read again: the same operators, the ones to apply still to apply, and the resolution
+        const reread = window.gemmiModule.read_structure_from_string(written, "reread");
+        try {
+            expect(reread.resolution).toBeCloseTo(molecule.gemmiStructure.resolution, 3);
+            expect(reread.resolution).toBeGreaterThan(0);
+            // gemmi does not count the identity
+            const ncs = reread.ncs;
+            expect(ncs.size()).toBe(3);
+            expect([0, 1, 2].map(n => ncs.get(n).given)).toEqual([false, false, false]);
+            ncs.delete();
+        } finally {
+            reread.delete();
+        }
+        await molecule.delete(true);
     });
 
     test("written twice, or saved and edited again by the same Moorhen: named once", async () => {
@@ -221,7 +288,7 @@ describe("a deposited mmCIF with anisotropic atoms (7avk), after a residue is de
         const after = categoriesOf(await molecule.writeStructure());
         expect(LEFT_OUT_ONCE_EDITED["7avk"].filter(category => !before.has(category))).toEqual([]);
         expect([...after.keys()].sort()).toEqual(keptOnceEdited(before, "7avk"));
-        expect([...after.keys()].filter(category => after.get(category) !== before.get(category)).sort()).toEqual(["atom_site", "atom_site_anisotrop", "software"]);
+        expect([...after.keys()].filter(category => after.get(category) !== before.get(category)).sort()).toEqual(["atom_site", "atom_site_anisotrop", "refine", "software"]);
         check(before, after, "A/1274/TYR");
         expect(tableOf(before.get("atom_site_anisotrop")).length - tableOf(after.get("atom_site_anisotrop")).length).toBe(12);
 
@@ -241,7 +308,7 @@ describe("a deposited mmCIF with anisotropic atoms (7avk), after a residue is de
         await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/1401", "LITERAL");
         const after = categoriesOf(await molecule.writeStructure());
         expect([...after.keys()].sort()).toEqual(keptOnceEdited(before, "7avk"));
-        expect([...after.keys()].filter(category => after.get(category) !== before.get(category)).sort()).toEqual(["atom_site", "atom_site_anisotrop", "software", "struct_asym"]);
+        expect([...after.keys()].filter(category => after.get(category) !== before.get(category)).sort()).toEqual(["atom_site", "atom_site_anisotrop", "refine", "software", "struct_asym"]);
         check(before, after, "A/1401/IS8");
         expect(before.get("struct_asym").split("\n").filter(line => !after.get("struct_asym").split("\n").includes(line))).toEqual(["C N N 2 ?"]);
 
@@ -359,14 +426,16 @@ describe("a PDB file (5a3h)", () => {
         const categories = categoriesOf(await molecule.writeStructure());
         expect(moorhenRows(categories)).toEqual([`5 'model building' Moorhen ${version} ? ? ? ?`]);
         expect(categories.get("atom_site")).not.toMatch(/ A 1 10 /);
-        // The remarks of the refinement, of what is missing, of the geometry and of the sites go, as the tables
-        // that say the same things do in an mmCIF file; so does what gemmi read of the refinement
-        const stale = ["3", "375", "465", "470", "475", "480", "500", "525", "800"];
-        expect(remarksOf(before).filter(id => stale.includes(id))).toEqual(["3", "465", "500", "800"]);
-        expect(remarksOf(categories)).toEqual(remarksOf(before).filter(id => !stale.includes(id)));
-        expect(remarksOf(categories)).toContain("280");
-        expect(before.has("refine")).toBe(true);
-        expect([...categories.keys()].filter(category => /^refine/.test(category))).toEqual([]);
+        // The remarks that stay true whatever the atoms are kept: references, resolution, experiment, crystal,
+        // symmetry, assemblies, compound. Those of the refinement (3), of what is missing (465), of the geometry
+        // (500) and of the sites (800) go, as the tables that say the same things do in an mmCIF file; so does
+        // what gemmi read of the results of the refinement, its resolution apart
+        expect(remarksOf(before)).toEqual(["1", "2", "3", "4", "100", "200", "280", "290", "300", "350", "400", "465", "500", "800"]);
+        expect(remarksOf(categories)).toEqual(["1", "2", "4", "100", "200", "280", "290", "300", "350", "400"]);
+        expect([...categories.keys()].filter(category => /^refine/.test(category))).toEqual(["refine"]);
+        expect(categories.get("refine")).toMatch(/_refine\.ls_d_res_high/);
+        expect(categories.get("refine")).not.toMatch(/R_factor|B_iso_mean/);
+        expect(before.get("refine")).toMatch(/R_factor/);
     });
 });
 

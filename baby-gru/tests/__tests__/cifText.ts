@@ -48,20 +48,21 @@ export const categoriesOf = (text: string): Map<string, string> => {
 export const moorhenRows = (categories: Map<string, string>) => (categories.get("software") ?? "").split("\n").filter(line => /\bMoorhen\b/.test(line));
 
 /**
- * The categories of the test files that described their atoms and that nothing brings up to date: left out of a
- * file once the atoms have changed (.roadmaps/structure-record.md, decision 2). Written out, so that what an
- * edited file loses changes knowingly.
+ * The categories of the test files that are left out once their atoms have changed: the writer keeps the ones it
+ * knows to stay true whatever the atoms (the entry, the experiment, the sample, what it brings up to date) and no
+ * other (.roadmaps/structure-record.md, decision 2). These described the atoms as they were. Written out, so that
+ * what an edited file loses changes knowingly.
  */
 export const LEFT_OUT_ONCE_EDITED = {
     "5a3h": [
         "pdbx_branch_scheme",
+        "pdbx_molecule",
         "pdbx_nonpoly_scheme",
         "pdbx_poly_seq_scheme",
         "pdbx_unobs_or_zero_occ_residues",
         "pdbx_validate_rmsd_angle",
         "pdbx_validate_rmsd_bond",
         "pdbx_validate_torsion",
-        "refine",
         "refine_hist",
         "refine_ls_restr",
         "struct_site",
@@ -76,7 +77,6 @@ export const LEFT_OUT_ONCE_EDITED = {
         "pdbx_unobs_or_zero_occ_residues",
         "pdbx_validate_rmsd_angle",
         "pdbx_validate_torsion",
-        "refine",
         "refine_hist",
         "refine_ls_restr",
         "refine_ls_shell",

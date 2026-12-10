@@ -553,7 +553,8 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Replace the current molecule some file contents
+     * Replace the current molecule with the contents of another file, whole: its atoms in the worker, and the
+     * structure and document that hold what the file says beside them
      * @param {string} coordData - The coord data for new model
      */
     async replaceModelWithCoordData(coordData: string): Promise<void> {
@@ -1512,8 +1513,10 @@ export class MoorhenMolecule {
      * (.roadmaps/structure-record.md, Phase 2). Written from the gemmi structure and the document the molecule was
      * read from, so what the file said beside the atoms is still there:
      *  - a molecule whose atoms have not changed is written as it was read;
-     *  - one whose atoms changed has the categories that follow from them brought up to date, the others as
-     *    they were, and a row of `_software` saying Moorhen changed it, with Moorhen's version;
+     *  - one whose atoms changed has the categories that follow from them brought up to date, the categories
+     *    known to stay true whatever the atoms (entry, cell, experiment, sample...) as they were, no other
+     *    (`stays_true_when_the_atoms_change` in wasm_src/gemmi-wrappers-helpers.h), and a row of `_software`
+     *    saying Moorhen changed it, with Moorhen's version;
      *  - one that came from a PDB file is written by gemmi from what it read, remarks included.
      * Then the dictionaries of its residue types, from the instance's list of them (`dictionaries.loaded`: the
      * one read for this molecule, else the one read for every molecule), as further blocks.

@@ -686,7 +686,9 @@ export class MoorhenInstance extends StoreExtension {
              * Replace the contents of a loaded molecule or map in place, keeping its unique ID,
              * name, representations and display settings.
              *
-             * - A molecule takes new coordinates (PDB or mmCIF), as text or bytes.
+             * - A molecule takes new coordinates (PDB or mmCIF), as text or bytes. The file is exchanged
+             *   whole: what the molecule had from its first file beside the atoms (cell, entities, header)
+             *   is replaced by what the new one says, and `save` then gives the new file.
              * - A map read from an MTZ file takes new MTZ data, as bytes, and is recalculated
              *   from the same columns. Its reflection data (for R-factors and updating maps) is
              *   replaced too, if it had any.
@@ -734,9 +736,10 @@ export class MoorhenInstance extends StoreExtension {
              * A molecule is by default an mmCIF file, the one Moorhen writes everywhere (downloads, sessions,
              * backups):
              * - a molecule whose atoms have not changed is the file it was read from;
-             * - one whose atoms changed keeps what its file said beside the atoms (cell, entities, sequences,
-             *   citations...), is named as edited by Moorhen (`_software`), and no longer has the tables that
-             *   described the atoms as they were (validation, refinement statistics, binding sites...);
+             * - one whose atoms changed keeps what its file said that is true whatever the atoms (the entry,
+             *   cell, experiment, entities, sequences, citations...), is named as edited by Moorhen
+             *   (`_software`), and has no other table: not those that described the atoms as they were
+             *   (validation, refinement statistics, binding sites...), nor one Moorhen does not know;
              * - the dictionaries of its ligands follow, from the instance's list, so the file can be read
              *   anywhere with its ligands restrained.
              *

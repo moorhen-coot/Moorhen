@@ -86,7 +86,7 @@ describe("a session", () => {
         const saved = categoriesOf(session.moleculeData[0].coordString);
         // Without what described the atoms as they were (cifText.ts), as any file of an edited molecule
         expect([...saved.keys()].sort()).toEqual(keptOnceEdited(before, "5a3h"));
-        expect([...saved.keys()].filter(category => saved.get(category) !== before.get(category)).sort()).toEqual(["atom_site", "software"]);
+        expect([...saved.keys()].filter(category => saved.get(category) !== before.get(category)).sort()).toEqual(["atom_site", "refine", "software"]);
         expect(moorhenRows(saved)).toEqual([`Moorhen 'model building' ${version} ? 6`]);
 
         // The molecule restored: the same atoms in the worker, and the file it was saved as while nothing changes

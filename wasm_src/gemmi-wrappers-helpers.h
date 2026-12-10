@@ -609,40 +609,110 @@ inline void update_record_categories(const gemmi::Structure &st, cif::Block &blo
     merge_category(block, written, "_struct_mon_prot_cis.", {"pdbx_PDB_model_num", "auth_asym_id", "auth_seq_id", "pdbx_PDB_ins_code"}, true, "pdbx_id");
 }
 
-// What a file says of its atoms that nothing here can bring up to date: which residues were
-// seen, how far the model is from ideal geometry and from the data, what surrounds its ligands.
-// True of the model the file was written for, and said of another one once the atoms have
-// changed (structure-record.md, decision 2). `category`: a name as gemmi gives it, "_refine.".
-inline bool describes_the_model_it_was_written_for(const std::string &category) {
+// What a file says that is still true once its atoms have changed (structure-record.md, decision
+// 2). A file of changed atoms keeps these categories and no other: what is not here was true of
+// the model the file was written for (which residues were seen, its geometry, its refinement, what
+// surrounds its ligands), or has not been looked at, and is not passed on as if it described the
+// atoms written. `category`: a name as gemmi gives it, "_refine.".
+inline bool stays_true_when_the_atoms_change(const std::string &category) {
     std::string name = gemmi::to_lower(category);
     if (!name.empty() && name[0] == '_') name.erase(0, 1);
     if (!name.empty() && name.back() == '.') name.pop_back();
-    for (const char *whole : {"pdbx_poly_seq_scheme", "pdbx_nonpoly_scheme", "pdbx_branch_scheme", "pdbx_sifts_xref_db",
-                              "pdbx_distant_solvent_atoms", "pdbx_struct_special_symmetry", "pdbx_struct_conn_angle",
-                              "struct_site", "refine", "pdbx_refine"})
-        if (name == whole) return true;
-    for (const char *start : {"pdbx_unobs_or_zero_occ_", "pdbx_validate_", "struct_site_", "refine_"})
-        if (gemmi::starts_with(name, start)) return true;
+    // The fit of a model to an EM map is of the model; the rest of em_ is the experiment
+    if (gemmi::starts_with(name, "em_3d_fitting")) return false;
+    static const char *const whole[] = {
+        // Brought up to date from the atoms (update_record_categories), or written again
+        "atom_site", "atom_site_anisotrop", "atom_type", "chem_comp", "entity", "entity_poly", "struct_asym",
+        "struct_conn", "struct_conn_type", "software",
+        // The entry and where it is from
+        "entry", "struct", "struct_keywords", "struct_biol", "citation", "database", "database_2", "pdbx_database_status",
+        "pdbx_database_related", "pdbx_sg_project", "pdbx_contact_author", "pdbx_entry_details",
+        "pdbx_initial_refinement_model", "database_pdb_remark",
+        // The crystal and the experiment. struct_ncs_oper: the operators that make the other copies
+        // of a symmetric assembly from the ones the file has (the point group of an EM model
+        // refined with it, the MTRIX lines of a PDB file); without them the model is a part
+        "cell", "symmetry", "space_group", "space_group_symop", "atom_sites", "database_pdb_matrix",
+        "struct_ncs_oper", "exptl", "diffrn", "reflns", "pdbx_reflns_twin",
+        // The refinement: the items that are of the data, not of its result (refine_item_stays_true)
+        "refine",
+        // The sample: what the molecules are, whatever the model has of them
+        "entity_poly_seq", "entity_keywords", "pdbx_entity_nonpoly", "pdbx_entity_src_syn", "pdbx_entity_branch",
+        "pdbx_entity_branch_descriptor", "pdbx_entity_branch_link", "pdbx_entity_branch_list",
+        "pdbx_chem_comp_identifier", "pdbx_molecule_features", "struct_ref", "struct_ref_seq", "struct_ref_seq_dif",
+        // The assemblies: how copies of the chains make the biological unit
+        "pdbx_struct_assembly", "pdbx_struct_assembly_gen", "pdbx_struct_assembly_auth_evidence",
+        "pdbx_struct_oper_list",
+        // Kept though they name residues, until they are settled (structure-record.md, decision 1):
+        // helices and sheets as the file gave them, and the cis peptides, which are kept while
+        // both their residues are there (replace_structure_record)
+        "struct_conf", "struct_conf_type", "struct_sheet", "struct_sheet_order", "struct_sheet_range",
+        "pdbx_struct_sheet_hbond", "struct_mon_prot_cis",
+    };
+    for (const char *kept : whole)
+        if (name == kept) return true;
+    // Families: the name, or the name and what follows it
+    static const char *const families[] = {"audit_", "pdbx_audit_", "citation_", "diffrn_", "exptl_", "reflns_",
+                                           "entity_name_", "entity_src_", "chem_comp_", "em_"};
+    for (const char *family : families)
+        if (gemmi::starts_with(name, family)) return true;
     return false;
 }
 
-// The remarks of a PDB file that say the same things (as the rows of _database_PDB_remark): refinement
-// (3), special positions (375), what is missing or of zero occupancy (465, 470, 475, 480), geometry
-// (500), distant solvent (525), sites (800)
-inline bool remark_describes_the_model_it_was_written_for(const std::string &number) {
-    for (const char *stale : {"3", "375", "465", "470", "475", "480", "500", "525", "800"})
-        if (number == stale) return true;
+// The items of _refine that are of the data and of how it was used, not of what the refinement
+// gave: the resolution above all, which is where readers take it from (gemmi: ls_d_res_high) and,
+// for an EM model, the only place the file has it. The R factors, the FSC, the mean B and the
+// errors are of the atoms as they were. `tag`: "_refine.ls_d_res_high".
+inline bool refine_item_stays_true(const std::string &tag) {
+    const std::string name = gemmi::to_lower(tag);
+    static const char *const kept[] = {"entry_id", "pdbx_refine_id", "pdbx_diffrn_id", "ls_d_res_high", "ls_d_res_low",
+                                       "ls_number_reflns_obs", "ls_number_reflns_all", "ls_number_reflns_r_free",
+                                       "ls_number_reflns_r_work", "ls_percent_reflns_obs", "ls_percent_reflns_r_free",
+                                       "pdbx_ls_cross_valid_method", "pdbx_r_free_selection_details"};
+    for (const char *item : kept)
+        if (name == std::string("_refine.") + item) return true;
     return false;
 }
 
-// Leave out of a block what it says of a model whose atoms have since changed (see above). Whole
-// categories: their rows are not gone through, a table that is partly right is not one to rely on.
-inline void drop_what_described_the_atoms(cif::Block &block) {
+// What a block says of a refinement, once the atoms have changed: the items of _refine that stay
+// true, and none of its other tables (restraints, shells, errors: of the atoms as they were)
+inline void keep_what_stays_true_of_the_refinement(cif::Block &block) {
     for (const std::string &category : block.get_mmcif_category_names())
-        if (describes_the_model_it_was_written_for(category)) {
+        if (gemmi::istarts_with(category, "_refine_")) {
             cif::Table table = block.find_mmcif_category(category);
             if (table.ok()) table.erase();
         }
+    for (cif::Item &item : block.items)
+        if (item.type == cif::ItemType::Pair && gemmi::istarts_with(item.pair[0], "_refine.") && !refine_item_stays_true(item.pair[0]))
+            item.erase();
+    cif::Table table = block.find_mmcif_category("_refine.");
+    cif::Loop *loop = table.ok() ? table.get_loop() : nullptr;
+    if (!loop) return;
+    std::vector<size_t> gone;
+    for (size_t n = 0; n < loop->tags.size(); ++n)
+        if (!refine_item_stays_true(loop->tags[n])) gone.push_back(n);
+    if (gone.size() == loop->tags.size()) {
+        table.erase();
+        return;
+    }
+    for (auto n = gone.rbegin(); n != gone.rend(); ++n) loop->remove_column_at(*n);
+}
+
+// The same for the remarks of a PDB file (the rows of _database_PDB_remark): the references (1),
+// the resolution (2), the format (4), the processing site (100), the experiment (200 to 265), the
+// crystal (280, 285), the symmetry (290), the assemblies (300, 350), the compound (400), the source
+// (450), how helices and sheets were found (650, 700), related entries (900), the sequence (999).
+// Not the refinement (3), what is missing (465 to 480), the geometry (500), the sites (800)...
+inline bool remark_stays_true_when_the_atoms_change(const std::string &number) {
+    static const char *const kept[] = {"1",   "2",   "4",   "100", "200", "205", "210", "215", "217", "220",
+                                       "225", "230", "240", "245", "247", "250", "265", "280", "285", "290",
+                                       "300", "350", "400", "450", "650", "700", "900", "999"};
+    for (const char *remark : kept)
+        if (number == remark) return true;
+    return false;
+}
+
+// The remarks of a block whose atoms have changed: those that stay true
+inline void keep_remarks_that_stay_true(cif::Block &block) {
     cif::Table remarks = block.find_mmcif_category("_database_PDB_remark.");
     if (!remarks.ok()) return;
     const int id = column_of(remarks, "_database_PDB_remark.id");
@@ -651,9 +721,21 @@ inline void drop_what_described_the_atoms(cif::Block &block) {
     cif::Loop &loop = *remarks.get_loop();
     const size_t width = loop.width();
     for (size_t row = loop.length(); row-- > 0;)
-        if (remark_describes_the_model_it_was_written_for(cif::as_string(loop.values[row * width + id])))
+        if (!remark_stays_true_when_the_atoms_change(cif::as_string(loop.values[row * width + id])))
             loop.values.erase(loop.values.begin() + row * width, loop.values.begin() + (row + 1) * width);
     if (loop.values.empty()) remarks.erase();
+}
+
+// The block of a file whose atoms have changed: the categories that stay true, whole, and no
+// other. Their rows are not gone through.
+inline void keep_what_stays_true(cif::Block &block) {
+    for (const std::string &category : block.get_mmcif_category_names())
+        if (!stays_true_when_the_atoms_change(category)) {
+            cif::Table table = block.find_mmcif_category(category);
+            if (table.ok()) table.erase();
+        }
+    keep_what_stays_true_of_the_refinement(block);
+    keep_remarks_that_stay_true(block);
 }
 
 // The REMARK lines of a PDB file, which gemmi keeps as text and its mmCIF writer leaves out:
@@ -810,10 +892,11 @@ struct Dictionaries {
 // for a structure that came from a PDB file or from nowhere). Its first block is the file:
 //  - written as it is when the record has not changed;
 //  - when it has, with the categories that follow from the atoms brought up to date
-//    (update_record_categories), without those that described the atoms and cannot be
-//    (drop_what_described_the_atoms), and every other category as it was.
+//    (update_record_categories), the categories that stay true whatever the atoms as they were,
+//    and no other (keep_what_stays_true).
 // Without it gemmi writes what the structure holds, and the remarks of a PDB file with it; once the
-// record has changed, without the same things.
+// record has changed, without what it read of the TLS groups and of modified residues (its own
+// switches), with what stays true of the refinement and of the remarks, and the rest as it writes it.
 //
 // A structure that changed says what changed it: a row of _software (`software`, `version`).
 // The blocks of `kept` after the first that are not dictionaries follow as they are; then the
@@ -832,13 +915,19 @@ inline std::string write_structure(const gemmi::Structure &st, const gemmi::cif:
         gemmi::MmcifOutputGroups groups(true);
         // gemmi reads the first model for these
         if (st.models.empty()) groups.struct_asym = groups.conn = groups.cis = false;
-        // The refinement of the model the file was written for: gemmi's own switch for not writing it
-        if (record_changed) groups.refine = false;
+        // What gemmi read of the model the file was written for, and has not brought up to date: the
+        // TLS groups of its refinement, the residues listed as modified. gemmi's own switches
+        if (record_changed) groups.tls = groups.modres = false;
         out.blocks.push_back(gemmi::make_mmcif_block(st, groups));
         add_pdb_remarks(st, out.blocks[0]);
+        if (record_changed) {
+            // gemmi has no switch for the results of a refinement apart from its resolution
+            keep_what_stays_true_of_the_refinement(out.blocks[0]);
+            keep_remarks_that_stay_true(out.blocks[0]);
+        }
     }
     if (record_changed) {
-        drop_what_described_the_atoms(out.blocks[0]);
+        if (from_document) keep_what_stays_true(out.blocks[0]);
         add_software(out.blocks[0], software, version);
     }
 
