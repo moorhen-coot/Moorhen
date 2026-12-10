@@ -54,6 +54,11 @@ import type { webGL } from "../types/mgWebGL";
 
 export interface MovieRenderOptions {
     /**
+     * The instance's map display driver (`moorhenInstance.mapDisplay`): contours the maps that follow the view at
+     * each frame's origin before it is captured. Without it maps stay where they were drawn when the export began.
+     */
+    mapDisplay?: { contourMapsAt(origin: readonly number[]): Promise<void> } | null;
+    /**
      * Called with each sampled frame, for everything that is not the camera. The export runs on
      * a fixed cadence rather than the wall clock, so this is called once per encoded frame - which
      * is what makes a fade land on exactly the frames it was authored for.
@@ -225,7 +230,12 @@ export async function recordMovieToMp4(
     // scene is driven here instead, in step and awaited.
     const hold = holdCameraForMovie(gl, true, null);
     hold.play(movie, options.onSample);
-    const scene = sceneFollowingOrigin(gl);
+    const scene = sceneFollowingOrigin(gl, options.mapDisplay);
+    // Every frame of the file is a picture, and the hover is a pointer artefact: a lit ribbon
+    // section in frame 90 because the mouse was resting there is not part of the movie. Set for
+    // the whole export rather than per frame, and put back in the finally below.
+    const hoverWasSuppressed = gl.hoverSuppressed;
+    gl.hoverSuppressed = true;
     let finalised = false;
     const cover = showCover("Rendering movie", options.coverOpacity ?? 1);
 
@@ -262,6 +272,8 @@ export async function recordMovieToMp4(
         };
     } finally {
         if (resizing) gl.setDrawingBufferSize(originalBufferWidth, originalBufferHeight);
+        // Before the restoring draw below, so the view comes back as the user left it.
+        gl.hoverSuppressed = hoverWasSuppressed;
         // Back to the wall clock before the camera is handed back, or the restoring draw would
         // advance it to the last frame's time instead of now.
         gl.cameraTime = null;

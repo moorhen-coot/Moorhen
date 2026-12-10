@@ -2,7 +2,8 @@ import { Chart, ChartEvent, ChartType, TooltipItem, registerables } from "chart.
 import annotationPlugin from "chartjs-plugin-annotation";
 import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useRef } from "react";
-import { useCommandCentre } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
+import type { WorkerCommandOptions } from "../../InstanceManager/CommandCentre/WorkerQueue";
 import { setHoveredAtom } from "../../store/hoveringStatesSlice";
 import { libcootApi } from "../../types/libcoot";
 import { moorhen } from "../../types/moorhen";
@@ -68,7 +69,7 @@ export const MoorhenValidation = (props: { chartId: string }) => {
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
     const height = useSelector((state: moorhen.State) => state.sceneSettings.height);
     const width = useSelector((state: moorhen.State) => state.sceneSettings.width);
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
 
     const chartRef = useRef(null);
 
@@ -131,50 +132,46 @@ export const MoorhenValidation = (props: { chartId: string }) => {
     };
 
     const getAvailableMetrics = (selectedModel: number, selectedMap: number, selectedChain: string) => {
-        const allMetrics = [
+        const workerCommand = moorhenInstance.workerCommand;
+        const allMetrics: {
+            command: string;
+            needsMapData: boolean;
+            displayName: string;
+            fetch: (options?: WorkerCommandOptions) => Promise<libcootApi.ValidationInformationJS[]>;
+        }[] = [
             {
                 command: "density_correlation_analysis_json",
-                returnType: "validation_data_json",
-                chainID: selectedChain,
-                commandArgs: [selectedModel, selectedMap],
                 needsMapData: true,
                 displayName: "Dens. Corr.",
+                fetch: options => workerCommand.density_correlation_analysis_json(selectedModel, selectedMap, selectedChain, options),
             },
             {
                 command: "density_fit_analysis_json",
-                returnType: "validation_data_json",
-                chainID: selectedChain,
-                commandArgs: [selectedModel, selectedMap],
                 needsMapData: true,
                 displayName: "Dens. Fit",
+                fetch: options => workerCommand.density_fit_analysis_json(selectedModel, selectedMap, selectedChain, options),
             },
             {
                 command: "rotamer_analysis_json",
-                returnType: "validation_data_json",
-                chainID: selectedChain,
-                commandArgs: [selectedModel],
                 needsMapData: false,
                 displayName: "Rota.",
+                fetch: options => workerCommand.rotamer_analysis_json(selectedModel, selectedChain, options),
             },
             {
                 command: "ramachandran_analysis_json",
-                returnType: "validation_data_json",
-                chainID: selectedChain,
-                commandArgs: [selectedModel],
                 needsMapData: false,
                 displayName: "Rama.",
+                fetch: options => workerCommand.ramachandran_analysis_json(selectedModel, selectedChain, options),
             },
             {
                 command: "peptide_omega_analysis_json",
-                returnType: "validation_data_json",
-                chainID: selectedChain,
-                commandArgs: [selectedModel],
                 needsMapData: false,
                 displayName: "Pept. Omega",
+                fetch: options => workerCommand.peptide_omega_analysis_json(selectedModel, selectedChain, options),
             },
         ];
 
-        const currentlyAvailable = [];
+        const currentlyAvailable: typeof allMetrics = [];
         allMetrics.forEach(metric => {
             if ((metric.needsMapData && selectedMap === null) || selectedModel === null || selectedChain === null) {
                 return;
@@ -185,29 +182,17 @@ export const MoorhenValidation = (props: { chartId: string }) => {
         return currentlyAvailable;
     };
 
-    const fetchInProgress = useRef(false);
-    const fetchData = async (selectedModel: number, selectedMap: number, selectedChain: string) => {
+    // No guard against overlapping fetches: the chart widget's LatestRun squashes the older one's analyses, and the
+    // older fetch then settles with the newer one's data (a skipped fetch used to return an empty plot)
+    const fetchData = async (selectedModel: number, selectedMap: number, selectedChain: string, options?: WorkerCommandOptions) => {
         const newPlotData: libcootApi.ValidationInformationJS[][] = [];
-        if (fetchInProgress.current) {
-            console.log("SKIPPING FETCH");
-            return newPlotData;
+        if (selectedModel === null || selectedChain === null) {
+            return null;
         }
-        fetchInProgress.current = true;
-        try {
-            if (selectedModel === null || selectedChain === null) {
-                return null;
-            }
-            const availableMetrics = getAvailableMetrics(selectedModel, selectedMap, selectedChain);
+        const availableMetrics = getAvailableMetrics(selectedModel, selectedMap, selectedChain);
 
-            for (const metric of availableMetrics) {
-                const inputData = { message: "coot_command", ...metric };
-
-                const response = await commandCentre.current.cootCommand( inputData, false);
-
-                newPlotData.push(response.data.result.result);
-            }
-        } finally {
-            fetchInProgress.current = false;
+        for (const metric of availableMetrics) {
+            newPlotData.push(await metric.fetch(options));
         }
 
         return newPlotData;

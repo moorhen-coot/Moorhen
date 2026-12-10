@@ -1,9 +1,26 @@
 import { Store } from "@reduxjs/toolkit";
-import { gpuMapContourSetting, notifyMapDataChanged } from "../WebGPUComponents/mapContour/setting";
+import { notifyMapDataChanged } from "../WebGPUComponents/mapContour/setting";
 import { correctExportedGltf } from "./gltfWinding";
 import pako from "pako";
 import { appendOtherData, buildBuffers } from "../WebGLgComponents/buildBuffers";
-import { setDisplayBuffers, setMapSlice, setOrigin, setRequestDrawScene, setZoom } from "../store";
+import { setDisplayBuffers, setOrigin, setZoom } from "../store";
+import {
+    selectMapRepresentation,
+    selectMapRepresentationsOfMap,
+    selectOriginLockedRepresentation,
+    selectPrimaryMapRepresentation,
+    setMapRepresentationSlice,
+    setMapVisible,
+} from "../store/mapRepresentationsSlice";
+import {
+    type MapInitialDisplay,
+    type MapRepresentationData,
+    createDefaultMapRepresentationData,
+    currentAlpha,
+    currentRadius,
+    withChanges,
+} from "./Representation/mapRepresentationData";
+import { drawnColours } from "./Representation/colourShift";
 import type { MapStyle } from "../store/mapContourSettingsSlice";
 import type { MapUnitCellGrid } from "../WebGPUComponents/mapContour/mapContourBox";
 import { makeMapGridSampler, type MapGridSampler } from "./mapSlice/mapGridSampler";
@@ -13,14 +30,30 @@ import { moorhen } from "../types/moorhen";
 import { MoorhenMtzWrapper } from "./MoorhenMtzWrapper";
 import { guid, hsvToRgb, rgbToHsv } from "./utils";
 import { MRCHeaderJson, MTZHeaderJson, readMRCHeader, readMTZHeader } from "./mapHeaders";
+import { maskedStatistics } from "./maskedMap";
 import { spaceGroupList } from "@/utils/spaceGroupList"
 import { CommandCentre } from "@/InstanceManager/CommandCentre";
 import { MoorhenInstance } from "@/InstanceManager";
+import { CootCommandError } from "@/InstanceManager/CommandCentre/CootCommandError";
+import type { WorkerCommandOptions } from "@/InstanceManager/CommandCentre/WorkerQueue";
 
-const _DEFAULT_CONTOUR_LEVEL = 0.8;
-const _DEFAULT_RADIUS = 13;
-const _DEFAULT_STYLE = "lines";
-const _DEFAULT_ALPHA = 1.0;
+/**
+ * A successful WorkerResponse holding `fields`, for the public methods documented as returning one (getMap,
+ * fetchReflectionData, scaleMap, blur): they now go through the typed worker bindings, which return the result itself.
+ */
+function asWorkerResponse<T>(command: string, fields: { result?: T; [key: string]: unknown }): moorhen.WorkerResponse<T> {
+    return {
+        data: {
+            result: { status: "Completed", result: fields.result as T, ...fields },
+            command,
+            messageId: "",
+            myTimeStamp: "",
+            message: command,
+            consoleMessage: "",
+        },
+    };
+}
+
 const _DEFAULT_MAP_COLOUR = { r: 0.30000001192092896, g: 0.30000001192092896, b: 0.699999988079071 };
 const _DEFAULT_POSITIVE_MAP_COLOUR = { r: 0.4000000059604645, g: 0.800000011920929, b: 0.4000000059604645 };
 const _DEFAULT_NEGATIVE_MAP_COLOUR = { r: 0.800000011920929, g: 0.4000000059604645, b: 0.4000000059604645 };
@@ -32,30 +65,30 @@ const _DEFAULT_NEGATIVE_MAP_COLOUR = { r: 0.800000011920929, g: 0.40000000596046
  * @property {string} style - Indicates whether the rendered map is drawn as lines, lit lines or a solid surphace
  * @property {boolean} isDifference - Indicates whether this is a difference map instance
  * @property {boolean} hasReflectionData - Indicates whether this map instance has been associated with observed reflection data
- * @property {React.RefObject<moorhen.CommandCentre>} commandCentre - A react reference to the command centre instance
+ * @property {CommandCentre} commandCentre - The instance's command centre (Coot)
  * @constructor
- * @param {React.RefObject<moorhen.CommandCentre>} commandCentre - A react reference to the command centre instance
- * @param {Store} [store=undefined] - A Redux store. By default Moorhen Redux store will be used
+ * @param {MoorhenInstance} moorhenInstance - The Moorhen instance the map belongs to
+ *
+ * A map is drawn from its representations (map-display.md): records in the store, given to it by the instance's map
+ * display driver once the map is in the store (`addMap`), and taken down when it leaves it (`removeMap`).
+ * `drawMapContour()` does nothing for a map not in the store.
  * @example
- * import { MoorhenMap } from "moorhen";
- *import { MoorhenInstance } from '.';
-
- * // Create a new map
- * const map = new MoorhenMap(commandCentre, glRef);
+ * import { MoorhenMap, addMap, removeMap } from "moorhen";
  *
- * // Load file from a URL
+ * // Create a new map and load it from a URL
+ * const map = new MoorhenMap(moorhenInstance);
  * const selectedColumns = { F: "FWT", PHI: "PHWT", Fobs: "FP", SigFobs: "SIGFP",
-                            FreeR: "FREE", isDifference: false, useWeight: false,
-                            calcStructFact: true }
- * map.loadToCootFromMtzURL("/uri/to/file.mtz", "map-1", selectedColumns);
+ *     FreeR: "FREE", isDifference: false, useWeight: false, calcStructFact: true };
+ * await map.loadToCootFromMtzURL("/uri/to/file.mtz", "map-1", selectedColumns);
  *
- * // Draw map and set view on map centre
- * map.drawMapContour();
- * map.centreOnMap();
+ * // Show it: in the store, the map gets its first representation and is drawn
+ * moorhenInstance.dispatch(addMap(map));
+ * await map.centreOnMap();
  *
- * // Delete map
- * map.delete();
-*/
+ * // Close it: off the screen, then out of Coot
+ * moorhenInstance.dispatch(removeMap(map));
+ * await map.delete();
+ */
 
 // CCP4 numbers non-standard settings as base + 1000*n (e.g. 3018 = P 2 21 21), which spaceGroupList
 // doesn't cover; fall back to the base group so these aren't mistaken for P1 (and hence EM).
@@ -79,15 +112,18 @@ export class MoorhenMap {
     molNo: number;
     store: Store;
     commandCentre: CommandCentre | null;
-    isOriginLocked: boolean;
-    drawOrigin: [number, number, number];
+    /**
+     * The display this map gets when it reaches the store (its first record, map-display.md), over the defaults: set
+     * it before adding the map. After that, change the map's record (`setPrimaryMapRepresentation`).
+     */
+    initialDisplay: MapInitialDisplay | null = null;
     mapCentre: [number, number, number];
     suggestedContourLevel: number;
     suggestedRadius: number;
     levelRange: [number, number];
-    webMGContour: boolean;
     showOnLoad: boolean;
-    displayObjects: any;
+    /** The 2D slice's buffers (drawMapSlice). 3D contours are their representations' (MapRepresentation) */
+    displayObjects: { Slice: any[] };
     cellCentre: [number, number, number];
     isDifference: boolean;
     /**
@@ -104,11 +140,12 @@ export class MoorhenMap {
     associatedReflectionFileName: string;
     uniqueId: string;
     mapRmsd: number;
+    /** A masked map (useMaskedRmsd): `mapRmsd` is its rms inside the mask, Coot's over the whole box is here */
+    isMasked: boolean = false;
+    wholeMapRmsd: number | null = null;
     mapMean: number;
     suggestedMapWeight: number;
     mapWeight: number;
-    otherMapForColouring: { molNo: number; min: number; max: number };
-    diffMapColourBuffers: { positiveDiffColour: number[]; negativeDiffColour: number[] };
     defaultMapColour: { r: number; g: number; b: number };
     defaultPositiveMapColour: { r: number; g: number; b: number };
     defaultNegativeMapColour: { r: number; g: number; b: number };
@@ -137,10 +174,8 @@ export class MoorhenMap {
         this.molNo = null;
         this.commandCentre = moorhenInstance.commandCentre;
         this.levelRange = null;
-        this.webMGContour = false;
         this.showOnLoad = true;
-        // Coot: the 3D contours. Slice: the 2D contour slice (drawMapSlice).
-        this.displayObjects = { Coot: [], Slice: [] };
+        this.displayObjects = { Slice: [] };
         this.isDifference = false;
         this.isCube = false;
         this.hasReflectionData = false;
@@ -154,11 +189,7 @@ export class MoorhenMap {
         this.suggestedContourLevel = null;
         this.suggestedRadius = null;
         this.mapCentre = null;
-        this.isOriginLocked = false;
-        this.drawOrigin = null;
         this.cellCentre = null;
-        this.otherMapForColouring = null;
-        this.diffMapColourBuffers = { positiveDiffColour: [], negativeDiffColour: [] };
         this.defaultMapColour = _DEFAULT_MAP_COLOUR;
         this.defaultPositiveMapColour = _DEFAULT_POSITIVE_MAP_COLOUR;
         this.defaultNegativeMapColour = _DEFAULT_NEGATIVE_MAP_COLOUR;
@@ -183,14 +214,7 @@ export class MoorhenMap {
     async setActive(activate: boolean) {
         if (activate) {
             this._isActive = true;
-            await this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "set_imol_refinement_map",
-                    commandArgs: [this.molNo],
-                },
-                false
-            );
+            await this.moorhenInstance.workerCommand.set_imol_refinement_map(this.molNo);
             if (this.suggestedMapWeight === null) {
                 await this.estimateMapWeight();
             }
@@ -213,27 +237,12 @@ export class MoorhenMap {
      */
     async delete(): Promise<void> {
         const displayBuffers = this.store.getState().glRef.displayBuffers;
-        let newBuffers = displayBuffers;
-        Object.getOwnPropertyNames(this.displayObjects).forEach(displayObject => {
-            if (this.displayObjects[displayObject].length > 0) {
-                newBuffers = this.clearBuffersOfStyle(displayObject, newBuffers);
-            }
-        });
+        // The slice's; its contours' are taken down with its representations (MapDisplayDriver, on removeMap)
+        const newBuffers = this.displayObjects.Slice.length > 0 ? this.clearBuffersOfStyle("Slice", displayBuffers) : displayBuffers;
+        const workerCommand = this.moorhenInstance.workerCommand;
         const promises = [
-            this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "close_molecule",
-                    commandArgs: [this.molNo],
-                },
-                true
-            ),
-            this.hasReflectionData
-                ? this.commandCentre.postMessage({
-                      message: "delete_file_name",
-                      fileName: this.associatedReflectionFileName,
-                  })
-                : Promise.resolve(true),
+            workerCommand.close_molecule(this.molNo),
+            this.hasReflectionData ? workerCommand.delete_file_name(this.associatedReflectionFileName) : Promise.resolve(),
         ];
         this.store.dispatch(setDisplayBuffers([...newBuffers]));
         await Promise.all(promises);
@@ -263,20 +272,49 @@ export class MoorhenMap {
             return Promise.reject(`Error fetching data from url ${fileUrl}`);
         }
 
-        const cootResponse = (await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "shim_replace_map_by_mtz_from_file",
-                commandArgs: [this.molNo, mtzData, selectedColumns],
-            },
-            true
-        )) as moorhen.WorkerResponse<number>;
-
-        if (cootResponse.data.result.status === "Completed") {
-            return this.redrawWithNewData();
+        try {
+            await this.moorhenInstance.workerCommand.replace_map_by_mtz_from_file(this.molNo, mtzData, selectedColumns);
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
+            return Promise.reject("Exception");
         }
+        return this.redrawWithNewData();
+    }
 
-        return Promise.reject(cootResponse.data.result.status);
+    /**
+     * Replace the current map with one calculated from new MTZ data, from the same columns as
+     * before. If the map had reflection data associated, it is replaced by the new file's too.
+     * @param {Uint8Array} mtzData - The contents of the new MTZ file
+     * @returns {Promise<void>}
+     */
+    async replaceMapWithMtzData(mtzData: Uint8Array): Promise<void> {
+        try {
+            await this.moorhenInstance.workerCommand.replace_map_by_mtz_from_file(this.molNo, mtzData, this.selectedColumns);
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
+            return Promise.reject(err.consoleMessage || "Exception");
+        }
+        if (this.hasReflectionData) {
+            await this.associateToReflectionData(this.selectedColumns, mtzData);
+        }
+        const header = await readMTZHeader(mtzData);
+        if (typeof header !== "number") {
+            this.fileHeader = header;
+        }
+        await this.refreshAfterNewData();
+        return this.redrawWithNewData();
+    }
+
+    /**
+     * After the map's MTZ data were replaced: its header information, rmsd and mean, read again.
+     * Colours and contour level are the user's, and are kept.
+     */
+    private async refreshAfterNewData(): Promise<void> {
+        const headerInfo = this.getSimpleHeaderInfo();
+        if (headerInfo) {
+            this.headerInfo = headerInfo;
+        }
+        await Promise.all([this.fetchMapRmsd(), this.fetchMapMean()]);
     }
 
     /** 
@@ -303,18 +341,7 @@ export class MoorhenMap {
             const arrayBuffer: ArrayBuffer = await reflectionData.arrayBuffer();
             const asUIntArray: Uint8Array = new Uint8Array(arrayBuffer);
 
-            const reply = await this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "shim_read_mtz",
-                    commandArgs: [asUIntArray, name, selectedColumns],
-                },
-                true
-            );
-            if (reply.data.result.status === "Exception") {
-                return Promise.reject(reply.data.result.consoleMessage);
-            }
-            this.molNo = reply.data.result.result;
+            this.molNo = await this.moorhenInstance.workerCommand.read_mtz(asUIntArray, name, selectedColumns);
             this.selectedColumns = selectedColumns;
             if (Object.keys(selectedColumns).includes("isDifference")) {
                 this.isDifference = selectedColumns.isDifference;
@@ -341,24 +368,23 @@ export class MoorhenMap {
      * @param {Uint8Array} data - The mtz data
      * @param {string} name - The name that will be assigned to the map
      * @param {moorhen.selectedMtzColumns} selectedColumns - Object indicating the selected MTZ columns
+     * @param {string} [uniqueId] - The unique ID of the new map; a new one by default
      * @returns {Pormise<moorhen.Map>} This moorhenMap instance
      */
-    static async loadToCootFromMtzData(data: Uint8Array, name: string, selectedColumns: moorhen.selectedMtzColumns, moorhenInstance: MoorhenInstance): Promise<moorhen.Map> {
+    static async loadToCootFromMtzData(
+        data: Uint8Array,
+        name: string,
+        selectedColumns: moorhen.selectedMtzColumns,
+        moorhenInstance: MoorhenInstance,
+        uniqueId?: string
+    ): Promise<moorhen.Map> {
         const map = new MoorhenMap(moorhenInstance);
         map.name = name;
+        if (uniqueId) {
+            map.uniqueId = uniqueId;
+        }
         try {
-            const reply = await moorhenInstance.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "shim_read_mtz",
-                    commandArgs: [data, name, selectedColumns],
-                },
-                true
-            );
-            if (reply.data.result.status === "Exception") {
-                return Promise.reject(reply.data.result.consoleMessage);
-            }
-            map.molNo = reply.data.result.result;
+            map.molNo = await moorhenInstance.workerCommand.read_mtz(data, name, selectedColumns);
             map.selectedColumns = selectedColumns;
             if (Object.keys(selectedColumns).includes("isDifference")) {
                 map.isDifference = selectedColumns.isDifference;
@@ -441,22 +467,19 @@ export class MoorhenMap {
     static async loadToCootFromMapData(data: ArrayBuffer | Uint8Array, name: string, isDiffMap: boolean, moorhenInstance: MoorhenInstance, uniqueId?: string): Promise<MoorhenMap> {
         const newMap = new MoorhenMap(moorhenInstance)
         try {
-            const reply = await moorhenInstance.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "shim_read_ccp4_map",
-                    commandArgs: [data, name, isDiffMap],
-                },
-                true
-            );
-            if (reply.data.result?.status === "Exception") {
+            let molNo: number;
+            try {
+                molNo = await moorhenInstance.workerCommand.read_ccp4_map(data, name, isDiffMap);
+            } catch (err) {
+                if (!(err instanceof CootCommandError)) throw err;
                 console.warn("Exception raised when reading map");
-                return Promise.reject(reply.data.result.consoleMessage);
-            } else if (reply.data.result?.result === -1) {
-                console.warn("Returned map has molNo -1");
-                return Promise.reject(reply.data.result.consoleMessage);
+                return Promise.reject(err.message);
             }
-            newMap.molNo = reply.data.result.result;
+            if (molNo === -1) {
+                console.warn("Returned map has molNo -1");
+                return Promise.reject("Returned map has molNo -1");
+            }
+            newMap.molNo = molNo;
             newMap.isDifference = isDiffMap;
             newMap.fileHeader = await readMRCHeader(data);
             newMap.dataOrigin = "mapFile"
@@ -476,25 +499,25 @@ export class MoorhenMap {
      * Load a map to moorhen from a map file data blob
      * @param {File} source - The map file
      * @param {boolean} [isDiffMap=false] - Indicates whether the new map is a difference map
-     * @param {boolean} [decompress=false] - Indicates whether the new map should be decompressed before being passed to libcoot api
+     * @param {boolean} [decompress=false] - Indicates whether the new map should be decompressed before being passed to
+     * libcoot api. Gzipped data is decompressed anyway: it is recognised from its first bytes.
+     * @param {string} [name] - The name of the map; by default the file name without its extensions
+     * @param {string} [uniqueId] - The unique ID of the new map; a new one by default
      * @returns {Promise<moorhen.Map>} This moorhenMap instance
      */
-    static async loadToCootFromMapFile(file: File, moorhenInstance: MoorhenInstance,  isDiffMap: boolean = false, decompress: boolean = false): Promise<MoorhenMap> {
-        const arrayBuffer = await file.arrayBuffer();
-        
-        let mapData: ArrayBuffer | Uint8Array;
-        let mapName: string;
-        if (decompress) {
-            mapData = pako.inflate(arrayBuffer);
-            mapName = file.name.replace(".gz", "");
-        } else {
-            mapData = new Uint8Array(arrayBuffer);
-            mapName = file.name;
-        }
-        const newName = mapName.replace(".gz", "").replace(".map", "").replace(".mrc", "").replace(".ccp4", "")
-        const newMap = await this.loadToCootFromMapData(mapData, newName, isDiffMap, moorhenInstance);
-        
-        return newMap
+    static async loadToCootFromMapFile(
+        file: File,
+        moorhenInstance: MoorhenInstance,
+        isDiffMap: boolean = false,
+        decompress: boolean = false,
+        name?: string,
+        uniqueId?: string
+    ): Promise<MoorhenMap> {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const isGzip = bytes.length > 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+        const mapData = decompress || isGzip ? pako.inflate(bytes) : bytes;
+        const newName = name ?? file.name.replace(".gz", "").replace(".map", "").replace(".mrc", "").replace(".ccp4", "");
+        return this.loadToCootFromMapData(mapData, newName, isDiffMap, moorhenInstance, uniqueId);
     }
 
     /**
@@ -516,38 +539,28 @@ export class MoorhenMap {
             moorhenInstance.snackbar.enqueueSnackbar({message: "Error reading mtz file, this doesn't look like a mtz...", variant: "error"})
         }
 
-        const response = (await moorhenInstance.commandCentre.cootCommand(
-            {
-                returnType: "auto_read_mtz_info_array",
-                command: "shim_auto_read_mtz",
-                commandArgs: [mtzWrapper.reflectionData],
-            },
-            true
-        )) as moorhen.WorkerResponse<libcootApi.AutoReadMtzInfoJS[]>;
-
-        if (response.data.result.status === "Exception" || response.data.result.result.length === 0) {
-            console.log(response.data.consoleMessage);
+        const workerCommand = moorhenInstance.workerCommand;
+        let autoReadInfos: libcootApi.AutoReadMtzInfoJS[];
+        try {
+            autoReadInfos = await workerCommand.auto_read_mtz(mtzWrapper.reflectionData);
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
+            console.log(err.message);
+            autoReadInfos = [];
+        }
+        if (autoReadInfos.length === 0) {
             console.warn("There was a problem with auto-open mtz...");
             return [];
         }
 
-        const validMaps = response.data.result.result.filter(item => item.idx !== -1);
+        const validMaps = autoReadInfos.filter(item => item.idx !== -1);
 
-        const isDiffMapResponses = await Promise.all(
-            validMaps.map(autoReadInfo => {
-                return moorhenInstance.commandCentre.cootCommand(
-                    {
-                        returnType: "status",
-                        command: "is_a_difference_map",
-                        commandArgs: [autoReadInfo.idx],
-                    },
-                    false
-                ) as Promise<moorhen.WorkerResponse<boolean>>;
-            })
-        );
-
-        if (isDiffMapResponses.some(result => result.data.result.status == "Exception")) {
-            console.log(isDiffMapResponses.find(result => result.data.result.status === "Exception").data.consoleMessage);
+        let isDiffMaps: boolean[];
+        try {
+            isDiffMaps = await Promise.all(validMaps.map(autoReadInfo => workerCommand.is_a_difference_map(autoReadInfo.idx)));
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
+            console.log(err.message);
             console.warn("There was a problem with auto-open mtz...");
             return [];
         }
@@ -558,7 +571,7 @@ export class MoorhenMap {
                     const newMap = new MoorhenMap(moorhenInstance);
                     newMap.molNo = autoReadInfo.idx;
                     newMap.name = `${source.name.replace("mtz", "")}-map-${index}`;
-                    newMap.isDifference = isDiffMapResponses[index].data.result.result;
+                    newMap.isDifference = isDiffMaps[index];
                     newMap.selectedColumns = {
                         F: autoReadInfo.F,
                         Fobs: autoReadInfo.F_obs,
@@ -589,11 +602,9 @@ export class MoorhenMap {
      * Get the current map
      * @returns {Promise<moorhen.WorkerResponse>} A worker response with the map arrayBuffer
      */
-    getMap(): Promise<moorhen.WorkerResponse> {
-        return this.commandCentre.postMessage({
-            message: "get_map",
-            molNo: this.molNo,
-        });
+    async getMap(): Promise<moorhen.WorkerResponse> {
+        const mapData = await this.moorhenInstance.workerCommand.get_map(this.molNo);
+        return asWorkerResponse("get_map", { mapData });
     }
 
     /**
@@ -609,14 +620,7 @@ export class MoorhenMap {
             newWeight = this.mapWeight ?? this.suggestedMapWeight;
         }
         if (this.active) {
-            this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "set_map_weight",
-                    commandArgs: [newWeight],
-                },
-                false
-            );
+            this.moorhenInstance.workerCommand.set_map_weight(newWeight);
         } else {
             console.warn("Map is not active, cannot set map weight");
         }
@@ -628,16 +632,9 @@ export class MoorhenMap {
      * @returns {Promise<moorhen.WorkerResponse>} Void worker response
      */
     scaleMap(scale: number): Promise<moorhen.WorkerResponse> {
-        return this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "scale_map",
-                commandArgs: [this.molNo, scale],
-            },
-            false
-        ).then(response => {
+        return this.moorhenInstance.workerCommand.scale_map(this.molNo, scale).then(result => {
             this.markDataChanged();
-            return response;
+            return asWorkerResponse("scale_map", { result });
         });
     }
 
@@ -646,20 +643,45 @@ export class MoorhenMap {
      * @returns {Promise<number>} The current map weight
      */
     async getMapWeight(): Promise<number> {
-        const result = (await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "get_map_weight",
-                commandArgs: [],
-            },
-            false
-        )) as moorhen.WorkerResponse<number>;
-        return result.data.result.result;
+        return this.moorhenInstance.workerCommand.get_map_weight();
     }
 
     /**
-     * Get map contour parameters from the redux store
-     * @returns {object} A description of map contour parameters as described in the redux store
+     * The map's primary display record (map-display.md): what it is drawn from. Undefined until the map display
+     * driver has given the map its records (once the map is in the store).
+     */
+    get primaryRepresentation(): MapRepresentationData | undefined {
+        const state = this.store?.getState?.();
+        return state?.mapRepresentations ? selectPrimaryMapRepresentation(state, this.uniqueId) : undefined;
+    }
+
+    /**
+     * The representation drawn as the map's 2D slice (style "slice"), whichever it is: one per map for now (the slice
+     * buffers are the map's, `displayObjects.Slice`). Undefined if none is.
+     */
+    get sliceRepresentation(): MapRepresentationData | undefined {
+        const state = this.store?.getState?.();
+        return state?.mapRepresentations ? selectMapRepresentationsOfMap(state, this.uniqueId).find(record => record.style === "slice") : undefined;
+    }
+
+    /**
+     * The representation that says where the map is drawn when it is drawn around a fixed centre ("Draw full map"),
+     * undefined when what is shown follows the view (`selectOriginLockedRepresentation`). The origin lock is a
+     * representation's, not the map's. Before the map has its records: from the record it will get.
+     */
+    private get originLockedRepresentation(): MapRepresentationData | undefined {
+        const state = this.store?.getState?.();
+        if (state?.mapRepresentations && selectPrimaryMapRepresentation(state, this.uniqueId)) {
+            return selectOriginLockedRepresentation(state, this.uniqueId);
+        }
+        const prospective = this.prospectiveRepresentation();
+        return prospective.originLock ? prospective : undefined;
+    }
+
+    /**
+     * Get map contour parameters: from the map's primary display record (colours 0-1, the opacity of the style in
+     * use, the radius of the draw mode in use)
+     * @returns {object} A description of map contour parameters
      */
     getMapContourParams(): {
         mapRadius: number;
@@ -672,48 +694,41 @@ export class MoorhenMap {
         /** Whether the surface thickens where it is seen edge-on. */
         viewDependentTransparency: boolean;
     } {
-        const state = this.store.getState();
-        const radius = state.mapContourSettings.mapRadii.find(item => item.molNo === this.molNo)?.radius;
-        const level = state.mapContourSettings.contourLevels.find(item => item.molNo === this.molNo)?.contourLevel;
-        const alpha = state.mapContourSettings.mapAlpha.find(item => item.molNo === this.molNo)?.alpha;
-        const style = state.mapContourSettings.mapStyles.find(item => item.molNo === this.molNo)?.style;
-        const mapColour = state.mapContourSettings.mapColours.find(item => item.molNo === this.molNo)?.rgb;
-        const negativeMapColour = state.mapContourSettings.negativeMapColours.find(item => item.molNo === this.molNo)?.rgb;
-        const positiveMapColour = state.mapContourSettings.positiveMapColours.find(item => item.molNo === this.molNo)?.rgb;
+        // Not in the store yet: what its first record will be (MapDisplayDriver)
+        return this.getMapContourParamsOf(this.primaryRepresentation ?? this.prospectiveRepresentation());
+    }
+
+    private getMapContourParamsOf(record: MapRepresentationData): ReturnType<MoorhenMap["getMapContourParams"]> {
+        const colours = drawnColours(record, this);
         return {
-            mapRadius: radius ? radius : _DEFAULT_RADIUS,
-            contourLevel: level ? level : _DEFAULT_CONTOUR_LEVEL,
-            mapAlpha: alpha ? alpha : _DEFAULT_ALPHA,
-            mapStyle: style ? style : _DEFAULT_STYLE,
-            mapColour: mapColour ? { r: mapColour.r / 255, g: mapColour.g / 255, b: mapColour.b / 255 } : this.defaultMapColour,
-            negativeMapColour: negativeMapColour
-                ? { r: negativeMapColour.r / 255, g: negativeMapColour.g / 255, b: negativeMapColour.b / 255 }
-                : this.defaultNegativeMapColour,
-            positiveMapColour: positiveMapColour
-                ? { r: positiveMapColour.r / 255, g: positiveMapColour.g / 255, b: positiveMapColour.b / 255 }
-                : this.defaultPositiveMapColour,
-            viewDependentTransparency:
-                state.mapContourSettings.mapViewDependentTransparency?.includes(this.molNo) ?? false,
+            mapRadius: currentRadius(record),
+            contourLevel: record.contourLevel,
+            mapAlpha: currentAlpha(record),
+            mapStyle: record.style,
+            mapColour: colours.colour,
+            positiveMapColour: colours.positiveColour,
+            negativeMapColour: colours.negativeColour,
+            viewDependentTransparency: record.viewDependentTransparency ?? false,
         };
     }
 
+    /** The record the map display driver will make for this map when it reaches the store (mapDisplayRecords.ts) */
+    private prospectiveRepresentation(): MapRepresentationData {
+        const settings = this.store?.getState?.()?.mapContourSettings;
+        const preferences = { defaultMapLitLines: !!settings?.defaultMapLitLines, defaultMapSurface: !!settings?.defaultMapSurface };
+        return withChanges(createDefaultMapRepresentationData(this, preferences), this.initialDisplay ?? {});
+    }
+
     /**
-     * Contour the map with parameters from the redux store.
+     * Contour the map again, e.g. after a display change made outside the store. The map is drawn by its
+     * representations (see MapDisplayDriver); resolves once they are drawn.
      *
      * The map's data is taken to be as it was: the GPU contours keep their copy of it. After a
      * command that changes the data, call redrawWithNewData instead, or markDataChanged where the
-     * map is not to be contoured now (a hidden map). Moving the origin or changing the level does
-     * not come here.
+     * map is not to be contoured now (a hidden map).
      */
-    async drawMapContour(): Promise<void> {
-        const originState = this.store.getState().sceneSettings.origin;
-        const { mapRadius, contourLevel, mapStyle } = this.getMapContourParams();
-        if (mapStyle === "slice") {
-            if (this.displayObjects["Coot"].length > 0) this.hideMapContour();
-            return this.drawMapSlice();
-        }
-        const [x, y, z] = originState.map(coord => -coord) as [number, number, number];
-        return this.doCootContour(x, y, z, mapRadius, contourLevel, mapStyle);
+    drawMapContour(): Promise<void> {
+        return this.moorhenInstance?.mapDisplay?.redrawMap(this.uniqueId) ?? Promise.resolve();
     }
 
     /**
@@ -722,10 +737,10 @@ export class MoorhenMap {
      * again (markDataChanged), and Coot contours it as drawMapContour does.
      */
     async redrawWithNewData(): Promise<void> {
-        if (gpuMapContourSetting.enabled) {
-            const [x, y, z] = this.store.getState().sceneSettings.origin.map(coord => -coord) as [number, number, number];
-            await this.bringUpdatingMapsUpToDate(x, y, z, this.getMapContourParams().contourLevel);
-        }
+        // Always, not only with GPU contours: the representations' own contours do not ask Coot when the map is
+        // hidden or shown as a 2D slice, and a contour squashed by a newer one has not asked yet when this resolves.
+        const [x, y, z] = this.store.getState().sceneSettings.origin.map(coord => -coord) as [number, number, number];
+        await this.bringUpdatingMapsUpToDate(x, y, z, this.getMapContourParams().contourLevel);
         // Only now: a frame in between would fetch the map before Coot had brought it up to date,
         // and keep that.
         this.markDataChanged();
@@ -738,43 +753,39 @@ export class MoorhenMap {
      *
      * Coot does that lazily: a model change only notes that the maps need it, and the maps are
      * recalculated when a contour mesh is next asked for (molecules_container_t::
-     * get_map_contours_mesh), the flag and update_updating_maps being private. Contouring through
-     * Coot always asks; with the maps contoured on the GPU nothing does, so the map fetched would
-     * be the old one, and the R-factors read after this (UpdatingMapsManager) the old ones too.
-     * So ask for a token mesh, half an ångström across. Nothing to do if the maps are up to date.
+     * get_map_contours_mesh), the flag and update_updating_maps being private. Nothing else is sure
+     * to ask: with the maps contoured on the GPU, hidden, or shown as a 2D slice, no contour goes to
+     * Coot, so the map fetched would be the old one, and the R-factors read after this
+     * (UpdatingMapsManager) the old ones too. So ask for a token mesh, half an ångström across.
+     * Nothing to do if the maps are up to date.
      */
     private async bringUpdatingMapsUpToDate(x: number, y: number, z: number, contourLevel: number): Promise<void> {
-        await this.commandCentre.cootCommand(
-            {
-                returnType: "lines_mesh",
-                command: "get_map_contours_mesh",
-                commandArgs: [this.molNo, x, y, z, 0.5, contourLevel],
-            },
-            false
-        );
+        await this.moorhenInstance.workerCommand.get_map_contours_mesh(this.molNo, [x, y, z], 0.5, contourLevel, "lines_mesh");
     }
 
     /**
      * Hide the map contour
      */
     hideMapContour(): void {
-        const displayBuffers = this.store.getState().glRef.displayBuffers;
-        const oldBuffers = this.clearBuffersOfStyle("Coot", displayBuffers);
-        this.store.dispatch(setDisplayBuffers([...oldBuffers]));
+        if (this.primaryRepresentation) {
+            // The map as a whole: all its representations (shown again together by setMapVisible)
+            this.store.dispatch(setMapVisible({ mapUid: this.uniqueId, visible: false }));
+        } else {
+            this.showOnLoad = false;
+        }
     }
 
     /** The map sampled anywhere, for its 2D slice: from its whole unit cell, fetched once per dataRevision. */
     private getSliceSampler(): Promise<MapGridSampler | null> {
         if (!this.sliceSampler || this.sliceSampler.revision !== this.dataRevision) {
-            const sampler = this.commandCentre
-                .cootCommand({ returnType: "unit_cell_grid", command: "shim_get_map_unit_cell_grid", commandArgs: [this.molNo] }, false)
-                .then(response => {
-                    const result = response.data.result as { status: string; result?: MapUnitCellGrid };
-                    if (result.status !== "Completed" || !result.result) {
+            const sampler = this.moorhenInstance.workerCommand
+                .get_map_unit_cell_grid(this.molNo)
+                .then((grid: MapUnitCellGrid | undefined) => {
+                    if (!grid) {
                         console.warn(`Map ${this.molNo}: the Coot worker could not export its grid for a 2D slice`);
                         return null;
                     }
-                    return makeMapGridSampler(result.result);
+                    return makeMapGridSampler(grid);
                 })
                 .catch(err => {
                     console.warn(err);
@@ -787,8 +798,8 @@ export class MoorhenMap {
 
     /**
      * Draw the map as a 2D slice: contour lines across a square in a plane (mapSlice.ts), as
-     * placed in the store (mapSlices). The first time, there is no slice yet: one is made through
-     * the centre of the view, facing down z, and kept there for next time.
+     * placed in its display record (`slice`, map-display.md). The first time, there is no slice
+     * yet: one is made through the centre of the view, facing down z, and kept there for next time.
      *
      * The square is twice the map's radius across. Contoured at the map's level - the outermost
      * contour - and in equal steps from there up to the slice's largest value, or doubling up to
@@ -799,17 +810,20 @@ export class MoorhenMap {
     async drawMapSlice(): Promise<void> {
         const call = ++this.sliceDrawCount;
         const state = this.store.getState();
-        let slice = state.mapContourSettings.mapSlices.find(item => item.molNo === this.molNo);
+        // The slice representation's own level, colours and opacity: not necessarily the map's first one
+        const owner = this.sliceRepresentation;
+        if (!owner) return;
+        let slice = owner.slice;
         if (!slice) {
             const origin = state.sceneSettings.origin.map(coord => -coord) as [number, number, number];
-            slice = { molNo: this.molNo, ...newMapSlice(origin) };
-            this.store.dispatch(setMapSlice(slice));
+            this.store.dispatch(setMapRepresentationSlice({ id: owner.id, changes: newMapSlice(origin) }));
+            slice = selectMapRepresentation(this.store.getState(), owner.id).slice;
         }
-        const { contourLevel, mapAlpha, mapColour, positiveMapColour, negativeMapColour } = this.getMapContourParams();
-        const halfSize = sliceHalfSize(state.mapContourSettings, this.molNo, this.suggestedRadius);
-        const nodalLines = this.isDifference && state.mapContourSettings.mapSliceNodalLines.includes(this.molNo);
-        const spacing = state.mapContourSettings.mapSliceContourSpacings.find(item => item.molNo === this.molNo)?.spacing
-            ?? DEFAULT_SLICE_CONTOUR_SPACING;
+        const params = this.getMapContourParamsOf(owner);
+        const { contourLevel, mapAlpha, mapColour, positiveMapColour, negativeMapColour } = params;
+        const halfSize = sliceHalfSize(params.mapRadius, this.suggestedRadius);
+        const nodalLines = this.isDifference && slice.nodalLines;
+        const spacing = slice.contourSpacing ?? DEFAULT_SLICE_CONTOUR_SPACING;
         const colours = this.isDifference
             ? { positive: positiveMapColour, negative: negativeMapColour }
             : { positive: mapColour, negative: mapColour };
@@ -819,8 +833,8 @@ export class MoorhenMap {
         const sampler = await this.getSliceSampler();
         if (call !== this.sliceDrawCount || !sampler) return;
         // Asked to stop being a slice, or hidden, while the grid was on its way.
-        const now = this.store.getState().mapContourSettings;
-        if (!now.visibleMaps.includes(this.molNo) || this.getMapContourParams().mapStyle !== "slice") return;
+        const record = selectMapRepresentation(this.store.getState(), owner.id);
+        if (!record?.visible || record.style !== "slice") return;
 
         // Up to the largest value in the slice, or the map: known only once the grid is here.
         const levels = spacing === "linear"
@@ -854,7 +868,7 @@ export class MoorhenMap {
      * Clear MGWebGL buffers of a given style for this map
      * @param {string} style - The map style that will be cleared
      */
-    clearBuffersOfStyle(style: string, displayBuffers: any[]): any[] {
+    clearBuffersOfStyle(style: "Slice", displayBuffers: any[]): any[] {
         //Empty existing buffers of this type
         let newBuffers = displayBuffers;
         this.displayObjects[style].forEach(buffer => {
@@ -863,389 +877,6 @@ export class MoorhenMap {
         });
         this.displayObjects[style] = [];
         return newBuffers;
-    }
-
-    setupContourBuffers(objects: any[], keepCootColours: boolean = false) {
-        const displayBuffers = this.store.getState().glRef.displayBuffers;
-        const {
-            mapAlpha, mapColour, positiveMapColour, negativeMapColour, viewDependentTransparency,
-        } = this.getMapContourParams();
-        const print_timing = false;
-        const t1 = performance.now();
-        const oldBuffers = this.clearBuffersOfStyle("Coot", displayBuffers);
-        let newBuffers = [];
-
-        try {
-            const diffMapColourBuffers = { positiveDiffColour: [], negativeDiffColour: [] };
-            objects
-                .filter(object => typeof object !== "undefined" && object !== null)
-                .forEach(object => {
-                    let object_positive;
-                    let object_negative;
-                    if (this.isDifference) {
-                        object_positive = structuredClone(object);
-                        object_negative = structuredClone(object);
-                        object_positive.idx_tri = [];
-                        object_negative.idx_tri = [];
-                        const tc = performance.now();
-                        if (print_timing) console.log("End clone", tc - t1);
-                        let i = 0;
-                        object.idx_tri.forEach((idxss: number[][]) => {
-                            let j = 0;
-                            const pos_idx = [];
-                            const neg_idx = [];
-                            idxss.forEach((idxs: number[]) => {
-                                const this_pos_idx = [];
-                                const this_neg_idx = [];
-                                for (let idx = 0; idx < idxs.length; idx++) {
-                                    const col = object.col_tri[i][j][idxs[idx] * 4];
-                                    if (col < 0.5) {
-                                        this_pos_idx.push(idxs[idx]);
-                                        diffMapColourBuffers.positiveDiffColour.push(idxs[idx] * 4);
-                                        object_positive.col_tri[i][j][idxs[idx] * 4] = positiveMapColour.r;
-                                        object_positive.col_tri[i][j][idxs[idx] * 4 + 1] = positiveMapColour.g;
-                                        object_positive.col_tri[i][j][idxs[idx] * 4 + 2] = positiveMapColour.b;
-                                        object_positive.col_tri[i][j][idxs[idx] * 4 + 3] = mapAlpha;
-                                    } else {
-                                        this_neg_idx.push(idxs[idx]);
-                                        diffMapColourBuffers.negativeDiffColour.push(idxs[idx] * 4);
-                                        object_negative.col_tri[i][j][idxs[idx] * 4] = negativeMapColour.r;
-                                        object_negative.col_tri[i][j][idxs[idx] * 4 + 1] = negativeMapColour.g;
-                                        object_negative.col_tri[i][j][idxs[idx] * 4 + 2] = negativeMapColour.b;
-                                        object_negative.col_tri[i][j][idxs[idx] * 4 + 3] = mapAlpha;
-                                    }
-                                }
-                                pos_idx.push(this_pos_idx);
-                                neg_idx.push(this_neg_idx);
-                                j++;
-                            });
-                            object_positive.idx_tri.push(pos_idx);
-                            object_negative.idx_tri.push(neg_idx);
-                            i++;
-                        });
-                        const tl = performance.now();
-                        if (print_timing) console.log("End loop", tl - t1);
-                    } else if (!keepCootColours) {
-                        if (mapAlpha < 0.98) {
-                            object.col_tri.forEach((cols: number[][]) => {
-                                cols.forEach((col: number[]) => {
-                                    for (let idx = 0; idx < col.length; idx += 4) {
-                                        col[idx] = mapColour.r;
-                                        col[idx + 1] = mapColour.g;
-                                        col[idx + 2] = mapColour.b;
-                                        col[idx + 3] = mapAlpha;
-                                    }
-                                });
-                            });
-                        }
-                        const tl = performance.now();
-                        if (print_timing) console.log("End loop", tl - t1);
-                    }
-                    if (this.isDifference) {
-                        const a = appendOtherData(object_positive, this.store, true);
-                        const b = appendOtherData(object_negative, this.store, true);
-                        if (mapAlpha < 0.99) {
-                            a[0].transparent = true;
-                            b[0].transparent = true;
-                        }
-                        buildBuffers(a, this.store);
-                        buildBuffers(b, this.store);
-                        newBuffers = [...newBuffers, ...a, ...b];
-                        const ta = performance.now();
-                        if (print_timing) console.log("End _appendOtherData", ta - t1);
-                        this.diffMapColourBuffers.positiveDiffColour = this.diffMapColourBuffers.positiveDiffColour.concat(
-                            diffMapColourBuffers.positiveDiffColour
-                        );
-                        this.diffMapColourBuffers.negativeDiffColour = this.diffMapColourBuffers.negativeDiffColour.concat(
-                            diffMapColourBuffers.negativeDiffColour
-                        );
-                        this.displayObjects["Coot"] = this.displayObjects["Coot"].concat(a);
-                        this.displayObjects["Coot"] = this.displayObjects["Coot"].concat(b);
-                    } else if (!keepCootColours) {
-                        //console.log("DEBUG: Old buffers?", object.vert_tri[0][0],object.norm_tri[0][0])
-                        if (
-                            this.displayObjects["Coot"].length > 0 &&
-                            object.prim_types[0][0] === this.displayObjects["Coot"][0].bufferTypes[0]
-                        ) {
-                            //This may be broken!!!
-                            this.displayObjects["Coot"][0].triangleVertices[0] = object.vert_tri[0][0];
-                            this.displayObjects["Coot"][0].triangleNormals[0] = object.norm_tri[0][0];
-                            if (mapAlpha > 0.98) {
-                                //console.log("DEBUG: Old buffers setCustomColour")
-                                this.displayObjects["Coot"][0].setCustomColour([mapColour.r, mapColour.g, mapColour.b, 1.0]);
-                            } else {
-                                this.displayObjects["Coot"][0].triangleColours[0] = object.col_tri[0][0];
-                            }
-                            this.displayObjects["Coot"][0].triangleIndexs[0] = object.idx_tri[0][0];
-                            this.displayObjects["Coot"][0].isDirty = true;
-                            buildBuffers(this.displayObjects["Coot"], this.store);
-                            newBuffers = [...newBuffers, ...this.displayObjects["Coot"]];
-                        } else {
-                            const a = appendOtherData(object, this.store, true);
-                            if (mapAlpha > 0.98) {
-                                a[0].setCustomColour([mapColour.r, mapColour.g, mapColour.b, 1.0]);
-                            }
-                            this.displayObjects["Coot"] = this.displayObjects["Coot"].concat(a);
-                            buildBuffers(a, this.store);
-                            newBuffers = [...newBuffers, ...a];
-                        }
-
-                        const ta = performance.now();
-                        if (print_timing) console.log("End _appendOtherData", ta - t1);
-                        this.diffMapColourBuffers.positiveDiffColour = this.diffMapColourBuffers.positiveDiffColour.concat(
-                            diffMapColourBuffers.positiveDiffColour
-                        );
-                        this.diffMapColourBuffers.negativeDiffColour = this.diffMapColourBuffers.negativeDiffColour.concat(
-                            diffMapColourBuffers.negativeDiffColour
-                        );
-                    } else {
-                        //console.log("MOORHEN MAP do what keepCootColours wants")
-                        const a = appendOtherData(object, this.store, true);
-                        this.displayObjects["Coot"] = this.displayObjects["Coot"].concat(a);
-                        buildBuffers(a, this.store);
-                        newBuffers = [...newBuffers, ...a];
-                    }
-                });
-            const ts = performance.now();
-            if (print_timing) console.log("After _drawScene", ts - t1);
-        } catch (err) {
-            console.log(err);
-        }
-        const t2 = performance.now();
-        if (print_timing) console.log("Finished setupContourBuffers", t2 - t1);
-        // Labelled here rather than in each of the three branches above, which is the one point
-        // they all converge on. Descriptive only - see DisplayBuffer.statsLabel.
-        newBuffers.forEach(buf => { buf.statsLabel = this.isDifference ? "map (difference)" : "map"; });
-        // Here for the same reason as the label above: the one point the three branches converge
-        // on, so a buffer cannot be built down one of them and miss it. The shader ignores it
-        // unless the surface is actually transparent.
-        newBuffers.forEach(buf => { buf.viewDependentTransparency = viewDependentTransparency; });
-        this.store.dispatch(setDisplayBuffers([...oldBuffers, ...newBuffers]));
-    }
-
-    /**
-     * Draw the map contour around a given origin
-     * @param {number} x - Origin coord. X
-     * @param {number} y - Origin coord. Y
-     * @param {number} z - Origin coord. Z
-     * @param {number} radius - Radius around the origin that will be drawn
-     * @param {number} contourLevel - The map contour level
-     */
-    async doCootContour(
-        x: number,
-        y: number,
-        z: number,
-        radius: number,
-        contourLevel: number,
-        style: MapStyle
-    ): Promise<void> {
-        // Drawn as a 2D slice now (drawMapSlice), whatever this was asked for when it was queued.
-        if (style === "slice" || this.getMapContourParams().mapStyle === "slice") {
-            if (this.displayObjects["Coot"].length > 0) this.hideMapContour();
-            return;
-        }
-        if (gpuMapContourSetting.enabled) {
-            // Contoured on the GPU and drawn by the WebGPU main view instead (mapContour/setting.ts):
-            // nothing to ask Coot for, and nothing for the WebGL view.
-            if (this.displayObjects["Coot"].length > 0) this.hideMapContour();
-            return;
-        }
-        if (this.isOriginLocked) {
-            if (this.drawOrigin === null) {
-                this.drawOrigin = [-x, -y, -z];
-            } else {
-                x = -this.drawOrigin[0];
-                y = -this.drawOrigin[1];
-                z = -this.drawOrigin[2];
-            }
-        }
-
-        let returnType: string;
-        if (style === "solid") {
-            returnType = "mesh_perm";
-        } else if (style === "lit-lines") {
-            returnType = "lit_lines_mesh";
-        } else {
-            returnType = "lines_mesh";
-        }
-
-        let response: moorhen.WorkerResponse<any>;
-        if (this.otherMapForColouring !== null) {
-            response = await this.commandCentre.cootCommand(
-                {
-                    returnType: returnType,
-                    command: "get_map_contours_mesh_using_other_map_for_colours",
-                    commandArgs: [
-                        this.molNo,
-                        this.otherMapForColouring.molNo,
-                        x,
-                        y,
-                        z,
-                        radius,
-                        contourLevel,
-                        this.otherMapForColouring.min,
-                        this.otherMapForColouring.max,
-                        false,
-                    ],
-                },
-                false
-            );
-        } else {
-            response = await this.commandCentre.cootCommand(
-                {
-                    returnType: returnType,
-                    command: "get_map_contours_mesh",
-                    commandArgs: [this.molNo, x, y, z, radius, contourLevel],
-                },
-                false
-            );
-        }
-
-        const objects = [response.data.result.result];
-        this.setupContourBuffers(objects, this.otherMapForColouring !== null);
-    }
-
-    /**
-     * Set colouring for this map instance based on another map
-     * @param {number} molNo - The imol for the other map
-     * @param {number} min - The min value
-     * @param {number} max - The max value
-     */
-    setOtherMapForColouring(molNo: number, min: number = -0.9, max: number = 0.9) {
-        if (molNo === null) {
-            this.otherMapForColouring = null;
-        } else {
-            this.otherMapForColouring = { molNo, min, max };
-        }
-    }
-
-    /**
-     * Fetch the colours for a difference map using values from redux store and redraw the map
-     * @param {'positiveDiffColour' | 'negativeDiffColour'} type - Indicates whether the negative or positive colours will be set
-     * @returns {Promise<void>}
-     */
-    async fetchDiffMapColourAndRedraw(type: "positiveDiffColour" | "negativeDiffColour"): Promise<void> {
-        if (!this.isDifference) {
-            console.error(
-                "Cannot use moorhen.Map.fetchDiffMapColourAndRedraw to change non-diff map colour. Use moorhen.Map.fetchColourAndRedraw instead..."
-            );
-            return;
-        }
-
-        const { mapAlpha, positiveMapColour, negativeMapColour } = this.getMapContourParams();
-        const mapColour = type === "positiveDiffColour" ? positiveMapColour : negativeMapColour;
-
-        if (mapAlpha < 0.99) {
-            this.displayObjects["Coot"].forEach((buffer, bufferIdx) => {
-                buffer.customColour = null;
-                buffer.transparent = true;
-                buffer.triangleColours.forEach((colbuffer, colBufferIdx) => {
-                    for (const idx of this.diffMapColourBuffers[type]) {
-                        colbuffer[idx] = mapColour.r;
-                        colbuffer[idx + 1] = mapColour.g;
-                        colbuffer[idx + 2] = mapColour.b;
-                    }
-                });
-                buffer.isDirty = true;
-                buffer.alphaChanged = true;
-            });
-        } else {
-            if (this.displayObjects["Coot"].length === 2) {
-                if (type === "positiveDiffColour") {
-                    this.displayObjects["Coot"][0].setCustomColour([mapColour.r, mapColour.g, mapColour.b, 1.0]);
-                    this.displayObjects["Coot"][0].transparent = false;
-                } else {
-                    this.displayObjects["Coot"][1].setCustomColour([mapColour.r, mapColour.g, mapColour.b, 1.0]);
-                    this.displayObjects["Coot"][1].transparent = false;
-                }
-            }
-        }
-    }
-
-    /**
-     * Set the colours for a non-difference map using values from redux store
-     */
-    async fetchColourAndRedraw(): Promise<void> {
-        if (this.isDifference) {
-            console.error(
-                "Cannot use moorhen.Map.fetchColourAndRedraw to change difference map colour. Use moorhen.Map.fetchDiffMapColourAndRedraw instead..."
-            );
-            return;
-        }
-
-        if (this.otherMapForColouring !== null) {
-            this.otherMapForColouring = null;
-        }
-
-        const { mapAlpha, mapColour } = this.getMapContourParams();
-
-        this.displayObjects["Coot"].forEach(buffer => {
-            if (mapAlpha < 0.99) {
-                buffer.transparent = true;
-                buffer.alphaChanged = true;
-                buffer.setCustomColour([mapColour.r, mapColour.g, mapColour.b, mapAlpha]);
-            } else {
-                buffer.setCustomColour([mapColour.r, mapColour.g, mapColour.b, 1.0]);
-                buffer.transparent = false;
-            }
-        });
-    }
-
-    /**
-     * Fetch the map alpha (transparency) for this map using values from redux store and redraw the map
-     */
-    /**
-     * Apply the view-dependent transparency setting to the buffers that are already drawn.
-     *
-     * A uniform, so there is nothing to rebuild: the contours stay exactly as they are and the
-     * next frame reads the new value. Recontouring to turn a switch on would be a round trip to
-     * Coot for a picture that is not changing shape.
-     */
-    applyViewDependentTransparency(): void {
-        const { viewDependentTransparency } = this.getMapContourParams();
-        this.displayObjects["Coot"].forEach(buffer => {
-            buffer.viewDependentTransparency = viewDependentTransparency;
-        });
-        this.store.dispatch(setRequestDrawScene(true));
-    }
-
-    async fetchMapAlphaAndRedraw(): Promise<void> {
-        const { mapAlpha, mapColour } = this.getMapContourParams();
-        this.displayObjects["Coot"].forEach(buffer => {
-            buffer.triangleColours.forEach(colbuffer => {
-                if (this.isDifference) {
-                    console.log("Setting alpha", mapAlpha);
-                }
-                for (let idx = 3; idx < colbuffer.length; idx += 4) {
-                    colbuffer[idx] = mapAlpha;
-                }
-            });
-            buffer.isDirty = true;
-            buffer.alphaChanged = true;
-            if (mapAlpha < 0.99) {
-                buffer.transparent = true;
-                if (buffer.customColour && buffer.customColour.length === 4) {
-                    buffer.customColour = null;
-                    if (this.isDifference) {
-                        console.log("Setting colours to", mapColour);
-                    }
-                    buffer.triangleColours.forEach(colbuffer => {
-                        for (let idx = 0; idx < colbuffer.length; idx += 4) {
-                            colbuffer[idx] = mapColour.r;
-                            colbuffer[idx + 1] = mapColour.g;
-                            colbuffer[idx + 2] = mapColour.b;
-                        }
-                    });
-                }
-            } else {
-                buffer.transparent = false;
-                if (buffer.customColour && buffer.customColour.length === 4) {
-                    buffer.setCustomColour([mapColour.r, mapColour.g, mapColour.b, 1.0]);
-                }
-            }
-        });
-        buildBuffers(this.displayObjects["Coot"], this.store);
-        this.store.dispatch(setRequestDrawScene(true));
     }
 
     /**
@@ -1260,33 +891,26 @@ export class MoorhenMap {
             return Promise.resolve();
         }
 
-        const commandArgs = [
-            this.molNo,
-            { fileName: this.uniqueId, data: reflectionData },
-            selectedColumns.Fobs,
-            selectedColumns.SigFobs,
-            selectedColumns.FreeR,
-        ];
-
-        const response = (await this.commandCentre.cootCommand(
-            {
-                command: "shim_associate_data_mtz_file_with_map",
-                commandArgs: commandArgs,
-                returnType: "status",
-            },
-            false
-        )) as moorhen.WorkerResponse<string>;
-
-        if (response.data.result.status === "Completed") {
-            this.hasReflectionData = true;
-            this.selectedColumns = {
-                ...this.selectedColumns,
-                ...selectedColumns,
-            };
-            this.associatedReflectionFileName = response.data.result.result;
-        } else {
+        let fileName: string;
+        try {
+            fileName = await this.moorhenInstance.workerCommand.associate_data_mtz_file_with_map(
+                this.molNo,
+                { fileName: this.uniqueId, data: reflectionData },
+                selectedColumns.Fobs,
+                selectedColumns.SigFobs,
+                selectedColumns.FreeR
+            );
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
             console.warn("Unable to associate reflection data with map");
+            return;
         }
+        this.hasReflectionData = true;
+        this.selectedColumns = {
+            ...this.selectedColumns,
+            ...selectedColumns,
+        };
+        this.associatedReflectionFileName = fileName;
     }
 
     /**
@@ -1295,11 +919,8 @@ export class MoorhenMap {
      */
     async fetchReflectionData(): Promise<moorhen.WorkerResponse<Uint8Array>> {
         if (this.hasReflectionData) {
-            return await this.commandCentre.postMessage({
-                molNo: this.molNo,
-                message: "get_mtz_data",
-                fileName: this.associatedReflectionFileName,
-            });
+            const mtzData = await this.moorhenInstance.workerCommand.get_mtz_data(this.molNo, this.associatedReflectionFileName);
+            return asWorkerResponse("get_mtz_data", { mtzData });
         } else {
             console.log("Map has no reflection data associated...");
         }
@@ -1310,8 +931,8 @@ export class MoorhenMap {
      * @returns {Promise<moorhen.Map>} New map instance
      */
     async copyMap(): Promise<moorhen.Map> {
-        const reply = await this.getMap();
-        const newMap =  await MoorhenMap.loadToCootFromMapData(reply.data.result.mapData, `Copy of ${this.name}`, this.isDifference, this.moorhenInstance);
+        const mapData = await this.moorhenInstance.workerCommand.get_map(this.molNo);
+        const newMap =  await MoorhenMap.loadToCootFromMapData(mapData, `Copy of ${this.name}`, this.isDifference, this.moorhenInstance);
         this.copyMapParametersTo(newMap);
         
         return newMap;
@@ -1329,6 +950,8 @@ export class MoorhenMap {
         "suggestedRadius",
         "suggestedMapWeight",
         "mapRmsd",
+        "isMasked",
+        "wholeMapRmsd",
         "selectedColumns",
         "hasReflectionData",
         "associatedReflectionFileName",
@@ -1356,17 +979,10 @@ export class MoorhenMap {
      * @returns {Promise<moorhen.WorkerResponse<number>>} Status (-1 if failure)
      */
     blur(bFactor: number): Promise<moorhen.WorkerResponse> {
-        return (this.commandCentre.cootCommand(
-            {
-                command: "sharpen_blur_map",
-                commandArgs: [this.molNo, bFactor, true],
-                returnType: "status",
-            },
-            true
-        ) as Promise<moorhen.WorkerResponse<number>>).then(response => {
-            // In place (the last argument).
+        return this.moorhenInstance.workerCommand.sharpen_blur_map(this.molNo, bFactor, true, { journal: true }).then(result => {
+            // In place (the third argument).
             this.markDataChanged();
-            return response;
+            return asWorkerResponse("sharpen_blur_map", { result });
         });
     }
 
@@ -1375,16 +991,9 @@ export class MoorhenMap {
      * @returns {number} The map RMSD
      */
     async fetchMapRmsd(): Promise<number> {
-        const result = (await this.commandCentre.cootCommand(
-            {
-                command: "get_map_rmsd_approx",
-                commandArgs: [this.molNo],
-                returnType: "float",
-            },
-            false
-        )) as moorhen.WorkerResponse<number>;
-        this.mapRmsd = result.data.result.result;
-        return result.data.result.result;
+        const rmsd = await this.moorhenInstance.workerCommand.get_map_rmsd_approx(this.molNo);
+        this.mapRmsd = rmsd;
+        return rmsd;
     }
 
     /**
@@ -1392,23 +1001,36 @@ export class MoorhenMap {
      * @returns {number} The suggested map contour level
      */
     async fetchSuggestedLevelXtal(): Promise<number> {
-        const result = (await this.commandCentre.cootCommand(
-            {
-                command: "get_suggested_initial_contour_level",
-                commandArgs: [this.molNo],
-                returnType: "float",
-            },
-            false
-        )) as moorhen.WorkerResponse<number>;
+        const level = await this.moorhenInstance.workerCommand.get_suggested_initial_contour_level(this.molNo);
 
-        if (result.data.result.result !== -1) {
-            this.suggestedContourLevel = result.data.result.result;
+        if (level !== -1) {
+            this.suggestedContourLevel = level;
         } else {
             console.log("Problem getting suggested intial map level");
             this.suggestedContourLevel = null;
         }
 
-        return result.data.result.result;
+        return level;
+    }
+
+    /**
+     * A masked map (most of its box exactly zero: maskedMap.ts) is measured by its rms inside the mask, not over the
+     * whole box: `mapRmsd` becomes that, so its load level (1σ), the map wizard, the σ shown and difference-map levels
+     * are in useful units. Coot's whole-map figure is kept in `wholeMapRmsd`. The refinement map weight, estimated
+     * before, is unchanged.
+     */
+    async useMaskedRmsd(): Promise<void> {
+        try {
+            const histogram = await this.getHistogram(2000, 1);
+            const masked = maskedStatistics(histogram);
+            if (masked) {
+                this.wholeMapRmsd = this.mapRmsd;
+                this.mapRmsd = masked.rmsd;
+                this.isMasked = true;
+            }
+        } catch (err) {
+            console.warn(`Map ${this.molNo}: could not tell whether it is masked`, err);
+        }
     }
 
     async guessMapRangeAndLevel(): Promise<[number, number, number]> {
@@ -1461,17 +1083,10 @@ export class MoorhenMap {
      * @returns {number[]} The map centre
      */
     async fetchMapCentre(): Promise<[number, number, number]> {
-        const response = (await this.commandCentre.cootCommand(
-            {
-                command: "get_map_molecule_centre",
-                commandArgs: [this.molNo],
-                returnType: "map_molecule_centre_info_t",
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.MapMoleculeCentreInfoJS>;
+        const centreInfo = await this.moorhenInstance.workerCommand.get_map_molecule_centre(this.molNo);
 
-        if (response.data.result.result.success) {
-            this.mapCentre = response.data.result.result.updated_centre.map(coord => -coord) as [number, number, number];
+        if (centreInfo.success) {
+            this.mapCentre = centreInfo.updated_centre.map(coord => -coord) as [number, number, number];
         } else {
             console.log("Problem finding map centre from coot, using cell centre instead");
             this.mapCentre = this.cellCentre;
@@ -1525,7 +1140,6 @@ export class MoorhenMap {
     }
 
 
-
     /**
      * Get suggested contour level, radius and map centre for this map instance
      */
@@ -1550,9 +1164,6 @@ export class MoorhenMap {
         ) {
             this.isEM = true;
         }
-        if (this.isEM) {
-            this.isOriginLocked = true;
-        }
         await Promise.all([
             this.fetchMapRmsd(),
             this.setDefaultColour(),
@@ -1563,6 +1174,8 @@ export class MoorhenMap {
         ]);
 
         await this.estimateMapWeight()
+        // After the weight, which stays Coot's (refinement): from here on σ is the rms inside the mask
+        await this.useMaskedRmsd();
 
         if (this.isEM) {
 
@@ -1572,7 +1185,6 @@ export class MoorhenMap {
                     const densityCenter = await this.get_map_density_center_of_mass();
                     
                     this.originShift = densityCenter.map(coord => -coord) as [number, number, number];
-                    this.drawOrigin = densityCenter.map(coord => -coord) as [number, number, number];
                     this.mapCentre = densityCenter.map(coord => -coord) as [number, number, number];
 
                     //This is not great but get map bounding sphere doesn't work on repetitive cells
@@ -1581,64 +1193,40 @@ export class MoorhenMap {
                     console.log("Trying to find bounding sphere for EM map with non-MTZ origin");
                     const result = await this.getMapBoundingSphere(this.suggestedContourLevel);
                     this.mapCentre = result.center.map(coord => -coord) as [number, number, number];
-                    this.drawOrigin = result.center.map(coord => -coord) as [number, number, number];
                 this.suggestedRadius = result.radius;}
         }
     }}
 
     async getMapBoundingSphere(thresold: number): Promise<{ center: [number, number, number]; radius: number }> {
-        const result = this.commandCentre.cootCommand(
-            {
-                command: "get_map_bounding_sphere",
-                commandArgs: [this.molNo, thresold],
-            },
-            false
-        );
-
-        const response = await result;
-        const results = response.data.result.result;
-        return { center: [results.position[0], results.position[1], results.position[2]], radius: results.value };
+        return this.moorhenInstance.workerCommand.get_map_bounding_sphere(this.molNo, thresold);
     }
 
     async get_map_density_center_of_mass(positive_only: boolean = true): Promise<[number, number, number]> {
-            const response = (await this.commandCentre.cootCommand(
-                {
-                    command: "find_density_center_of_mass",
-                    commandArgs: [this.molNo, positive_only],
-                },
-                false
-            )) as moorhen.WorkerResponse<number[]>;
-
-            const results = response.data.result.result;
+            const results = await this.moorhenInstance.workerCommand.find_density_center_of_mass(this.molNo, positive_only);
             return [results[0], results[1], results[2]];
     }
 
     async fetchMapMean() {
-        const result = await this.commandCentre.cootCommand(
-            {
-                command: "get_map_mean",
-                commandArgs: [this.molNo],
-                returnType: "float",
-            },
-            false
-        );
-
-        if (result.data.result.status !== "Exception") {
-            this.mapMean = result.data.result.result;
-        } else {
+        try {
+            this.mapMean = await this.moorhenInstance.workerCommand.get_map_mean(this.molNo);
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
             console.warn(`Unable to fetch map meap for imol ${this.molNo}`);
+            return undefined;
         }
-        return result.data.result?.result;
+        return this.mapMean;
     }
 
     /**
      * Set the view in the centre of this map instance
      */
     async centreOnMap(): Promise<void> {
-        if (this.isOriginLocked) {
-            this.store.dispatch(setOrigin(this.drawOrigin ?? this.mapCentre ?? this.cellCentre));
-            const currentRadius = this.store.getState().mapContourSettings.mapRadii.find(map => map.molNo === this.molNo)?.radius ?? this.suggestedRadius ?? 20 /22
-            this.store.dispatch(setZoom(currentRadius /22))
+        // Drawn around a fixed centre: that is where the map is, whatever its header says
+        const locked = this.originLockedRepresentation;
+        if (locked) {
+            const [x, y, z] = locked.originLock.centre;
+            this.store.dispatch(setOrigin([-x, -y, -z]));
+            this.store.dispatch(setZoom(currentRadius(locked) / 22));
             return;
         }
         if (this.mapCentre === null) {
@@ -1653,46 +1241,40 @@ export class MoorhenMap {
 
     /**
      * Get the histogram data for this map instance
+     * @param options - e.g. a LatestRun's, for a histogram shown in the UI where only the latest one is wanted
      * @returns {object} - An object with the histogram data
      */
-    async getHistogram(nBins: number = 200, zoomFactor: number = 1): Promise<libcootApi.HistogramInfoJS> {
-        const response = (await this.commandCentre.cootCommand(
-            {
-                command: "get_map_histogram",
-                commandArgs: [this.molNo, nBins, zoomFactor],
-                returnType: "histogram_info_t",
-            },
-            false
-        )) as moorhen.WorkerResponse<any>;
-        return response.data.result.result;
-    }0
+    async getHistogram(nBins: number = 200, zoomFactor: number = 1, options?: WorkerCommandOptions): Promise<libcootApi.HistogramInfoJS> {
+        return this.moorhenInstance.workerCommand.get_map_histogram(this.molNo, nBins, zoomFactor, options);
+    }
 
-    async getVerticesHistogram(map2: number, nBins: number = 200): Promise<libcootApi.HistogramInfoJS> {
+    /**
+     * The histogram of another map's values at the vertices of this map's contour, around the view (or its locked
+     * origin): what colouring this map by the other one spans.
+     * @param map2 - The other map's molNo.
+     * @param nBins - The number of bins.
+     * @param at - A representation's level, radius and locked centre (world coordinates; none: around the view) to
+     * contour at, else the first representation's.
+     */
+    async getVerticesHistogram(
+        map2: number,
+        nBins: number = 200,
+        at?: { contourLevel: number; radius: number; centre: [number, number, number] | null }
+    ): Promise<libcootApi.HistogramInfoJS> {
         let posX: number, posY: number, posZ: number;
-        if (this.isOriginLocked) {
-            // Negated, not made positive. Both drawOrigin and mapCentre are stored the same way
-            // round as the scene origin - the negative of the point they refer to - so the way
-            // back is a sign change. Math.abs happens to agree whenever that point lies in the
-            // positive octant, and silently queries the wrong place for anything that does not,
-            // which a structure with negative coordinates does on at least one axis.
-            const origin = this.drawOrigin ?? this.mapCentre;
-            posX = -origin[0];
-            posY = -origin[1];
-            posZ = -origin[2];
+        if (at) {
+            [posX, posY, posZ] = at.centre ?? (this.store.getState().sceneSettings.origin.map(coord => -coord) as [number, number, number]);
+        } else if (this.primaryRepresentation?.originLock) {
+            // The record's centre is in world coordinates, as Coot takes it: not negated like the scene origin
+            [posX, posY, posZ] = this.primaryRepresentation.originLock.centre;
         } else {
             [posX, posY, posZ] = this.store.getState().sceneSettings.origin.map(coord => -coord) as [number, number, number];
         }
 
-        const { mapRadius, contourLevel, mapStyle } = this.getMapContourParams();
-        const response = (await this.commandCentre.cootCommand(
-            {
-                command: "get_map_vertices_histogram",
-                commandArgs: [this.molNo, map2, posX, posY, posZ, mapRadius, contourLevel, nBins],
-                returnType: "histogram_info_t",
-            },
-            false
-        )) as moorhen.WorkerResponse<any>;
-        return response.data.result.result;
+        const params = this.getMapContourParams();
+        const mapRadius = at?.radius ?? params.mapRadius;
+        const contourLevel = at?.contourLevel ?? params.contourLevel;
+        return this.moorhenInstance.workerCommand.get_map_vertices_histogram(this.molNo, map2, [posX, posY, posZ], mapRadius, contourLevel, nBins);
     }
 
     /**
@@ -1700,15 +1282,7 @@ export class MoorhenMap {
      * @returns {boolean} - True if this map instance is a difference map
      */
     async fetchIsDifferenceMap(): Promise<boolean> {
-        const isDifferenceMap = (await this.commandCentre.cootCommand(
-            {
-                command: "is_a_difference_map",
-                commandArgs: [this.molNo],
-                returnType: "boolean",
-            },
-            false
-        )) as moorhen.WorkerResponse<boolean>;
-        this.isDifference = isDifferenceMap.data.result.result;
+        this.isDifference = await this.moorhenInstance.workerCommand.is_a_difference_map(this.molNo);
         return this.isDifference;
     }
 
@@ -1725,26 +1299,12 @@ export class MoorhenMap {
                 if (molNo === this.molNo) {
                     return false;
                 }
-                const isValidMap = (await this.commandCentre.cootCommand(
-                    {
-                        command: "is_valid_map_molecule",
-                        commandArgs: [molNo],
-                        returnType: "boolean",
-                    },
-                    false
-                )) as moorhen.WorkerResponse<boolean>;
-                if (!isValidMap.data.result.result) {
+                const isValidMap = await this.moorhenInstance.workerCommand.is_valid_map_molecule(molNo);
+                if (!isValidMap) {
                     return false;
                 } else {
-                    const isDifferenceMap = (await this.commandCentre.cootCommand(
-                        {
-                            command: "is_a_difference_map",
-                            commandArgs: [molNo],
-                            returnType: "boolean",
-                        },
-                        false
-                    )) as moorhen.WorkerResponse<boolean>;
-                    return !isDifferenceMap.data.result.result;
+                    const isDifferenceMap = await this.moorhenInstance.workerCommand.is_a_difference_map(molNo);
+                    return !isDifferenceMap;
                 }
             })
         );
@@ -1767,22 +1327,20 @@ export class MoorhenMap {
     async exportAsMeshFile(fileType: string): Promise<ArrayBuffer> {
         const originState = this.store.getState().sceneSettings.origin;
         const { mapRadius, contourLevel } = this.getMapContourParams();
-        const result = (await this.commandCentre.cootCommand(
-            {
-                returnType: "arrayBuffer",
-                command: "shim_export_map_as_mesh_file",
-                commandArgs: [this.molNo, ...originState.map(coord => -coord), mapRadius, contourLevel, fileType],
-                changesMolecules: [],
-            },
-            false
-        )) as moorhen.WorkerResponse<ArrayBuffer>;
+        const centre = originState.map(coord => -coord) as [number, number, number];
+        const exported = await this.moorhenInstance.workerCommand.export_map_as_mesh_file(
+            this.molNo,
+            centre,
+            mapRadius,
+            contourLevel,
+            fileType as "gltf" | "obj"
+        );
         // Moorhen's glTF exports are inside-out by the glTF convention: Coot's meshes are wound
         // clockwise seen from outside, Moorhen compensates on screen by asking for "mesh_perm3",
         // and the exporters write the Coot mesh verbatim - so the compensation never reaches the
         // file. Corrected here rather than in Coot, whose meshes have assorted histories, and
         // here rather than in the worker, which is loaded as a classic script and so cannot
         // import a module.
-        const exported = result.data.result.result;
         if (!exported) {
             console.warn(`Export of map ${this.name} as ${fileType} produced nothing.`);
             return exported;
@@ -1792,16 +1350,6 @@ export class MoorhenMap {
         // winding). The same is true of metaballs and not of M2T or bonds, so the correction is
         // applied per path rather than to every glTF export.
         return fileType === "gltf" ? correctExportedGltf(exported) : exported;
-    }
-
-
-    toggleOriginLock(val: boolean = !this.isOriginLocked): void {
-        this.isOriginLocked = val;
-        // Coot sets drawOrigin on its first locked contour, but GPU contours never go through
-        // doCootContour, so fix it here. Same convention: the view origin as stored in the scene.
-        if (val && this.drawOrigin === null) {
-            this.drawOrigin = [...this.store.getState().sceneSettings.origin] as [number, number, number];
-        }
     }
 
 }

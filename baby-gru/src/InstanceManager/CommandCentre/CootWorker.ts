@@ -6,6 +6,29 @@ import { gemmi } from "../../types/gemmi";
 let cootModule: libcootApi.CootModule;
 let molecules_container: libcootApi.MoleculesContainerJS;
 
+
+/**
+ * Set Coot's colour map for maps coloured by another map, from a gradient as the gradient picker gives it (stops
+ * 0-1, colours 0-255).
+ */
+const setColourMapForMapColouredByOtherMap = (colourTable: [number, [number, number, number]][]) => {
+    const theVector = new cootModule.vector_pair_double_vector_double()
+    const colours: emscriptem.vector<number>[] = []
+    colourTable.forEach(([stop, [r, g, b]]) => {
+        const colour = new cootModule.VectorDouble()
+        colour.push_back(r / 255)
+        colour.push_back(g / 255)
+        colour.push_back(b / 255)
+        colours.push(colour)
+        theVector.push_back({ first: stop, second: colour } as libcootApi.DoublePairDoubleJS)
+    })
+    const result = molecules_container.set_colour_map_for_map_coloured_by_other_map(theVector)
+    // Copied by Coot
+    colours.forEach(colour => colour.delete())
+    theVector.delete()
+    return result
+}
+
 const guid = () => {
     var d = Date.now();
     var uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
@@ -1519,8 +1542,15 @@ const read_mtz = (mapData: ArrayBufferLike, name: string, selectedColumns: { F: 
 
 const associate_data_mtz_file_with_map = (iMol: number, mtzData: { data: ArrayBufferLike; fileName: string; }, F: string, SIGF: string, FREE: string) => {
     const asUint8Array = new Uint8Array(mtzData.data)
-    cootModule.FS_createDataFile(".", `${mtzData.fileName}.mtz`, asUint8Array, true, true);
     const mtzFilename = `./${mtzData.fileName}.mtz`
+    // Named after the map's unique ID: already there when the map's MTZ is replaced (files.replace) or a
+    // unique ID is reused, and FS_createDataFile refuses an existing file. Replaced with the new data.
+    try {
+        cootModule.FS_unlink(mtzFilename)
+    } catch {
+        // Not there yet
+    }
+    cootModule.FS_createDataFile(".", `${mtzData.fileName}.mtz`, asUint8Array, true, true);
     const args: [number, string, string, string, string] = [iMol, mtzFilename, F, SIGF, FREE]
     molecules_container.associate_data_mtz_file_with_map(...args)
     return mtzFilename
@@ -1959,19 +1989,16 @@ const doCootCommand = (messageData: {
         let cootResult
         switch (command) {
             case 'shim_set_colour_map_for_map_coloured_by_other_map':
-                const theVector = new cootModule.vector_pair_double_vector_double()
-                console.log(commandArgs)
-                commandArgs.forEach((cp) => {
-                    const thePair: libcootApi.DoublePairDoubleJS = {first:0,second:null}
-                    thePair.first = cp[0]
-                    thePair.second = new cootModule.VectorDouble()
-                    thePair.second.push_back(cp[1][0]/256)
-                    thePair.second.push_back(cp[1][1]/256)
-                    thePair.second.push_back(cp[1][2]/256)
-                    theVector.push_back(thePair)
-                })
-                cootResult = molecules_container.set_colour_map_for_map_coloured_by_other_map(theVector)
+                cootResult = setColourMapForMapColouredByOtherMap(commandArgs as [number, [number, number, number]][])
                 break
+            case 'shim_get_map_contours_mesh_coloured_by_other_map': {
+                // The colour map is one setting for all maps in Coot: set and used in one command, so that maps
+                // coloured with different gradients cannot use each other's (map-display.md)
+                const [colourTable, ...contourArgs] = commandArgs as [[number, [number, number, number]][], ...unknown[]]
+                setColourMapForMapColouredByOtherMap(colourTable)
+                cootResult = molecules_container.get_map_contours_mesh_using_other_map_for_colours(...(contourArgs as Parameters<typeof molecules_container.get_map_contours_mesh_using_other_map_for_colours>))
+                break
+            }
             case 'shim_generate_assembly':
                 cootResult = generate_assembly(...commandArgs as [string, string, string])
                 break
@@ -2278,7 +2305,13 @@ const createModuleFrom = async (scriptName: string, memory64: boolean): Promise<
     // in the Network panel as one more download for each worker, competing with the WASM). The glue still finds
     // moorhen64.wasm next to this worker, because it locates it from self.location, not from the
     // URL it was loaded from.
-    const response = await fetch(`./${scriptName}`)
+    //
+    // The page puts ?v=<asset version> on this worker's URL (versionedAssetUrl in
+    // src/utils/versionedUrl.ts), so that a new build is not served from the browser's cache of
+    // an older one. The same query goes on the glue and the WASM, which have the same problem
+    // and belong to the same build. It is empty for a host that starts the worker without one.
+    const assetQuery = self.location.search
+    const response = await fetch(`./${scriptName}${assetQuery}`)
     if (!response.ok) {
         throw new Error(`Could not fetch ${scriptName}: ${response.status} ${response.statusText}`)
     }
@@ -2290,7 +2323,7 @@ const createModuleFrom = async (scriptName: string, memory64: boolean): Promise<
         // A host page whose Content Security Policy forbids blob: scripts: load the glue by its
         // URL, as before, and let the thread workers fetch it too.
         console.warn(`Could not run ${scriptName} from a blob: URL; loading it from the server instead`, err)
-        glueUrl = `./${scriptName}`
+        glueUrl = `./${scriptName}${assetQuery}`
         // @ts-ignore
         importScripts(glueUrl);
     }
@@ -2302,6 +2335,9 @@ const createModuleFrom = async (scriptName: string, memory64: boolean): Promise<
     const returnedModule: libcootApi.CootModule = await mod({
         onRuntimeInitialized: () => { },
         mainScriptUrlOrBlob: glueUrl,
+        // Needs locateFile in the glue's INCOMING_MODULE_JS_API (wasm_src/CMakeLists.txt). A glue
+        // built without it ignores this and asks for the WASM without the query.
+        locateFile: (path: string, scriptDirectory: string) => `${scriptDirectory}${path}${assetQuery}`,
         print: print,
         printErr: printErr,
     })

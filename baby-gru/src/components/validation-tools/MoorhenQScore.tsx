@@ -2,7 +2,8 @@ import { ChartEvent, ChartType, TooltipItem } from "chart.js";
 import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useRef } from "react";
 import { setHoveredAtom } from "@/store";
-import { useCommandCentre } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
+import type { WorkerCommandOptions } from "../../InstanceManager/CommandCentre/WorkerQueue";
 import { libcootApi } from "../../types/libcoot";
 import { moorhen } from "../../types/moorhen";
 import { residueCodesOneToThree } from "../../utils/enums";
@@ -11,7 +12,7 @@ import { MoorhenValidationChartWidgetBase } from "./MoorhenValidationChartWidget
 
 export const MoorhenQScore = () => {
     const chartRef = useRef(null);
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
 
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
     const isDark = useSelector((state: moorhen.State) => state.sceneSettings.isDark);
@@ -21,21 +22,15 @@ export const MoorhenQScore = () => {
     const fetchData = async (
         selectedModel: number,
         selectedMap: number,
-        selectedChain: string
+        selectedChain: string,
+        options?: WorkerCommandOptions
     ): Promise<libcootApi.ValidationInformationJS[]> => {
         if (selectedModel === null || selectedChain === null || selectedChain === null) {
             return null;
         }
-        const result = (await commandCentre.current.cootCommand(
-            {
-                command: "get_q_score",
-                commandArgs: [selectedModel, selectedMap],
-                returnType: "validation_data",
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.ValidationInformationJS[]>;
+        const result = (await moorhenInstance.workerCommand.getQScore(selectedModel, selectedMap, options)) as unknown as libcootApi.ValidationInformationJS[];
 
-        return result.data.result.result.filter(item => item.chainId === selectedChain);
+        return result.filter(item => item.chainId === selectedChain);
     };
 
     const getSequenceData = useCallback(

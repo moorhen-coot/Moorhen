@@ -1528,10 +1528,10 @@ export const Moorhen3DObjects = () => {
                             handleColorChange(rgbToHex(color[0], color[1], color[2]) + componentToHex(Math.floor(color[3] * 255)));
                         }}
                         useAlpha={true}
+                        showOpacity={true}
                         position="bottom"
                         tooltip="Change colour"
                     />
-                    {selectedAlpha < 0.99 && <div>(Opacity {selectedAlpha.toFixed(2)})</div>}
                 </MoorhenStack>
                 {!objectNew && (
                 <MoorhenStack direction="line">

@@ -4,7 +4,7 @@ import { MoorhenButton } from "@/components/inputs";
 import { useControlLock } from "@/hooks/useControlsLock";
 import { setShownControl, unlockControls } from "@/store";
 import { RootState } from "@/store";
-import { useCommandCentre, useMoorhenInstance } from "../../../InstanceManager";
+import { useMoorhenInstance } from "../../../InstanceManager";
 import { setIsDraggingAtoms } from "../../../store/generalStatesSlice";
 import { setDraggableMolecule } from "../../../store/glRefSlice";
 import { triggerUpdate } from "../../../store/moleculeMapUpdateSlice";
@@ -20,7 +20,6 @@ export const AcceptRejectDragAtoms = () => {
     const draggingDirty = useRef<boolean>(false);
     const refinementDirty = useRef<boolean>(false);
     const autoClearRestraintsRef = useRef<boolean>(true);
-    const commandCentre = useCommandCentre();
     const moorhenInstance = useMoorhenInstance();
 
     const isDark = useSelector((state: RootState) => state.sceneSettings.isDark);
@@ -97,22 +96,15 @@ export const AcceptRejectDragAtoms = () => {
                 return;
             }
             const chosenAtom = cidToSpec(atomCid);
-            const result = await commandCentre.current.cootCommand(
-                {
-                    returnType: "instanced_mesh",
-                    command: "add_target_position_restraint_and_refine",
-                    commandArgs: [
-                        moltenFragmentRef.current.molNo,
-                        `//${chosenAtom.chain_id}/${chosenAtom.res_no}/${chosenAtom.atom_name}${chosenAtom.alt_conf ? `:${chosenAtom.alt_conf}` : ""}`,
-                        movedAtoms[0][0].x,
-                        movedAtoms[0][0].y,
-                        movedAtoms[0][0].z,
-                        10,
-                    ],
-                },
-                false
+            const mesh = await moorhenInstance.workerCommand.add_target_position_restraint_and_refine(
+                moltenFragmentRef.current.molNo,
+                `//${chosenAtom.chain_id}/${chosenAtom.res_no}/${chosenAtom.atom_name}${chosenAtom.alt_conf ? `:${chosenAtom.alt_conf}` : ""}`,
+                movedAtoms[0][0].x,
+                movedAtoms[0][0].y,
+                movedAtoms[0][0].z,
+                10
             );
-            await moltenFragmentRef.current.drawWithStyleFromMesh("CBs", [result.data.result.result]);
+            await moltenFragmentRef.current.drawWithStyleFromMesh("CBs", [mesh]);
             busy.current = false;
             handleAtomDragged(evt);
         }
@@ -123,14 +115,7 @@ export const AcceptRejectDragAtoms = () => {
             busy.current = true;
             refinementDirty.current = false;
             if (autoClearRestraintsRef.current) {
-                await commandCentre.current.cootCommand(
-                    {
-                        returnType: "status",
-                        command: "clear_target_position_restraints",
-                        commandArgs: [moltenFragmentRef.current.molNo],
-                    },
-                    false
-                );
+                await moorhenInstance.workerCommand.clear_target_position_restraints(moltenFragmentRef.current.molNo);
                 await moltenFragmentRef.current.animateRefine(10, 5);
             } else {
                 await moltenFragmentRef.current.animateRefine(-1, 1);
@@ -144,14 +129,7 @@ export const AcceptRejectDragAtoms = () => {
     const clearRestraints = async () => {
         busy.current = true;
         refinementDirty.current = false;
-        await commandCentre.current.cootCommand(
-            {
-                returnType: "status",
-                command: "clear_target_position_restraints",
-                commandArgs: [moltenFragmentRef.current.molNo],
-            },
-            false
-        );
+        await moorhenInstance.workerCommand.clear_target_position_restraints(moltenFragmentRef.current.molNo);
         await moltenFragmentRef.current.animateRefine(10, 5);
         busy.current = false;
     };

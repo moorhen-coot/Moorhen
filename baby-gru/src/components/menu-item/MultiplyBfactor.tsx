@@ -1,6 +1,5 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useCommandCentre } from "../../InstanceManager";
 import { triggerRedrawEnv } from "../../store/glRefSlice";
 import { triggerUpdate } from "../../store/moleculeMapUpdateSlice";
 import { MoorhenButton, MoorhenSelect, MoorhenSlider } from "../inputs";
@@ -29,7 +28,6 @@ export const MultiplyBfactor = () => {
     const [selectedModel, setSelectedModel] = useState<number | number>(null);
     const [bfactor, setBfactor] = useState<number | number>(0);
 
-    const commandCentre = useCommandCentre();
 
     const handleModelChange = useCallback(
         (evt: React.ChangeEvent<HTMLSelectElement>) => {
@@ -95,14 +93,7 @@ export const MultiplyBfactor = () => {
 
         const isValid = cid && (await selectedMolecule.isValidSelection(cid));
         if (isValid) {
-            await commandCentre.current.cootCommand(
-                {
-                    command: "multiply_residue_temperature_factors",
-                    commandArgs: [selectedMolecule.molNo, cid, 1 + bfactor/100],
-                    returnType: "status",
-                },
-                false
-            );
+            await selectedMolecule.moorhenInstance.workerCommand.multiply_residue_temperature_factors(selectedMolecule.molNo, cid, 1 + bfactor / 100);
             dispatch(triggerUpdate(selectedMolecule.molNo));
             selectedMolecule.setAtomsDirty(true);
             await selectedMolecule.redraw();
