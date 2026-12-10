@@ -159,7 +159,7 @@ export type moleculeChangeAction = "new" | "add" | "delete" | "modify" | "refine
  *
  * High-level operations are grouped behind getters that each return an object of
  * related methods:
- * - `files` - loading molecules and maps (from files, URLs, strings or SMILES)
+ * - `files` - loading molecules and maps (from files, URLs, strings or SMILES), and saving molecules
  * - `session` - restoring data from a saved session
  * - `representation` - creating, editing, deleting and styling representations
  *
@@ -526,10 +526,11 @@ export class MoorhenInstance extends StoreExtension {
     // Files loading and saving methods
 
     /**
-     * File-loading API for this instance.
+     * File loading and saving API for this instance.
      *
-     * All methods return a {@link LoadFilesResult}: one entry per successfully
+     * The loading methods return a {@link LoadFilesResult}: one entry per successfully
      * loaded file. Loaded objects are automatically added to the store and drawn.
+     * `save` gives a loaded molecule back as a file.
      */
     public get files() {
         const moorhenInstance = this;
@@ -717,6 +718,44 @@ export class MoorhenInstance extends StoreExtension {
                         return;
                     }
                     throw new Error(`No molecule or map with uniqueID ${uniqueID}`);
+                });
+            },
+
+            /**
+             * A loaded molecule as a file, in its current state: what a host stores, or sends back to where the
+             * model came from.
+             *
+             * By default an mmCIF file, the one Moorhen writes everywhere (downloads, sessions, backups):
+             * - a molecule whose atoms have not changed is the file it was read from;
+             * - one whose atoms changed keeps what its file said beside the atoms (cell, entities, sequences,
+             *   citations...), is named as edited by Moorhen (`_software`), and no longer has the tables that
+             *   described the atoms as they were (validation, refinement statistics, binding sites...);
+             * - the dictionaries of its ligands follow, from the instance's list, so the file can be read
+             *   anywhere with its ligands restrained.
+             *
+             * `format: "pdb"` gives a PDB file of the atoms instead, as Coot writes it: nothing of the above,
+             * and no dictionaries. Residue names longer than three characters do not fit that format.
+             *
+             * Maps cannot be saved yet.
+             *
+             * @param uniqueID - The unique ID of the molecule, as returned by `loadFiles`.
+             * @param options.format - `"mmcif"` (default) or `"pdb"`.
+             * @returns A promise that resolves to the text of the file, and rejects if there is no such molecule.
+             * @example
+             * const mmcif = await instance.files.save(moleculeID);
+             * await fetch(`${jobUrl}/model.mmcif`, { method: "PUT", body: mmcif });
+             */
+            async save(uniqueID: string, options: { format?: "mmcif" | "pdb" } = {}): Promise<string> {
+                return execWhenReady(async () => {
+                    const molecule = moorhenInstance.getMolecule(uniqueID);
+                    if (!molecule) {
+                        if (moorhenInstance.getMap(uniqueID)) throw new Error(`${uniqueID} is a map: maps cannot be saved yet`);
+                        throw new Error(`No molecule with uniqueID ${uniqueID}`);
+                    }
+                    const format = options.format ?? "mmcif";
+                    if (format === "pdb") return molecule.getAtoms("pdb");
+                    if (format !== "mmcif") throw new Error(`A molecule is saved as "mmcif" or "pdb", not as "${format}"`);
+                    return molecule.writeStructure();
                 });
             },
 

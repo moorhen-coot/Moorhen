@@ -9,7 +9,7 @@
 import { version } from "@/version";
 import { readDictionary } from "@/utils/dictionaries";
 import { MoorhenTimeCapsule } from "@/utils/MoorhenTimeCapsule";
-import { blocks, categoriesOf, moorhenRows, normalised } from "./cifText";
+import { blocks, categoriesOf, keptOnceEdited, moorhenRows, normalised } from "./cifText";
 import { createCloudInstance, flush, jobUrl, loadCootModules, readTestData, type CloudInstance } from "./cloudHost/cloudHostHarness";
 
 jest.setTimeout(180_000);
@@ -84,8 +84,9 @@ describe("a session", () => {
         const { session, restored } = await saveAndRestore();
 
         const saved = categoriesOf(session.moleculeData[0].coordString);
-        expect([...saved.keys()].sort()).toEqual([...before.keys()].sort());
-        expect([...before.keys()].filter(category => saved.get(category) !== before.get(category)).sort()).toEqual(["atom_site", "software"]);
+        // Without what described the atoms as they were (cifText.ts), as any file of an edited molecule
+        expect([...saved.keys()].sort()).toEqual(keptOnceEdited(before, "5a3h"));
+        expect([...saved.keys()].filter(category => saved.get(category) !== before.get(category)).sort()).toEqual(["atom_site", "software"]);
         expect(moorhenRows(saved)).toEqual([`Moorhen 'model building' ${version} ? 6`]);
 
         // The molecule restored: the same atoms in the worker, and the file it was saved as while nothing changes
@@ -95,7 +96,7 @@ describe("a session", () => {
         // Edited again after the restore: its file still, and still one row for this Moorhen
         await second.instance.workerCommand.delete_using_cid(restored[0].molNo, "//A/11", "LITERAL");
         const again = categoriesOf(await restored[0].writeStructure());
-        expect([...again.keys()].sort()).toEqual([...before.keys()].sort());
+        expect([...again.keys()].sort()).toEqual(keptOnceEdited(before, "5a3h"));
         expect(moorhenRows(again)).toHaveLength(1);
         expect(again.get("atom_site")).not.toMatch(/ A 1 1[01] /);
     });
@@ -207,7 +208,7 @@ describe("a copy of a molecule", () => {
 
         expect(await workerAtoms(first, copy.molNo)).toEqual(await workerAtoms(first, molecule.molNo));
         const written = categoriesOf(await copy.writeStructure());
-        expect([...written.keys()].sort()).toEqual([...before.keys()].sort());
+        expect([...written.keys()].sort()).toEqual(keptOnceEdited(before, "5a3h"));
         expect(moorhenRows(written)).toHaveLength(1);
         expect(written.get("atom_site")).not.toMatch(/ A 1 10 /);
         await copy.delete(true);

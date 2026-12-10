@@ -46,3 +46,45 @@ export const categoriesOf = (text: string): Map<string, string> => {
 
 /** The rows of _software that name Moorhen */
 export const moorhenRows = (categories: Map<string, string>) => (categories.get("software") ?? "").split("\n").filter(line => /\bMoorhen\b/.test(line));
+
+/**
+ * The categories of the test files that described their atoms and that nothing brings up to date: left out of a
+ * file once the atoms have changed (.roadmaps/structure-record.md, decision 2). Written out, so that what an
+ * edited file loses changes knowingly.
+ */
+export const LEFT_OUT_ONCE_EDITED = {
+    "5a3h": [
+        "pdbx_branch_scheme",
+        "pdbx_nonpoly_scheme",
+        "pdbx_poly_seq_scheme",
+        "pdbx_unobs_or_zero_occ_residues",
+        "pdbx_validate_rmsd_angle",
+        "pdbx_validate_rmsd_bond",
+        "pdbx_validate_torsion",
+        "refine",
+        "refine_hist",
+        "refine_ls_restr",
+        "struct_site",
+        "struct_site_gen",
+    ],
+    "7avk": [
+        "pdbx_distant_solvent_atoms",
+        "pdbx_nonpoly_scheme",
+        "pdbx_poly_seq_scheme",
+        "pdbx_struct_special_symmetry",
+        "pdbx_unobs_or_zero_occ_atoms",
+        "pdbx_unobs_or_zero_occ_residues",
+        "pdbx_validate_rmsd_angle",
+        "pdbx_validate_torsion",
+        "refine",
+        "refine_hist",
+        "refine_ls_restr",
+        "refine_ls_shell",
+        "struct_site",
+        "struct_site_gen",
+    ],
+};
+
+/** The categories a file of these still has once its atoms have changed, sorted */
+export const keptOnceEdited = (before: Map<string, string>, file: keyof typeof LEFT_OUT_ONCE_EDITED) =>
+    [...before.keys()].filter(category => !LEFT_OUT_ONCE_EDITED[file].includes(category)).sort();

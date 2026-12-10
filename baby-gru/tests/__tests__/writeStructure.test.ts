@@ -3,13 +3,13 @@
  *
  * The file is written from the gemmi structure and the document the molecule was read from: a molecule nothing
  * changed is written as it was read; one whose atoms changed has the categories that follow from the atoms brought
- * up to date and every other category as it was, and says Moorhen changed it (_software); a PDB file is written by
- * gemmi with its remarks. The dictionaries of its residue types follow, from the instance's list.
+ * up to date, is without those that described the atoms and cannot be, has every other category as it was, and
+ * says Moorhen changed it (_software); a PDB file is written by gemmi with its remarks. The dictionaries of its residue types follow, from the instance's list.
  */
 import { version } from "@/version";
 import { readDictionary } from "@/utils/dictionaries";
 import { MoorhenMolecule } from "@/utils/MoorhenMolecule";
-import { blocks, categoriesOf, moorhenRows, normalised } from "./cifText";
+import { blocks, categoriesOf, keptOnceEdited, LEFT_OUT_ONCE_EDITED, moorhenRows, normalised } from "./cifText";
 import { createCloudInstance, flush, jobUrl, loadCootModules, readTestData, type CloudInstance } from "./cloudHost/cloudHostHarness";
 
 jest.setTimeout(180_000);
@@ -69,7 +69,7 @@ describe("a deposited mmCIF (5a3h)", () => {
         await workerCommand.set_use_gemmi(true);
     });
 
-    test("after an edit: the atoms are the new ones, the rest of the file is as it was, and Moorhen is named", async () => {
+    test("after an edit: the atoms are the new ones, what described the old ones is gone, the rest is as it was, and Moorhen is named", async () => {
         const molecule = await loadModel("5a3h.mmcif");
         const before = categoriesOf(readTestData("5a3h.mmcif") as string);
         await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
@@ -78,11 +78,16 @@ describe("a deposited mmCIF (5a3h)", () => {
         const written = await molecule.writeStructure();
         const after = categoriesOf(written);
 
-        expect([...after.keys()].sort()).toEqual([...before.keys()].sort());
-        const changed = [...before.keys()].filter(category => after.get(category) !== before.get(category));
-        // What a deleted residue changes: its atoms, and who edited the file. Entities, subchains, residue types,
-        // links, sequences, statistics, citations... are as the file had them
+        // Gone: which residues were seen, the geometry and the refinement of the model as it was, the sites of
+        // its ligands. They are in the file, and are no longer true of these atoms
+        expect(LEFT_OUT_ONCE_EDITED["5a3h"].filter(category => !before.has(category))).toEqual([]);
+        expect([...after.keys()].sort()).toEqual(keptOnceEdited(before, "5a3h"));
+        expect(after.size).toBe(75 - 12);
+        const changed = [...after.keys()].filter(category => after.get(category) !== before.get(category));
+        // What a deleted residue changes beside: its atoms, and who edited the file. Entities, subchains, residue
+        // types, links, sequences, the statistics of the data, citations... are as the file had them
         expect(changed.sort()).toEqual(["atom_site", "software"]);
+        expect(after.has("reflns")).toBe(true);
         expect(after.get("atom_site")).not.toMatch(/ A 1 10 /);
         expect(after.get("atom_site").split("\n").length).toBeLessThan(before.get("atom_site").split("\n").length);
         expect(moorhenRows(after)).toEqual([`Moorhen 'model building' ${version} ? 6`]);
@@ -214,19 +219,19 @@ describe("a deposited mmCIF with anisotropic atoms (7avk), after a residue is de
 
         await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/1274", "LITERAL");
         const after = categoriesOf(await molecule.writeStructure());
-        expect([...after.keys()].sort()).toEqual([...before.keys()].sort());
-        expect([...before.keys()].filter(category => after.get(category) !== before.get(category)).sort()).toEqual(["atom_site", "atom_site_anisotrop", "software"]);
+        expect(LEFT_OUT_ONCE_EDITED["7avk"].filter(category => !before.has(category))).toEqual([]);
+        expect([...after.keys()].sort()).toEqual(keptOnceEdited(before, "7avk"));
+        expect([...after.keys()].filter(category => after.get(category) !== before.get(category)).sort()).toEqual(["atom_site", "atom_site_anisotrop", "software"]);
         check(before, after, "A/1274/TYR");
         expect(tableOf(before.get("atom_site_anisotrop")).length - tableOf(after.get("atom_site_anisotrop")).length).toBe(12);
 
         // What still names the residue. Its place in the sequence, rightly: the protein has it, the model no
-        // longer does. The others say of the model what is no longer so: to be settled
-        // (.roadmaps/structure-record.md, decision 2). Listed here so that the list changes knowingly.
+        // longer does. And the strand it ended: the sheets of the file are kept as they are, to be settled with
+        // the helices (.roadmaps/structure-record.md, decision 1). Listed here so that the list changes
+        // knowingly. No longer: the residues seen and the site of the ligand, left out with their tables.
         expect(naming(after, /\bTYR A 61\b|\bA 1 61 TYR\b|^1 61 TYR\b/)).toEqual({
             entity_poly_seq: ["1 61 TYR n"],
-            pdbx_poly_seq_scheme: ["A 1 61 TYR 61 1274 1274 TYR TYR A . n"],
             struct_sheet_range: ["AA1 4 THR A 55 ? TYR A 61 ? THR A 1268 TYR A 1274"],
-            struct_site_gen: ["2 AC1 2 TYR A 61 ? TYR A 1274 . ? 1_555 ?"],
         });
     });
 
@@ -235,16 +240,16 @@ describe("a deposited mmCIF with anisotropic atoms (7avk), after a residue is de
         const before = file();
         await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/1401", "LITERAL");
         const after = categoriesOf(await molecule.writeStructure());
-        expect([...before.keys()].filter(category => after.get(category) !== before.get(category)).sort()).toEqual(["atom_site", "atom_site_anisotrop", "software", "struct_asym"]);
+        expect([...after.keys()].sort()).toEqual(keptOnceEdited(before, "7avk"));
+        expect([...after.keys()].filter(category => after.get(category) !== before.get(category)).sort()).toEqual(["atom_site", "atom_site_anisotrop", "software", "struct_asym"]);
         check(before, after, "A/1401/IS8");
         expect(before.get("struct_asym").split("\n").filter(line => !after.get("struct_asym").split("\n").includes(line))).toEqual(["C N N 2 ?"]);
 
-        // What still names it, or counts it (decision 2, as above)
+        // What still counts it, or names its subchain: the number of molecules of its entity, and the assembly
+        // (decision 2: tables that are kept, with a value that is no longer so)
         expect(naming(after, /^C 2 IS8\b|\bA,C,D\b|\bIS8 A 1401\b|^2 non-polymer/)).toEqual({
             entity: ["2 non-polymer syn isothiocyanate 59.090 5 ? ? ? ?"],
-            pdbx_nonpoly_scheme: ["C 2 IS8 1 1401 1301 IS8 IS8 A ."],
             pdbx_struct_assembly_gen: ["1 1 A,C,D,H"],
-            struct_site: ["AC1 Software A IS8 1401 ? 2 'binding site for residue IS8 A 1401'"],
         });
     });
 });
@@ -345,13 +350,23 @@ describe("a PDB file (5a3h)", () => {
         expect(written).not.toContain("Moorhen");
     });
 
-    test("after an edit Moorhen is named, and the remarks are still there", async () => {
+    test("after an edit Moorhen is named, and the remarks that did not describe the atoms are still there", async () => {
         const molecule = await loadModel("5a3h.pdb");
+        const remarksOf = (categories: Map<string, string>) =>
+            (categories.get("database_PDB_remark") ?? "").split("\n").filter(line => /^\d+$/.test(line));
+        const before = categoriesOf(await molecule.writeStructure());
         await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
         const categories = categoriesOf(await molecule.writeStructure());
         expect(moorhenRows(categories)).toEqual([`5 'model building' Moorhen ${version} ? ? ? ?`]);
-        expect(categories.has("database_PDB_remark")).toBe(true);
         expect(categories.get("atom_site")).not.toMatch(/ A 1 10 /);
+        // The remarks of the refinement, of what is missing, of the geometry and of the sites go, as the tables
+        // that say the same things do in an mmCIF file; so does what gemmi read of the refinement
+        const stale = ["3", "375", "465", "470", "475", "480", "500", "525", "800"];
+        expect(remarksOf(before).filter(id => stale.includes(id))).toEqual(["3", "465", "500", "800"]);
+        expect(remarksOf(categories)).toEqual(remarksOf(before).filter(id => !stale.includes(id)));
+        expect(remarksOf(categories)).toContain("280");
+        expect(before.has("refine")).toBe(true);
+        expect([...categories.keys()].filter(category => /^refine/.test(category))).toEqual([]);
     });
 });
 

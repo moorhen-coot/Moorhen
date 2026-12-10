@@ -609,6 +609,53 @@ inline void update_record_categories(const gemmi::Structure &st, cif::Block &blo
     merge_category(block, written, "_struct_mon_prot_cis.", {"pdbx_PDB_model_num", "auth_asym_id", "auth_seq_id", "pdbx_PDB_ins_code"}, true, "pdbx_id");
 }
 
+// What a file says of its atoms that nothing here can bring up to date: which residues were
+// seen, how far the model is from ideal geometry and from the data, what surrounds its ligands.
+// True of the model the file was written for, and said of another one once the atoms have
+// changed (structure-record.md, decision 2). `category`: a name as gemmi gives it, "_refine.".
+inline bool describes_the_model_it_was_written_for(const std::string &category) {
+    std::string name = gemmi::to_lower(category);
+    if (!name.empty() && name[0] == '_') name.erase(0, 1);
+    if (!name.empty() && name.back() == '.') name.pop_back();
+    for (const char *whole : {"pdbx_poly_seq_scheme", "pdbx_nonpoly_scheme", "pdbx_branch_scheme", "pdbx_sifts_xref_db",
+                              "pdbx_distant_solvent_atoms", "pdbx_struct_special_symmetry", "pdbx_struct_conn_angle",
+                              "struct_site", "refine", "pdbx_refine"})
+        if (name == whole) return true;
+    for (const char *start : {"pdbx_unobs_or_zero_occ_", "pdbx_validate_", "struct_site_", "refine_"})
+        if (gemmi::starts_with(name, start)) return true;
+    return false;
+}
+
+// The remarks of a PDB file that say the same things (as the rows of _database_PDB_remark): refinement
+// (3), special positions (375), what is missing or of zero occupancy (465, 470, 475, 480), geometry
+// (500), distant solvent (525), sites (800)
+inline bool remark_describes_the_model_it_was_written_for(const std::string &number) {
+    for (const char *stale : {"3", "375", "465", "470", "475", "480", "500", "525", "800"})
+        if (number == stale) return true;
+    return false;
+}
+
+// Leave out of a block what it says of a model whose atoms have since changed (see above). Whole
+// categories: their rows are not gone through, a table that is partly right is not one to rely on.
+inline void drop_what_described_the_atoms(cif::Block &block) {
+    for (const std::string &category : block.get_mmcif_category_names())
+        if (describes_the_model_it_was_written_for(category)) {
+            cif::Table table = block.find_mmcif_category(category);
+            if (table.ok()) table.erase();
+        }
+    cif::Table remarks = block.find_mmcif_category("_database_PDB_remark.");
+    if (!remarks.ok()) return;
+    const int id = column_of(remarks, "_database_PDB_remark.id");
+    if (id < 0) return;
+    remarks.ensure_loop();
+    cif::Loop &loop = *remarks.get_loop();
+    const size_t width = loop.width();
+    for (size_t row = loop.length(); row-- > 0;)
+        if (remark_describes_the_model_it_was_written_for(cif::as_string(loop.values[row * width + id])))
+            loop.values.erase(loop.values.begin() + row * width, loop.values.begin() + (row + 1) * width);
+    if (loop.values.empty()) remarks.erase();
+}
+
 // The REMARK lines of a PDB file, which gemmi keeps as text and its mmCIF writer leaves out:
 // one row per remark number, in the dictionary's own category for them
 inline void add_pdb_remarks(const gemmi::Structure &st, cif::Block &block) {
@@ -763,8 +810,10 @@ struct Dictionaries {
 // for a structure that came from a PDB file or from nowhere). Its first block is the file:
 //  - written as it is when the record has not changed;
 //  - when it has, with the categories that follow from the atoms brought up to date
-//    (update_record_categories) and every other category as it was.
-// Without it gemmi writes what the structure holds, and the remarks of a PDB file with it.
+//    (update_record_categories), without those that described the atoms and cannot be
+//    (drop_what_described_the_atoms), and every other category as it was.
+// Without it gemmi writes what the structure holds, and the remarks of a PDB file with it; once the
+// record has changed, without the same things.
 //
 // A structure that changed says what changed it: a row of _software (`software`, `version`).
 // The blocks of `kept` after the first that are not dictionaries follow as they are; then the
@@ -783,10 +832,15 @@ inline std::string write_structure(const gemmi::Structure &st, const gemmi::cif:
         gemmi::MmcifOutputGroups groups(true);
         // gemmi reads the first model for these
         if (st.models.empty()) groups.struct_asym = groups.conn = groups.cis = false;
+        // The refinement of the model the file was written for: gemmi's own switch for not writing it
+        if (record_changed) groups.refine = false;
         out.blocks.push_back(gemmi::make_mmcif_block(st, groups));
         add_pdb_remarks(st, out.blocks[0]);
     }
-    if (record_changed) add_software(out.blocks[0], software, version);
+    if (record_changed) {
+        drop_what_described_the_atoms(out.blocks[0]);
+        add_software(out.blocks[0], software, version);
+    }
 
     Dictionaries wanted(st);
     for (const std::string &text : dictionaries) {
