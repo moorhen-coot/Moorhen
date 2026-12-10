@@ -1788,15 +1788,12 @@ export class MoorhenMolecule {
                     const bondArgs = owner.getBondArgs(owner.style);
                     const meshes = [];
                     for (const cid of selections) {
-                        const response = (await this.commandCentre.cootCommand(
-                            {
-                                returnType: "instanced_mesh_bonds_only",
-                                command: "get_bonds_mesh_for_selection_instanced",
-                                commandArgs: [this.molNo, cid, ...bondArgs],
-                            },
-                            false
-                        )) as moorhen.WorkerResponse<libcootApi.InstancedMeshJS>;
-                        const mesh = response.data.result.result;
+                        const mesh = await this.workerCommand.get_bonds_mesh_for_selection_instanced(
+                            this.molNo,
+                            cid,
+                            bondArgs,
+                            "instanced_mesh_bonds_only"
+                        );
                         if (mesh?.instance_origins?.[0]?.some((origins: number[]) => origins.length > 0)) {
                             meshes.push({ ...mesh, pick_info: {} });
                         }
