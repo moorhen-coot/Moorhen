@@ -57,7 +57,6 @@ export { createMoorhenStore } from "@/store/MoorhenReduxStore";
 export type { ValidationData, ResidueValidationData, CootValidationData, CootContactAtom, MergedMolecule, SelectionHBond, SaltBridge, XhpiInteraction, WorkerCommandOptions, MapContourMesh, MapContourMeshType, StatusInstancedMeshPair, RFactorStats, MergeMoleculesResult, SliceNDiceResidue, MtzColumns, FscPoint, BondMeshArgs, BondMeshType, MeshFileType, SelectionColour, SymmetryMateJS, PickableMeshJS, GltfSidecar, GltfGroupJS, GltfGroupsJS } from "./InstanceManager/CommandCentre/WorkerWrapper";
 export type { WorkerQueueEntry, WorkerQueueStatus, WorkerTransport, CootMethodName, CootMethodArgs } from "./InstanceManager/CommandCentre/WorkerQueue";
 export type { WorkerResponse, WorkerMessage, cootCommandKwargs } from "./InstanceManager/CommandCentre/MoorhenCommandCentre";
-export type { moleculeChangeAction } from "./InstanceManager/MoorhenInstance";
 export type { CreateRepresentationParams, PublicRepresentationStyles } from "./utils/Representation/RepresentationBuilder";
 export type { PictureWizardType } from "./utils/Representation/PictureWizard";
 export type { backupSession, backupKey } from "./utils/MoorhenTimeCapsule";

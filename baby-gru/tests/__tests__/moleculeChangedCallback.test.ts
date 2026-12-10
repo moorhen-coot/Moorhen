@@ -2,11 +2,12 @@
  * Molecule-changed callbacks (instance.newMoleculeChangedCallback): fired by the instance itself once a change to
  * the atoms of one of its molecules is resolved, which is when its gemmi structure and the worker both hold the new
  * atoms (MoleculeRevisions.onChangeResolved, .roadmaps/worker-state.md), whatever changed them. What listens draws
- * the molecule again from both. Nothing that changes a molecule calls instance.triggerMoleculeChanged for it.
+ * the molecule again from both. Nothing that changes a molecule calls instance.triggerMoleculeChanged for it, and
+ * nothing has to read or draw the molecule for the change to be resolved: the instance brings the copy that is
+ * behind up to date (MoorhenInstance.catchUp).
  */
 import { CootCommandError } from "@/InstanceManager/CommandCentre/CootCommandError";
 import { MoleculeRevisions } from "@/InstanceManager/MoleculeRevisions";
-import type { moleculeChangeAction } from "@/InstanceManager/MoorhenInstance";
 import type { MoorhenMolecule } from "@/utils/MoorhenMolecule";
 import { createCloudInstance, flush, jobUrl, loadCootModules, readTestData, type CloudInstance } from "./cloudHost/cloudHostHarness";
 
@@ -88,6 +89,21 @@ describe("MoleculeRevisions.onChangeResolved", () => {
         expect(told).toEqual([[molecule, 2]]);
     });
 
+    test("a change that leaves a copy behind is announced, for the instance to see to it", () => {
+        const { revisions, molecule } = watched();
+        const behind: number[] = [];
+        revisions.onChangeUnresolved = (_changed, revision) => behind.push(revision);
+        revisions.changedInWorker([3]);
+        revisions.markCurrent(molecule, "gemmi");
+        revisions.recordChange(molecule, "gemmi");
+        expect(behind).toEqual([1, 2]);
+        // Not a structure the worker does not have: nothing is behind
+        const alone = watched(false);
+        alone.revisions.onChangeUnresolved = (_changed, revision) => behind.push(revision);
+        alone.revisions.recordChange(alone.molecule, "gemmi");
+        expect(behind).toEqual([1, 2]);
+    });
+
     test("what is told may read the molecule: neither copy is stale", () => {
         const { revisions, molecule } = watched();
         const stale: boolean[][] = [];
@@ -106,13 +122,13 @@ describe("MoleculeRevisions.onChangeResolved", () => {
 
 describe("the instance tells its listeners", () => {
     let cloud: CloudInstance;
-    let changed: [string, moleculeChangeAction | undefined][];
+    let changed: string[];
 
     beforeAll(loadCootModules);
     beforeEach(async () => {
         cloud = await createCloudInstance();
         changed = [];
-        cloud.instance.newMoleculeChangedCallback((uid, action) => changed.push([uid, action]));
+        cloud.instance.newMoleculeChangedCallback(uid => changed.push(uid));
     });
     afterEach(() => {
         jest.restoreAllMocks();
@@ -135,6 +151,44 @@ describe("the instance tells its listeners", () => {
         expect(changed).toEqual([]);
     });
 
+    test("of a worker command that changed atoms, with nothing reading or drawing the molecule after it", async () => {
+        const molecule = await load();
+        const before = residuesOfChainA(molecule);
+        await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
+        // Not yet: the gemmi structure does not have the atoms
+        expect(changed).toEqual([]);
+        await cloud.instance.whenMoleculesResolved();
+        expect(changed).toEqual([molecule.uniqueId]);
+        expect([molecule.gemmiStructureStale, molecule.workerCopyStale]).toEqual([false, false]);
+        expect(residuesOfChainA(molecule)).toBe(before - 1);
+        // Nothing left to resolve
+        await cloud.instance.whenMoleculesResolved();
+        await flush(50);
+        expect(changed).toHaveLength(1);
+    });
+
+    test("commands awaited one after the other are caught up with once, after the last", async () => {
+        const molecule = await load();
+        const updateAtoms = jest.spyOn(molecule, "updateAtoms");
+        await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
+        await cloud.instance.workerCommand.flipPeptide_cid(molecule.molNo, "//A/100/C", "");
+        await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/11", "LITERAL");
+        expect(updateAtoms).not.toHaveBeenCalled();
+        await cloud.instance.whenMoleculesResolved();
+        expect(updateAtoms).toHaveBeenCalledTimes(1);
+        expect(changed).toEqual([molecule.uniqueId]);
+    });
+
+    test("a caller that draws the molecule itself has done the work: the atoms are read once", async () => {
+        const molecule = await load();
+        const getAtoms = jest.spyOn(molecule, "getAtoms");
+        await molecule.deleteCid("//A/10", true);
+        await cloud.instance.whenMoleculesResolved();
+        await flush(50);
+        expect(getAtoms).toHaveBeenCalledTimes(1);
+        expect(changed).toEqual([molecule.uniqueId]);
+    });
+
     test("of a worker command that changed atoms: once the molecule is read again, with what it then holds", async () => {
         const molecule = await load();
         const before = residuesOfChainA(molecule);
@@ -146,7 +200,7 @@ describe("the instance tells its listeners", () => {
         // The main thread has nothing new to show yet
         expect(changed).toEqual([]);
         await molecule.redraw();
-        expect(changed).toEqual([[molecule.uniqueId, "modify"]]);
+        expect(changed).toEqual([molecule.uniqueId]);
         expect(seen).toEqual([before - 1]);
 
         // Read or drawn again with no change in between: nothing to tell
@@ -160,7 +214,7 @@ describe("the instance tells its listeners", () => {
         await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
         await cloud.instance.workerCommand.flipPeptide_cid(molecule.molNo, "//A/100/C", "");
         await molecule.redraw();
-        expect(changed).toEqual([[molecule.uniqueId, "modify"]]);
+        expect(changed).toEqual([molecule.uniqueId]);
     });
 
     test("of the molecule's own editing methods, undo included", async () => {
@@ -168,15 +222,12 @@ describe("the instance tells its listeners", () => {
         await molecule.deleteCid("//A/10", true);
         expect(changed).toHaveLength(1);
         await molecule.undo();
-        expect(changed).toEqual([
-            [molecule.uniqueId, "modify"],
-            [molecule.uniqueId, "modify"],
-        ]);
+        expect(changed).toEqual([molecule.uniqueId, molecule.uniqueId]);
     });
 
     const removeLigandsAndWaters = (record: any) => window.gemmiModule.remove_ligands_and_waters_structure(record);
 
-    test("of an edit of the structure record: once the worker has it too, which drawing the molecule sees to", async () => {
+    test("of an edit of the structure record: once the worker has it too, which the instance sees to", async () => {
         const molecule = await load();
         const order: string[] = [];
         const { workerCommand } = cloud.instance;
@@ -192,13 +243,25 @@ describe("the instance tells its listeners", () => {
         // The worker has not been given the structure
         expect(molecule.workerCopyStale).toBe(true);
         expect(changed).toEqual([]);
-        await molecule.redraw();
-        expect(changed).toEqual([[molecule.uniqueId, "modify"]]);
+        // No command, no redraw
+        await cloud.instance.whenMoleculesResolved();
+        expect(changed).toEqual([molecule.uniqueId]);
         expect(order).toEqual(["the worker answered", "told, worker copy stale: false"]);
         expect(molecule.ligands).toEqual([]);
     });
 
-    test("of an edit of the structure record followed by a worker command, with no redraw", async () => {
+    test("several edits of the structure record in a row cost one transfer, and are told as one", async () => {
+        const molecule = await load();
+        const command = jest.spyOn(cloud.instance.workerCommand, "command");
+        await molecule.editStructureRecord(removeLigandsAndWaters);
+        await molecule.editStructureRecord(() => {});
+        await molecule.editStructureRecord(() => {});
+        await cloud.instance.whenMoleculesResolved();
+        expect(command.mock.calls.filter(([kwargs]) => (kwargs as any).command === "replace_molecule_by_model_from_string")).toHaveLength(1);
+        expect(changed).toEqual([molecule.uniqueId]);
+    });
+
+    test("of an edit of the structure record followed by a worker command", async () => {
         const molecule = await load();
         const atoms = await cloud.instance.workerCommand.get_number_of_atoms(molecule.molNo);
         await molecule.editStructureRecord(removeLigandsAndWaters);
@@ -206,7 +269,7 @@ describe("the instance tells its listeners", () => {
         // Any command: the structure is sent ahead of it
         expect(await cloud.instance.workerCommand.get_number_of_atoms(molecule.molNo)).toBeLessThan(atoms);
         await flush();
-        expect(changed).toEqual([[molecule.uniqueId, "modify"]]);
+        expect(changed).toEqual([molecule.uniqueId]);
     });
 
     test("not of an edit the worker refused: the two copies differ", async () => {
@@ -216,7 +279,7 @@ describe("the instance tells its listeners", () => {
             new CootCommandError("replace_molecule_by_model_from_string", "refused")
         );
         await molecule.editStructureRecord(removeLigandsAndWaters);
-        await molecule.redraw();
+        await cloud.instance.whenMoleculesResolved();
         await flush(50);
         expect(error.mock.calls.map(call => String(call[0])).join("\n")).toContain("could not read the edited structure");
         expect(molecule.workerCopyStale).toBe(true);
@@ -226,7 +289,7 @@ describe("the instance tells its listeners", () => {
     test("of files.replace: once", async () => {
         const molecule = await load();
         await cloud.instance.files.replace(molecule.uniqueId, readTestData("5a3h_no_ligand.pdb") as string);
-        expect(changed).toEqual([[molecule.uniqueId, "modify"]]);
+        expect(changed).toEqual([molecule.uniqueId]);
     });
 
     test("not of files.replace the worker refused, the molecule being put back as it was", async () => {

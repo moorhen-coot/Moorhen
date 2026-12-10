@@ -413,9 +413,10 @@ export class MoorhenMolecule {
      * (.roadmaps/structure-record.md). Residues that are still there keep their entity, subchain and
      * `label_seq_id`; new ones are given them.
      *
-     * Raises the {@link revision}; the worker is sent the record ahead of its next command, or when the molecule is
-     * next drawn ({@link redraw}), so several edits in a row cost one transfer. The molecule's sequences and ligands
-     * are read again. Those who listen for molecule changes are told once the worker has the record too.
+     * Raises the {@link revision}; the worker is sent the record ahead of its next command, or by the instance once
+     * its queue has nothing to do (MoorhenInstance.catchUp), so several edits in a row cost one transfer. The
+     * molecule's sequences and ligands are read again. Those who listen for molecule changes are told once the
+     * worker has the record too.
      *
      * Waits for the worker to have replied to everything queued, so that no command changes the worker's copy of
      * the atoms meanwhile. `edit` runs without interruption (it cannot be async); if it throws, the molecule is
@@ -2237,10 +2238,6 @@ export class MoorhenMolecule {
                 console.log(err);
                 return;
             }
-        } else if (this.workerCopyStale) {
-            // An edit of the structure the worker was not given yet: now, whatever draws the representations, so
-            // that a molecule that has been drawn again is one whose change is resolved
-            await this.sendGemmiStructureToWorker();
         }
 
         for (const representation of this.representations) {

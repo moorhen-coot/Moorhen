@@ -25,6 +25,10 @@
  * ligands) and from the worker (validation), and one of the two does not have the atoms yet. So nothing that
  * changes a molecule needs to say so itself.
  *
+ * A change that leaves a copy behind is announced too ({@link MoleculeRevisions.onChangeUnresolved}), so that the
+ * instance can bring that copy up to date without waiting for something to read or draw the molecule
+ * (MoorhenInstance.catchUp): every change gets resolved, and told.
+ *
  * Counted per molecule object, not per unique id (a restored session gives a new molecule object the id it was
  * saved with) and not per worker number (the worker gives the number of a closed molecule to a new one).
  */
@@ -56,12 +60,22 @@ export class MoleculeRevisions<Molecule extends object = object> {
      */
     onChangeResolved: ((molecule: Molecule, revision: number) => void) | null = null;
 
+    /**
+     * Called when a change was recorded that is not resolved: one copy has the atoms and the other is to be given
+     * them. Set by the instance, which sees to it.
+     */
+    onChangeUnresolved: ((molecule: Molecule, revision: number) => void) | null = null;
+
+    /** Whether both copies hold the molecule's atoms, and the worker has answered for the structure it was sent */
+    isResolved(molecule: Molecule): boolean {
+        if (this.isStale(molecule, "gemmi") || this.isStale(molecule, "worker")) return false;
+        return this.unanswered.get(molecule) !== this.get(molecule);
+    }
+
     /** Tells {@link onChangeResolved}, if the molecule's last change is resolved and was not told yet */
     private tellIfResolved(molecule: Molecule): void {
         const revision = this.get(molecule);
-        if ((this.told.get(molecule) ?? 0) === revision) return;
-        if (this.isStale(molecule, "gemmi") || this.isStale(molecule, "worker")) return;
-        if (this.unanswered.get(molecule) === revision) return;
+        if ((this.told.get(molecule) ?? 0) === revision || !this.isResolved(molecule)) return;
         this.told.set(molecule, revision);
         this.onChangeResolved?.(molecule, revision);
     }
@@ -97,6 +111,7 @@ export class MoleculeRevisions<Molecule extends object = object> {
         this.noteWorkerCopy(molecule);
         // Resolved already when the molecule has one copy only: a gemmi structure the worker does not have
         this.tellIfResolved(molecule);
+        if (!this.isResolved(molecule)) this.onChangeUnresolved?.(molecule, revision);
         return revision;
     }
 

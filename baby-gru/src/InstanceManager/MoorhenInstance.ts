@@ -154,7 +154,6 @@ export type StoredPreferences = {
     entries: { [label: string]: { version: number; value: unknown } };
 };
 
-export type moleculeChangeAction = "new" | "add" | "delete" | "modify" | "refine";
 
 /**
  * MoorhenInstance is the key public API entry point for the whole application.
@@ -246,8 +245,70 @@ export class MoorhenInstance extends StoreExtension {
         // instance, once the change is resolved (its gemmi structure and the worker both have the atoms). Not a
         // molecule made on the side (a fragment being refined, a copy not yet added), which nobody was shown
         this.moleculeRevisions.onChangeResolved = molecule => {
-            if (this.getMolecule(molecule.uniqueId) === molecule) this.triggerMoleculeChanged(molecule.uniqueId, "modify");
+            if (this.getMolecule(molecule.uniqueId) === molecule) this.triggerMoleculeChanged(molecule.uniqueId);
         };
+        // And the one place that sees to it that a change gets resolved, for the same molecules: see catchUp
+        this.moleculeRevisions.onChangeUnresolved = molecule => {
+            if (this.getMolecule(molecule.uniqueId) !== molecule) return;
+            this.moleculesToCatchUp.add(molecule);
+            if (!this.catchingUp) this.catchingUp = this.catchUp();
+        };
+    }
+
+    /** The instance's molecules with a change recorded that one of their two copies of the atoms does not have */
+    private readonly moleculesToCatchUp = new Set<MoorhenMolecule>();
+    private catchingUp: Promise<void> | null = null;
+
+    /**
+     * Resolves once every change made so far to the instance's molecules is resolved, or cannot be (the worker
+     * refused an edited structure): the molecule-changed callbacks for them have been called. At once when there
+     * is nothing to resolve.
+     */
+    public whenMoleculesResolved(): Promise<void> {
+        return this.catchingUp ?? Promise.resolve();
+    }
+
+    /**
+     * Brings the copy that is behind up to date, for each molecule a change left unresolved: the gemmi structure is
+     * read again from the worker after a worker command, the worker is sent the structure after an edit of it.
+     * Nothing else has to (a redraw, the next command), so a change is always resolved and those who listen for
+     * molecule changes always told.
+     *
+     * Not at once: when the worker queue has had nothing to do for a turn of the event loop. Whoever made the
+     * change goes on first, so commands awaited one after the other are caught up with once, after the last, and
+     * a caller that reads or draws the molecule itself has done the work by then.
+     */
+    private async catchUp(): Promise<void> {
+        const turn = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+        try {
+            while (this.moleculesToCatchUp.size > 0) {
+                await turn();
+                const queue = this._workerCommand;
+                if (queue && !queue.idle) {
+                    await queue.whenIdle();
+                    continue;
+                }
+                const molecules = [...this.moleculesToCatchUp];
+                // Each is tried once: a change made meanwhile puts its molecule back
+                this.moleculesToCatchUp.clear();
+                for (const molecule of molecules) {
+                    // Removed since, or not in the worker (any more)
+                    if (this.getMolecule(molecule.uniqueId) !== molecule || typeof molecule.molNo !== "number" || molecule.molNo < 0) continue;
+                    try {
+                        if (molecule.gemmiStructureStale) {
+                            await molecule.updateAtoms();
+                        } else if (molecule.workerCopyStale) {
+                            await molecule.sendGemmiStructureToWorker();
+                        }
+                    } catch (err) {
+                        console.error(`Molecule ${molecule.name}: could not bring its two copies of the atoms in step`, err);
+                    }
+                }
+            }
+        } finally {
+            // Here and not by whoever started it: a change recorded once the loop has ended must start another
+            this.catchingUp = null;
+        }
     }
 
     /**
@@ -1902,33 +1963,33 @@ export class MoorhenInstance extends StoreExtension {
 
     
 
-    private _moleculeChangedCallbacks: { [callbackUID: string]: { applyTo: string; callback: (moleculeUID: string, action?: moleculeChangeAction, cid?: string) => void } } = {};
+    private _moleculeChangedCallbacks: { [callbackUID: string]: { applyTo: string; callback: (moleculeUID: string) => void } } = {};
 
     /**
      * Register a callback that fires whenever a molecule changes.
      *
-     * It fires by itself, with the action "modify", each time the atoms of one of the instance's molecules
-     * have changed and the change is resolved: the molecule on the main thread (its sequences, ligands and
-     * atoms) and the one in the worker both hold the new atoms, so a callback may read either. That is when the
-     * molecule is next read or drawn (`molecule.redraw()`), not when the command that changes it returns; several
-     * changes before that are told as one. Nothing that changes a molecule needs to call
-     * {@link triggerMoleculeChanged} for it. The other actions ("new", "add", "delete", "refine") and the CID
-     * are passed only by code that calls `triggerMoleculeChanged` itself.
+     * It fires by itself each time the atoms of one of the instance's molecules have changed and the change
+     * is resolved: the molecule on the main thread (its sequences, ligands and atoms) and the one in the worker
+     * both hold the new atoms, so a callback may read either. That is shortly after the command that changes
+     * it returns, not when it does: the instance brings the two in step once the worker has nothing left to do
+     * (sooner if the molecule is read or drawn), and several changes before that are told as one;
+     * {@link whenMoleculesResolved} waits for it. Nothing that changes a molecule needs to call
+     * {@link triggerMoleculeChanged} for it.
+     *
+     * The callback is not told what changed: it reads the molecule.
      *
      * If `moleculeUID` is provided the callback only runs for that molecule;
      * otherwise it runs for any molecule change.
      *
-     * @param callback - Function invoked with the unique ID of the changed molecule,
-     * the change `action` ("new", "add", "delete", "modify" or "refine") and, when
-     * relevant, the CID of the modified region.
+     * @param callback - Function invoked with the unique ID of the changed molecule.
      * @param moleculeUID - Optional unique ID restricting the callback to a single molecule.
      * @returns A function that unsubscribes the callback.
      * @example
-     * const unsubscribe = instance.newMoleculeChangedCallback((uid, action, cid) => {
-     *     console.log(`Molecule ${uid} changed (${action})`);
+     * const unsubscribe = instance.newMoleculeChangedCallback(uid => {
+     *     console.log(`Molecule ${uid} changed`);
      * });
      */
-    public newMoleculeChangedCallback(callback: (moleculeUID: string, action?: moleculeChangeAction, cid?: string) => void, moleculeUID?: string): () => void {
+    public newMoleculeChangedCallback(callback: (moleculeUID: string) => void, moleculeUID?: string): () => void {
         const callbackUID = guid();
         this._moleculeChangedCallbacks[callbackUID] = { applyTo: moleculeUID ?? "any", callback: callback };
 
@@ -1946,14 +2007,12 @@ export class MoorhenInstance extends StoreExtension {
      * number is provided it is resolved to the current molecule unique ID before
      * invoking the matching callbacks.
      *
-     * @param UIDorMolNo - The unique ID (string) or molecule number (number) of the
-     * molecule that changed.
      * A callback that throws is logged and does not stop the others.
      *
-     * @param action - Optional change action ("new", "add", "delete", "modify", "refine").
-     * @param cid - Optional CID of the region that changed.
+     * @param UIDorMolNo - The unique ID (string) or molecule number (number) of the
+     * molecule that changed.
      */
-    public triggerMoleculeChanged(UIDorMolNo: string | number, action?: moleculeChangeAction, cid?: string): void {
+    public triggerMoleculeChanged(UIDorMolNo: string | number): void {
         const state = this.store.getState();
         const molecule =
             typeof UIDorMolNo === "number" ? state.molecules.moleculeList.filter(mol => mol.molNo === UIDorMolNo)[0] : undefined;
@@ -1964,7 +2023,7 @@ export class MoorhenInstance extends StoreExtension {
                 // Called from where the molecule is updated: what a listener throws must stop neither that nor
                 // the other listeners
                 try {
-                    callbackInfo.callback(resolvedMoleculeUID, action, cid);
+                    callbackInfo.callback(resolvedMoleculeUID);
                 } catch (err) {
                     console.error(`A molecule-changed callback failed for molecule ${resolvedMoleculeUID}`, err);
                 }

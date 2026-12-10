@@ -79,7 +79,7 @@ export const MoorhenQueryHitCard = (props: { data: GetPolimerInfoQuery; idx: num
         await newMolecule.fetchIfDirtyAndDraw(newMolecule.atomCount >= 50000 ? "CRs" : "CBs");
         await newMolecule.centreOn("/*/*/*/*", true);
         dispatch(addMolecule(newMolecule));
-        moorhenInstance.triggerMoleculeChanged(newMolecule.uniqueId, "new");
+        moorhenInstance.triggerMoleculeChanged(newMolecule.uniqueId);
     }, [entryInfo, entityInfo, fetchMoleculeFromURL, selectedChain, selectedMolNo]);
 
     return (
