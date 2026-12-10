@@ -1,6 +1,6 @@
 /**
  * A map's display records outside the store slice (.roadmaps/map-display.md): the first record a map gets when it
- * reaches the store, and the locked draw origin of EM maps.
+ * reaches the store, and the locked centre of EM maps.
  */
 import type { RootState } from "../store/MoorhenReduxStore";
 import type { MoorhenMap } from "../utils/MoorhenMap";
@@ -8,14 +8,14 @@ import {
     type MapRepresentationData,
     type Vec3,
     createDefaultMapRepresentationData,
-    defaultColourByMapGradient,
+    originLockFor,
     withChanges,
 } from "../utils/Representation/mapRepresentationData";
 
 /**
- * The first record of a map that just reached the store: the defaults (from the map and the map preferences), the
- * map's own origin lock and colouring map (set before it had a record, e.g. EM maps are locked as they load), then
- * the display it was given (`map.initialDisplay`: a session, an MTZ load asking for colours, a map made from another).
+ * The first record of a map that just reached the store: the defaults (from the map and the map preferences; EM maps
+ * are drawn whole, locked at their centre), then the display it was given (`map.initialDisplay`: a session, an MTZ
+ * load asking for colours, a cube file's lock, a map made from another).
  */
 export const initialMapRepresentationData = (map: MoorhenMap, state: RootState, id: string): MapRepresentationData => {
     const settings = state.mapContourSettings;
@@ -23,38 +23,23 @@ export const initialMapRepresentationData = (map: MoorhenMap, state: RootState, 
         ...createDefaultMapRepresentationData(map, { defaultMapLitLines: settings.defaultMapLitLines, defaultMapSurface: settings.defaultMapSurface }),
         id,
     };
-    base.originLock = map.isOriginLocked && map.drawOrigin ? { centre: map.drawOrigin.map(coord => -coord) as Vec3 } : null;
-    if (map.otherMapForColouring) {
-        const otherMap = state.maps.find(item => item.molNo === map.otherMapForColouring.molNo);
-        if (otherMap) {
-            const { min, max, gradient } = map.otherMapForColouring;
-            base.colourByMap = { mapUid: otherMap.uniqueId, min, max, gradient: gradient ?? defaultColourByMapGradient() };
-        }
+    // An EM map whose centre is not known is still drawn whole: around the view as it is now
+    if (map.isEM && !base.originLock) {
+        base.originLock = originLockFor(undefined, map, state.sceneSettings.origin);
     }
     return map.initialDisplay ? withChanges(base, map.initialDisplay) : base;
 };
 
 /**
- * A locked map draws around `drawOrigin` (a scene origin, negated world coordinates), set to the view at the time
- * of the first draw.
- * @returns true if `drawOrigin` was set
+ * An EM map read from an MTZ, drawn whole (a representation with an origin lock): its unit cell repeats, so when the
+ * view leaves the cell drawn, the cell the view is in is drawn instead. The centre moves by whole cells from where it
+ * is, whatever it was locked at.
+ * @param sceneOrigin - The view as the store holds it (negated world coordinates)
+ * @returns the centre to lock the representation at (world coordinates), null if it stays where it is
  */
-export const ensureLockedDrawOrigin = (map: MoorhenMap, sceneOrigin: number[]): boolean => {
-    if (map.isOriginLocked && !map.drawOrigin) {
-        map.drawOrigin = [sceneOrigin[0], sceneOrigin[1], sceneOrigin[2]];
-        return true;
-    }
-    return false;
-};
-
-/**
- * An EM map read from an MTZ, drawn whole (origin locked): when the view leaves the unit cell drawn, move the drawn
- * cell to the one the view is in. Moving `drawOrigin` writes the map's record (MoorhenMap accessor).
- * @returns true if `drawOrigin` moved
- */
-export const followViewWithLockedCell = (map: MoorhenMap, sceneOrigin: number[]): boolean => {
-    if (!(map.isEM && map.dataOrigin === "mtz" && map.isOriginLocked && map.drawOrigin)) {
-        return false;
+export const lockedCentreFollowingView = (map: MoorhenMap, record: MapRepresentationData, sceneOrigin: readonly number[]): Vec3 | null => {
+    if (!(map.isEM && map.dataOrigin === "mtz" && record.originLock)) {
+        return null;
     }
     let cell: MoorhenMap["headerInfo"]["cell"] | undefined;
     try {
@@ -63,14 +48,15 @@ export const followViewWithLockedCell = (map: MoorhenMap, sceneOrigin: number[])
         cell = undefined;
     }
     if (!cell) {
-        return false;
+        return null;
     }
-    const drawOrigin = map.drawOrigin;
-    const sides = [cell.a, cell.b, cell.c];
-    const inCell = sides.every((side, i) => sceneOrigin[i] >= drawOrigin[i] - side / 2 && sceneOrigin[i] <= drawOrigin[i] + side / 2);
-    if (inCell) {
-        return false;
+    // Whole cells between the centre drawn and the view, along each side (EM cells are orthogonal). Rounded, so the
+    // cell picked is the one the view is in, on either side of the origin: truncating towards zero picked the cell
+    // already drawn for a view at negative coordinates, and the map stayed behind.
+    const { centre } = record.originLock;
+    const cells = [cell.a, cell.b, cell.c].map((side, i) => (side > 0 ? Math.round((-sceneOrigin[i] - centre[i]) / side) * side : 0));
+    if (cells.every(shift => shift === 0)) {
+        return null;
     }
-    map.drawOrigin = sides.map((side, i) => Math.trunc(sceneOrigin[i] / side) * side + map.originShift[i]) as Vec3;
-    return true;
+    return centre.map((coord, i) => coord + cells[i]) as Vec3;
 };

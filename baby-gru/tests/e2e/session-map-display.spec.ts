@@ -67,7 +67,7 @@ const getMapDisplays = (page: Page): Promise<MapDisplaySummary[]> =>
                     colour: params.mapColour,
                     positiveColour: params.positiveMapColour,
                     negativeColour: params.negativeMapColour,
-                    colouredByMap: map.otherMapForColouring !== null,
+                    colouredByMap: !!map.primaryRepresentation?.colourByMap,
                 };
             })
             .sort((a: MapDisplaySummary, b: MapDisplaySummary) => a.name.localeCompare(b.name));
@@ -179,10 +179,16 @@ const setRadiusPerDrawMode = (page: Page, uniqueId: string) =>
     page.evaluate(
         async ({ uniqueId, modeRadii }) => {
             const instance = await (document.getElementById("moorhen-test") as any).getMoorhenInstance();
-            const { setPrimaryMapRepresentationRadius } = await import("/src/store/mapRepresentationsSlice.ts");
+            const { selectPrimaryMapRepresentation, setPrimaryMapRepresentation, setPrimaryMapRepresentationRadius } = await import(
+                "/src/store/mapRepresentationsSlice.ts"
+            );
+            const { originLockFor } = await import("/src/utils/Representation/mapRepresentationData.ts");
             const map = instance.store.getState().maps.find((item: any) => item.uniqueId === uniqueId);
             for (const [mode, radius] of Object.entries(modeRadii)) {
-                map.toggleOriginLock(mode === "full");
+                // The origin lock is the representation's: locked as Draw Settings locks it
+                const state = instance.store.getState();
+                const originLock = mode === "full" ? originLockFor(selectPrimaryMapRepresentation(state, uniqueId), map, state.sceneSettings.origin) : null;
+                instance.dispatch(setPrimaryMapRepresentation({ mapUid: uniqueId, changes: { originLock } }));
                 instance.dispatch(setPrimaryMapRepresentationRadius({ mapUid: uniqueId, radius }));
             }
         },
@@ -193,10 +199,14 @@ const setRadiusPerDrawMode = (page: Page, uniqueId: string) =>
 const getRadiusPerDrawMode = (page: Page, uniqueId: string): Promise<Record<string, number>> =>
     page.evaluate(async uniqueId => {
         const instance = await (document.getElementById("moorhen-test") as any).getMoorhenInstance();
+        const { selectPrimaryMapRepresentation, setPrimaryMapRepresentation } = await import("/src/store/mapRepresentationsSlice.ts");
+        const { originLockFor } = await import("/src/utils/Representation/mapRepresentationData.ts");
         const map = instance.store.getState().maps.find((item: any) => item.uniqueId === uniqueId);
         const radii: Record<string, number> = {};
         for (const mode of ["full", "local"]) {
-            map.toggleOriginLock(mode === "full");
+            const state = instance.store.getState();
+            const originLock = mode === "full" ? originLockFor(selectPrimaryMapRepresentation(state, uniqueId), map, state.sceneSettings.origin) : null;
+            instance.dispatch(setPrimaryMapRepresentation({ mapUid: uniqueId, changes: { originLock } }));
             radii[mode] = map.getMapContourParams().mapRadius;
         }
         return radii;

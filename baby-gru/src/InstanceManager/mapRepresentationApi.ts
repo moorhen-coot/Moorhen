@@ -31,7 +31,7 @@ import type { MoorhenInstance } from "./MoorhenInstance";
  * What a map representation shows, to create or edit one: any of the record's fields
  * ({@link MapRepresentationData}), all optional. `radius` and `alpha` can be plain numbers.
  */
-export type MapRepresentationParams = Omit<MapRepresentationChanges, "radius" | "alpha" | "colourByMap" | "hiddenWithMap"> & {
+export type MapRepresentationParams = Omit<MapRepresentationChanges, "radius" | "alpha" | "colourByMap" | "hiddenWithMap" | "unlockedCentre"> & {
     /**
      * Å. A number: the radius of the draw mode the representation is in (around the view, or the full map when
      * `originLock` is set). Or one per draw mode: `{ local, full }`.

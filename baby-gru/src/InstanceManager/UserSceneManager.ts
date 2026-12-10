@@ -194,7 +194,7 @@ export class MoorhenUserSceneManager {
      * @example
      * await moorhenInstance.userScene.setStartupScene("Model Building");
      */
-    public async setStartupScene(sceneId: string): Promise<boolean> {
+    public async setStartupScene(sceneId: "General" | "Model Building"): Promise<boolean> {
         if (!isBuiltInScene(sceneId)) {
             console.warn(`setStartupScene: "${sceneId}" is not a built-in scene (${BUILT_IN_SCENE_IDS.join(", ")})`);
             return false;
@@ -211,7 +211,7 @@ export class MoorhenUserSceneManager {
      * @private
      * @param sceneId - The start-up scene the container was given, if any (else the one set by API).
      */
-    public async showStartupScene(sceneId?: string): Promise<void> {
+    public async showStartupScene(sceneId?: "General" | "Model Building"): Promise<void> {
         if (sceneId !== undefined) await this.setStartupScene(sceneId);
         this.hasStarted = true;
         if (this.selected !== this._startupScene) await this.select(this._startupScene);

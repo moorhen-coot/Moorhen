@@ -60,6 +60,11 @@ export type MapRepresentationData = {
     colourByMap: { mapUid: string; min: number; max: number; gradient: GradientColourTable } | null;
     /** Draw around a fixed centre (world coordinates, as given to Coot) instead of the view origin */
     originLock: { centre: Vec3 } | null;
+    /**
+     * While unlocked: the centre it was locked at before (kept by the store slice), where locking again draws
+     * (`originLockFor`). Absent while locked, and if it was never locked.
+     */
+    unlockedCentre?: Vec3;
     /** The 2D slice, null until the map is first drawn as one (then through the centre of the view) */
     slice: MapSliceSettings | null;
     /**
@@ -87,6 +92,39 @@ export type MapRepresentationChanges = Partial<Omit<MapRepresentationData, "id" 
 export type MapInitialDisplay = MapRepresentationChanges & { currentRadius?: number; currentAlpha?: number };
 
 export const drawModeOf = (data: MapRepresentationData): MapDrawMode => (data.originLock ? "full" : "local");
+
+/**
+ * Whether the view has left what a representation draws. Only one drawn around a fixed centre (origin lock) can be
+ * left: one that follows the view is always drawn where the view is.
+ * @param sceneOrigin - The view as the store holds it (`sceneSettings.origin`: negated world coordinates)
+ * @param margin - Å inside the radius that already count as outside
+ */
+export const isViewOutside = (record: MapRepresentationData, sceneOrigin: readonly number[], margin: number = 0): boolean => {
+    if (!record.originLock) {
+        return false;
+    }
+    const distance = Math.hypot(...record.originLock.centre.map((coord, i) => coord + sceneOrigin[i]));
+    return distance > currentRadius(record) - margin;
+};
+
+/**
+ * The origin lock to give a representation when it is locked ("Draw full map"): around the centre it had when it was
+ * last unlocked, else the map's own centre for the maps drawn whole (EM maps, cubes), else the view.
+ * @param sceneOrigin - The view as the store holds it (`sceneSettings.origin`: negated world coordinates)
+ */
+export const originLockFor = (
+    record: Pick<MapRepresentationData, "unlockedCentre"> | undefined,
+    map: Pick<MoorhenMap, "isEM" | "isCube" | "mapCentre" | "cellCentre">,
+    sceneOrigin: readonly number[]
+): { centre: Vec3 } => {
+    if (record?.unlockedCentre) {
+        return { centre: [...record.unlockedCentre] };
+    }
+    // mapCentre / cellCentre are scene origins too (negated world coordinates)
+    const ownCentre = map.isEM || map.isCube ? (map.mapCentre ?? map.cellCentre) : null;
+    const [x, y, z] = ownCentre ?? sceneOrigin;
+    return { centre: [-x, -y, -z] };
+};
 export const currentRadius = (data: MapRepresentationData): number => data.radius[drawModeOf(data)];
 export const currentAlpha = (data: MapRepresentationData): number => data.alpha[data.style] ?? 1;
 

@@ -25,7 +25,15 @@ export type { MapRepresentationChanges };
 /** Apply changes to a record (draft); `radius` and `alpha` only for the draw modes / styles given */
 const applyChanges = (state: MapRepresentationsState, representation: MapRepresentationData, changes: MapRepresentationChanges): void => {
     const { radius, alpha, ...rest } = changes;
+    // Unlocked: the centre is kept for locking again (originLockFor), and only until then, so that a representation
+    // unlocked and locked again is the record it was
+    const centreKept = changes.originLock === null && representation.originLock ? representation.originLock.centre : null;
     Object.assign(representation, rest);
+    if (centreKept) {
+        representation.unlockedCentre = [...centreKept];
+    } else if (changes.originLock) {
+        delete representation.unlockedCentre;
+    }
     // Shown on its own, the map is shown again: what the map's eye hid is forgotten, as when the eye shows the map
     // (setMapVisible would otherwise bring them back next time). Hidden on its own: no longer one the eye hid.
     if (changes.visible === true) {
@@ -230,8 +238,8 @@ export const selectMapRepresentation = (state: StateWithMapRepresentations, id: 
     state.mapRepresentations.representations[id];
 
 /**
- * A map's primary representation: its first record. What the old `molNo` API, the map fields (`isOriginLocked`...)
- * and `MoorhenMap.getMapContourParams` act on.
+ * A map's primary representation: its first record. What the map card's own controls (single-representation mode),
+ * the `setPrimaryMapRepresentation…` actions and `MoorhenMap.getMapContourParams` act on.
  */
 export const selectPrimaryMapRepresentation = (state: StateWithMapRepresentations, mapUid: string): MapRepresentationData | undefined =>
     primaryOf(state.mapRepresentations, mapUid);
@@ -245,6 +253,17 @@ export const selectShownLevelsBase = (state: StateWithMapRepresentations, mapUid
         .filter(representation => representation.mapUid === mapUid && representation.visible)
         .map(representation => representation.contourLevel);
     return levels.length > 0 ? Math.min(...levels) : undefined;
+};
+
+/**
+ * The representation that says where a map is drawn when it is drawn around a fixed centre ("Draw full map"): the
+ * first shown one with an origin lock, or with the map hidden, the first one with a lock. Undefined when what is
+ * shown follows the view. The origin lock is a representation's: a map has none of its own.
+ */
+export const selectOriginLockedRepresentation = (state: StateWithMapRepresentations, mapUid: string): MapRepresentationData | undefined => {
+    const ofMap = Object.values(state.mapRepresentations.representations).filter(representation => representation.mapUid === mapUid);
+    const shown = ofMap.filter(representation => representation.visible);
+    return (shown.length > 0 ? shown : ofMap).find(representation => representation.originLock !== null);
 };
 
 /** Whether a map is shown: any of its representations is */
@@ -280,10 +299,13 @@ export default mapRepresentationsSlice.reducer;
 /**
  * What setting a map's level from its card does (the histogram), read from the state at the time: with `allShown`
  * (multi-representation mode) every shown representation moves by the same amount, the lowest to `level`; otherwise
- * the map's first representation goes to `level`. Null when there is nothing to change.
+ * the map's first representation goes to `level`. Null when there is nothing to change, and in multi-representation
+ * mode for a level at or below zero (a bin of the histogram's negative side): the lowest level stays positive there,
+ * as with the slider and the scroll wheel.
  */
 export const mapLevelChange = (state: StateWithMapRepresentations, mapUid: string, level: number, allShown: boolean) => {
     if (allShown) {
+        if (!Number.isFinite(level) || level <= 0) return null;
         const base = selectShownLevelsBase(state, mapUid);
         return base === undefined || level === base ? null : shiftMapRepresentationLevels({ mapUid, by: level - base });
     }
