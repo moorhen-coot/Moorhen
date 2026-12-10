@@ -1013,6 +1013,27 @@ export class WorkerWrapper extends WorkerQueue {
         return this.runCoot({ command: "mutate", commandArgs: [imol, cid, newResType], returnType: "status", changesMolecules: [imol] }, true, options);
     }
 
+    /**
+     * Mutate a nucleotide base, keeping the sugar-phosphate backbone. Journalled by default.
+     * @param newBaseType - "A", "C", "G", "T", "U" (or "DA" ...); for DNA "C" becomes "DC".
+     * @returns 1 on success, 0 on failure.
+     */
+    async mutate_base(imol: number, cid: string, newBaseType: string, options?: WorkerCommandOptions): Promise<number> {
+        return this.runCoot({ command: "mutate_base", commandArgs: [imol, cid, newBaseType], returnType: "status", changesMolecules: [imol] }, true, options);
+    }
+
+    /**
+     * Change the type of a residue (e.g. "TYR" to "PTR"), using the dictionary of the new type. Journalled by default.
+     * @returns 1 on success, 0 on failure (e.g. no dictionary for the current or the new type).
+     */
+    async replace_residue(imol: number, cid: string, newResType: string, imolEnc: number, options?: WorkerCommandOptions): Promise<number> {
+        return this.runCoot(
+            { command: "replace_residue", commandArgs: [imol, cid, newResType, imolEnc], returnType: "status", changesMolecules: [imol] },
+            true,
+            options
+        );
+    }
+
     /** Add the atoms a residue misses (from its dictionary). Journalled by default. */
     async fill_partial_residue(imol: number, chainId: string, resNo: number, insCode: string, options?: WorkerCommandOptions): Promise<number> {
         return this.runCoot(
