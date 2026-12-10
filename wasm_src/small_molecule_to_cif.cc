@@ -256,8 +256,9 @@ std::pair<std::string,std::string> SmallMoleculeCifToMMCif(const std::string &sm
         const fragment_t &fragment = fragments[compound.first_fragment];
         int n_heavy = 0;
         for (int index : fragment.atoms) if (sites[index].element != "H") n_heavy++;
+        // desc_level M: a minimal description, atoms and bonds only. Not restraints to refine with.
         dict_output << compound.name << "      " << compound.name << " 'UNKNOWN LIGAND                      ' non-polymer        "
-                    << fragment.atoms.size() << " " << n_heavy << " .\n";
+                    << fragment.atoms.size() << " " << n_heavy << " M\n";
     }
     dict_output << "# ------------------------------------------------------\n";
     dict_output << "# ------------------------------------------------------\n";

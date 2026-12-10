@@ -15,6 +15,8 @@ export type LoadedDictionary = {
     moleculeUid: string | null;
     /** Where it came from, for display: a file name, "monomer library", "SMILES"... */
     source?: string;
+    /** A minimal description: atoms and bonds, no angles (isMinimalDictionary). Enough to draw with, not to refine with. */
+    minimal?: boolean;
 };
 
 /** The key of an entry: the same comp_id may be read for every molecule and for one molecule */

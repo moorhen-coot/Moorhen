@@ -18,6 +18,7 @@ import { MoorhenAccordion, MoorhenStack, MoorhenTooltip } from "@/components/int
 import { type RootState, addCustomRepresentation, enqueueSnackbar, removeCustomRepresentation, removeMolecule, removeVectorsByTag, setHoveredAtom } from "@/store";
 import { setRequestDrawScene } from "@/store/glRefSlice";
 import { triggerUpdate } from "@/store/moleculeMapUpdateSlice";
+import { dictionaryKey } from "@/store/dictionariesSlice";
 import type { MoleculeLigandRecord } from "@/store/moleculesSlice";
 import type { MoorhenMolecule } from "@/utils/MoorhenMolecule";
 import { MoleculeRepresentation, type RepresentationStyles } from "@/utils/Representation/MoorhenMoleculeRepresentation";
@@ -119,6 +120,18 @@ export const LigandListCard = (props: { molecules: MoorhenMolecule[] }) => {
         const resNames = ligand ? [ligand.resName] : [...new Set(ligandsOf(molecule).map(info => info.resName))];
         return resNames.filter(resName => missing.includes(resName));
     };
+    const dictionaries = useSelector((state: RootState) => state.dictionaries.loaded);
+    /**
+     * The ligand residue types of the row whose dictionary is a minimal description (atoms and bonds,
+     * no angles): the one read for that molecule if there is one, else the one read for every molecule
+     */
+    const minimalDictionary = (molecule: MoorhenMolecule, ligand?: MoleculeLigandRecord): string[] => {
+        const resNames = ligand ? [ligand.resName] : [...new Set(ligandsOf(molecule).map(info => info.resName))];
+        return resNames.filter(compId => {
+            const own = dictionaries[dictionaryKey({ compId, moleculeUid: molecule.uniqueId })];
+            return (own ?? dictionaries[dictionaryKey({ compId, moleculeUid: null })])?.minimal === true;
+        });
+    };
     const registerRow = useHoveredRowHighlight(store);
     // A ligand batch load adds molecules chunk after chunk: rendering every row for each chunk made
     // the load much slower with this panel open. The rows are rendered once it is done.
@@ -199,6 +212,7 @@ export const LigandListCard = (props: { molecules: MoorhenMolecule[] }) => {
                     molecule={entry.molecule}
                     ligand={entry.ligand}
                     noDictionary={noDictionary(entry.molecule, entry.ligand).join(", ")}
+                    minimalDictionary={minimalDictionary(entry.molecule, entry.ligand).join(", ")}
                     detail={orderKey === null ? undefined : ligandMetadataValue(entry, orderKey)}
                     isVisible={visible.has(entry.molecule.molNo)}
                     registerRow={registerRow}
@@ -367,12 +381,14 @@ const LigandListRow = memo(function LigandListRow(props: {
     ligand?: MoleculeLigandRecord;
     /** The ligand residue types with no dictionary, comma-separated; empty if none (a string, for memo) */
     noDictionary: string;
+    /** The ligand residue types whose dictionary has atoms and bonds only, comma-separated; empty if none */
+    minimalDictionary: string;
     /** Shown after the name: the value the list is sorted by (a score), if it is sorted by one */
     detail?: string;
     isVisible: boolean;
     registerRow: (uid: string, element: HTMLElement | null) => void;
 }) {
-    const { molecule, ligand, noDictionary, detail, isVisible, registerRow } = props;
+    const { molecule, ligand, noDictionary, minimalDictionary, detail, isVisible, registerRow } = props;
     const store = useStore<RootState>();
     const key = rowKey(molecule, ligand);
     const rowRef = useCallback((element: HTMLDivElement | null) => registerRow(key, element), [key, registerRow]);
@@ -418,9 +434,19 @@ const LigandListRow = memo(function LigandListRow(props: {
                     <span className="moorhen__ligand-list-row-title">
                         {noDictionary && (
                             <MoorhenTooltip tooltip={`No dictionary for ${noDictionary}: bonds are guessed, and it cannot be refined`}>
-                                <span className="moorhen__ligand-list-no-dictionary">
-                                    <MoorhenIcon moorhenSVG="MatSymWarning" className="moorhen__ligand-list-no-dictionary-icon" alt="Warning" />
+                                <span className="moorhen__ligand-list-dictionary-warning">
+                                    <MoorhenIcon moorhenSVG="MatSymWarning" className="moorhen__ligand-list-dictionary-warning-icon" alt="Warning" />
                                     No dictionary
+                                </span>
+                            </MoorhenTooltip>
+                        )}
+                        {minimalDictionary && (
+                            <MoorhenTooltip
+                                tooltip={`The dictionary for ${minimalDictionary} has bonds only (no angles, planes or chiral centres): enough to draw it, not to refine it. Load a full dictionary (from AceDRG) to refine.`}
+                            >
+                                <span className="moorhen__ligand-list-dictionary-warning">
+                                    <MoorhenIcon moorhenSVG="MatSymWarning" className="moorhen__ligand-list-dictionary-warning-icon" alt="Warning" />
+                                    Minimal dictionary
                                 </span>
                             </MoorhenTooltip>
                         )}
