@@ -2288,12 +2288,11 @@ describe('Testing molecules_container_js', () => {
         const status_2 = molecules_container.mutate_base(coordMolNo, '//N/2/C1\'', 'DT')
         expect(status_2).toBe(1)
         expect(molecules_container.get_residue_name(coordMolNo, 'N', 2, '')).toBe('DT')
-        // undo goes back one base change at a time
-        molecules_container.undo(coordMolNo)
-        expect(molecules_container.get_residue_name(coordMolNo, 'N', 2, '')).toBe('DG')
+        // No undo here: coot makes no backups (patches/coot-no-backups.patch), and undo is Moorhen's own
+        // (src/InstanceManager/StructureHistory.ts)
     })
 
-    test('replace_residue: SER to SEP with its dictionary, and undo', () => {
+    test('replace_residue: SER to SEP with its dictionary', () => {
         const coordMolNo = molecules_container.read_pdb('./5a3h.pdb')
         expect(molecules_container.get_residue_name(coordMolNo, 'A', 13, '')).toBe('SER')
         const nAtomsBefore = molecules_container.get_number_of_atoms(coordMolNo)
@@ -2315,10 +2314,8 @@ describe('Testing molecules_container_js', () => {
         const bonds = molecules_container.get_bonds_mesh(coordMolNo, 'COLOUR-BY-CHAIN-AND-DICTIONARY', false, 0.1, 1.0, 1)
         expect(bonds.vertices.size()).toBeGreaterThan(0)
         cleanUpVariables.push(bonds)
-
-        molecules_container.undo(coordMolNo)
-        expect(molecules_container.get_residue_name(coordMolNo, 'A', 13, '')).toBe('SER')
-        expect(molecules_container.get_number_of_atoms(coordMolNo)).toBe(nAtomsBefore)
+        // No undo here: coot makes no backups (patches/coot-no-backups.patch), and undo is Moorhen's own
+        // (src/InstanceManager/StructureHistory.ts)
     })
 })
 
