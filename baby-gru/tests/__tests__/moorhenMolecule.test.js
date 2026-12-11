@@ -249,6 +249,18 @@ describe("Testing MoorhenMolecule", () => {
         expect(molecule.ligands).toEqual([{"chainName": "B", "cid": "/1/B/1(LZA)", "modelName": "1", "resName": "LZA", "resNum": "1"}])
     })
 
+    test("addLigandOfType HOH adds a water without hydrogens", async () => {
+        const fileUrl_1 = path.join(__dirname, '..', 'test_data', '5a3h_no_ligand.pdb')
+        const molecule = new MoorhenMolecule(mockMoorhenInstance)
+        await molecule.loadToCootFromURL(fileUrl_1, 'mol-test')
+        const atom_count_1 = molecules_container.get_number_of_atoms(molecule.molNo)
+        const h_count_1 = molecules_container.get_number_of_hydrogen_atoms(molecule.molNo)
+
+        await molecule.addLigandOfType('HOH')
+        expect(molecules_container.get_number_of_atoms(molecule.molNo)).toBe(atom_count_1 + 1)
+        expect(molecules_container.get_number_of_hydrogen_atoms(molecule.molNo)).toBe(h_count_1)
+    })
+
     test("loadMissingMonomers", async () => {
         const fileUrl_1 = path.join(__dirname, '..', 'test_data', '5a3h.pdb')
         const molecule = new MoorhenMolecule(mockMoorhenInstance)

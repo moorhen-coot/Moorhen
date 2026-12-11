@@ -232,6 +232,26 @@ export const moorhenKeyPress = (
         return doShortCut(eigenFlip)
     }
 
+    else if (action === 'add_water' && !viewOnly) {
+        const addWater = async (): Promise<boolean> => {
+            // Add to the hovered molecule if shortcuts act on the hovered atom, otherwise to the
+            // molecule with the atom nearest the centre of the view.
+            let chosenMolecule: moorhen.Molecule = shortcutOnHoveredAtom ? hoveredAtom.molecule : null
+            if (!chosenMolecule) {
+                [chosenMolecule] = await getCentreAtom(molecules, commandCentre, store)
+            }
+            if (!chosenMolecule) {
+                dispatch(enqueueSnackbar({ message: "No model to add a water to", variant: "warning" }))
+                return true
+            }
+            if (showShortcutToast) dispatch(enqueueSnackbar({ message: "Add water", variant: "info" }))
+            await chosenMolecule.addLigandOfType("HOH")
+            dispatch(triggerUpdate(chosenMolecule.molNo))
+            return false
+        }
+        return addWater()
+    }
+
     else if (action === 'go_to_residue' && molecules.length > 0) {
         dispatch(setShownControl({ name: "goToResidue"}))
     }

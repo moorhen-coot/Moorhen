@@ -469,6 +469,7 @@ export const cloneBuffers = (displayBuffers:DisplayBuffer[], gl:WebGLRenderingCo
         theBuffer.atoms = oldBuffer.atoms ? oldBuffer.atoms.slice() : null
         //theBuffer.symmetryAtoms = { ...oldBuffer.symmetryAtoms }
         theBuffer.symmetryMatrices = oldBuffer.symmetryMatrices ? oldBuffer.symmetryMatrices.slice() : null
+        theBuffer.symmetryOperators = oldBuffer.symmetryOperators ? oldBuffer.symmetryOperators.slice() : []
         theBuffer.changeColourWithSymmetry = oldBuffer.changeColourWithSymmetry
         theBuffer.triangleIndexs = oldBuffer.triangleIndexs ? oldBuffer.triangleIndexs.slice() : null
         theBuffer.triangleVertices = oldBuffer.triangleVertices ? oldBuffer.triangleVertices.slice() : null
