@@ -1,77 +1,60 @@
 import localforage from "localforage";
 import { Dispatch, Store, UnknownAction } from "redux";
+import { v4 as uuidv4 } from "uuid";
 import React from "react";
 import { MoorhenWebComponent } from "@/WebComponent/MoorhenWebComponent";
-import { Preferences } from "./Preferences/MoorhenPreferences";
+import { makeWebGPUApi } from "@/WebGPUComponents/instanceApi";
+import type { WebGPUApi } from "@/WebGPUComponents/instanceApi";
 import type { MoorhenMenuSystem } from "@/components/menu-system/MenuSystem";
-import { MoorhenUiExtensions } from "./UiExtensions";
 import { addCustomRepresentation, removeCustomRepresentation, setOrigin } from "@/store";
-import { setCootInitialized, toggleCootCommandExit, toggleCootCommandStart } from "@/store/generalStatesSlice";
-import { setBusy, setGlobalInstanceReady } from "@/store/globalUISlice";
+import type { AppDispatch, MoorhenReduxStoreType } from "@/store/MoorhenReduxStore";
 import {
-    addObject,
-    emptyObjects,
-    removeObjectById,
-    removeObjectsByTag,
-    updateObject,
-    ThreeDObject
-} from "@/store/threeDObjectsSlice";
-import {
-    addVector,
-    emptyVectors,
-    removeVectorById,
-    removeVectorsByTag,
-    MoorhenVector
-} from "@/store/vectorsSlice";
-import {
+    MoorhenAnnotation,
     addAnnotation,
     emptyAnnotations,
     newAnnotation,
     removeAnnotationById,
     removeAnnotationsByTag,
     updateAnnotation,
-    MoorhenAnnotation
 } from "@/store/annotationsSlice";
-import { matchesTags, Tags } from "@/utils/tags";
-import { newVector } from "@/utils/vectorFactories";
-import {
-    newObjectOfType,
-    OBJECT_TYPES,
-    AllowedObjectKeys,
-    ThreeDObjectCreateParams
-} from "@/utils/threeDObjectFactories";
-import { v4 as uuidv4 } from "uuid";
+import type { LoadedDictionary } from "@/store/dictionariesSlice";
+import { setCootInitialized, toggleCootCommandExit, toggleCootCommandStart } from "@/store/generalStatesSlice";
+import { setBusy, setGlobalInstanceReady } from "@/store/globalUISlice";
+import { ThreeDObject, addObject, emptyObjects, removeObjectById, removeObjectsByTag, updateObject } from "@/store/threeDObjectsSlice";
+import { MoorhenVector, addVector, emptyVectors, removeVectorById, removeVectorsByTag } from "@/store/vectorsSlice";
 import { MoorhenMap, MoorhenMolecule } from "@/utils";
-import { autoOpenFiles } from "@/utils/FileLoading";
 import { batchLoadLigands } from "@/utils/BatchLigandLoading";
 import type { BatchLigandSource, BatchLoadLigandsOptions, BatchLoadLigandsResult } from "@/utils/BatchLigandLoading";
+import { autoOpenFiles } from "@/utils/FileLoading";
+import { ScreenRecorder } from "@/utils/MoorhenScreenRecorder";
+import { MoorhenTimeCapsule, backupSession } from "@/utils/MoorhenTimeCapsule";
 import { loadMtzMaps } from "@/utils/MtzLoading";
 import type { MtzMapRequest } from "@/utils/MtzLoading";
 import { MoleculeRepresentation } from "@/utils/Representation/MoorhenMoleculeRepresentation";
 import { runPictureWizard } from "@/utils/Representation/PictureWizard";
 import type { PictureWizardType } from "@/utils/Representation/PictureWizard";
-import { ScreenRecorder } from "@/utils/MoorhenScreenRecorder";
-import { MoorhenTimeCapsule, backupSession } from "@/utils/MoorhenTimeCapsule";
 import { INTERNAL_REPRESENTATION_STYLES } from "@/utils/Representation/RepresentationBuilder";
 import type { CreateRepresentationParams, PublicRepresentationStyles } from "@/utils/Representation/RepresentationBuilder";
+import { flushDictionaryRecords, readDictionary, splitDictionary } from "@/utils/dictionaries";
+import { Tags, matchesTags } from "@/utils/tags";
+import { AllowedObjectKeys, OBJECT_TYPES, ThreeDObjectCreateParams, newObjectOfType } from "@/utils/threeDObjectFactories";
 import { guid } from "@/utils/utils";
+import { newVector } from "@/utils/vectorFactories";
+import { type DefaultRepresentationStyle, setDefaultRepresentationStyle } from "../store/sceneSettingsSlice";
 import { moorhen } from "../types/moorhen";
 import { CommandCentre } from "./CommandCentre";
 import { WorkerWrapper } from "./CommandCentre/WorkerWrapper";
+import { MapDisplayDriver } from "./MapDisplayDriver";
 import { MoleculeRevisions } from "./MoleculeRevisions";
-import { StructureHistory } from "./StructureHistory";
+import { Preferences } from "./Preferences/MoorhenPreferences";
+import { initPreferencePersistence } from "./Preferences/PreferencePersistence";
 import { StoreExtension } from "./StoreExtension";
 import { startStoreSyncs } from "./StoreSync";
-import { MapDisplayDriver } from "./MapDisplayDriver";
+import { StructureHistory } from "./StructureHistory";
+import { MoorhenUiExtensions } from "./UiExtensions";
+import { MoorhenUserSceneManager } from "./UserSceneManager";
 import { makeMapRepresentationApi } from "./mapRepresentationApi";
 import type { MapRepresentationApi } from "./mapRepresentationApi";
-import { MoorhenUserSceneManager } from "./UserSceneManager";
-import { type DefaultRepresentationStyle, setDefaultRepresentationStyle } from "../store/sceneSettingsSlice";
-import { initPreferencePersistence } from "./Preferences/PreferencePersistence";
-import { makeWebGPUApi } from "@/WebGPUComponents/instanceApi";
-import type { WebGPUApi } from "@/WebGPUComponents/instanceApi";
-import type { AppDispatch, MoorhenReduxStoreType } from "@/store/MoorhenReduxStore";
-
 
 /**
  * What `MoorhenInstance.files.save` writes: a molecule as `"mmcif"` or `"pdb"` text, a map as the bytes of a
@@ -119,9 +102,7 @@ export type LoadFileOptions = {
 
 /** Where a {@link LoadFileSource} comes from: a URL to fetch, a `File`, or contents already in memory */
 export type LoadFileFrom =
-    | { url: string | URL; filename?: string }
-    | { file: File }
-    | { data: string | ArrayBuffer | ArrayBufferView; filename?: string };
+    { url: string | URL; filename?: string } | { file: File } | { data: string | ArrayBuffer | ArrayBufferView; filename?: string };
 
 /**
  * One file for `files.loadFiles`: where it comes from ({@link LoadFileFrom}), with either
@@ -155,6 +136,73 @@ export type StoredPreferences = {
     entries: { [label: string]: { version: number; value: unknown } };
 };
 
+/**
+ * One input of `files.loadFiles` or `dictionaries.add` as a `File`, with the options it came with: a URL is fetched
+ * (a path read from disk in Node), contents in memory are wrapped. Null, with a warning, if it cannot be had.
+ */
+const fileOfInput = async (
+    moorhenInstance: MoorhenInstance,
+    input: LoadFileInput
+): Promise<{ file: File; options?: LoadFileSettings } | null> => {
+    const getFileFromURL = async (url: string | URL, filename?: string): Promise<File | null> => {
+        const urlString = url instanceof URL ? url.toString() : url;
+        const finalFilename = filename || urlString.split(/[?#]/)[0].split("/").pop() || "downloaded_file";
+
+        // Handle Node.js file system paths or it bugs in testing
+        if (
+            typeof urlString === "string" &&
+            !urlString.startsWith("http") &&
+            !urlString.startsWith("blob:") &&
+            !urlString.startsWith("file://")
+        ) {
+            try {
+                // Try to import fs (will work in Node.js)
+                const fs = await import("fs");
+                const fsPromises = fs.promises;
+                const fileBuffer = await fsPromises.readFile(urlString);
+                const blob = new Blob([fileBuffer]);
+                return new File([blob], finalFilename, { type: blob.type });
+            } catch (err) {
+                // fs not available or file not found, fall back to fetch
+                console.log("Could not read file from filesystem, trying fetch...", err);
+            }
+        }
+        const response = await fetch(urlString);
+        // Skip a failed download rather than passing an empty file to Coot
+        if (!response.ok) {
+            const message = `Could not fetch ${finalFilename} (${response.status} ${response.statusText})`;
+            console.warn(`${message} from ${urlString}`);
+            moorhenInstance.snackbar.enqueueSnackbar({ message, variant: "warning" });
+            return null;
+        }
+        const blob = await response.blob();
+        return new File([blob], finalFilename, { type: blob.type });
+    };
+
+    // The input as a File, with the options it came with
+    if (input instanceof File) {
+        return { file: input };
+    }
+    if (typeof input === "string" || input instanceof URL) {
+        const file = await getFileFromURL(input);
+        return file ? { file } : null;
+    }
+    if (input && typeof input === "object") {
+        const { visible, isDifference, name, uniqueId, maps } = input;
+        const options: LoadFileSettings = { visible, isDifference, name, uniqueId, maps };
+        let file: File | null = null;
+        if ("file" in input) {
+            file = input.file;
+        } else if ("url" in input) {
+            file = await getFileFromURL(input.url, input.filename);
+        } else if ("data" in input) {
+            file = new File([input.data as BlobPart], input.filename || "data");
+        }
+        return file ? { file, options } : null;
+    }
+    console.warn("Unrecognized file input, expected a File, a string, a URL or a { url | file | data } object:", input);
+    return null;
+};
 
 /**
  * MoorhenInstance is the key public API entry point for the whole application.
@@ -302,7 +350,8 @@ export class MoorhenInstance extends StoreExtension {
                 this.moleculesToCatchUp.clear();
                 for (const molecule of molecules) {
                     // Removed since, or not in the worker (any more)
-                    if (this.getMolecule(molecule.uniqueId) !== molecule || typeof molecule.molNo !== "number" || molecule.molNo < 0) continue;
+                    if (this.getMolecule(molecule.uniqueId) !== molecule || typeof molecule.molNo !== "number" || molecule.molNo < 0)
+                        continue;
                     try {
                         if (molecule.gemmiStructureStale) {
                             await molecule.updateAtoms();
@@ -510,7 +559,7 @@ export class MoorhenInstance extends StoreExtension {
         store: MoorhenReduxStoreType,
         dispatch: AppDispatch,
         onUserPreferencesChange?: (key: string, value: unknown) => void
-    ): (() => void) {
+    ): () => void {
         if (this.preferencesUnsubscribe) {
             this.preferencesUnsubscribe();
         }
@@ -671,70 +720,8 @@ export class MoorhenInstance extends StoreExtension {
              *   ] },
              * ]);
              */
-            async loadFiles(
-                files: LoadFileInput | LoadFileInput[] | FileList,
-                origin?: string
-            ): Promise<LoadFilesResult> {
-                const getFileFromURL = async (url: string | URL, filename?: string): Promise<File | null> => {
-                    const urlString = url instanceof URL ? url.toString() : url;
-                    const finalFilename = filename || urlString.split(/[?#]/)[0].split("/").pop() || "downloaded_file";
-
-                    // Handle Node.js file system paths or it bugs in testing
-                    if (
-                        typeof urlString === "string" &&
-                        !urlString.startsWith("http") &&
-                        !urlString.startsWith("blob:") &&
-                        !urlString.startsWith("file://")
-                    ) {
-                        try {
-                            // Try to import fs (will work in Node.js)
-                            const fs = await import("fs");
-                            const fsPromises = fs.promises;
-                            const fileBuffer = await fsPromises.readFile(urlString);
-                            const blob = new Blob([fileBuffer]);
-                            return new File([blob], finalFilename, { type: blob.type });
-                        } catch (err) {
-                            // fs not available or file not found, fall back to fetch
-                            console.log("Could not read file from filesystem, trying fetch...", err);
-                        }
-                    }
-                    const response = await fetch(urlString);
-                    // Skip a failed download rather than passing an empty file to Coot
-                    if (!response.ok) {
-                        const message = `Could not fetch ${finalFilename} (${response.status} ${response.statusText})`;
-                        console.warn(`${message} from ${urlString}`);
-                        moorhenInstance.snackbar.enqueueSnackbar({ message, variant: "warning" });
-                        return null;
-                    }
-                    const blob = await response.blob();
-                    return new File([blob], finalFilename, { type: blob.type });
-                };
-
-                // Each input as a File, with the options it came with
-                const toFile = async (input: LoadFileInput): Promise<{ file: File; options?: LoadFileSettings } | null> => {
-                    if (input instanceof File) {
-                        return { file: input };
-                    }
-                    if (typeof input === "string" || input instanceof URL) {
-                        const file = await getFileFromURL(input);
-                        return file ? { file } : null;
-                    }
-                    if (input && typeof input === "object") {
-                        const { visible, isDifference, name, uniqueId, maps } = input;
-                        const options: LoadFileSettings = { visible, isDifference, name, uniqueId, maps };
-                        let file: File | null = null;
-                        if ("file" in input) {
-                            file = input.file;
-                        } else if ("url" in input) {
-                            file = await getFileFromURL(input.url, input.filename);
-                        } else if ("data" in input) {
-                            file = new File([input.data as BlobPart], input.filename || "data");
-                        }
-                        return file ? { file, options } : null;
-                    }
-                    console.warn("Unrecognized file input, expected a File, a string, a URL or a { url | file | data } object:", input);
-                    return null;
-                };
+            async loadFiles(files: LoadFileInput | LoadFileInput[] | FileList, origin?: string): Promise<LoadFilesResult> {
+                const toFile = (input: LoadFileInput) => fileOfInput(moorhenInstance, input);
 
                 const inputs: LoadFileInput[] =
                     typeof FileList !== "undefined" && files instanceof FileList
@@ -860,6 +847,22 @@ export class MoorhenInstance extends StoreExtension {
                 (uniqueID: string, options: { format: "mmcif" | "pdb" }): Promise<string>;
                 (uniqueID: string, options: { format: "map" }): Promise<Uint8Array>;
                 (uniqueID: string, options?: { format?: SaveFormat }): Promise<string | Uint8Array>;
+            },
+
+            /**
+             * Whether a molecule's atoms changed since it was last read from a file: loaded, replaced with `replace`,
+             * or restored from a session or backup. Undoing every change makes it false again, and so does
+             * `replace`. A molecule made in Moorhen (a monomer, a copy) is unmodified until its atoms change.
+             *
+             * @param uniqueID - The unique ID of the molecule, as returned by `loadFiles`.
+             * @returns Whether the molecule changed. Throws if there is no molecule with that unique ID.
+             * @example
+             * const changed = instance.getMoleculeList().filter(molecule => instance.files.isModified(molecule.uniqueId));
+             */
+            isModified(uniqueID: string): boolean {
+                const molecule = moorhenInstance.getMolecule(uniqueID);
+                if (!molecule) throw new Error(`No molecule with uniqueID ${uniqueID}`);
+                return molecule.isModified;
             },
 
             /**
@@ -995,6 +998,73 @@ export class MoorhenInstance extends StoreExtension {
                 return () => {
                     delete filesLoadedCallbacks[callbackUID];
                 };
+            },
+        };
+    }
+
+    /**
+     * The ligand dictionaries of the instance: the restraints Moorhen and Coot use for residue types, and what is
+     * saved with structures (`files.save`) and sessions. One list for the instance (.roadmaps/ligand-dictionaries.md),
+     * whatever loaded each dictionary: this API, a dictionary file given to `loadFiles`, the menus, the monomer library.
+     */
+    public get dictionaries() {
+        const moorhenInstance = this;
+        const execWhenReady = this.execWhenReady.bind(this);
+
+        return {
+            /**
+             * Load a ligand dictionary: register it for every molecule, those loaded now and those loaded later, or
+             * for one molecule only. No molecule is made from it (giving a dictionary file to `files.loadFiles`
+             * makes one per compound).
+             *
+             * Molecules that contain one of its residue types are drawn again with it. A dictionary for a residue
+             * type already registered for the same molecules replaces it.
+             *
+             * @param source - The dictionary: a URL (string or `URL`), a `File`, or `{ url }`, `{ file }` or
+             * `{ data }` (its text), as `files.loadFiles` takes them. `filename` names where it came from.
+             * @param options.molecule - The unique ID of the one molecule to register it for; every molecule if
+             * left out.
+             * @returns A promise that resolves to the residue types (comp_id) the dictionary defines, and rejects if
+             * it cannot be read, holds no dictionary, or there is no such molecule.
+             * @example
+             * await instance.dictionaries.add(`${jobUrl}/LIG.cif`);
+             * await instance.dictionaries.add({ data: dictionaryText, filename: "LIG.cif" }, { molecule: moleculeID });
+             */
+            async add(source: LoadFileInput, options: { molecule?: string } = {}): Promise<string[]> {
+                return execWhenReady(async () => {
+                    const molecule = options.molecule === undefined ? null : moorhenInstance.getMolecule(options.molecule);
+                    if (molecule === undefined) throw new Error(`No molecule with uniqueID ${options.molecule}`);
+                    const read = await fileOfInput(moorhenInstance, source);
+                    if (!read) throw new Error("Could not read the dictionary");
+                    const text = await read.file.text();
+                    const compIds = splitDictionary(text).map(([compId]) => compId);
+                    if (compIds.length === 0) throw new Error(`${read.file.name} holds no ligand dictionary (no data_comp_ block)`);
+
+                    await readDictionary(moorhenInstance, text, molecule, read.file.name);
+                    // Kept on the molecules it is for, as the menus do (fragments and xPID read it there), and drawn
+                    // again: their bonds depend on it
+                    const types = new Set(compIds);
+                    const users = (molecule ? [molecule] : moorhenInstance.getMoleculeList()).filter(
+                        user => user === molecule || user.ligands?.some(ligand => types.has(ligand.resName))
+                    );
+                    for (const user of users) user.cacheLigandDict(text);
+                    if (molecule) await molecule.refreshMissingDictionaries();
+                    await Promise.all(users.map(user => user.redraw()));
+                    return compIds;
+                });
+            },
+
+            /**
+             * The ligand dictionaries loaded, one per residue type (comp_id) and scope: `moleculeUid` is null for a
+             * dictionary registered for every molecule, else the molecule it is for. `content` is that residue
+             * type's block, `source` where it came from (a file name, "monomer library"...).
+             * @returns A copy of the list.
+             * @example
+             * const forEveryMolecule = instance.dictionaries.list().filter(dictionary => dictionary.moleculeUid === null);
+             */
+            list(): LoadedDictionary[] {
+                flushDictionaryRecords(moorhenInstance.store);
+                return structuredClone(Object.values(moorhenInstance.store.getState().dictionaries.loaded));
             },
         };
     }
@@ -1218,9 +1288,7 @@ export class MoorhenInstance extends StoreExtension {
                 params: P & { [Key in Exclude<keyof P, AllowedObjectKeys<P>>]: never }
             ): string | null {
                 if (!params || !(OBJECT_TYPES as readonly string[]).includes(params.type)) {
-                    console.warn(
-                        `3D object type "${params?.type}" is not one of ${OBJECT_TYPES.join(", ")}.`
-                    );
+                    console.warn(`3D object type "${params?.type}" is not one of ${OBJECT_TYPES.join(", ")}.`);
                     return null;
                 }
                 // The default first, then the caller's fields over the top, then a fresh id
@@ -1228,7 +1296,7 @@ export class MoorhenInstance extends StoreExtension {
                 const object = {
                     ...newObjectOfType(params.type),
                     ...params,
-                    uniqueId: uuidv4()
+                    uniqueId: uuidv4(),
                 } as ThreeDObject;
                 moorhenInstance.dispatch(addObject(object));
                 return object.uniqueId;
@@ -1314,7 +1382,7 @@ export class MoorhenInstance extends StoreExtension {
                 const count = this.list(tags).length;
                 moorhenInstance.dispatch(removeObjectsByTag(tags));
                 return count;
-            }
+            },
         };
     }
 
@@ -1449,7 +1517,7 @@ export class MoorhenInstance extends StoreExtension {
                 const count = this.list(tags).length;
                 moorhenInstance.dispatch(removeVectorsByTag(tags));
                 return count;
-            }
+            },
         };
     }
 
@@ -1558,7 +1626,7 @@ export class MoorhenInstance extends StoreExtension {
                 const count = this.list(tags).length;
                 moorhenInstance.dispatch(removeAnnotationsByTag(tags));
                 return count;
-            }
+            },
         };
     }
 
@@ -1589,7 +1657,7 @@ export class MoorhenInstance extends StoreExtension {
             get defaultStyle(): DefaultRepresentationStyle {
                 return moorhenInstance.store.getState().sceneSettings.defaultRepresentationStyle;
             },
-            
+
             /**
              * Get a representation by its unique ID, searching across all molecules.
              * @param uniqueID - The unique identifier of the representation.
@@ -1710,10 +1778,12 @@ export class MoorhenInstance extends StoreExtension {
                 if (!molecule) {
                     return [];
                 }
-                const representations = moorhenInstance.store.getState().molecules.customRepresentations.filter(
-                    (rep: MoleculeRepresentation) => rep.parentMolecule.uniqueId === molecule.uniqueId)
+                const representations = moorhenInstance.store
+                    .getState()
+                    .molecules.customRepresentations.filter(
+                        (rep: MoleculeRepresentation) => rep.parentMolecule.uniqueId === molecule.uniqueId
+                    );
                 return representations;
-        
             },
 
             /**
@@ -1733,7 +1803,6 @@ export class MoorhenInstance extends StoreExtension {
                     representation.parentMolecule.removeRepresentation(representationUid); //it's a bit roundabout way but it works
                     moorhenInstance.dispatch(removeCustomRepresentation(representation));
                     return true;
-
                 }
                 return false;
             },
@@ -1973,8 +2042,6 @@ export class MoorhenInstance extends StoreExtension {
     }
 
     // ================= Molecules changed callbacks =================
-
-    
 
     private _moleculeChangedCallbacks: { [callbackUID: string]: { applyTo: string; callback: (moleculeUID: string) => void } } = {};
 
