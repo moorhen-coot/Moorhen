@@ -59,6 +59,7 @@ import { moorhen } from "../types/moorhen";
 import { CommandCentre } from "./CommandCentre";
 import { WorkerWrapper } from "./CommandCentre/WorkerWrapper";
 import { MoleculeRevisions } from "./MoleculeRevisions";
+import { StructureHistory } from "./StructureHistory";
 import { StoreExtension } from "./StoreExtension";
 import { startStoreSyncs } from "./StoreSync";
 import { MapDisplayDriver } from "./MapDisplayDriver";
@@ -197,6 +198,14 @@ export class MoorhenInstance extends StoreExtension {
      * through the worker queue, edits on the main thread through `molecule.editStructureRecord`.
      */
     public readonly moleculeRevisions = new MoleculeRevisions<MoorhenMolecule>();
+    /**
+     * What undo and redo step through: the changes made to the atoms of the instance's molecules, in the order
+     * they were made, each kept as the residues it changed. See {@link StructureHistory}.
+     * @example
+     * await instance.structureHistory.undo();              // the last change, of whichever molecule
+     * await instance.structureHistory.redo(moleculeUid);   // the last change undone on one molecule
+     */
+    public readonly structureHistory = new StructureHistory(this);
     private _menuSystem: MoorhenMenuSystem;
     private _uiExtensions = new MoorhenUiExtensions();
     private ready: boolean = false;
@@ -366,7 +375,11 @@ export class MoorhenInstance extends StoreExtension {
         this._commandCentre = commandCentre;
         this.commandCentreRef.current = commandCentre;
         this._workerCommand = new WorkerWrapper(this.commandCentre);
-        this._workerCommand.onMoleculesChanged = molNos => this.moleculeRevisions.changedInWorker(molNos);
+        this._workerCommand.onMoleculesChanged = (molNos, commands) => {
+            // Before the change is recorded: the history names the step it makes of it from these
+            this.structureHistory.noteCommands(commands);
+            this.moleculeRevisions.changedInWorker(molNos);
+        };
         // A molecule whose gemmi structure was edited is sent to the worker ahead of the next command, whatever
         // the command: the worker then never answers from atoms older than the molecule's
         this._workerCommand.beforeCommand = () =>
@@ -2252,6 +2265,8 @@ export class MoorhenInstance extends StoreExtension {
         this.storeSyncsUnsubscribe = null;
         this._mapDisplay?.stop();
         this._mapDisplay = null;
+        // Its steps are kept in the wasm heap, which outlives the instance
+        this.structureHistory.clear();
         if (this._commandCentre) {
             this.commandCentre.close();
             this._commandCentre = undefined;

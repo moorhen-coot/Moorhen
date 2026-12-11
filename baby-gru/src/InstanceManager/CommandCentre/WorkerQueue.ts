@@ -134,9 +134,9 @@ export class WorkerQueue {
     /**
      * Called with the worker's numbers of the molecules whose atoms a command changed (its `changesMolecules`; for a
      * command list, those of all its commands), once the worker has replied. Set by the instance, which raises the
-     * molecules' revisions.
+     * molecules' revisions. `commands` says which command changed which molecule, for the history to name its steps.
      */
-    onMoleculesChanged: ((molNos: number[]) => void) | null = null;
+    onMoleculesChanged: ((molNos: number[], commands: { molNo: number; command: string }[]) => void) | null = null;
 
     /**
      * Called when something is about to be queued, before it is: what it queues itself is sent first. Not called
@@ -289,12 +289,15 @@ export class WorkerQueue {
             if (reported) return;
             reported = true;
             const molNos = new Set<number>();
+            const changes: { molNo: number; command: string }[] = [];
             commands.forEach(kwargs =>
                 kwargs.changesMolecules?.forEach(molNo => {
-                    if (typeof molNo === "number" && molNo >= 0) molNos.add(molNo);
+                    if (typeof molNo !== "number" || molNo < 0) return;
+                    molNos.add(molNo);
+                    changes.push({ molNo, command: kwargs.command });
                 })
             );
-            if (molNos.size > 0) this.onMoleculesChanged?.([...molNos]);
+            if (molNos.size > 0) this.onMoleculesChanged?.([...molNos], changes);
         };
     }
 

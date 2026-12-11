@@ -388,6 +388,13 @@ getgsl() {
 #                                         makes an undo backup and remakes the atom
 #                                         selection after mutate_by_overlap() has deleted
 #                                         and added atoms (Moorhen's "Mutate to: Other...")
+#   coot-no-backups.patch                 not for upstream: a molecule makes no backup for
+#                                         coot's undo() and redo(), which Moorhen does not use
+#                                         (its own history: baby-gru/src/InstanceManager/
+#                                         StructureHistory.ts). Each backup was the whole
+#                                         molecule written to a file at every modification;
+#                                         set_make_backups() did not turn them off, its flag is
+#                                         not read by make_backup().
 #
 # Each patch is the diff of the pull request named beside it, less the files that
 # the pull request adds (#439 adds a test program, api/test-thread-limits.cc). A
@@ -401,7 +408,7 @@ getgsl() {
 # patch whose changes are already upstream is reported as "already applied", but
 # unapplycootpatches would then reverse those upstream changes whenever another
 # patch has left the tree modified.
-coot_patches="coot-thread-limits.patch coot-fit-ligand-map-reference.patch coot-carbohydrate-bonds.patch coot-hbonds-ignore-hydrogens.patch coot-contact-dots-env-atoms.patch coot-em-map-data-range.patch coot-replace-residue-status.patch"
+coot_patches="coot-thread-limits.patch coot-fit-ligand-map-reference.patch coot-carbohydrate-bonds.patch coot-hbonds-ignore-hydrogens.patch coot-contact-dots-env-atoms.patch coot-em-map-data-range.patch coot-replace-residue-status.patch coot-no-backups.patch"
 
 applycootpatches() {
     for p in $coot_patches; do

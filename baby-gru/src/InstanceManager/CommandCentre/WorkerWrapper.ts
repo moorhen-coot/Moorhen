@@ -22,7 +22,7 @@
 import type { libcootApi } from "@/types/libcoot";
 import type { privateer } from "@/types/privateer";
 import type { MapUnitCellGrid } from "@/WebGPUComponents/mapContour/mapContourBox";
-import { throwIfCootFailed } from "./CootCommandError";
+import { throwIfCootFailed, throwIfModelNotReplaced } from "./CootCommandError";
 import type { WorkerResponse } from "./MoorhenCommandCentre";
 import { WorkerQueue } from "./WorkerQueue";
 import type { WorkerCommandOptions } from "./WorkerQueue";
@@ -680,13 +680,18 @@ export class WorkerWrapper extends WorkerQueue {
         return this.runCoot({ command: "read_coords_string", commandArgs: [coordData, name], returnType: "status" }, true, options);
     }
 
-    /** Replace a molecule's model by the one in a coordinates string. Journalled by default. */
+    /**
+     * Replace a molecule's model by the one in a coordinates string. Journalled by default.
+     * @throws {CootCommandError} if Coot did not take the new model (it could not read the string): the molecule
+     * keeps its atoms.
+     */
     async replace_molecule_by_model_from_string(imol: number, coordData: string, options?: WorkerCommandOptions): Promise<void> {
-        return this.runCoot(
+        const status: number = await this.runCoot(
             { command: "replace_molecule_by_model_from_string", commandArgs: [imol, coordData], returnType: "status", changesMolecules: [imol] },
             true,
             options
         );
+        throwIfModelNotReplaced(status);
     }
 
     /** The molecule as PDB file contents */
@@ -709,10 +714,9 @@ export class WorkerWrapper extends WorkerQueue {
         return this.runCoot({ command: "set_use_gemmi", commandArgs: [useGemmi], returnType: "status" }, true, options);
     }
 
-    /** Whether Coot keeps backups of molecules for its own undo */
-    async set_make_backups(makeBackups: boolean, options?: WorkerCommandOptions): Promise<void> {
-        return this.runCoot({ command: "set_make_backups", commandArgs: [makeBackups], returnType: "status" }, false, options);
-    }
+    // Coot's undo, redo and set_make_backups have no method here: undo and redo are Moorhen's own
+    // (InstanceManager/StructureHistory.ts), and Coot is built to make no backup of a molecule
+    // (patches/coot-no-backups.patch), which set_make_backups never turned off.
 
     /**
      * Convert a small-molecule CIF to an mmCIF model and its dictionary. Journalled by default.
@@ -1091,16 +1095,6 @@ export class WorkerWrapper extends WorkerQueue {
             true,
             options
         );
-    }
-
-    /** Undo the last change Coot backed up for a molecule. Journalled by default. */
-    async undo(imol: number, options?: WorkerCommandOptions): Promise<number> {
-        return this.runCoot({ command: "undo", commandArgs: [imol], returnType: "status", changesMolecules: [imol] }, true, options);
-    }
-
-    /** Redo a molecule's last undone change. Journalled by default. */
-    async redo(imol: number, options?: WorkerCommandOptions): Promise<number> {
-        return this.runCoot({ command: "redo", commandArgs: [imol], returnType: "status", changesMolecules: [imol] }, true, options);
     }
 
     // ---- Fitting and refinement ----

@@ -167,19 +167,14 @@ export const moorhenKeyPress = (
     }
 
     else if ((action === 'undo' || action === 'redo') && !viewOnly) {
-        const selectedMolNo = commandCentre.history.lastModifiedMolNo()
-        const selectedMolecule = molecules.find(molecule => molecule.molNo === selectedMolNo)
-        let promise: Promise<void>
-        if(!selectedMolecule) {
-            return true
-        } else if (action === 'undo') {
-            promise = selectedMolecule.undo()
-        } else {
-            promise = selectedMolecule.redo()
-        }
-        promise.then(_ => {
-            dispatch( triggerUpdate(selectedMolecule.molNo) )
-        })
+        // The last change made, or undone, of whichever molecule: the instance's history has them in order
+        const history = moorhenInstance.structureHistory
+        const step = action === 'undo' ? history.undo() : history.redo()
+        step.then(async changedMolecule => {
+            if (!changedMolecule) return
+            await changedMolecule.redraw()
+            dispatch( triggerUpdate(changedMolecule.molNo) )
+        }).catch(err => console.error(`Could not ${action}`, err))
         return false
     }
 

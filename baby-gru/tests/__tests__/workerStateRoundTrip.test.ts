@@ -30,7 +30,6 @@ const KNOWN_LOST: Record<string, string> = {
     "Geman-McClure alpha": "phase 2",
     "map weight": "phase 2",
     "extra restraints": "phase 6",
-    undo: "undo-snapshots.md",
 };
 
 let first: CloudInstance;
@@ -46,7 +45,7 @@ const atomLines = (pdb: string) => pdb.split("\n").filter(line => line.startsWit
 const rounded = (value: number, digits = 3) => Number(value.toFixed(digits));
 
 /**
- * The questions, in order: those that change the worker (undo, a refinement) come last. Each answer is plain
+ * The questions, in order: those that change the worker (a refinement) come last. Each answer is plain
  * data, compared with toEqual.
  */
 const questions: [name: string, ask: (instance: MoorhenInstance) => Promise<unknown>][] = [
@@ -90,16 +89,6 @@ const questions: [name: string, ask: (instance: MoorhenInstance) => Promise<unkn
     [
         "extra restraints",
         async instance => JSON.stringify(await instance.workerCommand.get_extra_restraints_mesh(instance.getMoleculeList()[0].molNo, 0)).length,
-    ],
-    // How many atoms an undo brings back (the last edit deleted a residue). Coot's undo returns 0 either way.
-    [
-        "undo",
-        async instance => {
-            const { molNo } = instance.getMoleculeList()[0];
-            const before = atomLines(await instance.workerCommand.molecule_to_PDB_string(molNo)).length;
-            await instance.workerCommand.undo(molNo, { journal: false });
-            return atomLines(await instance.workerCommand.molecule_to_PDB_string(molNo)).length - before;
-        },
     ],
     // 1 when the worker has a map to refine against, 0 when it has none (which map it has cannot be asked)
     [
@@ -150,7 +139,6 @@ test("a restored session answers as the session it was saved from, except for wh
     const loaded = atomLines(await workerCommand.molecule_to_PDB_string(model.molNo)).length;
 
     // ---- Edits ----
-    await workerCommand.set_make_backups(true);
     await workerCommand.flipPeptide_cid(model.molNo, "//A/20/C", "");
     await workerCommand.delete_using_cid(model.molNo, "//A/50", "LITERAL");
     await model.redraw();
@@ -196,7 +184,6 @@ test("a restored session answers as the session it was saved from, except for wh
         "active map": "map",
         "refinement map": 1,
     });
-    expect(saved.undo).toBeGreaterThan(0);
     expect(saved["missing dictionaries"]).not.toContain("BGC");
     expect(saved["extra restraints"]).toBeGreaterThan(restored["extra restraints"] as number);
 

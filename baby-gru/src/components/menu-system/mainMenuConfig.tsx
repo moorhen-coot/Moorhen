@@ -3,6 +3,7 @@ import { MoorhenSVG } from "../icons";
 import { ModalComponentProps, ModalKey } from "../interface-base/ModalBase/ModalsContainer";
 import { SidePanelIDs } from "../panels";
 import { MoorhenDevMenu } from "./MoorhenDevMenu";
+import { MoorhenStructureHistoryMenu } from "./StructureHistoryMenu";
 import "./main-menu.css";
 
 export type Icon = { icon: MoorhenSVG; iconSrc?: never } | { icon?: never; iconSrc: string };
@@ -69,7 +70,16 @@ export const MainMenu: MainMenuMap = {
         menu: "edit",
         align: 2,
     },
+    // The changes made to the molecules' atoms, to undo and redo (InstanceManager/StructureHistory.ts)
     3: {
+        type: "jsx",
+        label: "History",
+        ariaLabel: "History Menu",
+        icon: `MatSymHistory`,
+        component: <MoorhenStructureHistoryMenu />,
+        align: 3,
+    },
+    4: {
         type: "sub-menu",
         ariaLabel: "Calculate Menu",
         label: "Calculate",
@@ -77,7 +87,7 @@ export const MainMenu: MainMenuMap = {
         menu: "calculate",
         align: 3,
     },
-    4: {
+    5: {
         type: "sub-menu",
         ariaLabel: "View Menu",
         label: "View",
@@ -85,7 +95,7 @@ export const MainMenu: MainMenuMap = {
         menu: "view",
         align: 6,
     },
-    5: {
+    6: {
         type: "sub-menu",
         ariaLabel: "Validation Menu",
         label: "Validation",
@@ -94,35 +104,35 @@ export const MainMenu: MainMenuMap = {
         align: 3,
     },
     // The ligand menu's items are at the top of the Ligands panel (and still in the "ligand" submenu)
-    6: {
+    7: {
         type: "panel",
         label: "Ligands",
         ariaLabel: "Open Ligands Panel",
         icon: `ligand`,
         panel: "ligands",
     },
-    7: {
+    8: {
         type: "panel",
         label: "Models",
         ariaLabel: "Open Models Panel",
         icon: `menuModels`,
         panel: "models",
     },
-    8: {
+    9: {
         type: "panel",
         label: "Maps",
         ariaLabel: "Open Maps Panel",
         icon: `menuMaps`,
         panel: "maps",
     },
-    9: {
+    10: {
         type: "sub-menu",
         label: "Map Tools",
         icon: `MatSymConstruction`,
         menu: "map-tools",
         align: 12,
     },
-    10: {
+    11: {
         type: "sub-menu",
         ariaLabel: "Preferences Menu",
         label: "Preferences",
@@ -130,7 +140,7 @@ export const MainMenu: MainMenuMap = {
         menu: "preferences",
         align: -2,
     },
-    11: {
+    12: {
         type: "sub-menu",
         ariaLabel: "Help Menu",
         label: "Help",
@@ -138,7 +148,7 @@ export const MainMenu: MainMenuMap = {
         menu: "help",
         align: 17,
     },
-    12: {
+    13: {
         type: "jsx",
         label: "Dev tools",
         ariaLabel: "Developer Tools Menu",

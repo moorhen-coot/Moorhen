@@ -1284,7 +1284,16 @@ class molecules_container_js : public molecules_container_t {
             return imol;
         }
 
-        void replace_molecule_by_model_from_string (int imol, const std::string &pdb_string) {
+        // 1 when the molecule's model is now the one in the string, 0 when it is not (the molecule keeps its atoms).
+        //
+        // Coot's replace_molecule_by_model_from_file() returns nothing, and when it cannot read the file it leaves the
+        // molecule as it was. It gives the molecule a new mmdb::Manager only when the read succeeds, and makes it
+        // while the old one still exists, so the new one is never at the old one's address: the molecule having
+        // another Manager afterwards is the sign that the atoms were taken. Not the number of atoms, which a change
+        // need not alter (atoms moved), nor the atoms themselves, which Coot is free to renumber.
+        int replace_molecule_by_model_from_string (int imol, const std::string &pdb_string) {
+            if (!is_valid_model_molecule(imol)) return 0;
+            const mmdb::Manager *before = get_mol(imol);
             std::string file_name = generate_rand_str(32);
             if (pdb_string.find("data_") == 0) {
                 file_name += ".mmcif";
@@ -1294,6 +1303,8 @@ class molecules_container_js : public molecules_container_t {
             write_text_file(file_name, pdb_string);
             molecules_container_t::replace_molecule_by_model_from_file(imol, file_name);
             remove_file(file_name);
+            const mmdb::Manager *after = get_mol(imol);
+            return (after != nullptr && after != before) ? 1 : 0;
         }
 
         generic_3d_lines_bonds_box_t make_exportable_environment_bond_box(int imol, const std::string &chainID, int resNo,  const std::string &altLoc, float distanceCutoff) {

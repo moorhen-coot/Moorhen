@@ -2334,6 +2334,20 @@ export interface VectorAtomInfo extends ClassHandle, Iterable<AtomInfo> {
   set(_0: number, _1: AtomInfo): boolean;
 }
 
+export interface StructureRecordDiff extends ClassHandle {
+  changed: boolean;
+  whole: boolean;
+  residues_changed: number;
+  residues_added: number;
+  residues_removed: number;
+  get first_residue(): string;
+  set first_residue(value: EmbindString);
+  get last_residue(): string;
+  set last_residue(value: EmbindString);
+  residue_count(): number;
+  atom_count(): number;
+}
+
 export type array_native_double_9 = [ number, number, number, number, number, number, number, number, number ];
 
 export type array_int_3 = [ number, number, number ];
@@ -2816,7 +2830,9 @@ interface EmbindModule {
   get_pdb_string_from_gemmi_struct(_0: Structure): string;
   get_mmcif_string_from_gemmi_struct(_0: Structure): string;
   structure_record(_0: Structure): Structure;
-  replace_structure_record(_0: Structure, _1: Structure): boolean;
+  StructureRecordDiff: {};
+  replace_structure_record(_0: Structure, _1: Structure): StructureRecordDiff;
+  apply_structure_record_diff(_0: Structure, _1: StructureRecordDiff): StructureRecordDiff;
   document_dictionaries(_0: cifDocument): string;
   structure_is_ligand(_0: Structure): boolean;
   read_structure_from_string(_0: EmbindString, _1: EmbindString): Structure;

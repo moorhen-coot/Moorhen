@@ -547,7 +547,19 @@ GlobWalk
     function("get_pdb_string_from_gemmi_struct",&get_pdb_string_from_gemmi_struct);
     function("get_mmcif_string_from_gemmi_struct",&get_mmcif_string_from_gemmi_struct);
     function("structure_record",&structure_record);
+    class_<StructureRecordDiff>("StructureRecordDiff")
+    .property("changed",&StructureRecordDiff::changed)
+    .property("whole",&StructureRecordDiff::whole)
+    .property("residues_changed",&StructureRecordDiff::residues_changed)
+    .property("residues_added",&StructureRecordDiff::residues_added)
+    .property("residues_removed",&StructureRecordDiff::residues_removed)
+    .property("first_residue",&StructureRecordDiff::first_residue)
+    .property("last_residue",&StructureRecordDiff::last_residue)
+    .function("residue_count",&StructureRecordDiff::residue_count)
+    .function("atom_count",&StructureRecordDiff::atom_count)
+    ;
     function("replace_structure_record",&replace_structure_record);
+    function("apply_structure_record_diff",&apply_structure_record_diff);
     function("write_structure",&write_structure, allow_raw_pointers());
     function("structure_residue_names",&structure_residue_names);
     function("document_dictionaries",&document_dictionaries);

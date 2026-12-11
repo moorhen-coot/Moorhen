@@ -1,6 +1,6 @@
 import { shallowEqual, useDispatch, useSelector, useStore } from "react-redux";
 import { matchesTags, SOURCE_XPID, TAG_MOLECULE, TAG_SOURCE } from "../../../utils/tags";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { RootState, removeVectors } from "@/store";
 import { useCommandCentre, useMoorhenInstance, usePaths } from "../../../InstanceManager";
 import { isDarkBackground } from "../../../WebGLgComponents/webGLUtils";
@@ -210,13 +210,28 @@ export const MoleculeCard = (props: MoleculeCardProps) => {
         }
     };
 
+    // Whether the instance's history has a change of this molecule to undo, or one undone to redo
+    const structureHistory = useMoorhenInstance().structureHistory;
+    const subscribeToHistory = useCallback((listener: () => void) => structureHistory.subscribe(listener), [structureHistory]);
+    const canUndo = useSyncExternalStore(subscribeToHistory, () => structureHistory.canUndo(props.molecule.uniqueId));
+    const canRedo = useSyncExternalStore(subscribeToHistory, () => structureHistory.canRedo(props.molecule.uniqueId));
+
+    // An undo that fails is logged, as from the keyboard and the History menu, and the panels are refreshed either way
     const handleUndo = async () => {
-        await props.molecule.undo();
+        try {
+            await props.molecule.undo();
+        } catch (err) {
+            console.error(`Could not undo the last change of ${props.molecule.name}`, err);
+        }
         dispatch(triggerUpdate(props.molecule.molNo));
     };
 
     const handleRedo = async () => {
-        await props.molecule.redo();
+        try {
+            await props.molecule.redo();
+        } catch (err) {
+            console.error(`Could not redo the last change undone of ${props.molecule.name}`, err);
+        }
         dispatch(triggerUpdate(props.molecule.molNo));
     };
 
@@ -305,8 +320,8 @@ export const MoleculeCard = (props: MoleculeCardProps) => {
             icon={isVisible ? `MatSymVisibility` : `MatSymVisibilityOff`}
             tooltip="Toggle visibility"
         />,
-        <MoorhenButton key="undo" size="accordion" onClick={handleUndo} type="icon-only" icon="MatSymUndo" tooltip="Undo" />,
-        <MoorhenButton key="redo" size="accordion" onClick={handleRedo} type="icon-only" icon="MatSymRedo" tooltip="Redo" />,
+        <MoorhenButton key="undo" size="accordion" onClick={handleUndo} disabled={!canUndo} type="icon-only" icon="MatSymUndo" tooltip="Undo" />,
+        <MoorhenButton key="redo" size="accordion" onClick={handleRedo} disabled={!canRedo} type="icon-only" icon="MatSymRedo" tooltip="Redo" />,
         <MoorhenButton
             key="center"
             size="accordion"

@@ -51,3 +51,14 @@ export const throwIfCootFailed = (reply: WorkerResponse, kwargs: cootCommandKwar
         throw new CootCommandError(commandName(kwargs), reply.data.consoleMessage);
     }
 };
+
+/**
+ * Throw a {@link CootCommandError} unless `replace_molecule_by_model_from_string` reports that the molecule took the
+ * new model (status 1). Coot reads the coordinates without saying whether it could: when it cannot, the molecule
+ * keeps its atoms and the command still succeeds, so the status is all there is to go on (wasm_src/moorhen-wrappers-helpers.h).
+ */
+export const throwIfModelNotReplaced = (status: unknown): void => {
+    if (status !== 1) {
+        throw new CootCommandError("replace_molecule_by_model_from_string", "Coot could not read the coordinates: the molecule keeps its atoms");
+    }
+};
