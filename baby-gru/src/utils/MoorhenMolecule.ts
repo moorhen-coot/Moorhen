@@ -575,6 +575,7 @@ export class MoorhenMolecule {
         if (this.adaptativeBondsEnabled) {
             this.adaptativeBondsRepresentation.drawSymmetry();
         }
+        this.store.dispatch(setRequestDrawScene(true));
     }
 
     /**
@@ -591,6 +592,9 @@ export class MoorhenMolecule {
             if (this.adaptativeBondsEnabled) {
                 this.adaptativeBondsRepresentation.drawSymmetry();
             }
+            // The mates only change the buffers' matrices: ask for a frame, or they show at the next
+            // redraw something else triggers (a mouse move), not as the radius slider moves
+            this.store.dispatch(setRequestDrawScene(true));
         };
         if (fetchSymMatrix) {
             // A fetch squashed by a newer one stops here, and resolves once the newer one has drawn
