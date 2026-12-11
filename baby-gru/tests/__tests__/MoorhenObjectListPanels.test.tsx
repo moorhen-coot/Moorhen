@@ -9,7 +9,7 @@ import "./testUtils";
 import { createMoorhenStore } from "@/store/MoorhenReduxStore";
 import { addVector, labelScreenOffsetOf, setVectorVisible, updateVector } from "@/store/vectorsSlice";
 import { addObject, setObjectVisible, updateObject } from "@/store/threeDObjectsSlice";
-import type { Matrix4x4 } from "@/store/threeDObjectsSlice";
+import type { ArcObject, Matrix4x4 } from "@/store/threeDObjectsSlice";
 import { isTransient } from "@/utils/tags";
 import { SelectClickedObject } from "@/components/webMG/SelectObject";
 import { MOORHEN_3D_OBJECT_TAG_KIND } from "@/utils/enums";
@@ -25,7 +25,7 @@ import { applyAtomLabelDefaults, atomLabelText, toggleAtomLabel } from "@/WebGLg
 import { newArcObject, newCubeObject, newSphereObject } from "@/utils/threeDObjectFactories";
 import { vectorEnds, vectorLengthLabel } from "@/WebGLgComponents/vectorsDraw";
 import { getThreeDObjectsLabelBuffers } from "@/WebGLgComponents/threeDObjectsDraw";
-import { angleArc, angleBetweenVectors, arcLabelOffset } from "@/utils/vectorAngles";
+import { ARC_END_GAP, angleArc, angleBetweenVectors, arcLabelOffset } from "@/utils/vectorAngles";
 import { newClickedVector, newMeasureVector, revealVectorsPanel } from "@/WebGLgComponents/mgWebGLParts/measureVectors";
 import { removeSidePanelTab, setShownSidePanel } from "@/store/globalUISlice";
 import { MoorhenMenuSystem } from "@/components/menu-system/MenuSystem";
@@ -468,14 +468,16 @@ describe("angle arcs", () => {
         return v.map(c => c / l) as P;
     };
 
-    test("an angle's arc is at the shared atom, from one vector round to the other", () => {
+    test("an angle's arc is at the shared atom, from one vector round to the other, stopping just short of each", () => {
         const arc = angleArc([[1, 1, 1], [3, 1, 1]], [[1, 1, 1], [1, 1, 5]]);
         expect(arc.kind).toBe("angle");
         expect(arc.origin).toEqual([1, 1, 1]);
-        expect(arc.sweepDegrees).toBeCloseTo(90);
         expect(arc.radius).toBeCloseTo(0.7);
-        expect(arc.orientation.slice(0, 3).map(c => c + 0)).toEqual([1, 0, 0]);
-        arcEnd(arc).forEach((c, i) => expect(c).toBeCloseTo([0, 0, 1][i]));
+        // ARC_END_GAP along the arc off each end.
+        const gap = ARC_END_GAP / 0.7;
+        expect(arc.sweepDegrees).toBeCloseTo(90 - (2 * gap * 180) / Math.PI);
+        [Math.cos(gap), 0, Math.sin(gap)].forEach((c, i) => expect(arc.orientation[i]).toBeCloseTo(c));
+        arcEnd(arc).forEach((c, i) => expect(c).toBeCloseTo([Math.sin(gap), 0, Math.cos(gap)][i]));
         // Its label just outside the middle of the arc, halfway between the two.
         const out = 1.4 * 0.7 * Math.SQRT1_2;
         arcLabelOffset(arc.orientation, arc.radius, arc.sweepDegrees).forEach((c, i) => expect(c).toBeCloseTo([out, 0, out][i]));
@@ -484,10 +486,11 @@ describe("angle arcs", () => {
     test("an arc object's label goes mid-sweep just outside it, and follows a change of its size", () => {
         const store = createMoorhenStore();
         const arc = angleArc([[1, 1, 1], [3, 1, 1]], [[1, 1, 1], [1, 1, 5]]);
-        const object = { ...newArcObject(), uniqueId: "a", origin: arc.origin, orientation: arc.orientation as Matrix4x4, major_radius: 1, sweep_angle: 90, label: "90.0°", labelOffset: [9, 9, 9] as [number, number, number] };
+        const object = { ...newArcObject(), uniqueId: "a", origin: arc.origin, orientation: arc.orientation as Matrix4x4, major_radius: 1, sweep_angle: arc.sweepDegrees, label: "90.0°", labelOffset: [9, 9, 9] as [number, number, number] };
         store.dispatch(addObject(object));
         const out = 1.4 * Math.SQRT1_2;
-        expect(getThreeDObjectsLabelBuffers(store)[0].label).toMatchObject({ text: "90.0°" });
+        // Standing centred on its point, over the middle of the sweep.
+        expect(getThreeDObjectsLabelBuffers(store)[0].label).toMatchObject({ text: "90.0°", anchorX: 0.5 });
         const at = (buffer: { label: { x: number; y: number; z: number } }) => [buffer.label.x, buffer.label.y, buffer.label.z];
         at(getThreeDObjectsLabelBuffers(store)[0]).forEach((c, i) => expect(c).toBeCloseTo([1 + out, 1, 1 + out][i]));
         store.dispatch(updateObject({ ...object, major_radius: 2 }));
@@ -500,7 +503,7 @@ describe("angle arcs", () => {
         store.dispatch(addObject({ ...newSphereObject(), uniqueId: "h", label: "hidden", visible: false }));
         store.dispatch(addObject({ ...newSphereObject(), uniqueId: "n" }));
         const labels = getThreeDObjectsLabelBuffers(store);
-        expect(labels.map(buffer => buffer.label)).toEqual([expect.objectContaining({ text: "hi", x: 1, y: 2, z: 4 })]);
+        expect(labels.map(buffer => buffer.label)).toEqual([expect.objectContaining({ text: "hi", x: 1, y: 2, z: 4, anchorX: 0 })]);
     });
 
     test("a dihedral's arc goes round the middle bond, from the first vector's side to the last's", () => {
@@ -540,7 +543,10 @@ describe("angle arcs", () => {
             fireEvent.click(b);
         });
         expect(arcs()).toHaveLength(1);
-        expect(arcs()[0]).toMatchObject({ type: "arc", sweep_angle: 90, locked: true, minor_radius: 0.08, label: "90.0°" });
+        expect(arcs()[0]).toMatchObject({ type: "arc", locked: true, minor_radius: 0.08, label: "90.0°" });
+        // Short of the two vectors at both ends.
+        expect((arcs()[0] as ArcObject).sweep_angle).toBeLessThan(90);
+        expect((arcs()[0] as ArcObject).sweep_angle).toBeGreaterThan(45);
         expect(chips("3d-object-chip")).toHaveLength(0);
         act(() => {
             fireEvent.click(b);
@@ -570,7 +576,8 @@ describe("angle arcs", () => {
         expect(store.getState().globalUI.shownSidePanel).toBe("vectors");
         const objects = store.getState().threeDObjects.objects;
         expect(objects).toHaveLength(1);
-        expect(objects[0]).toMatchObject({ type: "arc", sweep_angle: 90, label: "90.0°" });
+        expect(objects[0]).toMatchObject({ type: "arc", label: "90.0°" });
+        expect((objects[0] as ArcObject).sweep_angle).toBeLessThan(90);
         expect(objects[0].locked).toBeFalsy();
         expect(isTransient(objects[0])).toBe(false);
         // The scene's, but cleared with the measures by "c".
@@ -693,6 +700,29 @@ describe("label offset", () => {
         });
         click("Apply");
         expect(store.getState().vectors.vectorsList[0].labelScreenOffsetDistance).toBeCloseTo(0.3);
+    });
+
+    test("the label can be put on the other side of its vector, keeping its distance", () => {
+        const store = renderPanel(<MoorhenVectorsPanel />);
+        act(() => {
+            store.dispatch(addVector(newVector({ uniqueId: "v", coordsMode: "points", labelMode: "middle", labelText: "x" })));
+        });
+        press(chips("vector-chip")[0], "Edit");
+        const side = () => screen.getByLabelText("Label on the other side") as HTMLInputElement;
+        expect(side().checked).toBe(false);
+        act(() => {
+            fireEvent.click(side());
+        });
+        expect(side().checked).toBe(true);
+        // The distance shown stays positive; a new one keeps the side.
+        const input = screen.getByLabelText("Label offset:") as HTMLInputElement;
+        expect(Number(input.value)).toBeCloseTo(0.3);
+        act(() => {
+            fireEvent.change(input, { target: { value: "0.5" } });
+            fireEvent.blur(input);
+        });
+        click("Apply");
+        expect(store.getState().vectors.vectorsList[0].labelScreenOffsetDistance).toBeCloseTo(-0.5);
     });
 });
 

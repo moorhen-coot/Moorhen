@@ -14,7 +14,8 @@ const degrees = (radians: number) => (radians * 180) / Math.PI;
 /** Two vectors as the four atoms of a torsion: p1-p2 is a, p3-p4 is b, p2 and p3 the ends facing each other. */
 const torsionPoints = (a: Segment, b: Segment): [Point, Point, Point, Point] => {
     const nearest = (seg: Segment, other: Segment) =>
-        Math.min(distance(seg[1], other[0]), distance(seg[1], other[1])) <= Math.min(distance(seg[0], other[0]), distance(seg[0], other[1]));
+        Math.min(distance(seg[1], other[0]), distance(seg[1], other[1])) <=
+        Math.min(distance(seg[0], other[0]), distance(seg[0], other[1]));
     const [p1, p2] = nearest(a, b) ? a : [a[1], a[0]];
     const [p4, p3] = nearest(b, a) ? b : [b[1], b[0]];
     return [p1, p2, p3, p4];
@@ -100,6 +101,20 @@ const arcFrame = (x: Point, to: Point): number[] | null => {
     return [...ux, 0, ...uy, 0, ...uz, 0, 0, 0, 0, 1];
 };
 
+/**
+ * How far an angle's arc stops short of each of its two vectors, along the arc (Å): clear of the
+ * vector's tube and of the arc's own (0.08 Å).
+ */
+export const ARC_END_GAP = 0.15;
+
+/** An arc frame and sweep with `gap` (radians) cut off each end: the middle stays where it was. */
+const trimmedArc = (orientation: number[], sweepDegrees: number, gap: number) => {
+    const [c, s] = [Math.cos(gap), Math.sin(gap)];
+    const x = [0, 1, 2].map(i => c * orientation[i] + s * orientation[4 + i]);
+    const y = [0, 1, 2].map(i => -s * orientation[i] + c * orientation[4 + i]);
+    return { orientation: [...x, 0, ...y, 0, ...orientation.slice(8)], sweepDegrees: sweepDegrees - (2 * gap * 180) / Math.PI };
+};
+
 export const angleArc = (a: Segment, b: Segment): AngleArc | null => {
     const measured = angleBetweenVectors(a, b);
     if (!measured) return null;
@@ -108,14 +123,19 @@ export const angleArc = (a: Segment, b: Segment): AngleArc | null => {
         let vertex: Point = a[0];
         let armA: Point = a[1];
         let armB: Point = b[1];
-        for (const i of [0, 1]) for (const j of [0, 1]) if (distance(a[i], b[j]) < SAME_POINT) [vertex, armA, armB] = [a[i], a[1 - i], b[1 - j]];
+        for (const i of [0, 1])
+            for (const j of [0, 1]) if (distance(a[i], b[j]) < SAME_POINT) [vertex, armA, armB] = [a[i], a[1 - i], b[1 - j]];
         const u = sub(armA, vertex);
         const v = sub(armB, vertex);
         const orientation = arcFrame(u, v);
         if (!orientation) return null;
         // Inside the shorter arm, so the arc sits between the two.
         const radius = 0.35 * Math.min(length(u), length(v));
-        return { kind: "angle", origin: vertex, orientation, radius, sweepDegrees: measured.degrees };
+        // Short of both vectors, so it does not run into them; at most a quarter of a small angle
+        // off each end, so some arc is left.
+        const sweep = (measured.degrees * Math.PI) / 180;
+        const gap = Math.min(ARC_END_GAP / radius, sweep / 4);
+        return { kind: "angle", origin: vertex, radius, ...trimmedArc(orientation, measured.degrees, gap) };
     }
 
     const [p1, p2, p3, p4] = torsionPoints(a, b);

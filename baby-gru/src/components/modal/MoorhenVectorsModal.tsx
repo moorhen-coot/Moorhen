@@ -1,18 +1,18 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useEffect, useRef, useState } from "react";
-import { newVector } from "../../utils/vectorFactories";
+import type { RootState } from "../../store/MoorhenReduxStore";
 import { addVector, labelScreenOffsetOf, removeVector, updateVector } from "../../store/vectorsSlice";
 import type { MoorhenVector, VectorsArrowMode, VectorsCoordMode, VectorsDrawMode, VectorsLabelMode } from "../../store/vectorsSlice";
-import type { RootState } from "../../store/MoorhenReduxStore";
 import { modalKeys } from "../../utils/enums";
 import { convertRemToPx, convertViewtoPx } from "../../utils/utils";
+import { newVector } from "../../utils/vectorFactories";
 import { MoorhenNumberInput, MoorhenSelect, MoorhenTextInput, MoorhenToggle } from "../inputs";
-import { POSITION_STEP } from "./Moorhen3DObjectsModal";
 import { MoorhenButton, MoorhenColourPicker } from "../inputs";
+import { MoorhenCidAndMoleculeSelect } from "../inputs/Cid/CidAndMoleculeSelect";
 import { MoorhenStack } from "../interface-base";
 import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/DraggableModalBase";
-import { MoorhenCidAndMoleculeSelect } from "../inputs/Cid/CidAndMoleculeSelect";
 import { MoorhenVectorsPanel } from "../panels/SidePanels/ObjectPanels";
+import { POSITION_STEP } from "./Moorhen3DObjectsModal";
 import type { ObjectEditorProps } from "./Moorhen3DObjectsModal";
 
 /**
@@ -216,16 +216,25 @@ export const MoorhenVectors = (props: ObjectEditorProps = {}) => {
                     />
                 )}
                 {theVector.labelMode !== "none" && (
+                    // How far, here; which side, by the toggle below (the offset's sign).
                     <MoorhenNumberInput
-                        value={labelScreenOffsetOf(theVector)}
+                        value={Math.abs(labelScreenOffsetOf(theVector))}
                         type="number"
                         label="Label offset:"
                         tooltip="How far the label stands off the vector in Å, whichever way it is turned, so it zooms with it (0: on it)"
                         decimalDigits={2}
                         setValue={val => {
                             const n = Number(val);
-                            if (Number.isFinite(n) && n >= 0) updateVector_({ labelScreenOffsetDistance: n });
+                            const side = labelScreenOffsetOf(theVector) < 0 ? -1 : 1;
+                            if (Number.isFinite(n) && n >= 0) updateVector_({ labelScreenOffsetDistance: side * n });
                         }}
+                    />
+                )}
+                {theVector.labelMode !== "none" && labelScreenOffsetOf(theVector) !== 0 && (
+                    <MoorhenToggle
+                        label="Label on the other side"
+                        checked={labelScreenOffsetOf(theVector) < 0}
+                        onChange={() => updateVector_({ labelScreenOffsetDistance: -labelScreenOffsetOf(theVector) })}
                     />
                 )}
                 <MoorhenNumberInput

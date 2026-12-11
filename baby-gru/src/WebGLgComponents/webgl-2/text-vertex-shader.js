@@ -3,7 +3,7 @@ var text_instanced_vertex_shader_source = `#version 300 es\n
     in vec4 aVertexColour; // Unused
     in vec3 aVertexNormal; // Unused
     in vec2 aVertexTexture; // Instance coords in big texture
-    in vec3 size; // Instance relative x,y(and z) scaling
+    in vec3 size; // Instance x, y scaling; z = how much of the width lies left of the point (0: its left edge there, 0.5: centred)
     in vec3 offset; // Instance 3D position
     in vec4 textureOffsets; // Instance place in big texture
     in vec4 screenOffset; // xyz = linked world-space vector, w = gap from it, in model units (Å)
@@ -20,6 +20,7 @@ var text_instanced_vertex_shader_source = `#version 300 es\n
     void main(void) {
 
       vec3 textOffset = size * aVertexPosition;
+      textOffset.x -= size.z * size.x;
 
       if (screenOffset.w != 0.0) {
         vec4 originClip = uPMatrix * uMVMatrix * vec4(offset, 1.0);
@@ -31,7 +32,8 @@ var text_instanced_vertex_shader_source = `#version 300 es\n
         textOffset = size * (aVertexPosition - vec3(0.5, 0.5, 0.0));
         // The gap is in model units (Å), so it grows and shrinks with the atoms as the view zooms;
         // the text's own half-extent stays in screen terms, as the text does.
-        textOffset.xy += perpendicular * (screenOffset.w / pixelZoom + labelHalfExtent);
+        // A negative gap puts the label on the other side, as far off.
+        textOffset.xy += perpendicular * sign(screenOffset.w) * (abs(screenOffset.w) / pixelZoom + labelHalfExtent);
       }
 
       vec4 theVert = vec4(offset,1.0)+uMVINVMatrix*vec4(pixelZoom*textOffset,1.0);

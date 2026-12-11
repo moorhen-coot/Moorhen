@@ -954,7 +954,8 @@ const TEXT_CORNERS = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(1.0
 fn vs_text(@builtin(vertex_index) vertex: u32, @location(0) offset: vec3f, @location(1) size: vec3f,
            @location(2) texOffsets: vec4f, @location(3) screenOffset: vec4f) -> TextOut {
     let corner = TEXT_CORNERS[vertex];
-    var textOffset = size * vec3f(corner, 0.0);
+    // size.z: how much of the width lies left of the point (0: its left edge there, 0.5: centred).
+    var textOffset = size * vec3f(corner, 0.0) - vec3f(size.z * size.x, 0.0, 0.0);
     // Placed beside a world-space vector rather than at the point: across it on the screen.
     if (screenOffset.w != 0.0) {
         let toClip = frame.projection * frame.view;
@@ -965,7 +966,9 @@ fn vs_text(@builtin(vertex_index) vertex: u32, @location(0) offset: vec3f, @loca
         let halfExtent = 0.5 * (abs(perpendicular.x) * size.x + abs(perpendicular.y) * size.y);
         textOffset = size * (vec3f(corner, 0.0) - vec3f(0.5, 0.5, 0.0));
         // The gap in model units (Å), zooming with the atoms; the half-extent in screen terms, as the text.
-        textOffset = vec3f(textOffset.xy + perpendicular * (screenOffset.w / text.params.x + halfExtent), textOffset.z);
+        // A negative gap puts the label on the other side, as far off.
+        let away = sign(screenOffset.w) * (abs(screenOffset.w) / text.params.x + halfExtent);
+        textOffset = vec3f(textOffset.xy + perpendicular * away, textOffset.z);
     }
     // uMVINVMatrix (the inverse view rotation) times the offset: screen axes in model space.
     let p = text.params.x * textOffset;

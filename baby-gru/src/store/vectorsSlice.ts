@@ -64,7 +64,9 @@ export interface MoorhenVector {
     labelFontSize?: number;
     /**
      * How far the label stands off the vector, in Å - so the gap grows and shrinks with the
-     * vector as the view zooms - at right angles to it on screen however the view turns (0: on it). Absent: DEFAULT_MIDDLE_LABEL_OFFSET for a middle label, which would
+     * vector as the view zooms - at right angles to it on screen however the view turns (0: on it).
+     * Positive is to the left of the vector as it points across the screen, negative to the right:
+     * the sign flips the label to the other side. Absent: DEFAULT_MIDDLE_LABEL_OFFSET for a middle label, which would
      * otherwise sit on its own vector, and 0 for one at an end. See labelScreenOffsetOf.
      */
     labelScreenOffsetDistance?: number;

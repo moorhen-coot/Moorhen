@@ -529,6 +529,7 @@ export class TextCanvasTexture {
             screenOffsetVectorY,
             screenOffsetVectorZ,
             screenOffsetDistance,
+            textObject.anchorX ?? 0.0,
         ].join("_");
     }
 
@@ -543,6 +544,9 @@ export class TextCanvasTexture {
         const screenOffsetKey = this.getScreenOffsetKey(textObject);
         let key = textObject.text+"_"+textObject.x+"_"+textObject.y+"_"+textObject.z+"_"+textObject.font+"_"+screenOffsetKey
         if(uuid) key += "-"+uuid;
+        // How much of its width lies left of its point: 0 (the default) puts its bottom-left corner
+        // there, 0.5 its bottom centre. Ignored for a label set off a vector, which is centred.
+        const anchorX = textObject.anchorX ?? 0.0;
 
         const fontSize = parseInt(textObject.font);
         const x = textObject.x;
@@ -572,7 +576,7 @@ export class TextCanvasTexture {
         // height. t[4], when present, is how much smaller than its font the string had to be
         // rasterised (addTextToBigTexture), made up here.
         const magnify = t[4] ?? 1.0;
-        const s = [48 * (t[2]-t[0]) * (this.canvasBig.width / this.canvasBig.height) * magnify, 48 * (t[3]-t[1]) * magnify, 1.0];
+        const s = [48 * (t[2]-t[0]) * (this.canvasBig.width / this.canvasBig.height) * magnify, 48 * (t[3]-t[1]) * magnify, anchorX];
         this.bigTextureTexOrigins.push(o);
         this.bigTextureTexOffsets.push([t[0], t[2]-t[0], t[1], t[3]-t[1]]);
         this.bigTextureScalings.push(s)

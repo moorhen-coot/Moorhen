@@ -264,7 +264,9 @@ export const getThreeDObjectsLabelBuffers = (store: Store<RootState>): any[] => 
         .map(obj => {
             // An arc's label sits mid-sweep, just outside it: wherever its size, sweep and turn put it.
             const [dx, dy, dz] = obj.type === "arc" ? arcLabelOffset(obj.orientation, obj.major_radius, obj.sweep_angle) : (obj.labelOffset ?? [0, 0, 0])
-            return { label: { font: fontPx, text: obj.label, x: obj.origin[0] + dx, y: obj.origin[1] + dy, z: obj.origin[2] + dz }, uuid: guid() }
+            // An arc's label stands on its point, centred: so it sits over the middle of the sweep.
+            const anchorX = obj.type === "arc" ? 0.5 : 0
+            return { label: { font: fontPx, text: obj.label, x: obj.origin[0] + dx, y: obj.origin[1] + dy, z: obj.origin[2] + dz, anchorX }, uuid: guid() }
         })
 }
 
