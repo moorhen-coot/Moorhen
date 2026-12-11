@@ -95,3 +95,17 @@ describe("a map slice's state", () => {
         expect(handleTargetOf(store.getState())).toMatchObject({ kind: "mapSlice", representationId: "a", centre: [1, 2, 3], extent: 6, turnable: true });
     });
 });
+
+describe("handles on a transient object", () => {
+    it("none for a new object's draft: its editor sets where it is", async () => {
+        const { addObject } = await import("../../src/store/threeDObjectsSlice");
+        const { newSphereObject } = await import("../../src/utils/threeDObjectFactories");
+        const store = createMoorhenStore();
+        store.dispatch(addObject({ ...newSphereObject(), uniqueId: "d", tags: { source: "draft" } }));
+        store.dispatch(setSelectedThreeDObject("d"));
+        expect(handleTargetOf(store.getState())).toBeNull();
+        store.dispatch(addObject({ ...newSphereObject(), uniqueId: "s" }));
+        store.dispatch(setSelectedThreeDObject("s"));
+        expect(handleTargetOf(store.getState())).not.toBeNull();
+    });
+});

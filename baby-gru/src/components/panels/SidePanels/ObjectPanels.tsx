@@ -45,6 +45,7 @@ import {
     SOURCE_NEF,
     SOURCE_VECTOR_ANGLE,
     SOURCE_XPID,
+    TAG_PANEL,
     TAG_SOURCE,
     isTransient,
 } from "../../../utils/tags";
@@ -159,6 +160,11 @@ export const MoorhenVectorsPanel = () => {
     );
 
     // The angle the two selected vectors make, drawn as an arc between them while they are selected.
+    // Read from the atoms, so worked out again when a molecule changes.
+    useSelector((state: RootState) => state.moleculeMapUpdate.moleculeUpdate);
+    // This panel's arc only: the Vectors modal shows the same panel, with an arc of its own.
+    const panelId = useId();
+    const ownArc = { [TAG_SOURCE]: SOURCE_VECTOR_ANGLE, [TAG_PANEL]: panelId };
     const pickedEnds =
         picked.length === 2
             ? picked
@@ -171,7 +177,7 @@ export const MoorhenVectorsPanel = () => {
     const arcLabel = measured ? `${measured.degrees.toFixed(1)}°` : "";
     const arcKey = arc ? JSON.stringify(arc) + arcLabel : "";
     useEffect(() => {
-        dispatch(removeObjectsByTag({ [TAG_SOURCE]: SOURCE_VECTOR_ANGLE }));
+        dispatch(removeObjectsByTag(ownArc));
         if (arc) {
             dispatch(
                 addObject({
@@ -183,7 +189,7 @@ export const MoorhenVectorsPanel = () => {
                     sweep_angle: arc.sweepDegrees,
                     colour: "#ffd000ff",
                     locked: true,
-                    tags: { [TAG_SOURCE]: SOURCE_VECTOR_ANGLE },
+                    tags: ownArc,
                     label: arcLabel,
                     labelOffset: arc.labelOffset,
                 })
@@ -192,7 +198,8 @@ export const MoorhenVectorsPanel = () => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [arcKey]);
     // Gone with the panel, whose selection it shows.
-    useEffect(() => () => void dispatch(removeObjectsByTag({ [TAG_SOURCE]: SOURCE_VECTOR_ANGLE })), [dispatch]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    useEffect(() => () => void dispatch(removeObjectsByTag(ownArc)), [dispatch, panelId]);
 
     let summary: React.ReactNode = vectors.length > 1 ? "Select two vectors for the angle or dihedral between them" : null;
     if (picked.length === 2) {

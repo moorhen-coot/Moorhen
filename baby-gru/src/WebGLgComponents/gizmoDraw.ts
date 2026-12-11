@@ -4,6 +4,7 @@ import {
 import { IDENTITY_ORIENTATION, createMeshInstances } from './meshInstancing'
 import { ThreeDObject, centreOfObject, extentOfObject, hasOrientation } from '../store/threeDObjectsSlice'
 import { MOORHEN_GIZMO_TAG_KIND } from '../utils/enums'
+import { isTransient } from '../utils/tags'
 import { RootState } from '@/store'
 import { Store } from '@reduxjs/toolkit'
 import { selectMapRepresentation } from '../store/mapRepresentationsSlice'
@@ -224,8 +225,8 @@ export const handleTargetOf = (state: RootState): HandleTarget | null => {
     // A locked object offers no handles. Selecting one still works - you can look at it, centre
     // on it and read its properties - but there is nothing to drag, because its geometry follows
     // from whatever owns it rather than from where the user last left it.
-    // Nor does a hidden one: there would be handles round nothing.
-    if (!object || object.locked || object.visible === false) {
+    // Nor a hidden one, nor a transient one (a draft: its editor sets where it is).
+    if (!object || object.locked || object.visible === false || isTransient(object)) {
         return null
     }
     return { kind: 'object', object, centre: centreOfObject(object), extent: extentOfObject(object), turnable: hasOrientation(object) }

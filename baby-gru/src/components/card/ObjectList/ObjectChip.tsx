@@ -35,7 +35,7 @@ export type ObjectChipProps = {
     selected?: boolean;
     /** Its editor is open, in the edit button's popover. */
     editing?: boolean;
-    /** Owned by something else: offered no edit. */
+    /** Owned by something else: offered no edit, and no delete. */
     locked?: boolean;
     /** A click on the chip itself (not its buttons): select it, or let it go. */
     onSelect?: () => void;
@@ -150,7 +150,9 @@ export const ObjectChip = (props: ObjectChipProps) => {
                         type="icon-only"
                         size="accordion"
                         icon="MatSymDelete"
-                        tooltip="Delete"
+                        // Its owner keeps it, as "Delete all" does.
+                        disabled={props.locked}
+                        tooltip={props.locked ? "Drawn by something else, which keeps it: not deleted here" : "Delete"}
                         ariaLabel="Delete"
                         onClick={stop(props.onDelete)}
                     />

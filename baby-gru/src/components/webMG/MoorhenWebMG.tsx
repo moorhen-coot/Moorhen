@@ -7,9 +7,6 @@ import { MGWebGL } from '../../WebGLgComponents/mgWebGL';
 import { buildBuffers, appendOtherData, } from '../../WebGLgComponents/buildBuffers'
 import { getVectorsBuffers } from '../../WebGLgComponents/vectorsDraw'
 import { getAnnotationLabels } from '../../WebGLgComponents/annotationsDraw'
-import { removeAnnotationsByTag } from '../../store/annotationsSlice'
-import { SOURCE_ATOM_LABEL, SOURCE_CLICKED_ARROW, SOURCE_MEASURE, TAG_SOURCE } from '../../utils/tags'
-import { removeVectorsByTag } from '../../store/vectorsSlice'
 import { getThreeDObjectsBuffers, getThreeDObjectsLabelBuffers } from '../../WebGLgComponents/threeDObjectsDraw'
 import { getGizmoBuffers } from '../../WebGLgComponents/gizmoDraw'
 import { currentRadius } from '../../utils/Representation/mapRepresentationData'
@@ -159,7 +156,6 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
     const clipEnd = useSelector((state: moorhen.State) => state.sceneSettings.clipEnd)
     const updateSwitch = useSelector((state: moorhen.State) => state.glRef.envUpdate.switch)
     const clearLabelsSwitch = useSelector((state: moorhen.State) => state.glRef.clearLabels.switch)
-    const clearLabelsSwitchSeenRef = useRef<boolean | null>(null)
     const requestDrawSceneCount = useSelector((state: moorhen.State) => state.glRef.requestDrawScene.count)
     const labelBuffers = useSelector((state: moorhen.State) => state.glRef.labelBuffers)
 
@@ -908,22 +904,13 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
 
     useEffect(() => {
         if (glRef !== null && typeof glRef !== 'function' && glRef.current) {
-            // A measure or arrow half made is let go (the measures themselves go below).
+            // A measure or arrow half made is let go. The measures, arrows and atom labels
+            // themselves are records, removed by the clear shortcut alone (MoorhenKeyboardPress):
+            // resetting the view also flips this switch, and must keep them.
             glRef.current.measureEnds = []
             glRef.current.measurePointsArray = []
             glRef.current.clearMeasureCylinderBuffers()
             glRef.current.drawScene()
-        }
-        // The atom labels (annotations), the measures and the clicked arrows (vectors made with
-        // m / v + click): only on a flip, as on mount there is nothing to clear, and a scene restored
-        // before the view mounted would lose them. Vectors made in the panel stay.
-        if (clearLabelsSwitchSeenRef.current !== clearLabelsSwitch) {
-            if (clearLabelsSwitchSeenRef.current !== null) {
-                dispatch(removeAnnotationsByTag({ [TAG_SOURCE]: SOURCE_ATOM_LABEL }))
-                dispatch(removeVectorsByTag({ [TAG_SOURCE]: SOURCE_MEASURE }))
-                dispatch(removeVectorsByTag({ [TAG_SOURCE]: SOURCE_CLICKED_ARROW }))
-            }
-            clearLabelsSwitchSeenRef.current = clearLabelsSwitch
         }
     }, [clearLabelsSwitch])
 

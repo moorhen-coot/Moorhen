@@ -88,8 +88,9 @@ export function doClick(self: MGWebGL, event) {
                 self.currentlyDraggedAtom = { atom: displayBuffers[minidx].atoms[minj], buffer: displayBuffers[minidx] }
             }
             if (self.keysDown['label_atom']) {
-                // Its name only: B-factors and occupancies are a live display of their own
-                // (drawEnvBOcc), not something to keep in a label.
+                // Its B-factor and occupancy as they are now, for the label's text if the atom label
+                // defaults ask for them: written once, not kept up to date - that is the live display
+                // (drawEnvBOcc), a different thing.
                 const ofMolecule = self.store.getState().molecules.moleculeList.find(mol => mol.buffersInclude(displayBuffers[minidx]))
                 const molecule = onSymmetryCopy ? null : ofMolecule
                 toggleAtomLabel(self.store, {

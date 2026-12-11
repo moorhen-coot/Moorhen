@@ -357,6 +357,15 @@ describe("deleting all", () => {
         expect(chips("vector-chip")).toHaveLength(1);
     });
 
+    test("a locked one's own Delete is disabled, as Delete all spares it", () => {
+        const store = renderPanel(<Moorhen3DObjectsPanel />);
+        act(() => {
+            store.dispatch(addObject({ ...newSphereObject(), uniqueId: "l", locked: true }));
+        });
+        const [chip] = chips("3d-object-chip");
+        expect(within(chip).getByLabelText("Delete")).toBeDisabled();
+    });
+
     test("3D objects: deletes all but the locked, and lets the selection go", () => {
         const store = renderPanel(<Moorhen3DObjectsPanel />);
         act(() => {
@@ -479,6 +488,36 @@ describe("angle arcs", () => {
             fireEvent.click(b);
         });
         expect(arcs()).toHaveLength(0);
+    });
+
+    test("two Vectors panels (side panel and modal) each keep their own arc", () => {
+        const store = createMoorhenStore();
+        const show = (panelTestId: string) =>
+            render(
+                <Provider store={store}>
+                    <MoorhenInstanceProvider menuSystem={new MoorhenMenuSystem()}>
+                        <div data-testid={panelTestId}>
+                            <MoorhenVectorsPanel />
+                        </div>
+                    </MoorhenInstanceProvider>
+                </Provider>
+            );
+        show("side");
+        const modal = show("modal");
+        act(() => {
+            store.dispatch(addVector(newVector({ uniqueId: "a", coordsMode: "points", xTo: 2 })));
+            store.dispatch(addVector(newVector({ uniqueId: "b", coordsMode: "points", yTo: 2 })));
+        });
+        const arcs = () => store.getState().threeDObjects.objects.filter(obj => obj.tags?.source === "vector-angle");
+        const [a, b] = within(screen.getByTestId("side")).getAllByTestId("vector-chip");
+        act(() => {
+            fireEvent.click(a);
+            fireEvent.click(b);
+        });
+        expect(arcs()).toHaveLength(1);
+        // The modal closing takes nothing of the side panel's.
+        modal.unmount();
+        expect(arcs()).toHaveLength(1);
     });
 });
 

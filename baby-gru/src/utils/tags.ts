@@ -19,6 +19,8 @@ export const TAG_PARTNER = "partner";
 export const TAG_ATOM = "atom";
 /** The symmetry operator (n_klm) of the copy something is about */
 export const TAG_SYMOP = "symop";
+/** Which panel made something it alone keeps (an angle arc): the side panel and the modal each have their own */
+export const TAG_PANEL = "panel";
 
 /** The values Moorhen's own code uses for `source`. */
 export const SOURCE_XPID = "xpid";
