@@ -173,6 +173,8 @@ export const ObjectListLayout = (props: {
     onCloseEditor: () => void;
     /** Beside "+": controls acting on the selected objects. */
     toolbar?: React.ReactNode;
+    /** Under the buttons: settings for what is made from the view (how atom labels are named). */
+    controls?: React.ReactNode;
     /** A small note under the buttons (other ways to make one). */
     hint?: React.ReactNode;
     emptyText: string;
@@ -197,6 +199,7 @@ export const ObjectListLayout = (props: {
             </MoorhenPopoverButton>
             {props.toolbar}
         </MoorhenStack>
+        {props.controls}
         {props.hint && <div className="moorhen__object-list-hint">{props.hint}</div>}
         <MoorhenStack direction="vertical" card>
             {props.summary && <div className="moorhen__object-list-summary">{props.summary}</div>}

@@ -32,15 +32,15 @@ export interface MoorhenAnnotation extends MoorhenTextStyle {
     /** Drawn or not. Absent means shown, so annotations made before this existed still are. */
     visible?: boolean;
     /**
-     * How far the text stands off where it is, to its right on screen and centred on it, so as not
+     * How far the text stands off where it is, in Å (so it zooms with the atoms), to its right on screen and centred on it, so as not
      * to sit on its atoms (0: starting there, as before this existed). Absent: see
      * annotationScreenOffsetOf.
      */
     screenOffsetDistance?: number;
 }
 
-/** The text's distance off its atoms when it sets none: a vector label's (DEFAULT_MIDDLE_LABEL_OFFSET). */
-export const DEFAULT_ATOM_ANNOTATION_OFFSET = 0.12;
+/** The text's distance off its atoms when it sets none, in Å. */
+export const DEFAULT_ATOM_ANNOTATION_OFFSET = 0.2;
 
 /** How far an annotation's text stands off: its own setting, else off its atoms, or on its point. */
 export const annotationScreenOffsetOf = (annotation: Pick<MoorhenAnnotation, "positionMode" | "screenOffsetDistance">): number =>

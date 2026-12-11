@@ -514,7 +514,7 @@ describe("showing the vectors panel after a clicked vector", () => {
 
 describe("label offset", () => {
     test("a middle label stands off its vector unless set; an end label does not", () => {
-        expect(labelScreenOffsetOf({ labelMode: "middle" })).toBe(0.12);
+        expect(labelScreenOffsetOf({ labelMode: "middle" })).toBe(0.3);
         expect(labelScreenOffsetOf({ labelMode: "middle", labelScreenOffsetDistance: 0 })).toBe(0);
         expect(labelScreenOffsetOf({ labelMode: "end" })).toBe(0);
         expect(labelScreenOffsetOf({ labelMode: "end", labelScreenOffsetDistance: 0.3 })).toBe(0.3);
@@ -527,7 +527,7 @@ describe("label offset", () => {
         });
         press(chips("vector-chip")[0], "Edit");
         const input = screen.getByLabelText("Label offset:") as HTMLInputElement;
-        expect(Number(input.value)).toBeCloseTo(0.12);
+        expect(Number(input.value)).toBeCloseTo(0.3);
         act(() => {
             fireEvent.change(input, { target: { value: "0.3" } });
             fireEvent.blur(input);
@@ -554,6 +554,9 @@ describe("atom labels", () => {
         expect(atomLabelText(onAtom, { ...defaults, format: "cid" })).toBe(CID);
         expect(atomLabelText(onAtom, { ...defaults, format: "residueAtom" })).toBe("Ala 12 - CA");
         expect(atomLabelText(onAtom, { ...defaults, format: "residue" })).toBe("Ala 12");
+        expect(atomLabelText(onAtom, { ...defaults, format: "atom" })).toBe("CA");
+        expect(atomLabelText(onAtom, { ...defaults, format: "number" })).toBe("12");
+        expect(atomLabelText({ ...onAtom, cid: "/1/A/12(ALA).B/CA" }, { ...defaults, format: "number" })).toBe("12B");
         expect(atomLabelText(onAtom, { ...defaults, bFactorOccupancy: true })).toBe("A - Ala 12 - CA · B 23.5 · Occ 0.50");
         expect(atomLabelText({ ...onAtom, symop: "2_555" }, defaults)).toBe("A - Ala 12 - CA 2_555");
     });
@@ -583,7 +586,7 @@ describe("atom labels", () => {
         const store = createMoorhenStore();
         store.dispatch(addAnnotation(newAnnotation({ positionMode: "atom", molUniqueId: "m", cid: CID, text: "mine" })));
         toggleAtomLabel(store, { cid: CID, symop: "2_555", position: [7, 8, 9], atom: null });
-        expect(labels(store)[1]).toMatchObject({ positionMode: "point", x: 7, y: 8, z: 9 });
+        expect(labels(store)[1]).toMatchObject({ positionMode: "point", x: 7, y: 8, z: 9, screenOffsetDistance: 0.2 });
         toggleAtomLabel(store, onAtom);
         expect(labels(store).map(a => a.text)).toEqual(["mine", "A - Ala 12 - CA 2_555", "A - Ala 12 - CA"]);
     });
@@ -593,12 +596,12 @@ describe("atom labels", () => {
         toggleAtomLabel(store, onAtom);
         toggleAtomLabel(store, { cid: CID, symop: "2_555", moleculeUniqueId: "m", position: [7, 8, 9], atom: null });
         store.dispatch(addAnnotation(newAnnotation({ uniqueId: "mine", text: "Catalytic", positionMode: "atom", molUniqueId: "m", cid: CID, tags: { atom: CID } })));
-        store.dispatch(setAtomLabelDefaults({ format: "residue", fontPixelSize: 30 }));
+        store.dispatch(setAtomLabelDefaults({ format: "residue", fontPixelSize: 30, screenOffsetDistance: 0.3 }));
         applyAtomLabelDefaults(store);
-        expect(labels(store).map(a => [a.text, a.fontPixelSize])).toEqual([
-            ["Ala 12", 30],
-            ["Ala 12 2_555", 30],
-            ["Catalytic", 24],
+        expect(labels(store).map(a => [a.text, a.fontPixelSize, a.screenOffsetDistance])).toEqual([
+            ["Ala 12", 30, 0.3],
+            ["Ala 12 2_555", 30, 0.3],
+            ["Catalytic", 24, undefined],
         ]);
     });
 
@@ -610,6 +613,19 @@ describe("atom labels", () => {
         expect(labels(store)[0]).toMatchObject({ text: "A - Ala 12 - CA", fontPixelSize: 30 });
     });
 
+    test("how atoms are named is in view at once, without opening the gear", () => {
+        const store = renderPanel(<MoorhenAnnotationsPanel />);
+        expect(screen.queryByText("New atom labels")).toBeNull();
+        act(() => {
+            fireEvent.change(screen.getByLabelText("Label style"), { target: { value: "atom" } });
+        });
+        expect(store.getState().labelSettings.atomLabelDefaults.format).toBe("atom");
+        act(() => {
+            toggleAtomLabel(store, onAtom);
+        });
+        expect(labels(store)[0].text).toBe("CA");
+    });
+
     test("the popover's apply button counts the labels it would rewrite", () => {
         const store = renderPanel(<MoorhenAnnotationsPanel />);
         act(() => {
@@ -617,7 +633,7 @@ describe("atom labels", () => {
         });
         press(document.body, "Atom label defaults");
         act(() => {
-            fireEvent.change(screen.getByLabelText("Name atoms"), { target: { value: "residueAtom" } });
+            fireEvent.change(screen.getByLabelText("Label style"), { target: { value: "residueAtom" } });
         });
         click("Apply to existing labels (1)");
         expect(labels(store)[0].text).toBe("Ala 12 - CA");
@@ -628,7 +644,7 @@ describe("atom labels", () => {
         press(document.body, "Atom label defaults");
         expect(screen.getByTestId("atom-label-example")).toHaveTextContent("e.g. A - Ser 42 - OG");
         act(() => {
-            fireEvent.change(screen.getByLabelText("Name atoms"), { target: { value: "cid" } });
+            fireEvent.change(screen.getByLabelText("Label style"), { target: { value: "cid" } });
         });
         act(() => {
             fireEvent.click(screen.getByLabelText("B-factor and occupancy"));
@@ -708,7 +724,7 @@ describe("annotations panel", () => {
 
 describe("annotation text offset", () => {
     test("text on atoms stands off them unless set; text at a point starts there", () => {
-        expect(annotationScreenOffsetOf({ positionMode: "atom" })).toBe(0.12);
+        expect(annotationScreenOffsetOf({ positionMode: "atom" })).toBe(0.2);
         expect(annotationScreenOffsetOf({ positionMode: "atom", screenOffsetDistance: 0 })).toBe(0);
         expect(annotationScreenOffsetOf({ positionMode: "point" })).toBe(0);
         expect(annotationScreenOffsetOf({ positionMode: "point", screenOffsetDistance: 0.3 })).toBe(0.3);

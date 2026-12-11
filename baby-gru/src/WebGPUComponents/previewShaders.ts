@@ -964,7 +964,8 @@ fn vs_text(@builtin(vertex_index) vertex: u32, @location(0) offset: vec3f, @loca
         let perpendicular = select(vec2f(1.0, 0.0), normalize(vec2f(-screenDir.y, screenDir.x)), length(screenDir) > 0.0001);
         let halfExtent = 0.5 * (abs(perpendicular.x) * size.x + abs(perpendicular.y) * size.y);
         textOffset = size * (vec3f(corner, 0.0) - vec3f(0.5, 0.5, 0.0));
-        textOffset = vec3f(textOffset.xy + perpendicular * (screenOffset.w + halfExtent), textOffset.z);
+        // The gap in model units (Å), zooming with the atoms; the half-extent in screen terms, as the text.
+        textOffset = vec3f(textOffset.xy + perpendicular * (screenOffset.w / text.params.x + halfExtent), textOffset.z);
     }
     // uMVINVMatrix (the inverse view rotation) times the offset: screen axes in model space.
     let p = text.params.x * textOffset;

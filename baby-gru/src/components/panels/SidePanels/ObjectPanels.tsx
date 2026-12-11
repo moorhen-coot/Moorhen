@@ -1,14 +1,19 @@
 import { useDispatch, useSelector, useStore } from "react-redux";
-import { useEffect, useId, useRef, useState } from "react";
-import type { RootState } from "../../../store/MoorhenReduxStore";
-import { setOrigin } from "../../../store/sceneSettingsSlice";
-import { setSelected2DObject, setSelectedThreeDObject } from "../../../store/generalStatesSlice";
-import { removeVector, removeVectorsByIds, setVectorVisible, updateVector } from "../../../store/vectorsSlice";
-import type { MoorhenVector } from "../../../store/vectorsSlice";
-import { addObject, centreOfObject, removeObjectById, removeObjectsByTag, setObjectVisible, updateObject } from "../../../store/threeDObjectsSlice";
-import { getTooltipShortcutLabel, rgbToHex } from "../../../utils/utils";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { DEFAULT_SHORTCUTS, type Shortcut } from "../../../InstanceManager/Preferences/DefaultShortcuts";
-import type { Matrix4x4, ThreeDObject } from "../../../store/threeDObjectsSlice";
+import { annotationPosition } from "../../../WebGLgComponents/annotationsDraw";
+import {
+    type ClickedAtomLabel,
+    applyAtomLabelDefaults,
+    atomLabelText,
+    reapplicableAtomLabels,
+} from "../../../WebGLgComponents/mgWebGLParts/atomLabels";
+import { vectorEnds, vectorLengthLabel } from "../../../WebGLgComponents/vectorsDraw";
+import type { RootState } from "../../../store/MoorhenReduxStore";
+import { removeAnnotationById, updateAnnotation } from "../../../store/annotationsSlice";
+import type { MoorhenAnnotation } from "../../../store/annotationsSlice";
+import { setSelected2DObject, setSelectedThreeDObject } from "../../../store/generalStatesSlice";
+import { type AtomLabelDefaults, setAtomLabelDefaults } from "../../../store/labelSettingsSlice";
 import {
     OVERLAY_SCENE_ID,
     normaliseDrawOrder,
@@ -20,24 +25,41 @@ import {
     updateOverlay,
 } from "../../../store/overlaysSlice";
 import type { Overlay2DObject } from "../../../store/overlaysSlice";
-import { LEGACY_TAG_PREFIX, SOURCE_LIGAND_CONTACTS, SOURCE_MEASURE, SOURCE_ATOM_LABEL, SOURCE_NEF, SOURCE_VECTOR_ANGLE, SOURCE_XPID, TAG_SOURCE, isTransient } from "../../../utils/tags";
-import { vectorEnds, vectorLengthLabel } from "../../../WebGLgComponents/vectorsDraw";
-import { angleArc, angleBetweenVectors } from "../../../utils/vectorAngles";
-import { newArcObject } from "../../../utils/threeDObjectFactories";
-import { DeleteAllButton, ObjectChip, ObjectListLayout, SelectedColourPicker, cssColourToRgb } from "../../card/ObjectList/ObjectChip";
-import { MoorhenVectors } from "../../modal/MoorhenVectorsModal";
-import { MoorhenAnnotations, annotationWhere } from "../../modal/MoorhenAnnotationsModal";
-import { removeAnnotationById, updateAnnotation } from "../../../store/annotationsSlice";
-import type { MoorhenAnnotation } from "../../../store/annotationsSlice";
-import { annotationPosition } from "../../../WebGLgComponents/annotationsDraw";
+import { setOrigin } from "../../../store/sceneSettingsSlice";
+import {
+    addObject,
+    centreOfObject,
+    removeObjectById,
+    removeObjectsByTag,
+    setObjectVisible,
+    updateObject,
+} from "../../../store/threeDObjectsSlice";
+import type { Matrix4x4, ThreeDObject } from "../../../store/threeDObjectsSlice";
+import { removeVector, removeVectorsByIds, setVectorVisible, updateVector } from "../../../store/vectorsSlice";
+import type { MoorhenVector } from "../../../store/vectorsSlice";
+import {
+    LEGACY_TAG_PREFIX,
+    SOURCE_ATOM_LABEL,
+    SOURCE_LIGAND_CONTACTS,
+    SOURCE_MEASURE,
+    SOURCE_NEF,
+    SOURCE_VECTOR_ANGLE,
+    SOURCE_XPID,
+    TAG_SOURCE,
+    isTransient,
+} from "../../../utils/tags";
 import { contrastingTextColour } from "../../../utils/textStyle";
-import { setAtomLabelDefaults, type AtomLabelDefaults } from "../../../store/labelSettingsSlice";
-import { applyAtomLabelDefaults, atomLabelText, reapplicableAtomLabels, type ClickedAtomLabel } from "../../../WebGLgComponents/mgWebGLParts/atomLabels";
-import { MoorhenButton, MoorhenSelect, MoorhenTextStyleEditor, MoorhenToggle } from "../../inputs";
+import { newArcObject } from "../../../utils/threeDObjectFactories";
+import { getTooltipShortcutLabel, rgbToHex } from "../../../utils/utils";
+import { angleArc, angleBetweenVectors } from "../../../utils/vectorAngles";
+import { DeleteAllButton, ObjectChip, ObjectListLayout, SelectedColourPicker, cssColourToRgb } from "../../card/ObjectList/ObjectChip";
+import { MoorhenButton, MoorhenNumberInput, MoorhenSelect, MoorhenTextStyleEditor, MoorhenToggle } from "../../inputs";
 import { MoorhenStack } from "../../interface-base";
 import { MoorhenPopoverButton } from "../../interface-base/Popovers/PopoverButton";
-import { Moorhen3DObjects } from "../../modal/Moorhen3DObjectsModal";
 import { Moorhen2DCanvasObjects } from "../../modal/Moorhen2DCanvasObjectsModal";
+import { Moorhen3DObjects } from "../../modal/Moorhen3DObjectsModal";
+import { MoorhenAnnotations, annotationWhere } from "../../modal/MoorhenAnnotationsModal";
+import { MoorhenVectors } from "../../modal/MoorhenVectorsModal";
 
 type Vec3 = [number, number, number];
 const fmt = (v: number, digits = 1) => (Number.isFinite(v) ? v.toFixed(digits) : "?");
@@ -117,20 +139,32 @@ export const MoorhenVectorsPanel = () => {
     // A vector deleted elsewhere takes its editor with it, and leaves the picked ones.
     useEffect(() => {
         if (editId && editId !== "new" && !vectors.some(vec => vec.uniqueId === editId)) setEditId(null);
-        if (picked.some(id => !vectors.some(vec => vec.uniqueId === id))) setPicked(picked.filter(id => vectors.some(vec => vec.uniqueId === id)));
+        if (picked.some(id => !vectors.some(vec => vec.uniqueId === id)))
+            setPicked(picked.filter(id => vectors.some(vec => vec.uniqueId === id)));
     }, [vectors, editId, setEditId, picked]);
 
     /** Clicking a chip selects it, or lets it go. */
     const toggleSelected = (uniqueId: string) =>
         setPicked(prev => (prev.includes(uniqueId) ? prev.filter(id => id !== uniqueId) : [...prev, uniqueId]));
     const clearLink = (
-        <a href="#" onClick={evt => { evt.preventDefault(); setPicked([]); }}>
+        <a
+            href="#"
+            onClick={evt => {
+                evt.preventDefault();
+                setPicked([]);
+            }}
+        >
             clear
         </a>
     );
 
     // The angle the two selected vectors make, drawn as an arc between them while they are selected.
-    const pickedEnds = picked.length === 2 ? picked.map(id => vectors.find(vec => vec.uniqueId === id)).map(vec => (vec ? vectorEnds(vec, store.getState().molecules.moleculeList) : null)) : [];
+    const pickedEnds =
+        picked.length === 2
+            ? picked
+                  .map(id => vectors.find(vec => vec.uniqueId === id))
+                  .map(vec => (vec ? vectorEnds(vec, store.getState().molecules.moleculeList) : null))
+            : [];
     const measured = pickedEnds.length === 2 && pickedEnds[0] && pickedEnds[1] ? angleBetweenVectors(pickedEnds[0], pickedEnds[1]) : null;
     const arc = measured ? angleArc(pickedEnds[0], pickedEnds[1]) : null;
     // The signed dihedral, though the arc only sweeps its size.
@@ -176,7 +210,11 @@ export const MoorhenVectorsPanel = () => {
     } else if (picked.length === 1 && vectors.length > 1) {
         summary = "Select one more vector for the angle or dihedral";
     } else if (picked.length > 2) {
-        summary = <span>{picked.length} vectors selected {clearLink}</span>;
+        summary = (
+            <span>
+                {picked.length} vectors selected {clearLink}
+            </span>
+        );
     }
 
     const selectedVectors = picked.map(id => vectors.find(vec => vec.uniqueId === id)).filter(vec => vec !== undefined);
@@ -244,12 +282,20 @@ export const MoorhenVectorsPanel = () => {
             hint={<VectorShortcutsHint />}
             toolbar={
                 <>
-                    <SelectedColourPicker noun="vectors" colour={firstColour ? [firstColour.r, firstColour.g, firstColour.b] : null} setColour={colourSelected} />
+                    <SelectedColourPicker
+                        noun="vectors"
+                        colour={firstColour ? [firstColour.r, firstColour.g, firstColour.b] : null}
+                        setColour={colourSelected}
+                    />
                     <DeleteAllButton
                         noun="vectors"
                         selected={picked.length > 0}
                         count={deletable.length}
-                        note={(picked.length > 0 ? selectedVectors : vectors).some(vec => vec.locked) ? "Locked ones, kept up to date by something else, stay." : undefined}
+                        note={
+                            (picked.length > 0 ? selectedVectors : vectors).some(vec => vec.locked)
+                                ? "Locked ones, kept up to date by something else, stay."
+                                : undefined
+                        }
                         onDeleteAll={() => dispatch(removeVectorsByIds(deletable.map(vec => vec.uniqueId)))}
                     />
                 </>
@@ -286,9 +332,7 @@ export const Moorhen3DObjectsPanel = () => {
     const store = useStore<RootState>();
     // Not the vectors panel's angle arc, nor the draft of a new object: they come and go with that
     // panel's selection and the editor.
-    const objects = useSelector((state: RootState) => state.threeDObjects.objects).filter(
-        obj => !isTransient(obj)
-    );
+    const objects = useSelector((state: RootState) => state.threeDObjects.objects).filter(obj => !isTransient(obj));
     const selectedId = useSelector((state: RootState) => state.generalStates.selectedThreeDObjectId);
     const [editId, setEditId] = useEditId();
     /**
@@ -313,7 +357,8 @@ export const Moorhen3DObjectsPanel = () => {
     // One deleted elsewhere takes its editor with it, and leaves the selection.
     useEffect(() => {
         if (editId && editId !== "new" && !objects.some(obj => obj.uniqueId === editId)) setEditId(null);
-        if (selected.some(id => !objects.some(obj => obj.uniqueId === id))) setSelected(selected.filter(id => objects.some(obj => obj.uniqueId === id)));
+        if (selected.some(id => !objects.some(obj => obj.uniqueId === id)))
+            setSelected(selected.filter(id => objects.some(obj => obj.uniqueId === id)));
     }, [objects, editId, setEditId, selected]);
 
     const select = (next: string[]) => {
@@ -341,7 +386,13 @@ export const Moorhen3DObjectsPanel = () => {
         selected.length > 1 ? (
             <span>
                 {selected.length} objects selected{" "}
-                <a href="#" onClick={evt => { evt.preventDefault(); select([]); }}>
+                <a
+                    href="#"
+                    onClick={evt => {
+                        evt.preventDefault();
+                        select([]);
+                    }}
+                >
                     clear
                 </a>
             </span>
@@ -356,8 +407,8 @@ export const Moorhen3DObjectsPanel = () => {
         <ObjectChip
             key={obj.uniqueId}
             editor={editId === obj.uniqueId ? editor : null}
-                editorTitle="Edit 3D object"
-                onCloseEditor={close}
+            editorTitle="Edit 3D object"
+            onCloseEditor={close}
             testId="3d-object-chip"
             title={threeDTypeLabel(obj.type)}
             info={threeDInfo(obj)}
@@ -393,7 +444,11 @@ export const Moorhen3DObjectsPanel = () => {
             onCloseEditor={close}
             toolbar={
                 <>
-                    <SelectedColourPicker noun="3D objects" colour={firstSelected ? cssColourToRgb(firstSelected.colour) : null} setColour={colourSelected} />
+                    <SelectedColourPicker
+                        noun="3D objects"
+                        colour={firstSelected ? cssColourToRgb(firstSelected.colour) : null}
+                        setColour={colourSelected}
+                    />
                     <DeleteAllButton
                         noun="3D objects"
                         count={objects.filter(obj => !obj.locked).length}
@@ -457,7 +512,7 @@ const overlayInfo = (o: Overlay2DObject): string => {
 const overlayColour = (o: Overlay2DObject) => {
     if (o.type === "Image") return null;
     if (o.type === "Line") return cssColourToRgb(o.strokeStyle);
-    return cssColourToRgb(o.drawStyle === "stroke" ? o.strokeStyle ?? o.fillStyle : o.fillStyle ?? o.strokeStyle);
+    return cssColourToRgb(o.drawStyle === "stroke" ? (o.strokeStyle ?? o.fillStyle) : (o.fillStyle ?? o.strokeStyle));
 };
 
 export const Moorhen2DObjectsPanel = () => {
@@ -468,9 +523,13 @@ export const Moorhen2DObjectsPanel = () => {
 
     // Listed as layers: the one drawn on top first, the scene's place marked by where "behind" starts.
     const byId = new Map<string, Overlay2DObject>(
-        [...overlays.textOverlayList, ...overlays.imageOverlayList, ...overlays.svgPathOverlayList, ...overlays.fracPathOverlayList, ...overlays.shapeOverlayList].map(
-            o => [o.uniqueId, o]
-        )
+        [
+            ...overlays.textOverlayList,
+            ...overlays.imageOverlayList,
+            ...overlays.svgPathOverlayList,
+            ...overlays.fracPathOverlayList,
+            ...overlays.shapeOverlayList,
+        ].map(o => [o.uniqueId, o])
     );
     const order = normaliseDrawOrder(overlays.drawOrder, overlays).reverse();
     const sceneAt = order.indexOf(OVERLAY_SCENE_ID);
@@ -544,10 +603,43 @@ export const Moorhen2DObjectsPanel = () => {
 const EXAMPLE_ATOM: ClickedAtomLabel = { cid: "/1/A/42(SER)/OG", bFactor: 23.4, occupancy: 1, position: [0, 0, 0], atom: null };
 
 /**
- * Beside "+": how atom labels (the label shortcut) are made - named as the hover panel names an
- * atom or by selection, with or without B-factor and occupancy, and their look. Each label made is
- * an annotation of its own after, edited one by one.
+ * Under the buttons: how atom labels (the label shortcut) are named, always in view - as the
+ * hover panel names an atom, shorter, or by selection - and beside it a gear for the rest: B-factor
+ * and occupancy, their look, their offset, and applying all that to the labels already made. Each
+ * label made is an annotation of its own after, edited one by one.
  */
+const AtomLabelDefaultsRow = () => {
+    const dispatch = useDispatch();
+    const defaults = useSelector((state: RootState) => state.labelSettings.atomLabelDefaults);
+    const format = defaults.format;
+    return (
+        <MoorhenStack direction="vertical" align="center" gap="0.1rem">
+            <MoorhenStack direction="row" justify="center" align="center" gap="0.5rem">
+                <MoorhenSelect
+                    label="Label style"
+                    // Its own width, not the row's: the gear sits right beside it.
+                    style={{ flex: 0 }}
+                    value={format}
+                    onChange={evt => dispatch(setAtomLabelDefaults({ format: evt.target.value as AtomLabelDefaults["format"] }))}
+                >
+                    <option value="natural">Chain - residue - atom</option>
+                    <option value="residueAtom">Residue - atom</option>
+                    <option value="residue">Residue</option>
+                    <option value="number">Residue number</option>
+                    <option value="atom">Atom</option>
+                    <option value="cid">Selection</option>
+                </MoorhenSelect>
+                <AtomLabelDefaultsButton />
+            </MoorhenStack>
+            {/* What the choice gives, B-factor and all, on an atom of its own. */}
+            <span className="moorhen__object-list-hint" data-testid="atom-label-example">
+                e.g. {atomLabelText(EXAMPLE_ATOM, defaults)}
+            </span>
+        </MoorhenStack>
+    );
+};
+
+/** Beside the atom naming: the rest of the atom label defaults, in a popover. */
 const AtomLabelDefaultsButton = () => {
     const dispatch = useDispatch();
     const store = useStore<RootState>();
@@ -560,12 +652,6 @@ const AtomLabelDefaultsButton = () => {
             <MoorhenStack direction="vertical" gap="0.5rem" style={{ minWidth: "20rem" }}>
                 <b>New atom labels</b>
                 <MoorhenStack inputGrid>
-                    <MoorhenSelect label="Name atoms" value={defaults.format} onChange={evt => set({ format: evt.target.value as AtomLabelDefaults["format"] })}>
-                        <option value="natural">Chain, residue, atom (A - Ser 42 - OG)</option>
-                        <option value="residueAtom">Residue and atom (Ser 42 - OG)</option>
-                        <option value="residue">Residue (Ser 42)</option>
-                        <option value="cid">Selection (/1/A/42(SER)/OG)</option>
-                    </MoorhenSelect>
                     <label htmlFor={bOccId}>B-factor and occupancy</label>
                     <MoorhenToggle
                         label=""
@@ -573,11 +659,23 @@ const AtomLabelDefaultsButton = () => {
                         checked={defaults.bFactorOccupancy}
                         onChange={evt => set({ bFactorOccupancy: evt.target.checked })}
                     />
-                    <MoorhenTextStyleEditor styleOnly value={{ ...defaults, text: "" }} onChange={({ text: _text, latex: _latex, ...changes }) => set(changes)} />
+                    <MoorhenTextStyleEditor
+                        styleOnly
+                        value={{ ...defaults, text: "" }}
+                        onChange={({ text: _text, latex: _latex, ...changes }) => set(changes)}
+                    />
+                    <MoorhenNumberInput
+                        value={defaults.screenOffsetDistance}
+                        type="number"
+                        label="Text offset:"
+                        tooltip="How far the text stands to the right of its atom in Å, so it zooms with the atoms and does not sit on them (0: on it)"
+                        decimalDigits={2}
+                        allowNegativeValues={false}
+                        setValue={value => {
+                            set({ screenOffsetDistance: value as number });
+                        }}
+                    />
                 </MoorhenStack>
-                <span className="moorhen__object-list-hint" data-testid="atom-label-example">
-                    e.g. {atomLabelText(EXAMPLE_ATOM, defaults)}
-                </span>
                 <MoorhenButton
                     type="default"
                     label={`Apply to existing labels (${existing})`}
@@ -598,7 +696,9 @@ const AtomLabelDefaultsButton = () => {
 export const MoorhenAnnotationsPanel = () => {
     const dispatch = useDispatch();
     const store = useStore<RootState>();
-    const annotations = useSelector((state: RootState) => state.annotations.annotationsList);
+    const allAnnotations = useSelector((state: RootState) => state.annotations.annotationsList);
+    // Not the draft of one being made: it is in its editor, not the list, until Apply.
+    const annotations = useMemo(() => allAnnotations.filter(annotation => !isTransient(annotation)), [allAnnotations]);
     const [editId, setEditId] = useEditId();
     /** The selected annotations, in the order selected. */
     const [picked, setPicked] = useState<string[]>([]);
@@ -606,7 +706,8 @@ export const MoorhenAnnotationsPanel = () => {
     // One deleted elsewhere takes its editor with it, and leaves the selection.
     useEffect(() => {
         if (editId && editId !== "new" && !annotations.some(a => a.uniqueId === editId)) setEditId(null);
-        if (picked.some(id => !annotations.some(a => a.uniqueId === id))) setPicked(picked.filter(id => annotations.some(a => a.uniqueId === id)));
+        if (picked.some(id => !annotations.some(a => a.uniqueId === id)))
+            setPicked(picked.filter(id => annotations.some(a => a.uniqueId === id)));
     }, [annotations, editId, setEditId, picked]);
 
     const toggleSelected = (uniqueId: string) =>
@@ -616,7 +717,13 @@ export const MoorhenAnnotationsPanel = () => {
         picked.length > 1 ? (
             <span>
                 {picked.length} annotations selected{" "}
-                <a href="#" onClick={evt => { evt.preventDefault(); setPicked([]); }}>
+                <a
+                    href="#"
+                    onClick={evt => {
+                        evt.preventDefault();
+                        setPicked([]);
+                    }}
+                >
                     clear
                 </a>
             </span>
@@ -654,7 +761,9 @@ export const MoorhenAnnotationsPanel = () => {
             editing={editId === annotation.uniqueId}
             onSelect={() => toggleSelected(annotation.uniqueId)}
             locked={annotation.locked}
-            onToggleVisible={() => dispatch(updateAnnotation({ uniqueId: annotation.uniqueId, changes: { visible: annotation.visible === false } }))}
+            onToggleVisible={() =>
+                dispatch(updateAnnotation({ uniqueId: annotation.uniqueId, changes: { visible: annotation.visible === false } }))
+            }
             onCentre={() => centreOn(annotation)}
             onEdit={() => setEditId(annotation.uniqueId)}
             onDelete={() => dispatch(removeAnnotationById(annotation.uniqueId))}
@@ -668,16 +777,24 @@ export const MoorhenAnnotationsPanel = () => {
             newEditor={editId === "new" ? editor : null}
             newEditorTitle="New annotation"
             onCloseEditor={() => setEditId(null)}
+            controls={<AtomLabelDefaultsRow />}
             hint={<ShortcutsHint testId="annotation-shortcuts-hint" items={[["label_atom", "click an atom to label it"]]} />}
             toolbar={
                 <>
-                    <AtomLabelDefaultsButton />
-                    <SelectedColourPicker noun="annotations" colour={selected[0] ? shownColour(selected[0]) : null} setColour={colourSelected} />
+                    <SelectedColourPicker
+                        noun="annotations"
+                        colour={selected[0] ? shownColour(selected[0]) : null}
+                        setColour={colourSelected}
+                    />
                     <DeleteAllButton
                         noun="annotations"
                         selected={picked.length > 0}
                         count={deletable.length}
-                        note={(picked.length > 0 ? selected : annotations).some(a => a.locked) ? "Locked ones, kept up to date by something else, stay." : undefined}
+                        note={
+                            (picked.length > 0 ? selected : annotations).some(a => a.locked)
+                                ? "Locked ones, kept up to date by something else, stay."
+                                : undefined
+                        }
                         onDeleteAll={() => deletable.forEach(a => dispatch(removeAnnotationById(a.uniqueId)))}
                     />
                 </>

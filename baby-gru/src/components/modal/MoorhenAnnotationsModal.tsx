@@ -6,7 +6,7 @@ import { addAnnotation, annotationScreenOffsetOf, newAnnotation, removeAnnotatio
 import type { AnnotationPositionMode, MoorhenAnnotation } from "../../store/annotationsSlice";
 import { modalKeys } from "../../utils/enums";
 import { convertRemToPx, convertViewtoPx } from "../../utils/utils";
-import { SOURCE_ATOM_LABEL, TAG_SOURCE } from "../../utils/tags";
+import { SOURCE_ATOM_LABEL, SOURCE_DRAFT, TAG_SOURCE } from "../../utils/tags";
 import { MoorhenButton, MoorhenCoordinateInput, MoorhenNumberInput, MoorhenTextStyleEditor, MoorhenToggle } from "../inputs";
 import { MoorhenCidAndMoleculeSelect } from "../inputs/Cid/CidAndMoleculeSelect";
 import { MoorhenStack } from "../interface-base";
@@ -40,6 +40,13 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
     const [selectedOption, setSelectedOption] = useState<string>("new");
 
     const isExisting = selectedOption !== "new" && annotationsList.some(a => a.uniqueId === selectedOption);
+    const isNew = selectedOption === "new";
+
+    /**
+     * A new annotation, until Apply, stays at the centre of the view as it moves - until it is put
+     * somewhere by hand in the position boxes.
+     */
+    const followsViewRef = useRef(true);
 
     const update = (changes: Partial<MoorhenAnnotation>) => {
         setTheAnnotation(prev => ({ ...prev, ...changes }));
@@ -47,6 +54,7 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
 
     const load = (id: string) => {
         if (id === "new") {
+            followsViewRef.current = true;
             setSelectedOption("new");
             setTheAnnotation(freshAnnotation());
             return;
@@ -80,6 +88,54 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedOption]);
 
+    /**
+     * A new annotation is shown as it is being made, as a draft: in the store, so drawn like any
+     * other, but tagged SOURCE_DRAFT - which keeps it out of the list, scenes and sessions - until
+     * Apply keeps it. Closing the editor, or moving it on to another annotation, without Apply
+     * takes the draft away again. As the 3D objects editor does.
+     */
+    const draftIdRef = useRef<string | null>(null);
+    const dropDraft = () => {
+        if (draftIdRef.current) dispatch(removeAnnotationById(draftIdRef.current));
+        draftIdRef.current = null;
+    };
+    /** Apply on a new annotation: its draft, as it is now in the editor, becomes one of the scene's. */
+    const keepDraft = () => {
+        const { uniqueId, ...kept } = theAnnotation;
+        if (draftIdRef.current === uniqueId) dispatch(updateAnnotation({ uniqueId, changes: { ...kept, tags: theAnnotation.tags ?? {} } }));
+        else {
+            dropDraft();
+            dispatch(addAnnotation(theAnnotation));
+        }
+        draftIdRef.current = null;
+    };
+    // Closed without Apply: the draft goes with the editor.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    useEffect(() => () => dropDraft(), []);
+    useEffect(() => {
+        if (!isNew) {
+            dropDraft();
+            return;
+        }
+        const draft = { ...theAnnotation, tags: { ...theAnnotation.tags, [TAG_SOURCE]: SOURCE_DRAFT } };
+        if (draftIdRef.current === theAnnotation.uniqueId) {
+            const { uniqueId, ...changes } = draft;
+            dispatch(updateAnnotation({ uniqueId, changes }));
+        } else {
+            dropDraft();
+            dispatch(addAnnotation(draft));
+            draftIdRef.current = theAnnotation.uniqueId;
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [theAnnotation, isNew]);
+
+    const sceneOrigin = useSelector((state: RootState) => state.sceneSettings.origin);
+    useEffect(() => {
+        if (!isNew || !followsViewRef.current) return;
+        const [x, y, z] = [0 - sceneOrigin[0], 0 - sceneOrigin[1], 0 - sceneOrigin[2]];
+        setTheAnnotation(prev => (prev.x === x && prev.y === y && prev.z === z ? prev : { ...prev, x, y, z }));
+    }, [sceneOrigin, isNew]);
+
     const handleApply = () => {
         if (isExisting) {
             const { uniqueId, ...edited } = theAnnotation;
@@ -89,7 +145,7 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
             dispatch(updateAnnotation({ uniqueId, changes }));
             setTheAnnotation({ uniqueId, ...changes });
         } else {
-            dispatch(addAnnotation(theAnnotation));
+            keepDraft();
             setSelectedOption(theAnnotation.uniqueId);
         }
     };
@@ -144,7 +200,10 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
             {theAnnotation.positionMode === "point" && (
                 <MoorhenCoordinateInput
                     value={[theAnnotation.x, theAnnotation.y, theAnnotation.z]}
-                    onChange={([x, y, z]) => update({ x, y, z })}
+                    onChange={([x, y, z]) => {
+                        followsViewRef.current = false;
+                        update({ x, y, z });
+                    }}
                 >
                     <MoorhenButton size="sm" onClick={currentOrigin} tooltip="Put the annotation at the centre of the view">
                         Current origin
@@ -157,7 +216,7 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
                     value={annotationScreenOffsetOf(theAnnotation)}
                     type="number"
                     label="Text offset:"
-                    tooltip="How far the text stands to the right of where it is, centred on it (0: starting there)"
+                    tooltip="How far the text stands to the right of where it is in Å, so it zooms with the atoms, centred on it (0: starting there)"
                     decimalDigits={2}
                     allowNegativeValues={false}
                     setValue={value => update({ screenOffsetDistance: value })}

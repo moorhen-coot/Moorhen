@@ -13,6 +13,10 @@ import { MoorhenMenuSystem } from "@/components/menu-system/MenuSystem";
 import { MoorhenInstanceProvider } from "@/InstanceManager";
 import { MoorhenTextStyleEditor } from "@/components/inputs";
 import { MoorhenAnnotations } from "@/components/modal/MoorhenAnnotationsModal";
+import { MoorhenAnnotationsPanel } from "@/components/panels/SidePanels/ObjectPanels";
+import { addAnnotation, newAnnotation } from "@/store/annotationsSlice";
+import { setOrigin } from "@/store/sceneSettingsSlice";
+import { isTransient } from "@/utils/tags";
 import type { MoorhenTextStyle } from "@/utils/textStyle";
 
 const EditorHarness = (props: { initial: MoorhenTextStyle; seen: MoorhenTextStyle[] }) => {
@@ -93,6 +97,74 @@ describe("annotations panel", () => {
         act(() => {
             fireEvent.click(screen.getByText("Delete"));
         });
+        // Gone; the editor is on a new one now, shown only as its draft.
+        expect(store.getState().annotations.annotationsList.filter(a => !isTransient(a))).toEqual([]);
+    });
+
+    const renderEditor = (store = createMoorhenStore()) => {
+        const view = render(
+            <Provider store={store}>
+                <MoorhenInstanceProvider menuSystem={new MoorhenMenuSystem()}>
+                    <MoorhenAnnotations editId="new" />
+                </MoorhenInstanceProvider>
+            </Provider>
+        );
+        return { store, view };
+    };
+
+    test("a new annotation is shown at once as a draft, and goes when closed without Apply", () => {
+        const { store, view } = renderEditor();
+        let list = store.getState().annotations.annotationsList;
+        expect(list).toHaveLength(1);
+        expect(list[0].tags).toEqual({ source: "draft" });
+        act(() => {
+            fireEvent.change(screen.getByDisplayValue("Annotation"), { target: { value: "Pocket" } });
+        });
+        list = store.getState().annotations.annotationsList;
+        expect(list).toHaveLength(1);
+        expect(list[0]).toMatchObject({ text: "Pocket", tags: { source: "draft" } });
+        view.unmount();
         expect(store.getState().annotations.annotationsList).toEqual([]);
+    });
+
+    test("Apply keeps the draft, as an annotation of the scene's", () => {
+        const { store, view } = renderEditor();
+        const uid = store.getState().annotations.annotationsList[0].uniqueId;
+        act(() => {
+            fireEvent.click(screen.getByText("Apply"));
+        });
+        view.unmount();
+        const list = store.getState().annotations.annotationsList;
+        expect(list).toHaveLength(1);
+        expect(list[0].uniqueId).toBe(uid);
+        expect(isTransient(list[0])).toBe(false);
+    });
+
+    test("the draft follows the centre of the view until it is put somewhere by hand", () => {
+        const { store } = renderEditor();
+        act(() => {
+            store.dispatch(setOrigin([-1, -2, -3]));
+        });
+        expect(store.getState().annotations.annotationsList[0]).toMatchObject({ x: 1, y: 2, z: 3 });
+        act(() => {
+            fireEvent.change(screen.getByLabelText("x:"), { target: { value: "7" } });
+        });
+        act(() => {
+            store.dispatch(setOrigin([-10, -10, -10]));
+        });
+        expect(store.getState().annotations.annotationsList[0].x).toBe(7);
+    });
+
+    test("the panel does not list a draft", () => {
+        const store = createMoorhenStore();
+        store.dispatch(addAnnotation(newAnnotation({ text: "half made", tags: { source: "draft" } })));
+        render(
+            <Provider store={store}>
+                <MoorhenInstanceProvider menuSystem={new MoorhenMenuSystem()}>
+                    <MoorhenAnnotationsPanel />
+                </MoorhenInstanceProvider>
+            </Provider>
+        );
+        expect(screen.queryByTestId("annotation-chip")).toBeNull();
     });
 });

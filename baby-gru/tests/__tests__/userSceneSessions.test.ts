@@ -2,6 +2,7 @@
  * Scenes in session files (src/.roadmaps/sessions-to-scenes.md): a session replaces every scene and
  * the movie, never changes the saved preferences, and is refused while a movie plays.
  */
+import { addAnnotation, newAnnotation, removeAnnotationById } from "@/store/annotationsSlice";
 import { appendKeyframe, setMoviePlaying } from "@/store/movieSlice";
 import { setSelectedThreeDObject } from "@/store/generalStatesSlice";
 import { addObject } from "@/store/threeDObjectsSlice";
@@ -544,6 +545,22 @@ describe("vectors and 3D shapes", () => {
         object.delete(sphere);
         await userScene.select(snapshotId);
         expect(objectIds()).toEqual([sphere, draft.uniqueId, arc.uniqueId]);
+    });
+
+    test("a draft annotation is not the scene's either: not recorded, and kept through a switch", async () => {
+        const { userScene } = cloud.instance;
+        const kept = newAnnotation({ text: "kept" });
+        const draft = newAnnotation({ text: "half made", tags: { source: "draft" } });
+        cloud.store.dispatch(addAnnotation(kept));
+        cloud.store.dispatch(addAnnotation(draft));
+
+        const snapshotId = userScene.takeSnapshot("With a draft annotation");
+        const recorded = state().userScenes.snapshots.find(entry => entry.id === snapshotId);
+        expect(recorded.content.sections.annotations.map(a => a.uniqueId)).toEqual([kept.uniqueId]);
+
+        cloud.store.dispatch(removeAnnotationById(kept.uniqueId));
+        await userScene.select(snapshotId);
+        expect(state().annotations.annotationsList.map(a => a.uniqueId)).toEqual([kept.uniqueId, draft.uniqueId]);
     });
 
     test("are saved with the scenes in a session", async () => {

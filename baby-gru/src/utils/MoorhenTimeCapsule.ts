@@ -64,7 +64,7 @@ import { type LoadedDictionary, emptyDictionaries } from "../store/dictionariesS
 import { isReadForEveryMolecule, readDictionary } from "./dictionaries";
 import { whileRestoringSession } from "../InstanceManager/StoreSync";
 import { ThreeDObject, addObject, emptyObjects } from "../store/threeDObjectsSlice";
-import { withMigratedTags } from "./tags";
+import { isTransient, withMigratedTags } from "./tags";
 import { moorhen } from "../types/moorhen";
 import { ColourRule } from "./MoorhenColourRule";
 import { MoorhenMap } from "./MoorhenMap";
@@ -671,7 +671,8 @@ export class MoorhenTimeCapsule {
         };
 
         const vectorData: MoorhenVector[] = this.store.getState().vectors.vectorsList;
-        const threeDObjectData: ThreeDObject[] = this.store.getState().threeDObjects.objects;
+        // Not a draft being made, nor an angle arc: they belong to an editor and a panel, not to the session
+        const threeDObjectData: ThreeDObject[] = this.store.getState().threeDObjects.objects.filter(object => !isTransient(object));
 
         const overlay2dData: Overlay2DSessionData = {
             fracPath2D: this.store.getState().overlays.fracPathOverlayList,
@@ -694,7 +695,7 @@ export class MoorhenTimeCapsule {
             dataIsEmbedded: embedData,
             overlay2dData: overlay2dData,
             vectorData: vectorData,
-            annotationData: this.store.getState().annotations.annotationsList,
+            annotationData: this.store.getState().annotations.annotationsList.filter(annotation => !isTransient(annotation)),
             threeDObjectData: threeDObjectData,
             dictionaries: Object.values(this.store.getState().dictionaries?.loaded ?? {}),
         };

@@ -218,7 +218,7 @@ export const MoorhenVectors = (props: ObjectEditorProps = {}) => {
                         value={labelScreenOffsetOf(theVector)}
                         type="number"
                         label="Label offset:"
-                        tooltip="How far the label stands off the vector, whichever way it is turned (0: on it)"
+                        tooltip="How far the label stands off the vector in Å, whichever way it is turned, so it zooms with it (0: on it)"
                         decimalDigits={2}
                         setValue={val => {
                             const n = Number(val);

@@ -1,5 +1,6 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
 import type { MoorhenTextStyle } from "../utils/textStyle";
+import { DEFAULT_ATOM_ANNOTATION_OFFSET } from "./annotationsSlice";
 
 /**
  * How an atom label (the label shortcut) is made: its text - the atom as the hover panel names it,
@@ -9,10 +10,13 @@ import type { MoorhenTextStyle } from "../utils/textStyle";
 export type AtomLabelDefaults = Omit<MoorhenTextStyle, "text" | "latex"> & {
     /**
      * natural: chain, residue and atom, as the hover panel ("A - Leu 96 - CA"); residueAtom: no
-     * chain ("Leu 96 - CA"); residue: the residue only ("Leu 96"); cid: the selection.
+     * chain ("Leu 96 - CA"); residue: the residue only ("Leu 96"); number: its number only ("96");
+     * atom: the atom only ("CA"); cid: the selection.
      */
-    format: "natural" | "residueAtom" | "residue" | "cid";
+    format: "natural" | "residueAtom" | "residue" | "number" | "atom" | "cid";
     bFactorOccupancy: boolean;
+    /** How far the text stands off its atom, in Å, to its right on screen (an annotation's screenOffsetDistance). */
+    screenOffsetDistance: number;
 };
 
 /** Some fields of AtomLabelDefaults, to change. */
@@ -21,6 +25,7 @@ export type AtomLabelDefaultsChanges = Partial<AtomLabelDefaults>;
 export const DEFAULT_ATOM_LABEL_DEFAULTS: AtomLabelDefaults = {
     format: "natural",
     bFactorOccupancy: false,
+    screenOffsetDistance: DEFAULT_ATOM_ANNOTATION_OFFSET,
     fontFamily: "sans-serif",
     fontPixelSize: 18,
     drawStyle: "fill",

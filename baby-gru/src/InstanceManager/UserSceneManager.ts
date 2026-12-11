@@ -664,8 +664,8 @@ export class MoorhenUserSceneManager {
         const { vectors, threeDObjects, annotations } = this.instance.store.getState();
         // Copies: the store freezes what it holds, and the shown lists keep changing
         content.sections.vectors = structuredClone(vectors.vectorsList);
-        content.sections.annotations = structuredClone(annotations.annotationsList);
         // Not a draft being made, nor an angle arc: they belong to an editor and a panel, not to the scene
+        content.sections.annotations = structuredClone(annotations.annotationsList.filter(annotation => !isTransient(annotation)));
         content.sections.threeDObjects = structuredClone(threeDObjects.objects.filter(object => !isTransient(object)));
         // The map representation records (map-display.md), of the maps loaded now
         const maps = this.instance.getMapList();
@@ -803,9 +803,12 @@ export class MoorhenUserSceneManager {
     private showAnnotations(content: SceneContent) {
         const { vectors, threeDObjects, annotations, generalStates } = this.instance.store.getState();
         const { vectors: sceneVectors, threeDObjects: sceneObjects, annotations: sceneAnnotations } = content.sections;
-        if (sceneAnnotations && JSON.stringify(sceneAnnotations) !== JSON.stringify(annotations.annotationsList)) {
+        // A draft stays through a switch, as it is not the scene's
+        const transientAnnotations = annotations.annotationsList.filter(annotation => isTransient(annotation));
+        const shownAnnotations = annotations.annotationsList.filter(annotation => !isTransient(annotation));
+        if (sceneAnnotations && JSON.stringify(sceneAnnotations) !== JSON.stringify(shownAnnotations)) {
             this.instance.dispatch(emptyAnnotations());
-            this.instance.dispatch(addAnnotations(structuredClone(sceneAnnotations)));
+            this.instance.dispatch(addAnnotations([...structuredClone(sceneAnnotations), ...transientAnnotations]));
         }
         if (sceneVectors && JSON.stringify(sceneVectors) !== JSON.stringify(vectors.vectorsList)) {
             this.instance.dispatch(emptyVectors());

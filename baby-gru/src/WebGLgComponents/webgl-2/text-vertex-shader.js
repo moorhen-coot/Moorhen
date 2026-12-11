@@ -6,7 +6,7 @@ var text_instanced_vertex_shader_source = `#version 300 es\n
     in vec3 size; // Instance relative x,y(and z) scaling
     in vec3 offset; // Instance 3D position
     in vec4 textureOffsets; // Instance place in big texture
-    in vec4 screenOffset; // xyz = linked world-space vector, w = screen-space offset
+    in vec4 screenOffset; // xyz = linked world-space vector, w = gap from it, in model units (Å)
 
     uniform mat4 uMVMatrix;
     uniform mat4 uMVINVMatrix;
@@ -29,7 +29,9 @@ var text_instanced_vertex_shader_source = `#version 300 es\n
         vec2 perpendicular = screenDirLength > 0.0001 ? normalize(vec2(-screenDir.y, screenDir.x)) : vec2(1.0, 0.0);
         float labelHalfExtent = 0.5 * (abs(perpendicular.x) * size.x + abs(perpendicular.y) * size.y);
         textOffset = size * (aVertexPosition - vec3(0.5, 0.5, 0.0));
-        textOffset.xy += perpendicular * (screenOffset.w + labelHalfExtent);
+        // The gap is in model units (Å), so it grows and shrinks with the atoms as the view zooms;
+        // the text's own half-extent stays in screen terms, as the text does.
+        textOffset.xy += perpendicular * (screenOffset.w / pixelZoom + labelHalfExtent);
       }
 
       vec4 theVert = vec4(offset,1.0)+uMVINVMatrix*vec4(pixelZoom*textOffset,1.0);

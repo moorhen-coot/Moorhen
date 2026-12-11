@@ -57,8 +57,8 @@ export interface MoorhenVector {
     arrowHeadRadiusScale?: number;
     labelFontSize?: number;
     /**
-     * How far the label stands off the vector on screen, at right angles to it however the view
-     * turns (0: on it). Absent: DEFAULT_MIDDLE_LABEL_OFFSET for a middle label, which would
+     * How far the label stands off the vector, in Å - so the gap grows and shrinks with the
+     * vector as the view zooms - at right angles to it on screen however the view turns (0: on it). Absent: DEFAULT_MIDDLE_LABEL_OFFSET for a middle label, which would
      * otherwise sit on its own vector, and 0 for one at an end. See labelScreenOffsetOf.
      */
     labelScreenOffsetDistance?: number;
@@ -79,10 +79,10 @@ export interface MoorhenVector {
  * dollars dropped. A vector that already says either way is returned unchanged, so this is safe
  * to apply to anything loaded.
  */
-/** A middle label's distance off its vector when it sets none: XPID distance labels'. */
-export const DEFAULT_MIDDLE_LABEL_OFFSET = 0.12;
+/** A middle label's distance off its vector when it sets none, in Å: clear of a measure's cylinder. */
+export const DEFAULT_MIDDLE_LABEL_OFFSET = 0.3;
 
-/** How far a vector's label stands off it on screen: its own setting, else the default for where it is. */
+/** How far a vector's label stands off it, in Å: its own setting, else the default for where it is. */
 export const labelScreenOffsetOf = (vec: Pick<MoorhenVector, "labelMode" | "labelScreenOffsetDistance">): number =>
     vec.labelScreenOffsetDistance ?? (vec.labelMode === "middle" ? DEFAULT_MIDDLE_LABEL_OFFSET : 0);
 

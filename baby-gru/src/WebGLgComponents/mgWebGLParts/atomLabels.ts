@@ -23,15 +23,19 @@ export type ClickedAtomLabel = {
 
 /** What an atom label says, as the defaults have it: the atom, named or by selection, and maybe its B-factor and occupancy then. */
 export const atomLabelText = (clicked: ClickedAtomLabel, defaults: AtomLabelDefaults): string => {
-    const { residue, atom } = atomLabelParts(clicked.cid);
+    const { residue, residueNumber, atom } = atomLabelParts(clicked.cid);
     const name =
         defaults.format === "cid"
             ? clicked.cid
             : defaults.format === "residue"
               ? residue
-              : defaults.format === "residueAtom"
-                ? [residue, atom].filter(Boolean).join(" - ")
-                : naturalAtomLabel(clicked.cid);
+              : defaults.format === "number"
+                ? residueNumber
+                : defaults.format === "atom"
+                ? atom
+                : defaults.format === "residueAtom"
+                  ? [residue, atom].filter(Boolean).join(" - ")
+                  : naturalAtomLabel(clicked.cid);
     const parts = [clicked.symop ? `${name} ${clicked.symop}` : name];
     if (defaults.bFactorOccupancy && clicked.bFactor !== undefined && clicked.occupancy !== undefined) {
         parts.push(bFactorOccupancyText(clicked.bFactor, clicked.occupancy));
