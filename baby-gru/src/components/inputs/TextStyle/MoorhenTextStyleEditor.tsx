@@ -46,6 +46,8 @@ type MoorhenTextStyleEditorProps = {
     onChange: (changes: Partial<MoorhenTextStyle>) => void;
     /** Label for the text box; "Text" if not given. */
     textLabel?: string;
+    /** The look only, for text written elsewhere (atom label defaults): no text box, no LaTeX. */
+    styleOnly?: boolean;
 };
 
 /**
@@ -68,15 +70,19 @@ export const MoorhenTextStyleEditor = (props: MoorhenTextStyleEditorProps) => {
 
     return (
         <>
-            <MoorhenTextInput
-                label={props.textLabel ?? "Text"}
-                text={value.text}
-                placeholder={value.latex ? "e.g. \\alpha_1 + \\beta^2" : ""}
-                onChange={evt => onChange({ text: evt.target.value })}
-            />
-            {/* Label and switch as two cells, so the switch lines up with the inputs in an inputGrid. */}
-            <span>LaTeX</span>
-            <MoorhenToggle label="" checked={!!value.latex} onChange={evt => onChange({ latex: evt.target.checked })} />
+            {!props.styleOnly && (
+                <>
+                    <MoorhenTextInput
+                        label={props.textLabel ?? "Text"}
+                        text={value.text}
+                        placeholder={value.latex ? "e.g. \\alpha_1 + \\beta^2" : ""}
+                        onChange={evt => onChange({ text: evt.target.value })}
+                    />
+                    {/* Label and switch as two cells, so the switch lines up with the inputs in an inputGrid. */}
+                    <span>LaTeX</span>
+                    <MoorhenToggle label="" checked={!!value.latex} onChange={evt => onChange({ latex: evt.target.checked })} />
+                </>
+            )}
             <MoorhenNumberInput
                 type="number"
                 label="Size (pixels)"

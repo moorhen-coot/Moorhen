@@ -1,5 +1,5 @@
 import { useDispatch, useSelector, useStore } from "react-redux";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { RootState } from "../../../store/MoorhenReduxStore";
 import { setOrigin } from "../../../store/sceneSettingsSlice";
 import { setSelected2DObject, setSelectedThreeDObject } from "../../../store/generalStatesSlice";
@@ -31,6 +31,11 @@ import { removeAnnotationById, updateAnnotation } from "../../../store/annotatio
 import type { MoorhenAnnotation } from "../../../store/annotationsSlice";
 import { annotationPosition } from "../../../WebGLgComponents/annotationsDraw";
 import { contrastingTextColour } from "../../../utils/textStyle";
+import { setAtomLabelDefaults, type AtomLabelDefaults } from "../../../store/labelSettingsSlice";
+import { applyAtomLabelDefaults, atomLabelText, reapplicableAtomLabels, type ClickedAtomLabel } from "../../../WebGLgComponents/mgWebGLParts/atomLabels";
+import { MoorhenButton, MoorhenSelect, MoorhenTextStyleEditor, MoorhenToggle } from "../../inputs";
+import { MoorhenStack } from "../../interface-base";
+import { MoorhenPopoverButton } from "../../interface-base/Popovers/PopoverButton";
 import { Moorhen3DObjects } from "../../modal/Moorhen3DObjectsModal";
 import { Moorhen2DCanvasObjects } from "../../modal/Moorhen2DCanvasObjectsModal";
 
@@ -535,6 +540,56 @@ export const Moorhen2DObjectsPanel = () => {
 // ---------------------------------------------------------------------------------------------
 // Annotations
 // ---------------------------------------------------------------------------------------------
+/** An atom to show the defaults on. */
+const EXAMPLE_ATOM: ClickedAtomLabel = { cid: "/1/A/42(SER)/OG", bFactor: 23.4, occupancy: 1, position: [0, 0, 0], atom: null };
+
+/**
+ * Beside "+": how atom labels (the label shortcut) are made - named as the hover panel names an
+ * atom or by selection, with or without B-factor and occupancy, and their look. Each label made is
+ * an annotation of its own after, edited one by one.
+ */
+const AtomLabelDefaultsButton = () => {
+    const dispatch = useDispatch();
+    const store = useStore<RootState>();
+    const defaults = useSelector((state: RootState) => state.labelSettings.atomLabelDefaults);
+    const existing = useSelector((state: RootState) => reapplicableAtomLabels(state.annotations.annotationsList).length);
+    const set = (changes: Partial<AtomLabelDefaults>) => dispatch(setAtomLabelDefaults(changes));
+    const bOccId = useId();
+    return (
+        <MoorhenPopoverButton icon="MatSymSettings" tooltip="Atom label defaults" ariaLabel="Atom label defaults" popoverPlacement="left">
+            <MoorhenStack direction="vertical" gap="0.5rem" style={{ minWidth: "20rem" }}>
+                <b>New atom labels</b>
+                <MoorhenStack inputGrid>
+                    <MoorhenSelect label="Name atoms" value={defaults.format} onChange={evt => set({ format: evt.target.value as AtomLabelDefaults["format"] })}>
+                        <option value="natural">Chain, residue, atom (A - Ser 42 - OG)</option>
+                        <option value="residueAtom">Residue and atom (Ser 42 - OG)</option>
+                        <option value="residue">Residue (Ser 42)</option>
+                        <option value="cid">Selection (/1/A/42(SER)/OG)</option>
+                    </MoorhenSelect>
+                    <label htmlFor={bOccId}>B-factor and occupancy</label>
+                    <MoorhenToggle
+                        label=""
+                        id={bOccId}
+                        checked={defaults.bFactorOccupancy}
+                        onChange={evt => set({ bFactorOccupancy: evt.target.checked })}
+                    />
+                    <MoorhenTextStyleEditor styleOnly value={{ ...defaults, text: "" }} onChange={({ text: _text, latex: _latex, ...changes }) => set(changes)} />
+                </MoorhenStack>
+                <span className="moorhen__object-list-hint" data-testid="atom-label-example">
+                    e.g. {atomLabelText(EXAMPLE_ATOM, defaults)}
+                </span>
+                <MoorhenButton
+                    type="default"
+                    label={`Apply to existing labels (${existing})`}
+                    tooltip="Write the atom labels already made this way, B-factors and occupancies read again. Labels you have edited are yours, and left alone."
+                    disabled={existing === 0}
+                    onClick={() => applyAtomLabelDefaults(store)}
+                />
+            </MoorhenStack>
+        </MoorhenPopoverButton>
+    );
+};
+
 /**
  * The 3D annotations, as the vectors are: chips to select (several, coloured or deleted together),
  * show or hide, centre on, edit in a popover, delete. Atom labels (the label shortcut) are among
@@ -616,6 +671,7 @@ export const MoorhenAnnotationsPanel = () => {
             hint={<ShortcutsHint testId="annotation-shortcuts-hint" items={[["label_atom", "click an atom to label it"]]} />}
             toolbar={
                 <>
+                    <AtomLabelDefaultsButton />
                     <SelectedColourPicker noun="annotations" colour={selected[0] ? shownColour(selected[0]) : null} setColour={colourSelected} />
                     <DeleteAllButton
                         noun="annotations"

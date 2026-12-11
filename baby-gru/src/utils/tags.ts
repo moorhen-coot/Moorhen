@@ -15,6 +15,10 @@ export const TAG_SOURCE = "source";
 export const TAG_MOLECULE = "molecule";
 /** The other molecule of something drawn between two (a ligand contact's partner) */
 export const TAG_PARTNER = "partner";
+/** The atom something is about, by its selection (an atom label's, even on a symmetry copy) */
+export const TAG_ATOM = "atom";
+/** The symmetry operator (n_klm) of the copy something is about */
+export const TAG_SYMOP = "symop";
 
 /** The values Moorhen's own code uses for `source`. */
 export const SOURCE_XPID = "xpid";

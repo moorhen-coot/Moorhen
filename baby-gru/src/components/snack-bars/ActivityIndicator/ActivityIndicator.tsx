@@ -4,6 +4,7 @@ import { RootState } from "@/store";
 import { MoorhenIcon, MoorhenSpinner } from "../../icons";
 import { MoorhenStack } from "../../interface-base";
 import { UpdatingMapsSnackBar } from "./UpdatingMaps";
+import { naturalAtomLabel } from "../../../utils/atomLabelText";
 import "./activity-indicator.css";
 
 /** How long the app must stay busy before the spinner shows, ms. */
@@ -47,19 +48,8 @@ export const ActivityIndicator = () => {
     // residue behind the triangle under the pointer and stops there - "/1/A/23(ALA)", with no
     // fifth field - and its residue may carry an insertion code, "/1/A/52(ALA).B".
     //
-    // The name is read out of the brackets rather than by counting characters in from each
-    // end. That was exact for a three-letter code and nothing else: an insertion code after
-    // the bracket turned ALA into "ALAla).", and a two-letter nucleotide came out as "a".
-    const cidAsArray = hoveredAtom.cid?.split("/") || [];
-    const residueField = cidAsArray[3] ?? "";
-    const residueCode = residueField.match(/\(([^)]*)\)/)?.[1] ?? "";
-    const residueName = residueCode ? residueCode[0] + residueCode.slice(1).toLowerCase() : "";
-    const insertionCode = residueField.split(").")[1] ?? "";
-    const residueNumber = residueField.split("(")[0] + insertionCode;
-    const atomName = cidAsArray[4];
-    const reformatedCid = [cidAsArray[2], `${residueName} ${residueNumber}`.trim(), atomName]
-        .filter(Boolean)
-        .join(" - ");
+    // Shared with atom labels, which can be written the same way.
+    const reformatedCid = naturalAtomLabel(hoveredAtom.cid ?? "");
     const bFactorNOccupancy = hoveredAtom.atomInfo
         ? `B-Fact: ${hoveredAtom.atomInfo.tempFactor.toFixed(1)} Occ: ${hoveredAtom.atomInfo.occupancy.toFixed(2)}`
         : "";

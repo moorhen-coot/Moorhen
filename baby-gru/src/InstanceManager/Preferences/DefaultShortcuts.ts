@@ -183,7 +183,7 @@ export const DEFAULT_SHORTCUTS: { [key: string]: Shortcut } = {
     label_atom: {
         modifiers: [],
         keyPress: "l",
-        label: "Label an atom on click",
+        label: "Label an atom on click, as an annotation (click it again to take the label away)",
         viewOnly: true,
     },
     residue_selection: {

@@ -36,11 +36,14 @@ const valuesEqual = (a: unknown, b: unknown): boolean => {
  * A stored shortcut set holds every shortcut that existed when the user last changed one, so
  * shortcuts added to the defaults since then would be missing. Add them, unbound if the user has
  * already given their key (with the same modifiers) to another action.
+ *
+ * And it holds their descriptions as they were then: those are the code's, not the user's (only
+ * the keys are), so they are brought up to date.
  */
 const addNewDefaultShortcuts = (stored: unknown, defaults: unknown): unknown => {
     try {
         const storedShortcuts = typeof stored === "string" ? JSON.parse(stored) : stored;
-        const defaultShortcuts = defaults as Record<string, { modifiers: string[]; keyPress: string }>;
+        const defaultShortcuts = defaults as Record<string, { modifiers: string[]; keyPress: string; label?: string }>;
         if (!storedShortcuts || typeof storedShortcuts !== "object") return stored;
         const binding = (s: { modifiers: string[]; keyPress: string }) => `${[...s.modifiers].sort().join("+")}:${s.keyPress}`;
         const used = new Set(Object.values(storedShortcuts as Record<string, { modifiers: string[]; keyPress: string }>).map(binding));
@@ -48,6 +51,9 @@ const addNewDefaultShortcuts = (stored: unknown, defaults: unknown): unknown => 
         for (const [action, shortcut] of Object.entries(defaultShortcuts)) {
             if (!Object.hasOwn(storedShortcuts, action)) {
                 storedShortcuts[action] = used.has(binding(shortcut)) ? { ...shortcut, keyPress: "" } : { ...shortcut };
+                added = true;
+            } else if (shortcut.label !== undefined && storedShortcuts[action]?.label !== shortcut.label) {
+                storedShortcuts[action] = { ...storedShortcuts[action], label: shortcut.label };
                 added = true;
             }
         }

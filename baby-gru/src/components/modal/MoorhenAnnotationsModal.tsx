@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { useDispatch, useSelector, useStore } from "react-redux";
 import { v4 as uuidv4 } from "uuid";
 import type { RootState } from "../../store/MoorhenReduxStore";
-import { addAnnotation, newAnnotation, removeAnnotationById, updateAnnotation } from "../../store/annotationsSlice";
+import { addAnnotation, annotationScreenOffsetOf, newAnnotation, removeAnnotationById, updateAnnotation } from "../../store/annotationsSlice";
 import type { AnnotationPositionMode, MoorhenAnnotation } from "../../store/annotationsSlice";
 import { modalKeys } from "../../utils/enums";
 import { convertRemToPx, convertViewtoPx } from "../../utils/utils";
 import { SOURCE_ATOM_LABEL, TAG_SOURCE } from "../../utils/tags";
-import { MoorhenButton, MoorhenCoordinateInput, MoorhenTextStyleEditor, MoorhenToggle } from "../inputs";
+import { MoorhenButton, MoorhenCoordinateInput, MoorhenNumberInput, MoorhenTextStyleEditor, MoorhenToggle } from "../inputs";
 import { MoorhenCidAndMoleculeSelect } from "../inputs/Cid/CidAndMoleculeSelect";
 import { MoorhenStack } from "../interface-base";
 import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/DraggableModalBase";
@@ -153,6 +153,15 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
             )}
             <MoorhenStack card inputGrid>
                 <MoorhenTextStyleEditor value={theAnnotation} onChange={changes => update(changes)} />
+                <MoorhenNumberInput
+                    value={annotationScreenOffsetOf(theAnnotation)}
+                    type="number"
+                    label="Text offset:"
+                    tooltip="How far the text stands to the right of where it is, centred on it (0: starting there)"
+                    decimalDigits={2}
+                    allowNegativeValues={false}
+                    setValue={value => update({ screenOffsetDistance: value })}
+                />
                 <span>Always on top</span>
                 <MoorhenToggle label="" checked={!!theAnnotation.alwaysOnTop} onChange={evt => update({ alwaysOnTop: evt.target.checked })} />
             </MoorhenStack>

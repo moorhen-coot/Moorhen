@@ -40,7 +40,7 @@ import {
 import { setDefaultExpandDisplayCards, setDevMode, setTransparentModalsOnMouseOut, setUseGemmi } from "../../store/generalStatesSlice";
 import { defaultValidationGradient, setValidationGradient } from "../../store/bottomPanelsSlice";
 import { setElementsIndicesRestrict } from "../../store/glRefSlice";
-import { setAtomLabelDepthMode, setGLLabelsFontFamily, setGLLabelsFontSize } from "../../store/labelSettingsSlice";
+import { DEFAULT_ATOM_LABEL_DEFAULTS, setAtomLabelDefaults, setAtomLabelDepthMode, setGLLabelsFontFamily, setGLLabelsFontSize } from "../../store/labelSettingsSlice";
 import {
     setDefaultMapLitLines,
     setDefaultMapSamplingRate,
@@ -240,6 +240,12 @@ export const PREFERENCES_MAP: { [key: number]: PreferenceEntry } = {
         valueSetter: setGLLabelsFontSize,
         selector: (state: RootState) => state.labelSettings.GLLabelsFontSize,
         defaultValue: 18,
+    },
+    59: {
+        label: "atomLabelDefaults",
+        valueSetter: setAtomLabelDefaults,
+        selector: (state: RootState) => state.labelSettings.atomLabelDefaults,
+        defaultValue: DEFAULT_ATOM_LABEL_DEFAULTS,
     },
     37: {
         label: "transparentModalsOnMouseOut",

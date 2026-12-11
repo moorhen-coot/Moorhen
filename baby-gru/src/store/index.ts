@@ -10,6 +10,7 @@ export {
     setAtomLabelDepthMode,
     setGLLabelsFontFamily,
     setGLLabelsFontSize,
+    setAtomLabelDefaults,
     resetLabelSettings,
 }  from "./labelSettingsSlice";
 export { resetLhasaSettings, addRdkitMoleculePickle, removeRdkitMoleculePickle, emptyRdkitMoleculePickleList }  from "./lhasaSlice";

@@ -14,9 +14,10 @@ import { setSelected2DObject, setSelectedThreeDObject } from "@/store/generalSta
 import { setOrigin } from "@/store/sceneSettingsSlice";
 import { newVector } from "@/utils/vectorFactories";
 import { setShortCuts } from "@/store/shortCutsSlice";
-import { setGLLabelsFontFamily, setGLLabelsFontSize } from "@/store/labelSettingsSlice";
-import { addAnnotation, newAnnotation } from "@/store/annotationsSlice";
-import { toggleAtomLabel } from "@/WebGLgComponents/mgWebGLParts/atomLabels";
+import { DEFAULT_ATOM_LABEL_DEFAULTS, setAtomLabelDefaults } from "@/store/labelSettingsSlice";
+import { naturalAtomLabel } from "@/utils/atomLabelText";
+import { addAnnotation, annotationScreenOffsetOf, newAnnotation } from "@/store/annotationsSlice";
+import { applyAtomLabelDefaults, atomLabelText, toggleAtomLabel } from "@/WebGLgComponents/mgWebGLParts/atomLabels";
 import { newCubeObject, newSphereObject } from "@/utils/threeDObjectFactories";
 import { vectorEnds, vectorLengthLabel } from "@/WebGLgComponents/vectorsDraw";
 import { getThreeDObjectsLabelBuffers } from "@/WebGLgComponents/threeDObjectsDraw";
@@ -538,27 +539,102 @@ describe("label offset", () => {
 
 describe("atom labels", () => {
     const labels = (store: ReturnType<typeof createMoorhenStore>) => store.getState().annotations.annotationsList;
+    const CID = "/1/A/12(ALA)/CA";
+    const onAtom = { cid: CID, bFactor: 23.456, occupancy: 0.5, position: [1, 2, 3] as [number, number, number], atom: { moleculeUniqueId: "m", cid: CID } };
 
-    test("a click labels the atom with an annotation on it, in the atom label font; a second takes it away", () => {
+    test("named as the hover panel names an atom, insertion codes and two-letter residues included", () => {
+        expect(naturalAtomLabel(CID)).toBe("A - Ala 12 - CA");
+        expect(naturalAtomLabel("/1/B/52(DA).A/P")).toBe("B - Da 52A - P");
+        expect(naturalAtomLabel("/1/A/12(ALA)/CA:B")).toBe("A - Ala 12 - CA:B");
+    });
+
+    test("the text follows the defaults: natural or cid, B-factor and occupancy as they are then, a symmetry copy's operator", () => {
+        const defaults = DEFAULT_ATOM_LABEL_DEFAULTS;
+        expect(atomLabelText(onAtom, defaults)).toBe("A - Ala 12 - CA");
+        expect(atomLabelText(onAtom, { ...defaults, format: "cid" })).toBe(CID);
+        expect(atomLabelText(onAtom, { ...defaults, format: "residueAtom" })).toBe("Ala 12 - CA");
+        expect(atomLabelText(onAtom, { ...defaults, format: "residue" })).toBe("Ala 12");
+        expect(atomLabelText(onAtom, { ...defaults, bFactorOccupancy: true })).toBe("A - Ala 12 - CA · B 23.5 · Occ 0.50");
+        expect(atomLabelText({ ...onAtom, symop: "2_555" }, defaults)).toBe("A - Ala 12 - CA 2_555");
+    });
+
+    test("a click labels the atom with an annotation on it, styled as the defaults say; a second takes it away", () => {
         const store = createMoorhenStore();
-        store.dispatch(setGLLabelsFontFamily("Courier"));
-        store.dispatch(setGLLabelsFontSize(14));
-        const clicked = { text: "/1/A/12(ALA)/CA", position: [1, 2, 3] as [number, number, number], atom: { moleculeUniqueId: "m", cid: "/1/A/12(ALA)/CA" } };
-        toggleAtomLabel(store, clicked);
+        store.dispatch(setAtomLabelDefaults({ fontFamily: "Courier", fontPixelSize: 14, colour: "#ff0000ff" }));
+        toggleAtomLabel(store, onAtom);
         expect(labels(store)).toEqual([
-            expect.objectContaining({ text: "/1/A/12(ALA)/CA", positionMode: "atom", molUniqueId: "m", cid: "/1/A/12(ALA)/CA", fontFamily: "Courier", fontPixelSize: 14, tags: { source: "atom-label" } }),
+            expect.objectContaining({
+                text: "A - Ala 12 - CA",
+                positionMode: "atom",
+                molUniqueId: "m",
+                cid: CID,
+                fontFamily: "Courier",
+                fontPixelSize: 14,
+                colour: "#ff0000ff",
+                tags: { source: "atom-label", atom: CID, molecule: "m" },
+            }),
         ]);
-        toggleAtomLabel(store, clicked);
+        expect(labels(store)[0]).not.toHaveProperty("format");
+        toggleAtomLabel(store, onAtom);
         expect(labels(store)).toEqual([]);
     });
 
     test("a symmetry copy is labelled where it is; an annotation of one's own on the same atom is left alone", () => {
         const store = createMoorhenStore();
-        store.dispatch(addAnnotation(newAnnotation({ positionMode: "atom", molUniqueId: "m", cid: "/1/A/12(ALA)/CA", text: "mine" })));
-        toggleAtomLabel(store, { text: "/1/A/12(ALA)/CA 2_555", position: [7, 8, 9], atom: null });
+        store.dispatch(addAnnotation(newAnnotation({ positionMode: "atom", molUniqueId: "m", cid: CID, text: "mine" })));
+        toggleAtomLabel(store, { cid: CID, symop: "2_555", position: [7, 8, 9], atom: null });
         expect(labels(store)[1]).toMatchObject({ positionMode: "point", x: 7, y: 8, z: 9 });
-        toggleAtomLabel(store, { text: "/1/A/12(ALA)/CA", position: [1, 2, 3], atom: { moleculeUniqueId: "m", cid: "/1/A/12(ALA)/CA" } });
-        expect(labels(store).map(a => a.text)).toEqual(["mine", "/1/A/12(ALA)/CA 2_555", "/1/A/12(ALA)/CA"]);
+        toggleAtomLabel(store, onAtom);
+        expect(labels(store).map(a => a.text)).toEqual(["mine", "A - Ala 12 - CA 2_555", "A - Ala 12 - CA"]);
+    });
+
+    test("applying the defaults rewrites the unedited labels, a symmetry copy's included, and leaves the user's own", () => {
+        const store = createMoorhenStore();
+        toggleAtomLabel(store, onAtom);
+        toggleAtomLabel(store, { cid: CID, symop: "2_555", moleculeUniqueId: "m", position: [7, 8, 9], atom: null });
+        store.dispatch(addAnnotation(newAnnotation({ uniqueId: "mine", text: "Catalytic", positionMode: "atom", molUniqueId: "m", cid: CID, tags: { atom: CID } })));
+        store.dispatch(setAtomLabelDefaults({ format: "residue", fontPixelSize: 30 }));
+        applyAtomLabelDefaults(store);
+        expect(labels(store).map(a => [a.text, a.fontPixelSize])).toEqual([
+            ["Ala 12", 30],
+            ["Ala 12 2_555", 30],
+            ["Catalytic", 24],
+        ]);
+    });
+
+    test("with B-factors asked for and the atom not found, a label keeps its text and takes the look", () => {
+        const store = createMoorhenStore();
+        toggleAtomLabel(store, onAtom);
+        store.dispatch(setAtomLabelDefaults({ format: "cid", bFactorOccupancy: true, fontPixelSize: 30 }));
+        applyAtomLabelDefaults(store);
+        expect(labels(store)[0]).toMatchObject({ text: "A - Ala 12 - CA", fontPixelSize: 30 });
+    });
+
+    test("the popover's apply button counts the labels it would rewrite", () => {
+        const store = renderPanel(<MoorhenAnnotationsPanel />);
+        act(() => {
+            toggleAtomLabel(store, onAtom);
+        });
+        press(document.body, "Atom label defaults");
+        act(() => {
+            fireEvent.change(screen.getByLabelText("Name atoms"), { target: { value: "residueAtom" } });
+        });
+        click("Apply to existing labels (1)");
+        expect(labels(store)[0].text).toBe("Ala 12 - CA");
+    });
+
+    test("the defaults popover sets how labels are named and shows an example", () => {
+        const store = renderPanel(<MoorhenAnnotationsPanel />);
+        press(document.body, "Atom label defaults");
+        expect(screen.getByTestId("atom-label-example")).toHaveTextContent("e.g. A - Ser 42 - OG");
+        act(() => {
+            fireEvent.change(screen.getByLabelText("Name atoms"), { target: { value: "cid" } });
+        });
+        act(() => {
+            fireEvent.click(screen.getByLabelText("B-factor and occupancy"));
+        });
+        expect(store.getState().labelSettings.atomLabelDefaults).toMatchObject({ format: "cid", bFactorOccupancy: true });
+        expect(screen.getByTestId("atom-label-example")).toHaveTextContent("e.g. /1/A/42(SER)/OG · B 23.4 · Occ 1.00");
     });
 });
 
@@ -620,13 +696,22 @@ describe("annotations panel", () => {
 
     test("labelling an atom shows the Annotations panel, unless it is minimised", () => {
         const store = createMoorhenStore();
-        const clicked = { text: "CA", position: [0, 0, 0] as [number, number, number], atom: { moleculeUniqueId: "m", cid: "//A/1/CA" } };
+        const clicked = { cid: "//A/1/CA", position: [0, 0, 0] as [number, number, number], atom: { moleculeUniqueId: "m", cid: "//A/1/CA" } };
         toggleAtomLabel(store, clicked);
         expect(store.getState().globalUI.shownSidePanel).toBe("annotations");
         toggleAtomLabel(store, clicked);
         store.dispatch(setShownSidePanel(null));
         toggleAtomLabel(store, clicked);
         expect(store.getState().globalUI.shownSidePanel).toBeNull();
+    });
+});
+
+describe("annotation text offset", () => {
+    test("text on atoms stands off them unless set; text at a point starts there", () => {
+        expect(annotationScreenOffsetOf({ positionMode: "atom" })).toBe(0.12);
+        expect(annotationScreenOffsetOf({ positionMode: "atom", screenOffsetDistance: 0 })).toBe(0);
+        expect(annotationScreenOffsetOf({ positionMode: "point" })).toBe(0);
+        expect(annotationScreenOffsetOf({ positionMode: "point", screenOffsetDistance: 0.3 })).toBe(0.3);
     });
 });
 

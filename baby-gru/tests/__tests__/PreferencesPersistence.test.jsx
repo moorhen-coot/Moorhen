@@ -81,6 +81,17 @@ describe("initPreferencePersistence", () => {
         unsubscribe();
     });
 
+    it("brings a stored shortcut's description up to date, keeping its key", async () => {
+        const prefs = makePreferences("pp-4d");
+        const oldShortcuts = { ...DEFAULT_SHORTCUTS, label_atom: { ...DEFAULT_SHORTCUTS.label_atom, keyPress: "k", label: "Label an atom on click" } };
+        await prefs.localStorageInstance.setItem("shortCuts", { version: 1, value: JSON.stringify(oldShortcuts) });
+        const { store, unsubscribe } = init(prefs);
+        await waitMounted(store);
+        const restored = JSON.parse(store.getState().shortcutSettings.shortCuts);
+        expect(restored.label_atom).toEqual({ ...DEFAULT_SHORTCUTS.label_atom, keyPress: "k" });
+        unsubscribe();
+    });
+
     it("adds a new default shortcut unbound when the user has already used its key", async () => {
         const prefs = makePreferences("pp-4c");
         const { add_water, ...oldShortcuts } = DEFAULT_SHORTCUTS;
