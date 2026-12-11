@@ -159,13 +159,19 @@ export const DEFAULT_SHORTCUTS: { [key: string]: Shortcut } = {
     measure_distances: {
         modifiers: [],
         keyPress: "m",
-        label: "Measure distances and angles between atoms on click",
+        label: "Measure distances between atoms on click, as vectors (angles: pick two in the Vectors panel)",
         viewOnly: true,
     },
     measure_angles: {
         modifiers: ["shiftKey"],
         keyPress: "m",
-        label: "(Not enabled currently - use above)",
+        label: "(Not enabled - pick two vectors in the Vectors panel for an angle or dihedral)",
+        viewOnly: true,
+    },
+    draw_vector: {
+        modifiers: [],
+        keyPress: "v",
+        label: "Draw an arrow between two atoms on click (first click: start)",
         viewOnly: true,
     },
     dist_ang_2d: {

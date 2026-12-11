@@ -11,6 +11,8 @@ export interface Overlay2DFracPath {
     lineWidth?: number;
     uniqueId: string;
     zIndex?: number;
+    /** Drawn or not. Absent means shown. */
+    visible?: boolean;
 }
 export interface Overlay2DSvgPath {
     type: "SvgPath";
@@ -25,6 +27,8 @@ export interface Overlay2DSvgPath {
     lineWidth?: number;
     uniqueId: string;
     zIndex?: number;
+    /** Drawn or not. Absent means shown. */
+    visible?: boolean;
 }
 
 export interface Overlay2DTextFrac {
@@ -40,6 +44,8 @@ export interface Overlay2DTextFrac {
     lineWidth?: number;
     uniqueId: string;
     zIndex?: number;
+    /** Drawn or not. Absent means shown. */
+    visible?: boolean;
     /** Clockwise turn in degrees, about the middle of the text. */
     rotation?: number;
     /**
@@ -58,6 +64,8 @@ export interface Overlay2DImageSrcFrac {
     src: string;
     uniqueId: string;
     zIndex?: number;
+    /** Drawn or not. Absent means shown. */
+    visible?: boolean;
     /** Clockwise turn in degrees, about the middle of the image. */
     rotation?: number;
 }
@@ -74,6 +82,8 @@ interface Overlay2DShapeBase {
     lineWidth?: number;
     uniqueId: string;
     zIndex?: number;
+    /** Drawn or not. Absent means shown. */
+    visible?: boolean;
 }
 
 /**
@@ -116,6 +126,8 @@ export interface Overlay2DLine {
     lineWidth?: number;
     uniqueId: string;
     zIndex?: number;
+    /** Drawn or not. Absent means shown. */
+    visible?: boolean;
 }
 
 export type Overlay2DShape = Overlay2DCircle | Overlay2DPolygon | Overlay2DLine;
@@ -230,6 +242,8 @@ export interface Overlay2DLatexSrcFrac {
     text: string;
     uniqueId: string;
     zIndex?: number;
+    /** Drawn or not. Absent means shown. */
+    visible?: boolean;
 }
 
 /**
@@ -357,9 +371,11 @@ export const overlaysInDrawOrder = (overlays: OverlayLists & { drawOrder?: strin
     const order = normaliseDrawOrder(overlays.drawOrder, overlays);
     const byId = new Map(allOverlays(overlays).map(o => [o.uniqueId, o]));
     const scene = order.indexOf(OVERLAY_SCENE_ID);
+    // A hidden object is neither drawn nor picked, so it is left out of both.
+    const shown = (ids: string[]) => ids.map(id => byId.get(id)).filter(o => o.visible !== false);
     return {
-        behind: order.slice(0, scene).map(id => byId.get(id)),
-        front: order.slice(scene + 1).map(id => byId.get(id)),
+        behind: shown(order.slice(0, scene)),
+        front: shown(order.slice(scene + 1)),
     };
 };
 

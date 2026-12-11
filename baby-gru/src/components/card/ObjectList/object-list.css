@@ -1,0 +1,45 @@
+@import "../../../colors.css";
+
+/* On top of .moorhen__representation-chip: clicking the chip selects it. */
+.moorhen__object-chip {
+    cursor: pointer;
+    max-width: 100%;
+}
+
+.moorhen__object-chip-selected {
+    outline: 2px solid var(--moorhen-accent);
+    outline-offset: 1px;
+}
+
+.moorhen__object-chip-text,
+.moorhen__object-chip-info {
+    flex-grow: 1;
+    min-width: 0;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.moorhen__object-chip-thumbnail {
+    width: 2rem;
+    height: 2rem;
+    object-fit: contain;
+    flex-shrink: 0;
+}
+
+.moorhen__object-list-empty {
+    opacity: 0.6;
+    padding: 0.5rem;
+}
+
+.moorhen__object-list-summary {
+    padding: 0.25rem 0.5rem;
+    text-align: center;
+}
+
+.moorhen__object-list-hint {
+    font-size: 0.8rem;
+    opacity: 0.7;
+    text-align: center;
+}

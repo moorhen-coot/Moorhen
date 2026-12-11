@@ -21,6 +21,12 @@ export const SOURCE_XPID = "xpid";
 export const SOURCE_NEF = "nef";
 export const SOURCE_DEV_TEST = "dev-test";
 export const SOURCE_LIGAND_CONTACTS = "ligand-contacts";
+/** Vectors made by measuring between atoms (the measure shortcut); "Clear labels" removes them. */
+export const SOURCE_MEASURE = "measure";
+/** The arc drawn for the angle between the vectors selected in the Vectors panel: there while they are. */
+export const SOURCE_VECTOR_ANGLE = "vector-angle";
+/** A new 3D object being made in the objects editor: shown, but not kept until Apply. */
+export const SOURCE_DRAFT = "draft";
 
 /**
  * Does this thing carry all the tags asked for?

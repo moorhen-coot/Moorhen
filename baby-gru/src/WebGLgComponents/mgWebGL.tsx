@@ -16,7 +16,7 @@ const SLAB_OFF_DISTANCE = 1e4
 import { setOrigin as setStoreOrigin, setZoom as setStoreZoom } from "../store/sceneSettingsSlice"
 import { setQuat as setStoreQuat } from "../store/glRefSlice"
 import { isSilent, viewDifference } from "./viewEcho"
-import { parseAtomInfoLabel, guid, gemmiAtomPairsToCylindersInfo } from '../utils/utils';
+import { parseAtomInfoLabel, guid } from '../utils/utils';
 import  { unProject } from './GLU.js';
 
 //WebGL2 shaders
@@ -97,7 +97,7 @@ import { triangle_instanced_gbuffer_vertex_shader_source as triangle_instanced_g
 import { twod_gbuffer_vertex_shader_source as twod_gbuffer_vertex_shader_source_webgl1 } from './webgl-1/twodshapes-gbuffer-vertex-shader.js';
 import { perfect_sphere_gbuffer_fragment_shader_source as perfect_sphere_gbuffer_fragment_shader_source_webgl1 } from './webgl-1/perfect-sphere-gbuffer-fragment-shader.js';
 import { thick_lines_normal_gbuffer_vertex_shader_source as thick_lines_normal_gbuffer_vertex_shader_source_webgl1 } from './webgl-1/thick-lines-normal-gbuffer-vertex-shader.js';
-import { DistanceBetweenPointAndLine, DistanceBetweenLineAndPolyline, DihedralAngle, NormalizeVec3, vec3Cross, vec3Add, vec3Subtract, vec3Create  } from './mgMaths.js';
+import { DistanceBetweenPointAndLine, DistanceBetweenLineAndPolyline, NormalizeVec3, vec3Create } from './mgMaths.js';
 import { quatToMat4, quat4Inverse } from './quatToMat4.js';
 import { TextCanvasTexture } from './textCanvasTexture'
 import { DisplayBuffer } from './displayBuffer'
@@ -130,6 +130,7 @@ import { RootState } from '@/store/MoorhenReduxStore';
 import type { ExternalRenderer } from './externalRenderer';
 import { clearRendererHover } from './hoverReset';
 import { DEFAULT_ANAGLYPH_COLOURS, type AnaglyphColours } from './anaglyph';
+import type { ClickedVectorKind, MeasureEnd } from './mgWebGLParts/measureVectors';
 
 export function getOffsetRect(elem) {
     const box = elem.getBoundingClientRect();
@@ -253,6 +254,10 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         environmentAtoms: {atom:webGL.clickAtom,label:string}[][];
         labelledAtoms: webGL.clickAtom[][];
         measuredAtoms: webGL.clickAtom[][];
+        /** A measurement's start, once its first atom is clicked and until its second is. */
+        measureEnds: MeasureEnd[];
+        /** Which shortcut picked that start: a measurement (m) or an arrow (v). */
+        measureStartKind: ClickedVectorKind;
         pixel_data: Uint8Array;
         screenshotBuffersReady: boolean;
         save_pixel_data: boolean;
@@ -2006,97 +2011,8 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         let newBuffers = []
         const self = this;
         this.clearMeasureCylinderBuffers()
-        const atomPairs = []
-        this.measuredAtoms.forEach(bump => {
-            if(bump.length>1){
-                for(let ib=1;ib<bump.length;ib++){
-                    const first = bump[ib];
-                    const second = bump[ib-1];
-                    const firstAtomInfo = {
-                        pos: [first.x, first.y, first.z],
-                        x: first.x,
-                        y: first.y,
-                        z: first.z,
-                    }
-
-                    const secondAtomInfo = {
-                        pos: [second.x, second.y, second.z],
-                        x: second.x,
-                        y: second.y,
-                        z: second.z,
-                    }
-
-                    const pair = [firstAtomInfo, secondAtomInfo]
-                    atomPairs.push(pair)
-
-                    const v1 = vec3Create([first.x, first.y, first.z]);
-                    const v2 = vec3Create([second.x, second.y, second.z]);
-
-                    const v1diffv2 = vec3.create();
-                    vec3Subtract(v1, v2, v1diffv2);
-                    const linesize = vec3.length(v1diffv2).toFixed(3);
-                    const mid = vec3.create();
-                    vec3Add(v1, v2, mid);
-                    mid[0] *= 0.5;
-                    mid[1] *= 0.5;
-                    mid[2] *= 0.5;
-                    this.measureTextCanvasTexture.addBigTextureTextImage({font:this.glTextFont,text:linesize,x:mid[0],y:mid[1],z:mid[2]})
-                    if(bump.length>2&&ib>1){
-                        const third = bump[ib-2];
-                        const v3 = vec3Create([third.x, third.y, third.z]);
-                        const v2diffv3 = vec3.create();
-                        vec3Subtract(v2, v3, v2diffv3);
-                        NormalizeVec3(v2diffv3);
-                        const v2diffv1 = vec3.create();
-                        vec3Subtract(v2, v1, v2diffv1);
-                        NormalizeVec3(v2diffv1);
-
-                        const v12plusv23 = vec3.create();
-                        vec3Add(v2diffv3, v2diffv1, v12plusv23);
-                        NormalizeVec3(v12plusv23);
-                        v12plusv23[0] *= -.5
-                        v12plusv23[1] *= -.5
-                        v12plusv23[2] *= -.5
-
-                        const angle = (Math.acos(vec3.dot(v2diffv1, v2diffv3)) * 180.0 / Math.PI).toFixed(1)+"˚";
-                        this.measureTextCanvasTexture.addBigTextureTextImage({font:this.glTextFont,text:angle,x:second.x+v12plusv23[0],y:second.y+v12plusv23[1],z:second.z+v12plusv23[2]})
-
-                        if(bump.length>3&&ib>2){
-                            const fourth = bump[ib-3];
-                            const v4 = vec3Create([fourth.x, fourth.y, fourth.z]);
-                            const dihedral = (DihedralAngle(v1, v2, v3, v4) * 180.0 / Math.PI).toFixed(1)+"˚"
-                            const cross = vec3.create();
-                            vec3Cross(v2diffv1, v2diffv3,cross)
-                            NormalizeVec3(cross);
-                            const dihedralOffset = vec3.create();
-                            vec3Cross(v2diffv3, cross, dihedralOffset)
-                            dihedralOffset[0] *= .25
-                            dihedralOffset[1] *= .25
-                            dihedralOffset[2] *= .25
-                            const mid23 = vec3.create();
-                            vec3Add(v2, v3, mid23);
-                            mid23[0] *= 0.5;
-                            mid23[1] *= 0.5;
-                            mid23[2] *= 0.5;
-                            this.measureTextCanvasTexture.addBigTextureTextImage({font:this.glTextFont,text:dihedral,x:mid23[0]+dihedralOffset[0],y:mid23[1]+dihedralOffset[1],z:mid23[2]+dihedralOffset[2]})
-                        }
-                    }
-
-                }
-            }
-        })
-        const atomColours = {}
-        const colour = [1.0,0.0,0.0,1.0]
-        atomPairs.forEach(atom => { atomColours[`${atom[0].serial}`] = colour; atomColours[`${atom[1].serial}`] = colour })
-        const objects = [
-            gemmiAtomPairsToCylindersInfo(atomPairs, 0.07, atomColours, false, 0.01, 1000.0)
-        ]
-        objects.filter(object => typeof object !== 'undefined' && object !== null).forEach(object => {
-            const a = appendOtherData(object, this.store, true);
-            newBuffers = [...newBuffers,...a]
-            buildBuffers(a, this.store)
-            self.measureCylinderBuffers = self.measureCylinderBuffers.concat(a)
-        })
+        // Measurements are measure vectors now (see doClick); only a pending start atom's name
+        // is drawn here.
         self.measuredAtoms.forEach(atoms => {
             atoms.forEach(atom => {
                 self.measureTextCanvasTexture.addBigTextureTextImage({font:self.glTextFont,text:atom.label,x:atom.x,y:atom.y,z:atom.z})

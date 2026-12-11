@@ -1,264 +1,141 @@
-import { useDispatch, useSelector, useStore } from "react-redux";
-import { newVector } from "../../utils/vectorFactories";
+import { useDispatch, useSelector } from "react-redux";
 import { useEffect, useRef, useState } from "react";
-import { addVector, removeVector } from "../../store/vectorsSlice";
+import { newVector } from "../../utils/vectorFactories";
+import { SOURCE_MEASURE, TAG_SOURCE } from "../../utils/tags";
+import { addVector, labelScreenOffsetOf, removeVector, updateVector } from "../../store/vectorsSlice";
 import type { MoorhenVector, VectorsArrowMode, VectorsCoordMode, VectorsDrawMode, VectorsLabelMode } from "../../store/vectorsSlice";
-import type { AppDispatch, RootState } from "../../store/MoorhenReduxStore";
+import type { RootState } from "../../store/MoorhenReduxStore";
 import { modalKeys } from "../../utils/enums";
-import { cidToSpec } from "../../utils/utils";
 import { convertRemToPx, convertViewtoPx } from "../../utils/utils";
-import { MoorhenSpinner } from "../icons";
-import { MoorhenCidInputForm, MoorhenMoleculeSelect, MoorhenNumberInput, MoorhenSelect, MoorhenTextInput, MoorhenToggle } from "../inputs";
+import { MoorhenNumberInput, MoorhenSelect, MoorhenTextInput, MoorhenToggle } from "../inputs";
 import { MoorhenButton, MoorhenColourPicker } from "../inputs";
 import { MoorhenStack } from "../interface-base";
 import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/DraggableModalBase";
-import { MoorhenMenuItemPopover } from "../interface-base/Popovers/MenuItemPopover";
 import { MoorhenCidAndMoleculeSelect } from "../inputs/Cid/CidAndMoleculeSelect";
+import { MoorhenVectorsPanel } from "../panels/SidePanels/ObjectPanels";
+import type { ObjectEditorProps } from "./Moorhen3DObjectsModal";
 
-export const MoorhenVectors = () => {
-
-
-    const vectorsList = useSelector((state: RootState) => state.vectors.vectorsList.filter(x => !x.uniqueId.includes("__TAG")));
-
+/**
+ * The editor for one vector: a new one (Apply adds it) or one already drawn (Apply changes it in
+ * place). Which one is `editId`; on its own it starts on a new one.
+ */
+export const MoorhenVectors = (props: ObjectEditorProps = {}) => {
+    const vectorsList = useSelector((state: RootState) => state.vectors.vectorsList);
     const dispatch = useDispatch();
-
-    const vectorSelectRef = useRef<null | HTMLSelectElement>(null);
-    const drawModeRef = useRef<null | HTMLSelectElement>(null);
-    const arrowModeRef = useRef<null | HTMLSelectElement>(null);
-    const labelModeRef = useRef<null | HTMLSelectElement>(null);
-    const labelTextRef = useRef<null | HTMLInputElement>(null);
-
-
-
-    interface RGBColour {
-        r: number;
-        g: number;
-        b: number;
-    }
 
     const [theVector, setVector] = useState<MoorhenVector>(newVector());
     const [selectedOption, setSelectedOption] = useState<string>("new");
-    const [coordsModeButtonState, setCoordsModeButtonState] = useState<string>("atoms");
-    const [vectorColour, setVectorColour] = useState({ r: 0, g: 0, b: 0 });
+
+    const updateVector_ = (changes: Partial<MoorhenVector>) => {
+        const defined = Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined));
+        setVector(prev => ({ ...prev, ...defined }));
+    };
+
+    const load = (editId: string) => {
+        if (editId === "new") {
+            setVector(newVector());
+            setSelectedOption("new");
+            return;
+        }
+        const existing = vectorsList.find(vec => vec.uniqueId === editId);
+        if (existing) {
+            setVector(existing);
+            setSelectedOption(existing.uniqueId);
+        }
+    };
+
+    // Take on a colour set from outside (the panel's colour picker), so that Apply does not put
+    // the old one back; anything else being edited here is kept.
+    const lastStoredRef = useRef<MoorhenVector | null>(null);
+    const stored = vectorsList.find(vec => vec.uniqueId === selectedOption) ?? null;
+    useEffect(() => {
+        const last = lastStoredRef.current;
+        lastStoredRef.current = stored;
+        if (!stored || !last || last.uniqueId !== stored.uniqueId) return;
+        const [a, b] = [last.vectorColour, stored.vectorColour];
+        if (a.r !== b.r || a.g !== b.g || a.b !== b.b) setVector(prev => ({ ...prev, vectorColour: stored.vectorColour }));
+    }, [stored]);
+
+    useEffect(() => {
+        if (props.editId === undefined || props.editId === selectedOption) return;
+        load(props.editId);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [props.editId]);
+
+    useEffect(() => {
+        if (selectedOption !== "new") props.onEditIdChange?.(selectedOption);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedOption]);
 
     const handleDelete = () => {
         dispatch(removeVector(theVector));
+        setVector(newVector());
         setSelectedOption("new");
+        props.onEditIdChange?.(null);
     };
 
     const handleApply = () => {
-        if (vectorSelectRef.current.value !== "new") {
-            dispatch(removeVector(theVector));
-        }
-        dispatch(addVector(theVector));
+        // A measurement edited here is the user's own from then on: "Clear labels" leaves it.
+        const { [TAG_SOURCE]: source, ...otherTags } = theVector.tags ?? {};
+        const applied = source === SOURCE_MEASURE ? { ...theVector, tags: otherTags } : theVector;
+        // In place when it is already there, so it keeps its place in the list (and its visibility).
+        dispatch(selectedOption === "new" ? addVector(applied) : updateVector(applied));
+        setVector(applied);
         setSelectedOption(theVector.uniqueId);
-        console.log("Applied vector", theVector);
     };
 
-    const updateVector = ({
-        coordsMode = undefined,
-        labelMode = undefined,
-        labelText = undefined,
-        drawMode = undefined,
-        arrowMode = undefined,
-        xFrom = undefined,
-        yFrom = undefined,
-        zFrom = undefined,
-        xTo = undefined,
-        yTo = undefined,
-        zTo = undefined,
-        cidFrom = undefined,
-        cidTo = undefined,
-        molFromUniqueId = undefined,
-        molToUniqueId = undefined,
-        uniqueId = undefined,
-        vectorColour = undefined,
-        textColour = undefined,
-        radius = undefined,
-        labelIsLatex = undefined,
-    }: Partial<MoorhenVector>) => {
-        setVector(prevVector => {
-            const newVector: MoorhenVector = {
-                coordsMode: coordsMode !== undefined ? coordsMode : prevVector.coordsMode,
-                labelMode: labelMode !== undefined ? labelMode : prevVector.labelMode,
-                labelText: labelText !== undefined ? labelText : prevVector.labelText,
-                drawMode: drawMode !== undefined ? drawMode : prevVector.drawMode,
-                arrowMode: arrowMode !== undefined ? arrowMode : prevVector.arrowMode,
-                xFrom: xFrom !== undefined ? xFrom : prevVector.xFrom,
-                yFrom: yFrom !== undefined ? yFrom : prevVector.yFrom,
-                zFrom: zFrom !== undefined ? zFrom : prevVector.zFrom,
-                xTo: xTo !== undefined ? xTo : prevVector.xTo,
-                yTo: yTo !== undefined ? yTo : prevVector.yTo,
-                zTo: zTo !== undefined ? zTo : prevVector.zTo,
-                cidFrom: cidFrom !== undefined ? cidFrom : prevVector.cidFrom,
-                cidTo: cidTo !== undefined ? cidTo : prevVector.cidTo,
-                molFromUniqueId: molFromUniqueId !== undefined ? molFromUniqueId : prevVector.molFromUniqueId,
-                molToUniqueId: molToUniqueId !== undefined ? molToUniqueId : prevVector.molToUniqueId,
-                uniqueId: uniqueId !== undefined ? uniqueId : prevVector.uniqueId,
-                vectorColour: vectorColour !== undefined ? vectorColour : prevVector.vectorColour,
-                textColour: textColour !== undefined ? textColour : prevVector.textColour,
-                radius: radius !== undefined ? radius : prevVector.radius,
-                labelIsLatex: labelIsLatex !== undefined ? labelIsLatex : prevVector.labelIsLatex,
-            };
-            return newVector;
-        });
-    };
-
-
-    const handleVectorChange = (evt: React.ChangeEvent<HTMLSelectElement>) => {
-        if (vectorSelectRef !== null && typeof vectorSelectRef !== "function") {
-            vectorSelectRef.current.value = evt.target.value;
-            if (vectorSelectRef.current.value === "new") {
-                setSelectedOption("new");
-                updateVector(newVector());
-                if (drawModeRef !== null && typeof drawModeRef !== "function") drawModeRef.current.value = "cylinder";
-                if (arrowModeRef !== null && typeof arrowModeRef !== "function") arrowModeRef.current.value = "none";
-                if (labelModeRef !== null && typeof labelModeRef !== "function") labelModeRef.current.value = "none";
-                setCoordsModeButtonState("atoms");
-            } else {
-                try {
-                    const existingVector = vectorsList.find(element => element.uniqueId === evt.target.value);
-                    updateVector(existingVector);
-                    setSelectedOption(existingVector.uniqueId);
-                    if(existingVector.molFromUniqueId){
-                        // const molFromIdx = molecules.filter(x => x.uniqueId === existingVector.molToUniqueId)[0]?.molNo
-                        // if(molFromIdx>-1 && fromMoleculeRef !== null && typeof fromMoleculeRef !== "function"){
-                        //     fromMoleculeRef.current.value = molFromIdx+""
-                        // }
-                    }
-                    if(existingVector.molToUniqueId){
-                        // const molToIdx = molecules.filter(x => x.uniqueId === existingVector.molToUniqueId)[0]?.molNo
-                        // if(molToIdx>-1 && toMoleculeRef !== null && typeof toMoleculeRef !== "function"){
-                        //     toMoleculeRef.current.value = molToIdx+""
-                        // }
-                    }
-                    if (drawModeRef !== null && typeof drawModeRef !== "function") drawModeRef.current.value = existingVector.drawMode;
-                    if (arrowModeRef !== null && typeof arrowModeRef !== "function") arrowModeRef.current.value = existingVector.arrowMode;
-                    if (labelModeRef !== null && typeof labelModeRef !== "function") labelModeRef.current.value = existingVector.labelMode;
-                    setCoordsModeButtonState(existingVector.coordsMode);
-                } catch (e) {}
-            }
-        }
-    };
-
-    const handleColorChange = (color: { r: number; g: number; b: number }) => {
-        setVectorColour(color);
-        updateVector({ vectorColour: color });
-    };
-
-    const headerContent = (
-        <MoorhenStack inputGrid>
-            <MoorhenSelect ref={vectorSelectRef} label="Choose Vector" onChange={handleVectorChange}>
-                <option selected={selectedOption === "new"} value="new">
-                    New vector
-                </option>
-                {vectorsList.length > 0 &&
-                    vectorsList.map((vec, i) => {
-                        if (vec.coordsMode === "points") {
-                            return (
-                                <option selected={selectedOption === vec.uniqueId} key={i} value={vec.uniqueId}>
-                                    {vec.xFrom.toFixed(2) +
-                                        " " +
-                                        vec.yFrom.toFixed(2) +
-                                        " " +
-                                        vec.zFrom.toFixed(2) +
-                                        " <--> " +
-                                        vec.xTo.toFixed(2) +
-                                        " " +
-                                        vec.yTo.toFixed(2) +
-                                        " " +
-                                        vec.zTo.toFixed(2)}
-                                </option>
-                            );
-                        } else if (vec.coordsMode === "atoms") {
-                            return (
-                                <option selected={selectedOption === vec.uniqueId} key={i} value={vec.uniqueId}>
-                                    {vec.cidFrom + " <--> " + vec.cidTo}
-                                </option>
-                            );
-                        } else {
-                            return (
-                                <option selected={selectedOption === vec.uniqueId} key={i} value={vec.uniqueId}>
-                                    {vec.cidFrom + " <--> " + vec.xTo.toFixed(2) + " " + vec.yTo.toFixed(2) + " " + vec.zTo.toFixed(2)}
-                                </option>
-                            );
-                        }
-                    })}
-            </MoorhenSelect>
+    const point = (end: "From" | "To") => (
+        <MoorhenStack inputGrid gridWidth={3}>
+            {(["x", "y", "z"] as const).map(axis => {
+                const key = `${axis}${end}` as "xFrom" | "yFrom" | "zFrom" | "xTo" | "yTo" | "zTo";
+                return (
+                    <MoorhenNumberInput
+                        key={key}
+                        value={theVector[key]}
+                        type="number"
+                        label={`${axis}:`}
+                        setValue={val => {
+                            const n = Number(val);
+                            if (Number.isFinite(n)) updateVector_({ [key]: n });
+                        }}
+                    />
+                );
+            })}
         </MoorhenStack>
     );
 
-    const footer = (
-        <MoorhenStack direction="line">
-            {vectorSelectRef.current && selectedOption !== "new" && (
-                <MoorhenButton className="m-2" variant="danger" onClick={handleDelete}>
-                    Delete
-                </MoorhenButton>
-            )}
-            <MoorhenButton className="m-2" onClick={handleApply}>
-                Apply
-            </MoorhenButton>
-        </MoorhenStack>
-    );
+    const coordModes: [VectorsCoordMode, string][] = [
+        ["atoms", "Atoms"],
+        ["points", "Points"],
+        ["atompoint", "An atom and a point"],
+    ];
 
-    
-    const handleModelChange = (selected: string, isModelTo: boolean) => {
-        if (isModelTo) updateVector({ molToUniqueId: selected });
-        else updateVector({ molFromUniqueId: selected });
-    };
-
-    const handleModeChange = (event, type) => {
-        setCoordsModeButtonState(type);
-        updateVector({ coordsMode: type as VectorsCoordMode });
-    };
-
-    const bodyContent = (
+    return (
         <>
             <MoorhenStack card>
-                {headerContent}
                 Between
-                <MoorhenToggle
-                    inline
-                    label="Atoms"
-                    name="vectortypegroup"
-                    type="radio"
-                    checked={coordsModeButtonState === "atoms"}
-                    onChange={e => {
-                        handleModeChange(e, "atoms");
-                    }}
-                />
-                <MoorhenToggle
-                    inline
-                    label="Points"
-                    name="vectortypegroup"
-                    type="radio"
-                    checked={coordsModeButtonState === "points"}
-                    onChange={e => {
-                        handleModeChange(e, "points");
-                    }}
-                />
-                <MoorhenToggle
-                    inline
-                    label="An atom and a point"
-                    name="vectortypegroup"
-                    type="radio"
-                    checked={coordsModeButtonState === "atompoint"}
-                    onChange={e => {
-                        handleModeChange(e, "atompoint");
-                    }}
-                />
+                {coordModes.map(([mode, label]) => (
+                    <MoorhenToggle
+                        key={mode}
+                        inline
+                        label={label}
+                        name="vectortypegroup"
+                        type="radio"
+                        checked={theVector.coordsMode === mode}
+                        onChange={() => updateVector_({ coordsMode: mode })}
+                    />
+                ))}
             </MoorhenStack>
             {(theVector.coordsMode === "atoms" || theVector.coordsMode === "atompoint") && (
                 <MoorhenStack card inputGrid>
                     <p>From atom</p>
                     <div />
-                     <MoorhenCidAndMoleculeSelect
+                    <MoorhenCidAndMoleculeSelect
                         selectedMoleculeUniqueId={theVector.molFromUniqueId}
                         selectedCid={theVector.cidFrom}
-                        setSelectedMoleculeUniqueId={uid => updateVector({ molFromUniqueId: uid })}
-                        setSelectedCid={cid => updateVector({ cidFrom: cid })}
+                        setSelectedMoleculeUniqueId={uid => updateVector_({ molFromUniqueId: uid })}
+                        setSelectedCid={cid => updateVector_({ cidFrom: cid })}
                     />
-                    
                 </MoorhenStack>
             )}
             {theVector.coordsMode === "atoms" && (
@@ -268,139 +145,53 @@ export const MoorhenVectors = () => {
                     <MoorhenCidAndMoleculeSelect
                         selectedMoleculeUniqueId={theVector.molToUniqueId}
                         selectedCid={theVector.cidTo}
-                        setSelectedMoleculeUniqueId={uid => updateVector({ molToUniqueId: uid })}
-                        setSelectedCid={cid => updateVector({ cidTo: cid })}
+                        setSelectedMoleculeUniqueId={uid => updateVector_({ molToUniqueId: uid })}
+                        setSelectedCid={cid => updateVector_({ cidTo: cid })}
                     />
                 </MoorhenStack>
             )}
             {theVector.coordsMode === "points" && (
                 <MoorhenStack card gap="0.5rem">
                     <div>From point:</div>
-                    <MoorhenStack inputGrid gridWidth={3}>
-                        <MoorhenNumberInput
-                            value={theVector.xFrom}
-                            type="number"
-                            label="x:"
-                            setValue={val => {
-                                try {
-                                    updateVector({ xFrom: Number(val) });
-                                } catch (e) {}
-                            }}
-                        />
-                        <MoorhenNumberInput
-                            value={theVector.yFrom}
-                            type="number"
-                            label="y:"
-                            setValue={val => {
-                                try {
-                                    updateVector({ yFrom: Number(val) });
-                                } catch (e) {}
-                            }}
-                        />
-                        <MoorhenNumberInput
-                            value={theVector.zFrom}
-                            type="number"
-                            label="z:"
-                            setValue={val => {
-                                try {
-                                    updateVector({ zFrom: Number(val) });
-                                } catch (e) {}
-                            }}
-                        />
-                    </MoorhenStack>
+                    {point("From")}
                 </MoorhenStack>
             )}
             {(theVector.coordsMode === "points" || theVector.coordsMode === "atompoint") && (
                 <MoorhenStack card>
                     <div>To point</div>
-                    <MoorhenStack inputGrid gridWidth={3}>
-                        <MoorhenNumberInput
-                            value={theVector.xTo}
-                            type="number"
-                            label="x:"
-                            setValue={val => {
-                                try {
-                                    updateVector({ xTo: Number(val) });
-                                } catch (e) {}
-                            }}
-                        />
-
-                        <MoorhenNumberInput
-                            value={theVector.yTo}
-                            type="number"
-                            label="y:"
-                            setValue={val => {
-                                try {
-                                    updateVector({ yTo: Number(val) });
-                                } catch (e) {}
-                            }}
-                        />
-
-                        <MoorhenNumberInput
-                            value={theVector.zTo}
-                            type="number"
-                            label="z:"
-                            setValue={val => {
-                                try {
-                                    updateVector({ zTo: Number(val) });
-                                } catch (e) {}
-                            }}
-                        />
-                    </MoorhenStack>
+                    {point("To")}
                 </MoorhenStack>
             )}
             <MoorhenStack inputGrid card>
                 <MoorhenSelect
                     label="Draw Mode"
-                    ref={drawModeRef}
-                    defaultValue="cylinder"
-                    onChange={evt => {
-                        if (drawModeRef !== null && typeof drawModeRef !== "function") {
-                            drawModeRef.current.value = evt.target.value;
-                            updateVector({ drawMode: evt.target.value as VectorsDrawMode });
-                        }
-                    }}
+                    value={theVector.drawMode}
+                    onChange={evt => updateVector_({ drawMode: evt.target.value as VectorsDrawMode })}
                 >
                     <option value="cylinder">Cylinder</option>
                     <option value="dashedcylinder">Dashed cylinder</option>
                 </MoorhenSelect>
-
                 <MoorhenSelect
                     label="Arrow mode"
-                    ref={arrowModeRef}
-                    defaultValue="none"
-                    onChange={evt => {
-                        if (arrowModeRef !== null && typeof arrowModeRef !== "function") {
-                            arrowModeRef.current.value = evt.target.value;
-                            updateVector({ arrowMode: evt.target.value as VectorsArrowMode });
-                        }
-                    }}
+                    value={theVector.arrowMode}
+                    onChange={evt => updateVector_({ arrowMode: evt.target.value as VectorsArrowMode })}
                 >
                     <option value="none">None</option>
                     <option value="end">End</option>
                     <option value="start">Start</option>
                     <option value="both">Both</option>
                 </MoorhenSelect>
-
                 <label>Vector colour</label>
                 <MoorhenColourPicker
                     colour={[theVector.vectorColour.r, theVector.vectorColour.g, theVector.vectorColour.b]}
-                    setColour={color => {
-                        handleColorChange({ r: color[0], g: color[1], b: color[2] });
-                    }}
+                    setColour={color => updateVector_({ vectorColour: { r: color[0], g: color[1], b: color[2] } })}
                     position="bottom"
                     tooltip="Change vector colour"
                 />
                 <MoorhenSelect
-                    ref={labelModeRef}
                     label="Label mode"
-                    defaultValue="none"
-                    onChange={evt => {
-                        if (labelModeRef !== null && typeof labelModeRef !== "function") {
-                            labelModeRef.current.value = evt.target.value;
-                            updateVector({ labelMode: evt.target.value as VectorsLabelMode });
-                        }
-                    }}
+                    value={theVector.labelMode}
+                    onChange={evt => updateVector_({ labelMode: evt.target.value as VectorsLabelMode })}
                 >
                     <option value="none">None</option>
                     <option value="end">End</option>
@@ -408,44 +199,58 @@ export const MoorhenVectors = () => {
                     <option value="middle">Middle</option>
                 </MoorhenSelect>
                 {theVector.labelMode !== "none" && (
+                    <MoorhenSelect
+                        label="Label type"
+                        value={theVector.labelIsMeasure ? "measure" : theVector.labelIsLatex ? "latex" : "text"}
+                        onChange={evt =>
+                            updateVector_({ labelIsMeasure: evt.target.value === "measure", labelIsLatex: evt.target.value === "latex" })
+                        }
+                    >
+                        <option value="text">Text</option>
+                        <option value="latex">LaTeX</option>
+                        <option value="measure">Measure (length in Å)</option>
+                    </MoorhenSelect>
+                )}
+                {theVector.labelMode !== "none" && !theVector.labelIsMeasure && (
                     <MoorhenTextInput
                         label="Label text"
-                        ref={labelTextRef}
                         text={theVector.labelText}
-                        onChange={evt => {
-                            updateVector({ labelText: evt.target.value });
-                        }}
+                        onChange={evt => updateVector_({ labelText: evt.target.value })}
                     />
                 )}
                 {theVector.labelMode !== "none" && (
-                    <>
-                        <span>LaTeX</span>
-                        <MoorhenToggle
-                            label=""
-                            checked={!!theVector.labelIsLatex}
-                            onChange={evt => updateVector({ labelIsLatex: evt.target.checked })}
-                        />
-                    </>
+                    <MoorhenNumberInput
+                        value={labelScreenOffsetOf(theVector)}
+                        type="number"
+                        label="Label offset:"
+                        tooltip="How far the label stands off the vector, whichever way it is turned (0: on it)"
+                        decimalDigits={2}
+                        setValue={val => {
+                            const n = Number(val);
+                            if (Number.isFinite(n) && n >= 0) updateVector_({ labelScreenOffsetDistance: n });
+                        }}
+                    />
                 )}
                 <MoorhenNumberInput
                     value={theVector.radius}
                     type="number"
                     label="Vector width:"
                     setValue={val => {
-                        try {
-                            const dum = Number(val);
-                            updateVector({ radius: Number(val) });
-                        } catch (e) {}
+                        const n = Number(val);
+                        if (Number.isFinite(n)) updateVector_({ radius: n });
                     }}
                 />
             </MoorhenStack>
-        </>
-    );
-
-    return (
-        <>
-            {bodyContent}
-            {footer}
+            <MoorhenStack direction="line">
+                {selectedOption !== "new" && (
+                    <MoorhenButton className="m-2" variant="danger" onClick={handleDelete}>
+                        Delete
+                    </MoorhenButton>
+                )}
+                <MoorhenButton className="m-2" onClick={handleApply}>
+                    Apply
+                </MoorhenButton>
+            </MoorhenStack>
         </>
     );
 };
@@ -469,7 +274,7 @@ export const MoorhenVectorsModal = () => {
             overflowX="auto"
             headerTitle="Vectors"
             resizeNodeRef={resizeNodeRef}
-            body={<MoorhenVectors />}
+            body={<MoorhenVectorsPanel />}
             footer={null}
         />
     );

@@ -47,6 +47,40 @@ const click = (text: string) =>
     });
 
 describe("3D objects panel", () => {
+    test("the size boxes have +/- buttons that step the object", () => {
+        const store = renderPanel(<Moorhen3DObjects />);
+        const radius = screen.getByLabelText("Radius") as HTMLInputElement;
+        const before = Number(radius.value);
+        const [plus] = Array.from(radius.parentElement.querySelectorAll("button"));
+        act(() => {
+            fireEvent.mouseDown(plus);
+            fireEvent.mouseUp(plus);
+        });
+        click("Apply");
+        expect((store.getState().threeDObjects.objects[0] as { radius: number }).radius).toBeCloseTo(before + 0.1);
+    });
+
+    test("a new object follows the centre of the view until it is placed by hand", async () => {
+        const store = renderPanel(<Moorhen3DObjects />);
+        act(() => {
+            store.dispatch(setOrigin([-1, -2, -3]));
+        });
+        click("Apply");
+        expect(store.getState().threeDObjects.objects[0].origin).toEqual([1, 2, 3]);
+    });
+
+    test("a new object placed by hand stays put when the view moves", async () => {
+        const store = renderPanel(<Moorhen3DObjects />);
+        act(() => {
+            fireEvent.change(box("Position", "y:"), { target: { value: "4.5" } });
+        });
+        act(() => {
+            store.dispatch(setOrigin([-1, -2, -3]));
+        });
+        click("Apply");
+        expect(store.getState().threeDObjects.objects[0].origin).toEqual([0, 4.5, 0]);
+    });
+
     test("position boxes edit the new object, and Current origin moves it to the view centre", async () => {
         const store = renderPanel(<Moorhen3DObjects />);
         act(() => {

@@ -34,6 +34,15 @@ interface ThreeDObjectBase {
      * leave the owner unable to clear its own on redraw.
      */
     locked?: boolean;
+    /** Drawn or not. Absent means shown, so objects made before this existed still are. */
+    visible?: boolean;
+    /**
+     * Text drawn in the view by the object, as a vector's label is. Not kept in sessions, which
+     * store objects field by field.
+     */
+    label?: string;
+    /** Where the label sits, from `origin`: so that it moves with the object. At the origin without one. */
+    labelOffset?: Position3D;
     /**
      * A texture id from the texture registry, multiplied into the object's colour.
      *
@@ -702,6 +711,14 @@ const threeDObjectsSlice = createSlice({
                 state.objects[index] = action.payload;
             }
         },
+        /**
+         * Show or hide one object. Allowed on a locked one, unlike updateObject: hiding does not
+         * change the geometry its owner is responsible for.
+         */
+        setObjectVisible: (state, action: PayloadAction<{ uniqueId: string; visible: boolean }>) => {
+            const obj = state.objects.find(item => item.uniqueId === action.payload.uniqueId);
+            if (obj) obj.visible = action.payload.visible;
+        },
         removeObjectById: (state, action: PayloadAction<string>) => {
             state.objects = state.objects.filter(
                 item => item.uniqueId !== action.payload
@@ -742,6 +759,7 @@ export const {
     removeObjectsByTag,
     updateObject,
     emptyObjects,
+    setObjectVisible,
 
 } = threeDObjectsSlice.actions;
 

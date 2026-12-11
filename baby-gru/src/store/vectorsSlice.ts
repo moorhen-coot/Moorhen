@@ -45,6 +45,8 @@ export interface MoorhenVector {
      * leave the owner unable to clear its own on redraw.
      */
     locked?: boolean;
+    /** Drawn or not. Absent means shown, so vectors made before this existed still are. */
+    visible?: boolean;
     /**
      * @deprecated Superseded by `tags`. Kept so a session saved earlier round-trips unchanged;
      * nothing reads it.
@@ -54,9 +56,20 @@ export interface MoorhenVector {
     arrowHeadLength?: number;
     arrowHeadRadiusScale?: number;
     labelFontSize?: number;
+    /**
+     * How far the label stands off the vector on screen, at right angles to it however the view
+     * turns (0: on it). Absent: DEFAULT_MIDDLE_LABEL_OFFSET for a middle label, which would
+     * otherwise sit on its own vector, and 0 for one at an end. See labelScreenOffsetOf.
+     */
     labelScreenOffsetDistance?: number;
     /** Typeset labelText as LaTeX. labelFontSize is then the em size. */
     labelIsLatex?: boolean;
+    /**
+     * Label the vector with its own length, in Å, worked out each time it is drawn - so a vector
+     * between atoms keeps the right figure as they move. labelText and labelIsLatex are then not
+     * used (but kept, for switching back).
+     */
+    labelIsMeasure?: boolean;
 }
 
 /**
@@ -66,6 +79,13 @@ export interface MoorhenVector {
  * dollars dropped. A vector that already says either way is returned unchanged, so this is safe
  * to apply to anything loaded.
  */
+/** A middle label's distance off its vector when it sets none: XPID distance labels'. */
+export const DEFAULT_MIDDLE_LABEL_OFFSET = 0.12;
+
+/** How far a vector's label stands off it on screen: its own setting, else the default for where it is. */
+export const labelScreenOffsetOf = (vec: Pick<MoorhenVector, "labelMode" | "labelScreenOffsetDistance">): number =>
+    vec.labelScreenOffsetDistance ?? (vec.labelMode === "middle" ? DEFAULT_MIDDLE_LABEL_OFFSET : 0);
+
 export const migrateVectorLatexLabel = <T extends Pick<MoorhenVector, "labelText"> & { labelIsLatex?: boolean }>(vector: T): T => {
     if (vector.labelIsLatex !== undefined) return vector;
     const text = vector.labelText;
@@ -140,6 +160,23 @@ const vectorsSlice = createSlice({
             state.vectorsList = state.vectorsList.filter(item => item.uniqueId !== action.payload.uniqueId);
         },
         // API
+        /** Show or hide one vector. Allowed on a locked one: hiding does not change its geometry. */
+        setVectorVisible: (state, action: PayloadAction<{ uniqueId: string; visible: boolean }>) => {
+            const vector = state.vectorsList.find(item => item.uniqueId === action.payload.uniqueId);
+            if (vector) vector.visible = action.payload.visible;
+        },
+        // API
+        /**
+         * Replace a vector in place, keeping its place in the list. Does nothing to a locked one
+         * or to an id that is not there.
+         */
+        updateVector: (state, action: PayloadAction<MoorhenVector>) => {
+            const index = state.vectorsList.findIndex(item => item.uniqueId === action.payload.uniqueId);
+            if (index !== -1 && !state.vectorsList[index].locked) {
+                state.vectorsList[index] = migrateVectorLatexLabel(action.payload);
+            }
+        },
+        // API
         emptyVectors: state => {
             return initialState;
         },
@@ -155,7 +192,9 @@ export const {
     removeVectorsMatchingIDString,
     removeVectorsByTag,
     removeVectorById,
-    removeVectorsByIds
+    removeVectorsByIds,
+    setVectorVisible,
+    updateVector,
 } = vectorsSlice.actions;
 
 export default vectorsSlice.reducer;

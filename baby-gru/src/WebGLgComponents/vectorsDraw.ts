@@ -2,6 +2,7 @@ import { gemmiAtomPairsToCylindersInfo,  guid} from '../utils/utils'
 import { contrastingTextColour, rasteriseTextStyle } from '../utils/textStyle'
 import { RootState } from '@/store'
 import { Store } from '@reduxjs/toolkit'
+import { labelScreenOffsetOf, type MoorhenVector } from '../store/vectorsSlice'
 
 const get1LetterElementPaddedCid = (cid): string  => {
     let newCid
@@ -89,6 +90,31 @@ export const selectionCentroid = (molecule: { gemmiStructure: unknown }, cid: st
     return centre
 }
 
+/**
+ * Where a vector starts and ends, or null when an end cannot be found (an atom that is not
+ * there, a molecule that has gone). Atom ends are the centre of the atoms their selection picks.
+ */
+export const vectorEnds = (
+    vec: MoorhenVector,
+    molecules: { uniqueId: string; gemmiStructure: unknown }[]
+): [[number, number, number], [number, number, number]] | null => {
+    const atomEnd = (molUid: string, cid: string) => {
+        if (molUid === undefined || !cid) return null
+        const mol = molecules.find(item => item.uniqueId === molUid)
+        return mol ? selectionCentroid(mol, cid) : null
+    }
+    const from: [number, number, number] | null = vec.coordsMode === "points"
+        ? [vec.xFrom, vec.yFrom, vec.zFrom]
+        : atomEnd(vec.molFromUniqueId, vec.cidFrom)
+    const to: [number, number, number] | null = vec.coordsMode === "atoms"
+        ? atomEnd(vec.molToUniqueId, vec.cidTo)
+        : [vec.xTo, vec.yTo, vec.zTo]
+    return from && to ? [from, to] : null
+}
+
+/** A measure label's text: a length as XPID writes its distances. */
+export const vectorLengthLabel = (length: number) => `${length.toFixed(2)} \u00C5`
+
 export const getVectorsBuffers = async (store: Store<RootState>): Promise<any>  => {
 
     const vectorsList = store.getState().vectors.vectorsList
@@ -102,45 +128,12 @@ export const getVectorsBuffers = async (store: Store<RootState>): Promise<any>  
     let nAtom = 0
     for(let ivec=0; ivec<vectorsList.length; ivec++) {
         const vec = vectorsList[ivec]
-        let xFromOrig;
-        let yFromOrig;
-        let zFromOrig;
-        let xToOrig;
-        let yToOrig;
-        let zToOrig;
+        if(vec.visible === false) continue
         const vecSize = vec.radius ? vec.radius : 0.07
         const theColour = [vec.vectorColour.r/256,vec.vectorColour.g/256,vec.vectorColour.b/256,1.0]
-        if(vec.coordsMode==="points"){
-            xFromOrig = vec.xFrom
-            yFromOrig = vec.yFrom
-            zFromOrig = vec.zFrom
-            xToOrig = vec.xTo
-            yToOrig = vec.yTo
-            zToOrig = vec.zTo
-        }
-        if(vec.coordsMode==="atompoint"||vec.coordsMode==="atoms"){
-            if(vec.coordsMode==="atompoint"){
-                xToOrig = vec.xTo
-                yToOrig = vec.yTo
-                zToOrig = vec.zTo
-            }
-            if(vec.molFromUniqueId!==undefined&&vec.cidFrom.length>0){
-                const fromMol = molecules.find(mol => mol.uniqueId === vec.molFromUniqueId)
-                const centre = fromMol ? selectionCentroid(fromMol, vec.cidFrom) : null
-                if(centre){
-                    [xFromOrig, yFromOrig, zFromOrig] = centre
-                }
-            }
-        }
-        if(vec.coordsMode==="atoms"){
-            if(vec.molToUniqueId!==undefined&&vec.cidTo.length>0){
-                const toMol = molecules.find(mol => mol.uniqueId === vec.molToUniqueId)
-                const centre = toMol ? selectionCentroid(toMol, vec.cidTo) : null
-                if(centre){
-                    [xToOrig, yToOrig, zToOrig] = centre
-                }
-            }
-        }
+        const ends = vectorEnds(vec, molecules)
+        const [xFromOrig, yFromOrig, zFromOrig] = ends ? ends[0] : [undefined, undefined, undefined]
+        const [xToOrig, yToOrig, zToOrig] = ends ? ends[1] : [undefined, undefined, undefined]
         if(xFromOrig!==undefined&&xToOrig!==undefined){
             let xFrom = xFromOrig
             let yFrom = yFromOrig
@@ -158,7 +151,7 @@ export const getVectorsBuffers = async (store: Store<RootState>): Promise<any>  
                 : 15
             const arrowHeadLength = vec.arrowHeadLength ?? 1.0
             const arrowHeadRadiusScale = vec.arrowHeadRadiusScale ?? 2.0
-            const labelScreenOffsetDistance = vec.labelScreenOffsetDistance ?? 0.0
+            const labelScreenOffsetDistance = labelScreenOffsetOf(vec)
             const labelScreenOffset = {
                 screenOffsetVectorX: xToOrig - xFromOrig,
                 screenOffsetVectorY: yToOrig - yFromOrig,
@@ -170,9 +163,10 @@ export const getVectorsBuffers = async (store: Store<RootState>): Promise<any>  
             }
             const fnSizePx = fnSize + "px"
 
-            const latexLabel = vec.labelIsLatex && vec.labelMode !== "none"
+            const labelText = vec.labelIsMeasure ? vectorLengthLabel(l) : vec.labelText
+            const latexLabel = vec.labelIsLatex && !vec.labelIsMeasure && vec.labelMode !== "none"
                 ? await rasteriseTextStyle(
-                    { text: vec.labelText, latex: true, fontFamily: "serif", fontPixelSize: vec.labelFontSize ?? 24 },
+                    { text: labelText, latex: true, fontFamily: "serif", fontPixelSize: vec.labelFontSize ?? 24 },
                     window.devicePixelRatio || 1,
                     contrastingTextColour(store.getState().sceneSettings.backgroundColor)
                 )
@@ -181,7 +175,7 @@ export const getVectorsBuffers = async (store: Store<RootState>): Promise<any>  
                 const myImageData = latexLabel.imgData
                 // The atlas caches pixels by text and font, so the typeset form needs a key of its
                 // own: otherwise a plain label "x" and a LaTeX label "x" would share a texture.
-                const latexKey = "\u0001latex\u0001" + vec.labelText
+                const latexKey = "\u0001latex\u0001" + labelText
 
                 if(vec.labelMode==="start"){
                     newLabelBuffers.push({label:{imgData:myImageData, font:fnSizePx+" Arial",text:latexKey,x:xFrom,y:yFrom,z:zFrom,...labelScreenOffset},uuid:guid()})
@@ -197,16 +191,16 @@ export const getVectorsBuffers = async (store: Store<RootState>): Promise<any>  
                 }
             } else {
                 if(vec.labelMode==="start"){
-                    newLabelBuffers.push({label:{font:fnSizePx+" Arial",text:vec.labelText,x:xFrom,y:yFrom,z:zFrom,...labelScreenOffset},uuid:guid()})
+                    newLabelBuffers.push({label:{font:fnSizePx+" Arial",text:labelText,x:xFrom,y:yFrom,z:zFrom,...labelScreenOffset},uuid:guid()})
                 }
                 if(vec.labelMode==="end"){
-                    newLabelBuffers.push({label:{font:fnSizePx+" Arial",text:vec.labelText,x:xTo,y:yTo,z:zTo,...labelScreenOffset},uuid:guid()})
+                    newLabelBuffers.push({label:{font:fnSizePx+" Arial",text:labelText,x:xTo,y:yTo,z:zTo,...labelScreenOffset},uuid:guid()})
                 }
                 if(vec.labelMode==="middle"){
                     const xLabel = xFrom + 0.5 * (xToOrig - xFromOrig)
                     const yLabel = yFrom + 0.5 * (yToOrig - yFromOrig)
                     const zLabel = zFrom + 0.5 * (zToOrig - zFromOrig)
-                    newLabelBuffers.push({label:{font:fnSizePx+" Arial",text:vec.labelText,x:xLabel,y:yLabel,z:zLabel,...labelScreenOffset},uuid:guid()})
+                    newLabelBuffers.push({label:{font:fnSizePx+" Arial",text:labelText,x:xLabel,y:yLabel,z:zLabel,...labelScreenOffset},uuid:guid()})
                 }
             }
             if(vec.arrowMode==="end"||vec.arrowMode==="both"){

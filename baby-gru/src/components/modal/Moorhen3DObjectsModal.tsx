@@ -46,6 +46,7 @@ import {
     removeObjectById,
     updateObject
 } from "../../store/threeDObjectsSlice";
+import { SOURCE_DRAFT, TAG_SOURCE } from "../../utils/tags";
 
 import type {
     Matrix4x4,
@@ -80,11 +81,12 @@ import type {
 
 import { moorhen } from "../../types/moorhen";
 import { MOORHEN_ATOM_TAG_KIND, moorhenAtomTagKey, modalKeys } from "../../utils/enums";
-import { colourToEmojiSwatch, componentToHex, convertRemToPx, convertViewtoPx, getHexForCanvasColourName, hexToRGB, parseAtomInfoLabel, rgbToHex } from "../../utils/utils";
-import { MoorhenToggle, MoorhenButton, MoorhenColourPicker, MoorhenCoordinateInput, MoorhenMoleculeSelect, MoorhenSelect, MoorhenTextInput } from "../inputs";
+import { componentToHex, convertRemToPx, convertViewtoPx, getHexForCanvasColourName, hexToRGB, parseAtomInfoLabel, rgbToHex } from "../../utils/utils";
+import { MoorhenToggle, MoorhenButton, MoorhenColourPicker, MoorhenCoordinateInput, MoorhenMoleculeSelect, MoorhenNumberInput, MoorhenSelect } from "../inputs";
 import { smoothPath } from "../../WebGLgComponents/shapeGeometry";
 import { MoorhenStack } from "../interface-base";
 import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/DraggableModalBase";
+import { Moorhen3DObjectsPanel } from "../panels/SidePanels/ObjectPanels";
 
 const getOffsetRect = (elem: HTMLCanvasElement) => {
     const box = elem.getBoundingClientRect()
@@ -101,7 +103,19 @@ const getOffsetRect = (elem: HTMLCanvasElement) => {
     return { top: Math.round(top), left: Math.round(left) }
 }
 
-export const Moorhen3DObjects = () => {
+/**
+ * The panel's way of driving an editor, both optional so the editor still works on its own.
+ *
+ * `editId` is what to show: an object's uniqueId, or "new". `onEditIdChange` hears which object the
+ * editor is on once that changes from inside it (a new one applied, one picked in the view), and
+ * null once it has deleted the one it was on.
+ */
+export type ObjectEditorProps = {
+    editId?: string;
+    onEditIdChange?: (uniqueId: string | null) => void;
+};
+
+export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
 
     const threeDObjects = useSelector((state: moorhen.State) => state.threeDObjects.objects);
 
@@ -120,7 +134,6 @@ export const Moorhen3DObjects = () => {
 
     const dispatch = useDispatch();
 
-    const vectorSelectRef = useRef<null | HTMLSelectElement>(null);
     const drawModeRef = useRef<null | HTMLSelectElement>(null);
     const moleculeSelectRef = useRef<null | HTMLSelectElement>(null);
 
@@ -142,21 +155,12 @@ export const Moorhen3DObjects = () => {
         );
 
     /**
-     * Put a path into the store as well as into the dialog.
-     *
-     * The live-sync effect deliberately ignores an object that is not in the store yet - Apply is
-     * what puts it there - but the path controls are explicit actions whose whole point is to be
-     * looked at, so they add it themselves rather than drawing nothing until Apply.
+     * Put a path into the dialog, and the scene: a new one as the draft (see the live sync), which
+     * Apply keeps, an existing one at once.
      */
     const commitPath = (updated: PathObject) => {
         setObject(updated);
-        if (objectNew) {
-            dispatch(addObject(updated));
-            setObjectNew(false);
-            setSelectedOption(updated.uniqueId);
-        } else {
-            dispatch(updateObject(updated));
-        }
+        if (!objectNew) dispatch(updateObject(updated));
     };
 
     /**
@@ -364,9 +368,19 @@ export const Moorhen3DObjects = () => {
         }
     };
 
-    const [theObject, setObject] = useState<ThreeDObject>(newSphereObject());
+    const store = useStore<RootState>();
+    /** The centre of the view (the scene origin is its negation): where a new object starts. */
+    const viewCentre = (): [number, number, number] => {
+        const sceneOrigin = store.getState().sceneSettings.origin;
+        // 0 - rather than unary minus, which would make a -0 of a centred view.
+        return [0 - sceneOrigin[0], 0 - sceneOrigin[1], 0 - sceneOrigin[2]];
+    };
+    const newObjectAtViewCentre = () => withOriginAt(newSphereObject(), viewCentre());
+    const originText = (obj: ThreeDObject) => obj.origin.map(v => v.toFixed(3)).join(",");
+
+    const [theObject, setObject] = useState<ThreeDObject>(newObjectAtViewCentre);
     const [selectedOption, setSelectedOption] = useState<string>("new");
-    const [positionText, setPositionText] = useState<string>("0,0,0");
+    const [positionText, setPositionText] = useState<string>(() => originText(theObject));
     const [endPositionText, setEndPositionText] = useState<string>("0,0,1");
     const [scaleXYZText, setScaleXYZText] = useState<string>("1,1,1");
     const [selectedAlpha, setSelectedAlpha] = useState<number>(1.0);
@@ -392,8 +406,6 @@ export const Moorhen3DObjects = () => {
         dispatch(setOrigin([-centre[0], -centre[1], -centre[2]]));
     };
 
-    const store = useStore<RootState>();
-
     /**
      * The other way round: put this object's origin at the centre of the view. A cylinder's end or
      * a cone's top moves with it, keeping the shape (see withOriginAt).
@@ -402,21 +414,38 @@ export const Moorhen3DObjects = () => {
      * waits for Apply, as any other edit to it does.
      */
     const moveToCurrentOrigin = () => {
-        const sceneOrigin = store.getState().sceneSettings.origin;
-        const next = withOriginAt(theObject, [-sceneOrigin[0], -sceneOrigin[1], -sceneOrigin[2]]);
+        const next = withOriginAt(theObject, viewCentre());
         setObject(next);
-        setPositionText(next.origin.map(v => v.toFixed(3)).join(","));
+        setPositionText(originText(next));
         if (next.type === "cone") setEndPositionText(next.top.map(v => v.toFixed(3)).join(","));
         if (next.type === "cylinder") setEndPositionText(next.end.map(v => v.toFixed(3)).join(","));
     };
 
+    /**
+     * A new object, until Apply, stays at the centre of the view as it moves - until it is put
+     * somewhere by hand in the position boxes. Not a path traced along a backbone, whose points
+     * are where its atoms are.
+     */
+    const followsViewRef = useRef(true);
+    const sceneOrigin = useSelector((state: RootState) => state.sceneSettings.origin);
+    useEffect(() => {
+        if (!objectNew || !followsViewRef.current) return;
+        if (theObject.type === "path" && theObject.section_tags.length > 0) return;
+        const [x, y, z] = viewCentre();
+        if (theObject.origin[0] === x && theObject.origin[1] === y && theObject.origin[2] === z) return;
+        moveToCurrentOrigin();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sceneOrigin, objectNew]);
+
     // The coordinate boxes edit the object directly. The matching texts are kept in step because
     // Apply is still gated on positionText, and a later type change seeds from them.
     const setObjectOrigin = ([x, y, z]: number[]) => {
+        followsViewRef.current = false;
         setPositionText([x, y, z].join(","));
         updateTheObject({ x, y, z }, theObject.type);
     };
     const setObjectSecondPoint = ([x2, y2, z2]: number[]) => {
+        followsViewRef.current = false;
         setEndPositionText([x2, y2, z2].join(","));
         updateTheObject({ x2, y2, z2 }, theObject.type);
     };
@@ -429,6 +458,8 @@ export const Moorhen3DObjects = () => {
     const handleDelete = () => {
         dispatch(removeObjectById(theObject.uniqueId));
         setObjectNew(true);
+        setSelectedOption("new");
+        props.onEditIdChange?.(null);
     };
 
     const getXY = (evt) => {
@@ -600,10 +631,10 @@ export const Moorhen3DObjects = () => {
 
 
     const handleApply = () => {
-        if (vectorSelectRef.current.value !== "new") {
-            handleDelete();
-        }
-        dispatch(addObject(theObject))
+        // A new one is its draft made real; an existing one is changed in place, so it keeps its
+        // place in the list.
+        if (objectNew) keepDraft();
+        else dispatch(updateObject(theObject));
         // What is now in the store came from here, so the "take on changes made elsewhere" effect
         // must not mistake it for one. Without this the first edit after Apply was undone: the
         // stored copy differed from the edited one and was not the last published, so it was
@@ -636,7 +667,9 @@ export const Moorhen3DObjects = () => {
      * can: setObject only schedules the change, so anything dispatching straight afterwards sends
      * the object as it was before the edit.
      *
-     * A "new" object is left alone. It is not in the store yet, and Apply is what puts it there.
+     * A new object is shown too, as a draft: in the store, so drawn like any other, but tagged
+     * SOURCE_DRAFT - which keeps it out of the object list - until Apply keeps it. Closing the
+     * editor, or moving it on to another object, without Apply takes the draft away again.
      */
     /**
      * Reseed the point rows whenever the path they belong to changes identity or length.
@@ -661,8 +694,51 @@ export const Moorhen3DObjects = () => {
      */
     const lastPublishedRef = useRef<ThreeDObject | null>(null);
 
+    /** The uniqueId of the new object's draft in the store, while there is one. */
+    const draftIdRef = useRef<string | null>(null);
+    const cancelPendingSync = () => {
+        if (pendingSync.current !== null) {
+            cancelAnimationFrame(pendingSync.current);
+            pendingSync.current = null;
+        }
+    };
+    const dropDraft = () => {
+        if (draftIdRef.current) dispatch(removeObjectById(draftIdRef.current));
+        draftIdRef.current = null;
+    };
+    /** Apply on a new object: its draft, as it is now in the dialog, becomes an object of the scene. */
+    const keepDraft = () => {
+        cancelPendingSync();
+        if (draftIdRef.current === theObject.uniqueId) dispatch(updateObject(theObject));
+        else {
+            dropDraft();
+            dispatch(addObject(theObject));
+        }
+        draftIdRef.current = null;
+    };
+    // Closed without Apply: the draft goes with the editor.
+    useEffect(() => () => dropDraft(), []);
+    // Moved on to an existing object without Apply: likewise.
     useEffect(() => {
-        if (objectNew) return;
+        if (!objectNew) dropDraft();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [objectNew]);
+
+    useEffect(() => {
+        if (objectNew) {
+            cancelPendingSync();
+            pendingSync.current = requestAnimationFrame(() => {
+                pendingSync.current = null;
+                const draft = { ...theObject, tags: { ...theObject.tags, [TAG_SOURCE]: SOURCE_DRAFT } };
+                if (draftIdRef.current === theObject.uniqueId) dispatch(updateObject(draft));
+                else {
+                    dropDraft();
+                    dispatch(addObject(draft));
+                    draftIdRef.current = theObject.uniqueId;
+                }
+            });
+            return cancelPendingSync;
+        }
 
         // Push only what this dialog itself changed.
         //
@@ -806,7 +882,9 @@ export const Moorhen3DObjects = () => {
         objectType
     ) => {
         if(objectType!==theObject.type){
-            const newObject = createNewObject(objectType)
+            // Where the old shape was: a new one at the centre of the view stays there.
+            const created = createNewObject(objectType)
+            const newObject = created && withOriginAt(created, theObject.origin)
             if(newObject){
                 newObject.uniqueId = theObject.uniqueId
                 newObject.colour = colour ?? theObject.colour
@@ -962,9 +1040,11 @@ export const Moorhen3DObjects = () => {
 
     const handleObjectChange = (evt: React.ChangeEvent<HTMLSelectElement>) => {
         if (evt.target.value === "new") {
+            const fresh = newObjectAtViewCentre();
+            followsViewRef.current = true;
             setObjectNew(true);
             setSelectedOption("new");
-            setPositionText("0,0,0");
+            setPositionText(originText(fresh));
             setEndPositionText("0,0,1");
             setScaleXYZText("1,1,1");
             setNSidesText("4");
@@ -974,7 +1054,7 @@ export const Moorhen3DObjects = () => {
             setPlaneSizeText("5,5");
             setSweepAngleText("90");
             setWireframeRadiusText(DEFAULT_WIREFRAME_RADIUS.toFixed(3));
-            setObject(newSphereObject());
+            setObject(fresh);
         } else {
             try {
                 const existingObject  = threeDObjects.find(element => element.uniqueId === evt.target.value);
@@ -1068,24 +1148,35 @@ export const Moorhen3DObjects = () => {
         updateTheObject({ colour: color }, theObject.type);
     };
 
-    const headerContent = (
-        <MoorhenSelect ref={vectorSelectRef} label="Object"
-            onChange={(evt) => {
-                setObjectNew(evt.target.value==="new");
-                handleObjectChange(evt)}}
-            value={selectedOption}>
-            <option value="new">New</option>
-            {threeDObjects.map(obj => (
-                <option key={obj.uniqueId} value={obj.uniqueId}>
-                    {colourToEmojiSwatch(obj.colour)}
-                    {" "}
-                    {String(obj.type).charAt(0).toUpperCase() + String(obj.type).slice(1)}
-                    {" "}
-                    {obj.origin.map(v => v.toFixed(2)).join(", ")}
-                </option>
-            ))}
-        </MoorhenSelect>
-    );
+    /**
+     * A number box with +/- buttons over one of the shared size texts, which Apply still checks
+     * and a change of shape seeds from: the two are kept in step.
+     */
+    const numberField = (
+        label: string,
+        text: string,
+        setText: (text: string) => void,
+        apply: (value: number) => void,
+        opts: { step: number; decimalDigits?: number; integer?: boolean; minMax?: [number, number] }
+    ) => {
+        const parsed = parseFloat(text);
+        return (
+            <MoorhenNumberInput
+                label={label}
+                type="number"
+                value={Number.isFinite(parsed) ? parsed : null}
+                buttonSteps={opts.step}
+                decimalDigits={opts.decimalDigits}
+                integer={opts.integer}
+                minMax={opts.minMax}
+                allowNegativeValues={false}
+                setValue={value => {
+                    setText(String(value));
+                    apply(value);
+                }}
+            />
+        );
+    };
 
     const footer = (
         <>
@@ -1124,10 +1215,21 @@ export const Moorhen3DObjects = () => {
 
     const drawMode = theObject.type
 
+    // Show what the panel asks for...
+    useEffect(() => {
+        if (props.editId === undefined || props.editId === selectedOption) return;
+        handleObjectChange({ target: { value: props.editId } } as React.ChangeEvent<HTMLSelectElement>);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [props.editId]);
+    // ...and tell it when the editor moves on to an object by itself.
+    useEffect(() => {
+        if (selectedOption !== "new") props.onEditIdChange?.(selectedOption);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedOption]);
+
     return (
         <>
             <MoorhenStack card inputGrid>
-                {headerContent}
                 <MoorhenSelect
                     label="Type"
                     ref={drawModeRef}
@@ -1230,28 +1332,17 @@ export const Moorhen3DObjects = () => {
                         </span>
                         <span/>
                         {theObject.type === "path" && pointTexts.length <= MAX_EDITABLE_POINTS &&
-                            pointTexts.map((text, i) => (
-                                <MoorhenTextInput
+                            pointTexts.map((_text, i) => (
+                                <MoorhenCoordinateInput
                                     key={`point-${i}`}
-                                    label={`Point ${i + 1}`}
-                                    text={text}
-                                    onChange={evt => {
-                                        const next = [...pointTexts];
-                                        next[i] = evt.target.value;
-                                        setPointTexts(next);
-                                        const parts = evt.target.value.split(",").map(parseFloat);
-                                        if (parts.length === 3 && parts.every(Number.isFinite)
-                                            && theObject.type === "path") {
-                                            const points = [...theObject.points];
-                                            parts.forEach((value, c) => { points[3 * i + c] = value });
-                                            setPathPoints(points);
-                                        }
+                                    title={`Point ${i + 1}`}
+                                    value={theObject.points.slice(3 * i, 3 * i + 3)}
+                                    onChange={xyz => {
+                                        if (theObject.type !== "path") return;
+                                        const points = [...theObject.points];
+                                        xyz.forEach((value, c) => { points[3 * i + c] = value });
+                                        setPathPoints(points);
                                     }}
-                                    isInvalid={
-                                        text.split(",").length !== 3 ||
-                                        text.split(",").map(parseFloat).some(v => !Number.isFinite(v))
-                                    }
-                                    style={{ height: "2rem", margin: "0.3rem" }}
                                 />
                             ))
                         }
@@ -1299,110 +1390,33 @@ export const Moorhen3DObjects = () => {
                 }
                 {(drawMode === "sphere"||drawMode === "cylinder"||drawMode === "cone"||drawMode === "disc"||drawMode === "annulus"||drawMode === "capsule"||drawMode === "path")  &&
                     <>
-                        <MoorhenTextInput
-                            label="Radius"
-                            text={sizeText}
-                            onChange={evt => {
-                                setSizeText(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSizeText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
+                        {numberField("Radius", sizeText, setSizeText, n => updateTheObject({ size: n }, theObject.type), { step: 0.1, decimalDigits: 2 })}
                     </>
                 }
                 {(drawMode === "pyramid"||drawMode === "prism")  &&
                     <>
-                        <MoorhenTextInput
-                            label="Size"
-                            text={sizeText}
-                            onChange={evt => {
-                                setSizeText(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSizeText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
+                        {numberField("Size", sizeText, setSizeText, n => updateTheObject({ size: n }, theObject.type), { step: 0.1, decimalDigits: 2 })}
                     </>
                 }
                 {(drawMode === "frustum"||drawMode === "flatfrustum")  &&
                     <>
-                        <MoorhenTextInput
-                            label="Bottom size"
-                            text={sizeText}
-                            onChange={evt => {
-                                setSizeText(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSizeText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
-                        <MoorhenTextInput
-                            label="Top size"
-                            text={size2Text}
-                            onChange={evt => {
-                                setSize2Text(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size2:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSize2Text()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
+                        {numberField("Bottom size", sizeText, setSizeText, n => updateTheObject({ size: n }, theObject.type), { step: 0.1, decimalDigits: 2 })}
+                        {numberField("Top size", size2Text, setSize2Text, n => updateTheObject({ size2: n }, theObject.type), { step: 0.1, decimalDigits: 2 })}
                     </>
                 }
                 {(drawMode === "torus" || drawMode === "arc" || drawMode === "helix")  &&
                     <>
-                        <MoorhenTextInput
-                            label="Major radius"
-                            text={sizeText}
-                            onChange={evt => {
-                                setSizeText(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSizeText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
+                        {numberField("Major radius", sizeText, setSizeText, n => updateTheObject({ size: n }, theObject.type), { step: 0.1, decimalDigits: 2 })}
                     </>
                 }
                 {(drawMode === "annulus" || drawMode === "path")  &&
                     <>
-                        <MoorhenTextInput
-                            label="Inner radius"
-                            text={size2Text}
-                            onChange={evt => {
-                                setSize2Text(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size2:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSize2Text()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
+                        {numberField("Inner radius", size2Text, setSize2Text, n => updateTheObject({ size2: n }, theObject.type), { step: 0.1, decimalDigits: 2 })}
                     </>
                 }
                 {(drawMode === "torus" || drawMode === "arc" || drawMode === "helix")  &&
                     <>
-                        <MoorhenTextInput
-                            label="Minor radius"
-                            text={size2Text}
-                            onChange={evt => {
-                                setSize2Text(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size2:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSize2Text()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
+                        {numberField("Minor radius", size2Text, setSize2Text, n => updateTheObject({ size2: n }, theObject.type), { step: 0.1, decimalDigits: 2 })}
                     </>
                 }
                 {(drawMode === "tetrahedron"||drawMode === "cube"||drawMode === "octahedron"
@@ -1410,67 +1424,23 @@ export const Moorhen3DObjects = () => {
                 ||drawMode === "truncatedoctahedron"||drawMode === "cuboctahedron"
                 ||drawMode === "rhombicdodecahedron")  &&
                     <>
-                        <MoorhenTextInput
-                            label="Size"
-                            text={sizeText}
-                            onChange={evt => {
-                                setSizeText(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSizeText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
+                        {numberField("Size", sizeText, setSizeText, n => updateTheObject({ size: n }, theObject.type), { step: 0.1, decimalDigits: 2 })}
                     </>
                 }
                 {(drawMode === "frustum"||drawMode === "flatfrustum"||drawMode === "prism"||drawMode === "pyramid"||
                   drawMode === "capsule"||drawMode === "helix")  &&
                     <>
-                        <MoorhenTextInput
-                            label="Height"
-                            text={heightText}
-                            onChange={evt => {
-                                setHeightText(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({height:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkHeightText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
+                        {numberField("Height", heightText, setHeightText, n => updateTheObject({ height: n }, theObject.type), { step: 0.1, decimalDigits: 2 })}
                     </>
                 }
                 {(drawMode === "arc" || drawMode === "helix")  &&
                     <>
-                        <MoorhenTextInput
-                            label="Sweep angle (degrees)"
-                            text={sweepAngleText}
-                            onChange={evt => {
-                                setSweepAngleText(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({sweep_angle:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSweepAngleText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
+                        {numberField("Sweep angle (degrees)", sweepAngleText, setSweepAngleText, n => updateTheObject({ sweep_angle: n }, theObject.type), { step: 5, decimalDigits: 1 })}
                     </>
                 }
                 {(drawMode === "prism"||drawMode === "pyramid"||drawMode === "flatfrustum")  &&
                     <>
-                        <MoorhenTextInput
-                            label="Number of sides"
-                            text={nSidesText}
-                            onChange={evt => {
-                                setNSidesText(evt.target.value);
-                                if(!isNaN(parseInt(evt.target.value))){
-                                    updateTheObject({n_sides:parseInt(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkNSidesText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
+                        {numberField("Number of sides", nSidesText, setNSidesText, n => updateTheObject({ n_sides: n }, theObject.type), { step: 1, integer: true, minMax: [3, 64] })}
                     </>
                 }
                 {isWireframeableType(drawMode) &&
@@ -1488,19 +1458,7 @@ export const Moorhen3DObjects = () => {
                 }
                 {isWireframeableType(drawMode) && "wireframe" in theObject && theObject.wireframe === true &&
                     <>
-                        <MoorhenTextInput
-                            label="Wire thickness"
-                            text={wireframeRadiusText}
-                            onChange={evt => {
-                                setWireframeRadiusText(evt.target.value);
-                                const value = parseFloat(evt.target.value)
-                                if(!Number.isNaN(value) && value > 0){
-                                    updateTheObject({wireframe_radius: value},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkWireframeRadiusText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
+                        {numberField("Wire thickness", wireframeRadiusText, setWireframeRadiusText, n => { if (n > 0) updateTheObject({ wireframe_radius: n }, theObject.type); }, { step: 0.01, decimalDigits: 3 })}
                     </>
                 }
                 {(drawMode === "cube"||drawMode==="cuboid"||drawMode==="tetrahedron"||
@@ -1570,7 +1528,7 @@ export const Moorhen2DCanvasObjectsModal = () => {
             overflowX="auto"
             headerTitle="3D objects"
             resizeNodeRef={resizeNodeRef}
-            body={<Moorhen3DObjects />}
+            body={<Moorhen3DObjectsPanel />}
             footer={null}
         />
     );
