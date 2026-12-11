@@ -314,17 +314,18 @@ struct StructureRecordDiff {
     std::string first_residue;
     std::string last_residue;
 
-    // How many residues and atoms the diff holds: what it costs to keep
-    size_t residue_count() const {
-        size_t n = 0;
+    // How many residues and atoms the diff holds: what it costs to keep. int, not size_t: a size_t reaches
+    // JavaScript as a BigInt in the 64-bit build, and a BigInt cannot be added to a number
+    int residue_count() const {
+        int n = 0;
         for (const gemmi::Model &model : whole_models)
             for (const gemmi::Chain &chain : model.chains) n += chain.residues.size();
         for (const ModelDiff &model : models)
             for (const Hunk &hunk : model.hunks) n += hunk.insert.size();
         return n;
     }
-    size_t atom_count() const {
-        size_t n = 0;
+    int atom_count() const {
+        int n = 0;
         for (const gemmi::Model &model : whole_models)
             for (const gemmi::Chain &chain : model.chains)
                 for (const gemmi::Residue &res : chain.residues) n += res.atoms.size();

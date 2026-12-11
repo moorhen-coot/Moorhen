@@ -126,7 +126,8 @@ export class StructureHistory {
             moleculeUid: molecule.uniqueId,
             diff,
             restoresFile,
-            atoms: diff.atom_count(),
+            // A number in every build (a 64-bit build that gave a size_t would give a BigInt)
+            atoms: Number(diff.atom_count()),
         });
         this.trim(this.undoEntries[this.undoEntries.length - 1]);
         this.notify();
@@ -295,7 +296,7 @@ export class StructureHistory {
                 moleculeUid: entry.moleculeUid,
                 diff: back.diff,
                 restoresFile: back.restoresFile,
-                atoms: back.diff.atom_count(),
+                atoms: Number(back.diff.atom_count()),
             };
             (direction === "undo" ? this.redoEntries : this.undoEntries).push(other);
             this.trim(other);

@@ -506,8 +506,17 @@ export class MoorhenMolecule {
             return false;
         }
         if (history) {
-            // From the worker's atoms, the step is named after the commands that changed them
-            history.record(this, diff, restoresFile, askWorker ? undefined : "structure edit");
+            try {
+                // From the worker's atoms, the step is named after the commands that changed them
+                history.record(this, diff, restoresFile, askWorker ? undefined : "structure edit");
+            } catch (err) {
+                // The structure has the new record whatever happened to the step: a failure here is not one to read
+                // the atoms (updateAtoms would take it for one, and free the structure). The molecule's steps may not
+                // be whole any more, so they all go, and the diff with them if it was not kept
+                console.error(`Molecule ${this.name}: the change could not be kept in the history, whose steps for it are dropped`, err);
+                history.forget(this.uniqueId);
+                if (!diff.isDeleted()) diff.delete();
+            }
         } else {
             diff.delete();
         }
