@@ -1,6 +1,6 @@
 import parse from "html-react-parser";
 import { batch, shallowEqual, useDispatch, useSelector, useStore } from "react-redux";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MoorhenIcon, MoorhenSpinner } from "@/components/icons";
 import { useMoleculeChanged } from "@/hooks";
 import { MoorhenLinearProgress } from "@/components/icons/MoorhenLinearProgress";
@@ -18,6 +18,7 @@ import { MoorhenAccordion, MoorhenStack, MoorhenTooltip } from "@/components/int
 import { type RootState, addCustomRepresentation, enqueueSnackbar, removeCustomRepresentation, removeMolecule, removeVectorsByTag, setHoveredAtom } from "@/store";
 import { setRequestDrawScene } from "@/store/glRefSlice";
 import { triggerUpdate } from "@/store/moleculeMapUpdateSlice";
+import { dictionaryKey } from "@/store/dictionariesSlice";
 import type { MoleculeLigandRecord } from "@/store/moleculesSlice";
 import type { MoorhenMolecule } from "@/utils/MoorhenMolecule";
 import { MoleculeRepresentation, type RepresentationStyles } from "@/utils/Representation/MoorhenMoleculeRepresentation";
@@ -106,7 +107,11 @@ export const LigandListCard = (props: { molecules: MoorhenMolecule[] }) => {
     // What the list groups and labels by, from the molecule records (refreshed by the molecules)
     const records = useSelector((state: RootState) => state.molecules.moleculeRecords);
     const ligandsOf = (molecule: MoorhenMolecule) => records[molecule.uniqueId]?.ligands ?? [];
-    const molecules = props.molecules.filter(molecule => records[molecule.uniqueId]?.isLigandOnly);
+    const ligandOnly = props.molecules.filter(molecule => records[molecule.uniqueId]?.isLigandOnly);
+    // A ligand-only molecule of several ligands (a co-crystal) is a group of its own, one row per ligand
+    // as a model's; one of a single ligand, a row
+    const molecules = ligandOnly.filter(molecule => ligandsOf(molecule).length <= 1);
+    const multiLigand = ligandOnly.filter(molecule => ligandsOf(molecule).length > 1);
     const hosts = props.molecules.filter(molecule => !records[molecule.uniqueId]?.isLigandOnly && ligandsOf(molecule).length > 0);
     /** The ligand residue types of the row that have no dictionary */
     const noDictionary = (molecule: MoorhenMolecule, ligand?: MoleculeLigandRecord): string[] => {
@@ -114,6 +119,18 @@ export const LigandListCard = (props: { molecules: MoorhenMolecule[] }) => {
         if (missing.length === 0) return [];
         const resNames = ligand ? [ligand.resName] : [...new Set(ligandsOf(molecule).map(info => info.resName))];
         return resNames.filter(resName => missing.includes(resName));
+    };
+    const dictionaries = useSelector((state: RootState) => state.dictionaries.loaded);
+    /**
+     * The ligand residue types of the row whose dictionary is a minimal description (atoms and bonds,
+     * no angles): the one read for that molecule if there is one, else the one read for every molecule
+     */
+    const minimalDictionary = (molecule: MoorhenMolecule, ligand?: MoleculeLigandRecord): string[] => {
+        const resNames = ligand ? [ligand.resName] : [...new Set(ligandsOf(molecule).map(info => info.resName))];
+        return resNames.filter(compId => {
+            const own = dictionaries[dictionaryKey({ compId, moleculeUid: molecule.uniqueId })];
+            return (own ?? dictionaries[dictionaryKey({ compId, moleculeUid: null })])?.minimal === true;
+        });
     };
     const registerRow = useHoveredRowHighlight(store);
     // A ligand batch load adds molecules chunk after chunk: rendering every row for each chunk made
@@ -129,6 +146,7 @@ export const LigandListCard = (props: { molecules: MoorhenMolecule[] }) => {
     // Every ligand: those of the models, then the ligand-only molecules
     const entries: LigandEntry[] = [
         ...hosts.flatMap(host => ligandsOf(host).map(ligand => ({ molecule: host, ligand }))),
+        ...multiLigand.flatMap(molecule => ligandsOf(molecule).map(ligand => ({ molecule, ligand }))),
         ...molecules.map(molecule => ({ molecule })),
     ];
 
@@ -172,7 +190,7 @@ export const LigandListCard = (props: { molecules: MoorhenMolecule[] }) => {
 
     /** Show / hide the ligand-only molecules of a list (a ligand of a model is shown with its model) */
     const visibilityButton = (list: LigandEntry[], what: string): React.JSX.Element[] => {
-        const switchable = list.filter(entry => !entry.ligand).map(entry => entry.molecule);
+        const switchable = [...new Set(list.map(entry => entry.molecule))].filter(molecule => records[molecule.uniqueId]?.isLigandOnly);
         if (switchable.length === 0) return [];
         const anyShown = switchable.some(molecule => visible.has(molecule.molNo));
         return [
@@ -194,6 +212,7 @@ export const LigandListCard = (props: { molecules: MoorhenMolecule[] }) => {
                     molecule={entry.molecule}
                     ligand={entry.ligand}
                     noDictionary={noDictionary(entry.molecule, entry.ligand).join(", ")}
+                    minimalDictionary={minimalDictionary(entry.molecule, entry.ligand).join(", ")}
                     detail={orderKey === null ? undefined : ligandMetadataValue(entry, orderKey)}
                     isVisible={visible.has(entry.molecule.molNo)}
                     registerRow={registerRow}
@@ -265,13 +284,48 @@ export const LigandListCard = (props: { molecules: MoorhenMolecule[] }) => {
                         {rows(ligandsOf(host).map(ligand => ({ molecule: host, ligand })))}
                     </MoorhenAccordion>
                 ))}
-                {molecules.length > 0 && (
+                {ligandOnly.length > 0 && (
                     <MoorhenAccordion
                         key="ligand-only"
-                        title={`Ligand-only molecules (${molecules.length})`}
+                        title={`Ligand-only molecules (${ligandOnly.length})`}
                         defaultOpen={true}
-                        extraControls={visibilityButton(molecules.map(molecule => ({ molecule })), "the ligand-only molecules")}
+                        extraControls={visibilityButton(ligandOnly.map(molecule => ({ molecule })), "the ligand-only molecules")}
                     >
+                        {multiLigand.map(molecule => (
+                            <MoorhenAccordion
+                                key={molecule.uniqueId}
+                                title={`${molecule.name} (${ligandsOf(molecule).length})`}
+                                defaultOpen={true}
+                                extraControls={[
+                                    <LigandCrystalButton key="crystal" molecule={molecule} />,
+                                    <MoorhenPopoverButton key="merge" size="accordion" icon="MatSymMerge" tooltip="Merge into a molecule" popoverPlacement="left">
+                                        <LigandMergeInto molecule={molecule} />
+                                    </MoorhenPopoverButton>,
+                                    <MoorhenButton
+                                        key="centre"
+                                        size="accordion"
+                                        type="icon-only"
+                                        icon="MatSymFilterFocus"
+                                        tooltip="Centre on molecule"
+                                        onClick={() => molecule.centreOn()}
+                                    />,
+                                    <MoorhenButton
+                                        key="download"
+                                        size="accordion"
+                                        type="icon-only"
+                                        icon="MatSymDownload"
+                                        tooltip="Download"
+                                        onClick={() => molecule.downloadAtoms()}
+                                    />,
+                                    <MoorhenPopoverButton key="delete" size="accordion" icon="MatSymDelete" tooltip="Delete" popoverPlacement="left">
+                                        <LigandDelete molecule={molecule} name={molecule.name} />
+                                    </MoorhenPopoverButton>,
+                                    ...visibilityButton([{ molecule }], molecule.name),
+                                ]}
+                            >
+                                {rows(ligandsOf(molecule).map(ligand => ({ molecule, ligand })))}
+                            </MoorhenAccordion>
+                        ))}
                         {rows(molecules.map(molecule => ({ molecule })))}
                     </MoorhenAccordion>
                 )}
@@ -327,12 +381,14 @@ const LigandListRow = memo(function LigandListRow(props: {
     ligand?: MoleculeLigandRecord;
     /** The ligand residue types with no dictionary, comma-separated; empty if none (a string, for memo) */
     noDictionary: string;
+    /** The ligand residue types whose dictionary has atoms and bonds only, comma-separated; empty if none */
+    minimalDictionary: string;
     /** Shown after the name: the value the list is sorted by (a score), if it is sorted by one */
     detail?: string;
     isVisible: boolean;
     registerRow: (uid: string, element: HTMLElement | null) => void;
 }) {
-    const { molecule, ligand, noDictionary, detail, isVisible, registerRow } = props;
+    const { molecule, ligand, noDictionary, minimalDictionary, detail, isVisible, registerRow } = props;
     const store = useStore<RootState>();
     const key = rowKey(molecule, ligand);
     const rowRef = useCallback((element: HTMLDivElement | null) => registerRow(key, element), [key, registerRow]);
@@ -378,9 +434,19 @@ const LigandListRow = memo(function LigandListRow(props: {
                     <span className="moorhen__ligand-list-row-title">
                         {noDictionary && (
                             <MoorhenTooltip tooltip={`No dictionary for ${noDictionary}: bonds are guessed, and it cannot be refined`}>
-                                <span className="moorhen__ligand-list-no-dictionary">
-                                    <MoorhenIcon moorhenSVG="MatSymWarning" className="moorhen__ligand-list-no-dictionary-icon" alt="Warning" />
+                                <span className="moorhen__ligand-list-dictionary-warning">
+                                    <MoorhenIcon moorhenSVG="MatSymWarning" className="moorhen__ligand-list-dictionary-warning-icon" alt="Warning" />
                                     No dictionary
+                                </span>
+                            </MoorhenTooltip>
+                        )}
+                        {minimalDictionary && (
+                            <MoorhenTooltip
+                                tooltip={`The dictionary for ${minimalDictionary} has bonds only (no angles, planes or chiral centres): enough to draw it, not to refine it. Load a full dictionary (from AceDRG) to refine.`}
+                            >
+                                <span className="moorhen__ligand-list-dictionary-warning">
+                                    <MoorhenIcon moorhenSVG="MatSymWarning" className="moorhen__ligand-list-dictionary-warning-icon" alt="Warning" />
+                                    Minimal dictionary
                                 </span>
                             </MoorhenTooltip>
                         )}
@@ -466,12 +532,103 @@ const isolateLigand = (molecule: MoorhenMolecule, store: ReturnType<typeof useSt
     });
 };
 
-/** The representations offered for a ligand, one at a time. */
+/** The representations offered for a ligand, any of them together (one representation each). */
 const LIGAND_STYLES: { style: RepresentationStyles; label: string }[] = [
     { style: "CBs", label: "Bonds" },
     { style: "MolecularSurface", label: "Surface" },
     { style: "MetaBalls", label: "MetaBalls" },
 ];
+
+/**
+ * Whether the molecule has crystal symmetry to show: a cell and a space group, as small-molecule CIFs
+ * (the COD) keep them. Docked poses and many PDB files carry a placeholder cell (1 Å each way), and a
+ * structure without a space group has no operators to apply.
+ */
+const hasCrystalSymmetry = (molecule: MoorhenMolecule): boolean => {
+    try {
+        const cell = molecule.getUnitCellParams();
+        const spaceGroup = molecule.gemmiStructure?.spacegroup_hm?.trim() ?? "";
+        return !!cell && [cell.a, cell.b, cell.c].every(length => length > 1.5) && spaceGroup !== "";
+    } catch {
+        return false;
+    }
+};
+
+/** The symmetry radius a ligand's crystal starts with, around the view centre (Å) */
+const LIGAND_SYMMETRY_RADIUS = 6;
+
+/**
+ * A ligand-only molecule's crystal: its symmetry mates (radius around the view centre) and unit cell,
+ * the molecule's own symmetry as the molecule card's settings switch it. Nothing for a molecule
+ * without crystal symmetry. The copies are drawn in the molecule's styles.
+ */
+const LigandCrystalSettings = (props: { molecule: MoorhenMolecule }) => {
+    const { molecule } = props;
+    const dispatch = useDispatch();
+    // Once per molecule: reading the cell clones the structure
+    const crystal = useMemo(() => hasCrystalSymmetry(molecule), [molecule]);
+    const [symmetryOn, setSymmetryOn] = useState<boolean>(molecule.symmetryOn);
+    // A small molecule's cell is small: 6 Å around the view centre, unless the molecule's symmetry is
+    // on already (its radius then is what is shown)
+    const [symmetryRadius, setSymmetryRadius] = useState<number>(molecule.symmetryOn ? molecule.symmetryRadius : LIGAND_SYMMETRY_RADIUS);
+    const [showUnitCell, setShowUnitCell] = useState<boolean>(!!molecule.unitCellRepresentation?.visible);
+    if (!crystal) return null;
+
+    const toggleSymmetry = () => {
+        const on = !symmetryOn;
+        setSymmetryOn(on);
+        // The radius chosen here, set before the symmetry is drawn (one fetch, not two)
+        if (on) molecule.symmetryRadius = symmetryRadius;
+        if (molecule.symmetryOn !== on) molecule.toggleSymmetry();
+    };
+    const applySymmetryRadius = (radius: number) => {
+        setSymmetryRadius(radius);
+        molecule.setSymmetryRadius(radius);
+    };
+    const toggleUnitCell = () => {
+        const show = !showUnitCell;
+        setShowUnitCell(show);
+        if (show) {
+            molecule.drawUnitCell();
+        } else {
+            molecule.clearBuffersOfStyle("unitCell");
+            dispatch(setRequestDrawScene(true));
+        }
+    };
+    return (
+        <>
+            <MoorhenToggle type="switch" label="Show symmetry mates" checked={symmetryOn} onChange={toggleSymmetry} />
+            {symmetryOn && (
+                <MoorhenSlider
+                    sliderTitle="Symmetry radius"
+                    sliderTitleUnit="Å"
+                    value={symmetryRadius}
+                    setValue={applySymmetryRadius}
+                    showLabels={false}
+                    stepButtons={1}
+                    minVal={1}
+                    maxVal={50}
+                    scale="linear"
+                    decimalPlaces={0}
+                />
+            )}
+            <MoorhenToggle type="switch" label="Show unit cell" checked={showUnitCell} onChange={toggleUnitCell} />
+        </>
+    );
+};
+
+/** The gear of a molecule of several ligands' group: its crystal settings; nothing without a crystal */
+const LigandCrystalButton = (props: { molecule: MoorhenMolecule }) => {
+    const crystal = useMemo(() => hasCrystalSymmetry(props.molecule), [props.molecule]);
+    if (!crystal) return null;
+    return (
+        <MoorhenPopoverButton size="accordion" icon="MatSymSettings" tooltip="Crystal: symmetry mates and unit cell" popoverPlacement="left">
+            <MoorhenStack gap="0.5rem" style={{ minWidth: "16rem" }}>
+                <LigandCrystalSettings molecule={props.molecule} />
+            </MoorhenStack>
+        </MoorhenPopoverButton>
+    );
+};
 
 // Shown on the colour button if the molecule has no single default colour to show
 const FALLBACK_SWATCH = "#a0a0a0";
@@ -488,8 +645,9 @@ const defaultCarbonColour = (molecule: MoorhenMolecule): string =>
 const ligandSelection = (cid: string, hideHydrogens: boolean) => (hideHydrogens ? `${cid}/*[!H]` : cid);
 
 /**
- * The open part of a ligand's row (mounted only while open): a choice of one representation among
- * bonds, surface and MetaBalls, and one carbon colour for it (other elements keep their colours).
+ * The open part of a ligand's row (mounted only while open): any of bonds, surface and MetaBalls
+ * (at least one), and one carbon colour, hydrogens, opacity... for all of them (other elements keep
+ * their colours).
  * These are the molecule's custom representations, the same ones the molecule card's chips edit:
  * of the whole molecule for a ligand-only one, of the residue `cid` for a ligand inside a model.
  */
@@ -502,21 +660,73 @@ const LigandRepresentations = (props: { molecule: MoorhenMolecule; cid?: string 
     // Plus the default bonds that some ways of loading a ligand draw (fetchIfDirtyAndDraw: dictionaries,
     // Get Monomer...), which are not custom representations and so not in the store, but are shown
     // (A ligand cid names its residue type, /1/A/301(ATP), so no other residue's cid starts with it)
-    const ligandRepresentations = cid
-        ? representations.filter(representation => isLigandStyle(representation) && representation.cid?.startsWith(cid))
-        : [
-              ...representations.filter(isLigandStyle),
-              // Shown in the interface, not shown right now: a hidden molecule's bonds are still its style,
-              // and must be replaced with it (else they come back with the new style when it is shown)
-              ...molecule.representations.filter(
-                  representation =>
-                      !representation.isCustom &&
-                      (representation.interfaceOption.visible ?? representation.visible) &&
-                      isLigandStyle(representation)
-              ),
-          ];
-    const shownStyle = ligandRepresentations[0]?.style ?? null;
+    const wholeMolecule = [
+        ...representations.filter(isLigandStyle),
+        // Shown in the interface, not shown right now: a hidden molecule's bonds are still its style,
+        // and must be replaced with it (else they come back with the new style when it is shown)
+        ...molecule.representations.filter(
+            representation =>
+                !representation.isCustom && (representation.interfaceOption.visible ?? representation.visible) && isLigandStyle(representation)
+        ),
+    ];
+    // A residue of a ligand-only molecule of several ligands (a co-crystal, say) is first drawn by the
+    // molecule's representation, shared with the other residues: shown here as this residue's, and split
+    // into one per residue at the first change made here (detachShared)
+    const ligandOnly = useSelector((state: RootState) => state.molecules.moleculeRecords[molecule.uniqueId]?.isLigandOnly ?? false);
+    const residueCids = useSelector(
+        (state: RootState) => (state.molecules.moleculeRecords[molecule.uniqueId]?.ligands ?? []).map(ligand => ligand.cid),
+        shallowEqual
+    );
+    const own = cid ? representations.filter(representation => isLigandStyle(representation) && representation.cid?.startsWith(cid)) : wholeMolecule;
+    const shared =
+        cid && ligandOnly ? wholeMolecule.filter(representation => !residueCids.some(residue => representation.cid?.startsWith(residue))) : [];
+    const ligandRepresentations = [...own, ...shared];
+    // The styles drawn: any of bonds, surface and MetaBalls together, one representation each
+    const shownStyles = new Set(ligandRepresentations.map(representation => representation.style));
+    const hasBonds = shownStyles.has("CBs");
     const [busy, setBusy] = useState<boolean>(false);
+
+    /**
+     * Split the shared representations into one per residue, each with the same settings, and give
+     * back this residue's: what a change made here applies to, the other residues keeping theirs. Once:
+     * changes made before the list is re-read (a slider drag) wait for the same split.
+     */
+    const detaching = useRef<Promise<MoleculeRepresentation[]> | null>(null);
+    useEffect(() => {
+        if (shared.length === 0) detaching.current = null;
+    });
+    const detachShared = async (): Promise<MoleculeRepresentation[]> => {
+        const mine: MoleculeRepresentation[] = [];
+        for (const representation of shared) {
+            const params = representation.backup();
+            for (const residue of residueCids) {
+                const copy = await MoleculeRepresentation.create({
+                    ...structuredClone(params),
+                    molecule,
+                    ruleType: "cid",
+                    cid: ligandSelection(residue, params.notH),
+                    uniqueId: undefined,
+                    isCustom: true,
+                });
+                if (!copy) continue;
+                dispatch(addCustomRepresentation(copy));
+                if (residue === cid) mine.push(copy);
+            }
+        }
+        batch(() => {
+            for (const representation of shared) {
+                molecule.removeRepresentation(representation.uniqueId);
+                if (representation.isCustom) dispatch(removeCustomRepresentation(representation));
+            }
+        });
+        return mine;
+    };
+    /** The representations a change made here applies to: this residue's own, the shared ones split first */
+    const editable = async (): Promise<MoleculeRepresentation[]> => {
+        if (shared.length === 0) return own;
+        if (!detaching.current) detaching.current = detachShared();
+        return [...own, ...(await detaching.current)];
+    };
 
     // Bond width and ball size of the bonds style: chosen here (kept across style changes, so going
     // back to bonds keeps them), else what the bonds already have; null for the molecule's defaults
@@ -524,10 +734,27 @@ const LigandRepresentations = (props: { molecule: MoorhenMolecule; cid?: string 
         const bonds = ligandRepresentations.find(representation => representation.style === "CBs");
         return bonds && !bonds.useDefaultBondOptions ? { ...bonds.bondOptions } : null;
     });
+    // Opacity and "denser at edges", for surface and MetaBalls only: bonds stay opaque. Chosen here
+    // (kept across style changes), else what the ligand's representation already has
+    const seeThrough = ligandRepresentations.filter(representation => representation.style !== "CBs");
+    const [opacity, setOpacity] = useState<number>(() => seeThrough[0]?.nonCustomOpacity ?? 1);
+    const [denserAtEdges, setDenserAtEdges] = useState<boolean>(() => seeThrough[0]?.viewDependentTransparency ?? false);
+    // Both go straight onto the buffers: no rebuild, so the opacity can follow the slider
+    const applyOpacity = async (value: number) => {
+        setOpacity(value);
+        (await editable()).filter(representation => representation.style !== "CBs").forEach(representation => representation.setNonCustomOpacity(value));
+    };
+    const applyDenserAtEdges = async (enabled: boolean) => {
+        setDenserAtEdges(enabled);
+        (await editable())
+            .filter(representation => representation.style !== "CBs")
+            .forEach(representation => representation.setViewDependentTransparency(enabled));
+    };
+
     /** New bond width / ball size; null for the molecule's defaults (followed if they change) */
-    const applyBondOptions = (options: BondOptions | null) => {
+    const applyBondOptions = async (options: BondOptions | null) => {
         setBondOptions(options);
-        for (const representation of ligandRepresentations) {
+        for (const representation of await editable()) {
             if (representation.style === "CBs") representation.edit({ representationStyle: "CBs", bondOptions: options });
         }
     };
@@ -537,7 +764,8 @@ const LigandRepresentations = (props: { molecule: MoorhenMolecule; cid?: string 
     const [hideHydrogens, setHideHydrogens] = useState<boolean>(() =>
         ligandRepresentations.some(representation => representation.cid.includes("[!H]"))
     );
-    const hydrogensApply = shownStyle !== "MolecularSurface";
+    // Some style that can show them (surfaces are drawn without)
+    const hydrogensApply = [...shownStyles].some(style => style !== "MolecularSurface");
 
     // Whether this ligand has any hydrogen (its own atoms: a model's protein may have some when its
     // ligand does not). Asked again when the molecule changes (hydrogens added, say). Null until known.
@@ -570,10 +798,12 @@ const LigandRepresentations = (props: { molecule: MoorhenMolecule; cid?: string 
             ? { useDefaultColours: false, colourMode: "custom", colour, applyColourToNonCarbonAtoms: false }
             : { useDefaultColours: true };
 
-    // Draw the new style first, then remove the others, so the ligand never disappears in between
-    const switchStyle = async (style: RepresentationStyles) => {
+    /** Draw the ligand in one more style, with the settings chosen here (colour, hydrogens, opacity...) */
+    const addStyle = async (style: RepresentationStyles) => {
         setBusy(true);
         try {
+            // This residue's styles become its own first
+            await editable();
             const representation = await MoleculeRepresentation.create({
                 representationStyle: style,
                 molecule,
@@ -584,24 +814,30 @@ const LigandRepresentations = (props: { molecule: MoorhenMolecule; cid?: string 
                 notH: hideHydrogens,
                 ...colourOptions(currentColour),
                 ...(style === "CBs" && bondOptions ? { bondOptions } : {}),
+                ...(style !== "CBs" ? { nonCustomOpacity: opacity, viewDependentTransparency: denserAtEdges } : {}),
             });
-            if (!representation) return;
-            batch(() => {
-                dispatch(addCustomRepresentation(representation));
-                for (const previous of ligandRepresentations) {
-                    molecule.removeRepresentation(previous.uniqueId);
-                    if (previous.isCustom) dispatch(removeCustomRepresentation(previous));
-                }
-            });
+            if (representation) dispatch(addCustomRepresentation(representation));
         } finally {
             setBusy(false);
         }
     };
 
-    const toggleHydrogens = () => {
+    /** Stop drawing the ligand in a style; not its last one (the eye button hides the ligand) */
+    const removeStyle = async (style: RepresentationStyles) => {
+        if (shownStyles.size <= 1) return;
+        const representations = await editable();
+        batch(() => {
+            for (const representation of representations.filter(item => item.style === style)) {
+                molecule.removeRepresentation(representation.uniqueId);
+                if (representation.isCustom) dispatch(removeCustomRepresentation(representation));
+            }
+        });
+    };
+
+    const toggleHydrogens = async () => {
         const hide = !hideHydrogens;
         setHideHydrogens(hide);
-        for (const representation of ligandRepresentations) {
+        for (const representation of await editable()) {
             representation.edit({
                 representationStyle: representation.style,
                 notH: hide,
@@ -610,41 +846,83 @@ const LigandRepresentations = (props: { molecule: MoorhenMolecule; cid?: string 
         }
     };
 
-    const applyColour = (colour: RGBAColour) => {
+    const applyColour = async (colour: RGBAColour) => {
         const hex = rgbToHex(colour[0], colour[1], colour[2]);
         setPickedColour(hex);
-        for (const representation of ligandRepresentations) {
+        for (const representation of await editable()) {
             representation.edit({ representationStyle: representation.style, ...colourOptions(hex) });
         }
     };
 
     return (
         <MoorhenStack direction="row" gap={2} style={{ alignItems: "center", flexWrap: "wrap" }}>
-            {LIGAND_STYLES.map(({ style, label }) => (
-                <MoorhenToggle
-                    key={style}
-                    type="radio"
-                    name={`ligand-style-${molecule.uniqueId}-${cid ?? ""}`}
-                    label={label}
-                    checked={shownStyle === style}
-                    disabled={busy}
-                    onChange={() => {
-                        if (shownStyle !== style) switchStyle(style);
-                    }}
-                />
-            ))}
+            {LIGAND_STYLES.map(({ style, label }) => {
+                const ticked = shownStyles.has(style);
+                const isLast = ticked && shownStyles.size === 1;
+                return (
+                    <MoorhenToggle
+                        key={style}
+                        type="checkbox"
+                        label={label}
+                        checked={ticked}
+                        disabled={busy || isLast}
+                        disabledTooltip={isLast ? "The ligand's only style: tick another first (the eye button hides the ligand)" : undefined}
+                        onChange={() => (ticked ? removeStyle(style) : addStyle(style))}
+                    />
+                );
+            })}
             <MoorhenPopoverButton
                 icon="MatSymSettings"
-                tooltip={shownStyle === "CBs" ? "Bond width and ball size" : "Bond width and ball size (bonds style only)"}
-                disabled={busy || shownStyle !== "CBs"}
+                tooltip={
+                    hasBonds && seeThrough.length > 0
+                        ? "Opacity (surface, MetaBalls), bond width, ball size and draw quality"
+                        : hasBonds
+                          ? "Bond width, ball size and draw quality"
+                          : "Opacity"
+                }
+                disabled={busy || shownStyles.size === 0}
                 popoverPlacement="left"
             >
-                <LigandBondSettings
-                    initial={bondOptions ?? { ...molecule.defaultBondOptions }}
-                    defaults={molecule.defaultBondOptions}
-                    onChange={applyBondOptions}
-                    name={`ligand-bond-quality-${molecule.uniqueId}-${cid ?? ""}`}
-                />
+                <MoorhenStack gap="0.5rem" style={{ minWidth: "16rem" }}>
+                    {seeThrough.length > 0 && (
+                        <>
+                        <MoorhenSlider
+                            sliderTitle={hasBonds ? "Opacity (bonds stay opaque)" : "Opacity"}
+                            value={opacity}
+                            setValue={applyOpacity}
+                            showLabels={false}
+                            showButtons={false}
+                            minVal={0}
+                            maxVal={1}
+                            scale="linear"
+                            decimalPlaces={2}
+                        />
+                        {/* As the molecule card has it: the opacity's companion, waiting for it (disabled, not hidden) */}
+                        <MoorhenToggle
+                            type="switch"
+                            label="Denser at edges"
+                            tooltip={
+                                opacity < 0.99
+                                    ? "Thicken the ligand where it is seen edge-on, as looking along a shell would."
+                                    : "Lower the opacity to use this: a solid surface has no shell to look along."
+                            }
+                            disabled={opacity >= 0.99}
+                            checked={denserAtEdges && opacity < 0.99}
+                            onChange={() => applyDenserAtEdges(!denserAtEdges)}
+                        />
+                        </>
+                    )}
+                    {/* A ligand of a model packs with its model; a molecule of several ligands, from its group */}
+                    {!cid && <LigandCrystalSettings molecule={molecule} />}
+                    {hasBonds && (
+                        <LigandBondSettings
+                            initial={bondOptions ?? { ...molecule.defaultBondOptions }}
+                            defaults={molecule.defaultBondOptions}
+                            onChange={applyBondOptions}
+                            name={`ligand-bond-quality-${molecule.uniqueId}-${cid ?? ""}`}
+                        />
+                    )}
+                </MoorhenStack>
             </MoorhenPopoverButton>
             <MoorhenStack direction="row" gap={"0.5rem"} style={{ alignItems: "center" }}>
             <MoorhenColourPicker
@@ -718,7 +996,7 @@ const LigandBondSettings = (props: {
         width === defaults.width && ratio === defaults.atomRadiusBondRatio && smoothness === defaults.smoothness;
 
     return (
-        <MoorhenStack gap="0.5rem" style={{ minWidth: "16rem" }}>
+        <MoorhenStack gap="0.5rem">
             <MoorhenSlider
                 sliderTitle="Bond width"
                 value={width}

@@ -2301,9 +2301,63 @@ describe('Testing molecules_container_js', () => {
         expect(isValid_6).toBeFalsy()
 
     })
+
+    test('mutate to MSE', () => {
+        const coordMolNo = molecules_container.read_pdb('./5a3h.pdb')
+        expect(molecules_container.get_residue_name(coordMolNo, 'A', 32, '')).toBe('MET')
+        const status = molecules_container.mutate(coordMolNo, '//A/32/CA', 'MSE')
+        expect(status).toBe(1)
+        expect(molecules_container.get_residue_name(coordMolNo, 'A', 32, '')).toBe('MSE')
+    })
+
+    test('mutate_base: a DNA base keeps its DNA name', () => {
+        const coordMolNo = molecules_container.read_pdb('./3L1P.pdb')
+        expect(molecules_container.get_residue_name(coordMolNo, 'N', 2, '')).toBe('DC')
+        const nAtomsBefore = molecules_container.get_number_of_atoms(coordMolNo)
+        // "G" on a DNA residue is made DG; DG says so directly
+        const status_1 = molecules_container.mutate_base(coordMolNo, '//N/2/C1\'', 'G')
+        expect(status_1).toBe(1)
+        expect(molecules_container.get_residue_name(coordMolNo, 'N', 2, '')).toBe('DG')
+        // a guanine base has three more atoms than a cytosine
+        expect(molecules_container.get_number_of_atoms(coordMolNo)).toBeGreaterThan(nAtomsBefore)
+        const status_2 = molecules_container.mutate_base(coordMolNo, '//N/2/C1\'', 'DT')
+        expect(status_2).toBe(1)
+        expect(molecules_container.get_residue_name(coordMolNo, 'N', 2, '')).toBe('DT')
+        // undo goes back one base change at a time
+        molecules_container.undo(coordMolNo)
+        expect(molecules_container.get_residue_name(coordMolNo, 'N', 2, '')).toBe('DG')
+    })
+
+    test('replace_residue: SER to SEP with its dictionary, and undo', () => {
+        const coordMolNo = molecules_container.read_pdb('./5a3h.pdb')
+        expect(molecules_container.get_residue_name(coordMolNo, 'A', 13, '')).toBe('SER')
+        const nAtomsBefore = molecules_container.get_number_of_atoms(coordMolNo)
+
+        // without SEP's dictionary nothing happens, and it says so
+        const status_no_dict = molecules_container.replace_residue(coordMolNo, '//A/13/CA', 'SEP', coordMolNo)
+        expect(status_no_dict).toBe(0)
+        expect(molecules_container.get_residue_name(coordMolNo, 'A', 13, '')).toBe('SER')
+        expect(molecules_container.get_number_of_atoms(coordMolNo)).toBe(nAtomsBefore)
+
+        const sepDict = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'checkout', 'coot-1.0', 'monomers', 's', 'SEP.cif'), { encoding: 'utf8', flag: 'r' })
+        molecules_container.read_dictionary_string(sepDict, coordMolNo)
+        const status = molecules_container.replace_residue(coordMolNo, '//A/13/CA', 'SEP', coordMolNo)
+        expect(status).toBe(1)
+        expect(molecules_container.get_residue_name(coordMolNo, 'A', 13, '')).toBe('SEP')
+        // P, O1P, O2P, O3P
+        expect(molecules_container.get_number_of_atoms(coordMolNo)).toBe(nAtomsBefore + 4)
+        // the atom selection was remade: bonds can be drawn from the changed molecule
+        const bonds = molecules_container.get_bonds_mesh(coordMolNo, 'COLOUR-BY-CHAIN-AND-DICTIONARY', false, 0.1, 1.0, 1)
+        expect(bonds.vertices.size()).toBeGreaterThan(0)
+        cleanUpVariables.push(bonds)
+
+        molecules_container.undo(coordMolNo)
+        expect(molecules_container.get_residue_name(coordMolNo, 'A', 13, '')).toBe('SER')
+        expect(molecules_container.get_number_of_atoms(coordMolNo)).toBe(nAtomsBefore)
+    })
 })
 
-const testDataFiles = ['1cxq_phases.mtz', '1cxq.cif', '7ZTVU.cif', '5fjj.pdb', '5a3h.pdb', '5a3h.mmcif', '5a3h_no_ligand.pdb', 'MOI.restraints.cif', 'LZA.cif', 'nitrobenzene.cif', 'benzene.cif', '5a3h_sigmaa.mtz', 'rnasa-1.8-all_refmac1.mtz', 'tm-A.pdb', '5a3h-nitrobenzene.pdb', 'full-nitrobenzene.cif', 'BGC.cif', 'G2F.cif'
+const testDataFiles = ['1cxq_phases.mtz', '1cxq.cif', '7ZTVU.cif', '5fjj.pdb', '5a3h.pdb', '5a3h.mmcif', '5a3h_no_ligand.pdb', 'MOI.restraints.cif', 'LZA.cif', 'nitrobenzene.cif', 'benzene.cif', '5a3h_sigmaa.mtz', 'rnasa-1.8-all_refmac1.mtz', 'tm-A.pdb', '5a3h-nitrobenzene.pdb', 'full-nitrobenzene.cif', 'BGC.cif', 'G2F.cif', '3L1P.pdb'
 
 ]
 

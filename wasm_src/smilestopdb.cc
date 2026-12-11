@@ -431,7 +431,8 @@ std::string writeCIF(RDKit::RWMol *mol, const std::string &resname="UNL",  int c
       }
       atomIter++;
     }
-    output << resname << "      " << resname << " 'UNKNOWN LIGAND                      ' non-polymer        " << nAtAll << " " <<  nAtNoH << " .\n";
+    // desc_level M: a minimal description, atoms and bonds only. Not restraints to refine with.
+    output << resname << "      " << resname << " 'UNKNOWN LIGAND                      ' non-polymer        " << nAtAll << " " <<  nAtNoH << " M\n";
     output << "# ------------------------------------------------------\n";
     output << "# ------------------------------------------------------\n";
     output << "#\n";
