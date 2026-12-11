@@ -97,12 +97,15 @@ describe("a map slice's state", () => {
 });
 
 describe("handles on a transient object", () => {
-    it("none for a new object's draft: its editor sets where it is", async () => {
+    it("none for a new object's draft, nor for one with its geometry locked", async () => {
         const { addObject } = await import("../../src/store/threeDObjectsSlice");
         const { newSphereObject } = await import("../../src/utils/threeDObjectFactories");
         const store = createMoorhenStore();
         store.dispatch(addObject({ ...newSphereObject(), uniqueId: "d", tags: { source: "draft" } }));
         store.dispatch(setSelectedThreeDObject("d"));
+        expect(handleTargetOf(store.getState())).toBeNull();
+        store.dispatch(addObject({ ...newSphereObject(), uniqueId: "k", geometryLocked: true }));
+        store.dispatch(setSelectedThreeDObject("k"));
         expect(handleTargetOf(store.getState())).toBeNull();
         store.dispatch(addObject({ ...newSphereObject(), uniqueId: "s" }));
         store.dispatch(setSelectedThreeDObject("s"));

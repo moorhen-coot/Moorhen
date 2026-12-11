@@ -55,6 +55,11 @@ describe("hover ball sizes", () => {
         expect(radii(hoverBallSizes(C, [{ ...big, bufferTypes: ["LINES"] }]))[0]).toBeCloseTo(HOVER_BALL_SIZE);
     });
 
+    it("is not grown by a scene's shape at the atom: an angle arc, scaled evenly, is no atom sphere", () => {
+        const arc = spheres([C], [0.7], { bufferTypes: ["TRIANGLES"], pick_info: { instance_tags: ["arc"], instance_tag_kind: "moorhen-3d-object" } });
+        expect(radii(hoverBallSizes(C, [arc]))[0]).toBeCloseTo(HOVER_BALL_SIZE);
+    });
+
     it("keeps the default where nothing is drawn at the atom, or the sphere there is stick-sized", () => {
         expect(Array.from(hoverBallSizes([...C, ...H], []))).toEqual(new Array(6).fill(Math.fround(HOVER_BALL_SIZE)));
         expect(radii(hoverBallSizes(C, [spheres([C], [0.27])]))[0]).toBeCloseTo(HOVER_BALL_SIZE);

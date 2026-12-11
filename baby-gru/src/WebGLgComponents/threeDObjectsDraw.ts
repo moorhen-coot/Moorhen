@@ -1,4 +1,5 @@
 import { gemmiAtomPairsToCylindersInfo, getCube, getHexForCanvasColourName, guid, hexToRGBA } from '../utils/utils'
+import { arcLabelOffset } from '../utils/vectorAngles'
 import {
     ShapeMesh,
     getAnnulus,
@@ -261,7 +262,8 @@ export const getThreeDObjectsLabelBuffers = (store: Store<RootState>): any[] => 
     return store.getState().threeDObjects.objects
         .filter(obj => obj.visible !== false && obj.label)
         .map(obj => {
-            const [dx, dy, dz] = obj.labelOffset ?? [0, 0, 0]
+            // An arc's label sits mid-sweep, just outside it: wherever its size, sweep and turn put it.
+            const [dx, dy, dz] = obj.type === "arc" ? arcLabelOffset(obj.orientation, obj.major_radius, obj.sweep_angle) : (obj.labelOffset ?? [0, 0, 0])
             return { label: { font: fontPx, text: obj.label, x: obj.origin[0] + dx, y: obj.origin[1] + dy, z: obj.origin[2] + dz }, uuid: guid() }
         })
 }

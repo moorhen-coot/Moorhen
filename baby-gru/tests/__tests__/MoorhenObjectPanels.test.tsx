@@ -9,6 +9,8 @@ import { createMoorhenStore } from "@/store/MoorhenReduxStore";
 import { setOrigin } from "@/store/sceneSettingsSlice";
 import { OVERLAY_SCENE_ID, addShapeOverlay, addSvgPathOverlay, addTextOverlay, newCircleOverlay, regularPolygonPoints, updateOverlay } from "@/store/overlaysSlice";
 import { setSelected2DObject } from "@/store/generalStatesSlice";
+import { addObject } from "@/store/threeDObjectsSlice";
+import { newArcObject } from "@/utils/threeDObjectFactories";
 import { MoorhenMenuSystem } from "@/components/menu-system/MenuSystem";
 import { MoorhenInstanceProvider } from "@/InstanceManager";
 import { Moorhen3DObjects } from "@/components/modal/Moorhen3DObjectsModal";
@@ -67,6 +69,35 @@ describe("3D objects panel", () => {
         });
         click("Apply");
         expect(store.getState().threeDObjects.objects[0].origin).toEqual([1, 2, 3]);
+    });
+
+    test("an object can be given a label, and lose it again", async () => {
+        const store = renderPanel(<Moorhen3DObjects />);
+        act(() => {
+            fireEvent.change(screen.getByPlaceholderText("None"), { target: { value: "Pocket" } });
+        });
+        click("Apply");
+        expect(store.getState().threeDObjects.objects[0].label).toBe("Pocket");
+        act(() => {
+            fireEvent.change(screen.getByPlaceholderText("None"), { target: { value: "" } });
+        });
+        click("Apply");
+        expect(store.getState().threeDObjects.objects[0].label).toBeUndefined();
+    });
+
+    test("an object with its geometry locked offers only its label and colour", () => {
+        const store = createMoorhenStore();
+        store.dispatch(addObject({ ...newArcObject(), uniqueId: "k", label: "90.0°", geometryLocked: true }));
+        render(
+            <Provider store={store}>
+                <MoorhenInstanceProvider menuSystem={new MoorhenMenuSystem()}>
+                    <Moorhen3DObjects editId="k" />
+                </MoorhenInstanceProvider>
+            </Provider>
+        );
+        expect(screen.getByDisplayValue("90.0°")).toBeVisible();
+        expect(screen.getByLabelText("Major radius")).not.toBeVisible();
+        expect(screen.getByDisplayValue("Arc")).not.toBeVisible();
     });
 
     test("a new object placed by hand stays put when the view moves", async () => {

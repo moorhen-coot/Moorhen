@@ -139,7 +139,7 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
     const handleApply = () => {
         if (isExisting) {
             const { uniqueId, ...edited } = theAnnotation;
-            // An atom label edited here is the user's own from then on: "Clear atom labels, measures and arrows" leaves it.
+            // An atom label edited here is the user's own from then on: "Clear labels, measures, arrows and angles" leaves it.
             const { [TAG_SOURCE]: source, ...otherTags } = edited.tags ?? {};
             const changes = source === SOURCE_ATOM_LABEL ? { ...edited, tags: otherTags } : edited;
             dispatch(updateAnnotation({ uniqueId, changes }));

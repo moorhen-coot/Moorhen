@@ -1,4 +1,5 @@
 import { useDispatch, useSelector, useStore } from "react-redux";
+import { v4 as uuidv4 } from "uuid";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { DEFAULT_SHORTCUTS, type Shortcut } from "../../../InstanceManager/Preferences/DefaultShortcuts";
 import { annotationPosition } from "../../../WebGLgComponents/annotationsDraw";
@@ -13,6 +14,7 @@ import type { RootState } from "../../../store/MoorhenReduxStore";
 import { removeAnnotationById, updateAnnotation } from "../../../store/annotationsSlice";
 import type { MoorhenAnnotation } from "../../../store/annotationsSlice";
 import { setSelected2DObject, setSelectedThreeDObject } from "../../../store/generalStatesSlice";
+import { addSidePanelTab } from "../../../store/globalUISlice";
 import { type AtomLabelDefaults, setAtomLabelDefaults } from "../../../store/labelSettingsSlice";
 import {
     OVERLAY_SCENE_ID,
@@ -40,6 +42,7 @@ import type { MoorhenVector } from "../../../store/vectorsSlice";
 import {
     LEGACY_TAG_PREFIX,
     SOURCE_ATOM_LABEL,
+    SOURCE_KEPT_ANGLE,
     SOURCE_LIGAND_CONTACTS,
     SOURCE_MEASURE,
     SOURCE_NEF,
@@ -47,13 +50,21 @@ import {
     SOURCE_XPID,
     TAG_PANEL,
     TAG_SOURCE,
+    isListed,
     isTransient,
 } from "../../../utils/tags";
 import { contrastingTextColour } from "../../../utils/textStyle";
 import { newArcObject } from "../../../utils/threeDObjectFactories";
 import { getTooltipShortcutLabel, rgbToHex } from "../../../utils/utils";
 import { angleArc, angleBetweenVectors } from "../../../utils/vectorAngles";
-import { DeleteAllButton, ObjectChip, ObjectListLayout, SelectedColourPicker, cssColourToRgb } from "../../card/ObjectList/ObjectChip";
+import {
+    ClearSelectionButton,
+    DeleteAllButton,
+    ObjectChip,
+    ObjectListLayout,
+    SelectedColourPicker,
+    cssColourToRgb,
+} from "../../card/ObjectList/ObjectChip";
 import { MoorhenButton, MoorhenNumberInput, MoorhenSelect, MoorhenTextStyleEditor, MoorhenToggle } from "../../inputs";
 import { MoorhenStack } from "../../interface-base";
 import { MoorhenPopoverButton } from "../../interface-base/Popovers/PopoverButton";
@@ -80,7 +91,7 @@ const useEditId = () => useState<string | null>(null);
  */
 const MANAGED_VECTOR_SOURCES = [SOURCE_XPID, SOURCE_NEF, SOURCE_LIGAND_CONTACTS];
 const isUserVector = (vec: MoorhenVector) =>
-    !vec.uniqueId.includes(LEGACY_TAG_PREFIX) && !MANAGED_VECTOR_SOURCES.includes(vec.tags?.[TAG_SOURCE]);
+    isListed(vec) && !vec.uniqueId.includes(LEGACY_TAG_PREFIX) && !MANAGED_VECTOR_SOURCES.includes(vec.tags?.[TAG_SOURCE]);
 
 const vectorEndText = (vec: MoorhenVector, end: "from" | "to") => {
     const isAtom = end === "from" ? vec.coordsMode !== "points" : vec.coordsMode === "atoms";
@@ -147,17 +158,7 @@ export const MoorhenVectorsPanel = () => {
     /** Clicking a chip selects it, or lets it go. */
     const toggleSelected = (uniqueId: string) =>
         setPicked(prev => (prev.includes(uniqueId) ? prev.filter(id => id !== uniqueId) : [...prev, uniqueId]));
-    const clearLink = (
-        <a
-            href="#"
-            onClick={evt => {
-                evt.preventDefault();
-                setPicked([]);
-            }}
-        >
-            clear
-        </a>
-    );
+    const clearLink = <ClearSelectionButton onClear={() => setPicked([])} />;
 
     // The angle the two selected vectors make, drawn as an arc between them while they are selected.
     // Read from the atoms, so worked out again when a molecule changes.
@@ -176,9 +177,11 @@ export const MoorhenVectorsPanel = () => {
     // The signed dihedral, though the arc only sweeps its size.
     const arcLabel = measured ? `${measured.degrees.toFixed(1)}°` : "";
     const arcKey = arc ? JSON.stringify(arc) + arcLabel : "";
+    /** The arc kept as a 3D object of its own: the live one is not drawn over it while it is the same. */
+    const [keptArcKey, setKeptArcKey] = useState<string | null>(null);
     useEffect(() => {
         dispatch(removeObjectsByTag(ownArc));
-        if (arc) {
+        if (arc && arcKey !== keptArcKey) {
             dispatch(
                 addObject({
                     ...newArcObject(),
@@ -189,14 +192,40 @@ export const MoorhenVectorsPanel = () => {
                     sweep_angle: arc.sweepDegrees,
                     colour: "#ffd000ff",
                     locked: true,
+                    geometryLocked: true,
                     tags: ownArc,
                     label: arcLabel,
-                    labelOffset: arc.labelOffset,
                 })
             );
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [arcKey]);
+    }, [arcKey, keptArcKey]);
+    /**
+     * The angle as a 3D object of the scene's: listed, kept in scenes and sessions, edited, left by
+     * "c". Where the vectors are now - it does not follow their atoms, as the live arc does.
+     */
+    const keepArc = () => {
+        if (!arc) return;
+        dispatch(
+            addObject({
+                ...newArcObject(),
+                uniqueId: uuidv4(),
+                origin: arc.origin,
+                orientation: arc.orientation as Matrix4x4,
+                major_radius: arc.radius,
+                minor_radius: 0.08,
+                sweep_angle: arc.sweepDegrees,
+                colour: "#ffd000ff",
+                label: arcLabel,
+                // Where and how big it is is what it measures.
+                geometryLocked: true,
+                tags: { [TAG_SOURCE]: SOURCE_KEPT_ANGLE },
+            })
+        );
+        setKeptArcKey(arcKey);
+        // Where it is now listed: a tab to find it by, the Vectors panel left in front.
+        dispatch(addSidePanelTab("3DObjects"));
+    };
     // Gone with the panel, whose selection it shows.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(() => () => void dispatch(removeObjectsByTag(ownArc)), [dispatch, panelId]);
@@ -205,12 +234,22 @@ export const MoorhenVectorsPanel = () => {
     if (picked.length === 2) {
         const result = measured;
         summary = (
-            <span data-testid="vector-angle">
+            <span data-testid="vector-angle" className="moorhen__object-list-summary-line">
                 {result ? (
                     <b>{`${result.kind === "angle" ? "Angle" : "Dihedral"}: ${result.degrees.toFixed(1)}°`}</b>
                 ) : (
                     "These two measure no angle"
                 )}{" "}
+                {arc && arcKey !== keptArcKey && (
+                    <MoorhenButton
+                        type="icon-only"
+                        size="accordion"
+                        icon="MatSymSave"
+                        tooltip="Keep as a 3D object"
+                        ariaLabel="Keep as 3D object"
+                        onClick={keepArc}
+                    />
+                )}
                 {clearLink}
             </span>
         );
@@ -218,7 +257,7 @@ export const MoorhenVectorsPanel = () => {
         summary = "Select one more vector for the angle or dihedral";
     } else if (picked.length > 2) {
         summary = (
-            <span>
+            <span className="moorhen__object-list-summary-line">
                 {picked.length} vectors selected {clearLink}
             </span>
         );
@@ -339,7 +378,7 @@ export const Moorhen3DObjectsPanel = () => {
     const store = useStore<RootState>();
     // Not the vectors panel's angle arc, nor the draft of a new object: they come and go with that
     // panel's selection and the editor.
-    const objects = useSelector((state: RootState) => state.threeDObjects.objects).filter(obj => !isTransient(obj));
+    const objects = useSelector((state: RootState) => state.threeDObjects.objects).filter(obj => !isTransient(obj) && isListed(obj));
     const selectedId = useSelector((state: RootState) => state.generalStates.selectedThreeDObjectId);
     const [editId, setEditId] = useEditId();
     /**
@@ -391,17 +430,8 @@ export const Moorhen3DObjectsPanel = () => {
     };
     const summary =
         selected.length > 1 ? (
-            <span>
-                {selected.length} objects selected{" "}
-                <a
-                    href="#"
-                    onClick={evt => {
-                        evt.preventDefault();
-                        select([]);
-                    }}
-                >
-                    clear
-                </a>
+            <span className="moorhen__object-list-summary-line">
+                {selected.length} objects selected <ClearSelectionButton onClear={() => select([])} />
             </span>
         ) : null;
 
@@ -417,7 +447,7 @@ export const Moorhen3DObjectsPanel = () => {
             editorTitle="Edit 3D object"
             onCloseEditor={close}
             testId="3d-object-chip"
-            title={threeDTypeLabel(obj.type)}
+            title={`${threeDTypeLabel(obj.type)}${obj.label ? ` · ${obj.label}` : ""}`}
             info={threeDInfo(obj)}
             colour={cssColourToRgb(obj.colour)}
             visible={obj.visible !== false}
@@ -536,7 +566,9 @@ export const Moorhen2DObjectsPanel = () => {
             ...overlays.svgPathOverlayList,
             ...overlays.fracPathOverlayList,
             ...overlays.shapeOverlayList,
-        ].map(o => [o.uniqueId, o])
+        ]
+            .filter(isListed)
+            .map(o => [o.uniqueId, o])
     );
     const order = normaliseDrawOrder(overlays.drawOrder, overlays).reverse();
     const sceneAt = order.indexOf(OVERLAY_SCENE_ID);
@@ -705,7 +737,10 @@ export const MoorhenAnnotationsPanel = () => {
     const store = useStore<RootState>();
     const allAnnotations = useSelector((state: RootState) => state.annotations.annotationsList);
     // Not the draft of one being made: it is in its editor, not the list, until Apply.
-    const annotations = useMemo(() => allAnnotations.filter(annotation => !isTransient(annotation)), [allAnnotations]);
+    const annotations = useMemo(
+        () => allAnnotations.filter(annotation => !isTransient(annotation) && isListed(annotation)),
+        [allAnnotations]
+    );
     const [editId, setEditId] = useEditId();
     /** The selected annotations, in the order selected. */
     const [picked, setPicked] = useState<string[]>([]);
@@ -722,17 +757,8 @@ export const MoorhenAnnotationsPanel = () => {
     const selected = picked.map(id => annotations.find(a => a.uniqueId === id)).filter(a => a !== undefined);
     const summary =
         picked.length > 1 ? (
-            <span>
-                {picked.length} annotations selected{" "}
-                <a
-                    href="#"
-                    onClick={evt => {
-                        evt.preventDefault();
-                        setPicked([]);
-                    }}
-                >
-                    clear
-                </a>
+            <span className="moorhen__object-list-summary-line">
+                {picked.length} annotations selected <ClearSelectionButton onClear={() => setPicked([])} />
             </span>
         ) : null;
 

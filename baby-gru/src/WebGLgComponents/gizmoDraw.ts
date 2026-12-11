@@ -225,8 +225,12 @@ export const handleTargetOf = (state: RootState): HandleTarget | null => {
     // A locked object offers no handles. Selecting one still works - you can look at it, centre
     // on it and read its properties - but there is nothing to drag, because its geometry follows
     // from whatever owns it rather than from where the user last left it.
-    // Nor a hidden one, nor a transient one (a draft: its editor sets where it is).
-    if (!object || object.locked || object.visible === false || isTransient(object)) {
+    // Nor a hidden one: there would be handles round nothing.
+    if (!object || object.locked || object.visible === false) {
+        return null
+    }
+    // Nor a draft (its editor sets where it is), nor one whose geometry is locked.
+    if (isTransient(object) || object.geometryLocked) {
         return null
     }
     return { kind: 'object', object, centre: centreOfObject(object), extent: extentOfObject(object), turnable: hasOrientation(object) }

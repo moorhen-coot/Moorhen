@@ -13,6 +13,12 @@ export interface Overlay2DFracPath {
     zIndex?: number;
     /** Drawn or not. Absent means shown. */
     visible?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
 }
 export interface Overlay2DSvgPath {
     type: "SvgPath";
@@ -29,6 +35,12 @@ export interface Overlay2DSvgPath {
     zIndex?: number;
     /** Drawn or not. Absent means shown. */
     visible?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
 }
 
 export interface Overlay2DTextFrac {
@@ -46,6 +58,12 @@ export interface Overlay2DTextFrac {
     zIndex?: number;
     /** Drawn or not. Absent means shown. */
     visible?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
     /** Clockwise turn in degrees, about the middle of the text. */
     rotation?: number;
     /**
@@ -66,6 +84,12 @@ export interface Overlay2DImageSrcFrac {
     zIndex?: number;
     /** Drawn or not. Absent means shown. */
     visible?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
     /** Clockwise turn in degrees, about the middle of the image. */
     rotation?: number;
 }
@@ -84,6 +108,12 @@ interface Overlay2DShapeBase {
     zIndex?: number;
     /** Drawn or not. Absent means shown. */
     visible?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
 }
 
 /**
@@ -128,6 +158,12 @@ export interface Overlay2DLine {
     zIndex?: number;
     /** Drawn or not. Absent means shown. */
     visible?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
 }
 
 export type Overlay2DShape = Overlay2DCircle | Overlay2DPolygon | Overlay2DLine;
@@ -244,6 +280,12 @@ export interface Overlay2DLatexSrcFrac {
     zIndex?: number;
     /** Drawn or not. Absent means shown. */
     visible?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
 }
 
 /**

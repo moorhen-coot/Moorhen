@@ -16,7 +16,8 @@ import { cidToSpec, getCentreAtom } from "./utils"
 import { setShownControl, RootState, enqueueSnackbar  } from '@/store';
 import { removeAnnotationsByTag } from '../store/annotationsSlice';
 import { removeVectorsByTag } from '../store/vectorsSlice';
-import { SOURCE_ATOM_LABEL, SOURCE_CLICKED_ARROW, SOURCE_MEASURE, TAG_SOURCE } from './tags';
+import { removeObjectsByTag } from '../store/threeDObjectsSlice';
+import { SOURCE_ATOM_LABEL, SOURCE_CLICKED_ARROW, SOURCE_KEPT_ANGLE, SOURCE_MEASURE, TAG_SOURCE } from './tags';
 import { MoorhenInstance } from '@/InstanceManager';
 
 const apresEdit = (molecule: moorhen.Molecule, moorhenInstance: MoorhenInstance ) => {
@@ -289,13 +290,15 @@ export const moorhenKeyPress = (
 
     else if (action === 'clear_labels') {
         dispatch(triggerClearLabels(true))
-        // What the view made on click: atom labels (annotations), measures and arrows (vectors).
+        // What the view made on click: atom labels (annotations), measures and arrows (vectors),
+        // and the angles between measures kept as 3D objects.
         // Here, not on the trigger: resetting the view flips that too, and keeps them.
         dispatch(removeAnnotationsByTag({ [TAG_SOURCE]: SOURCE_ATOM_LABEL }))
         dispatch(removeVectorsByTag({ [TAG_SOURCE]: SOURCE_MEASURE }))
         dispatch(removeVectorsByTag({ [TAG_SOURCE]: SOURCE_CLICKED_ARROW }))
+        dispatch(removeObjectsByTag({ [TAG_SOURCE]: SOURCE_KEPT_ANGLE }))
         molecules.forEach(molecule => molecule.clearBuffersOfStyle('residueSelection'))
-        if (showShortcutToast) dispatch(enqueueSnackbar({ message:"Clear atom labels, measures and arrows",  variant: "info"}))
+        if (showShortcutToast) dispatch(enqueueSnackbar({ message:"Clear labels, measures, arrows and angles",  variant: "info"}))
     }
 
     else if (action === 'move_up') {

@@ -74,6 +74,10 @@ const globalUISlice = createSlice({
             state.shownSidePanel = action.payload;
             if (action.payload !== null && !state.sidePanelTabs.includes(action.payload)) state.sidePanelTabs.push(action.payload);
         },
+        /* Open a side panel's tab without showing the panel: whatever is shown stays in front. */
+        addSidePanelTab: (state, action: PayloadAction<SidePanelIDs>) => {
+            if (!state.sidePanelTabs.includes(action.payload)) state.sidePanelTabs.push(action.payload);
+        },
         /* Close a side panel's tab, hiding the panel if it is the one shown. */
         removeSidePanelTab: (state, action: PayloadAction<SidePanelIDs>) => {
             state.sidePanelTabs = state.sidePanelTabs.filter(id => id !== action.payload);
@@ -135,6 +139,7 @@ export const {
     setSceneSelectorOpen,
     setShortCutsBlocked,
     setShownSidePanel,
+    addSidePanelTab,
     removeSidePanelTab,
     setSidePanelWidth,
     setBottomPanelHeight,

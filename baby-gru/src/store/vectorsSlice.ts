@@ -45,6 +45,12 @@ export interface MoorhenVector {
      * leave the owner unable to clear its own on redraw.
      */
     locked?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
     /** Drawn or not. Absent means shown, so vectors made before this existed still are. */
     visible?: boolean;
     /**

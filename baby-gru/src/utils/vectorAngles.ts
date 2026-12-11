@@ -69,12 +69,13 @@ export type AngleArc = {
     orientation: number[];
     radius: number;
     sweepDegrees: number;
-    /** From the origin to just outside the middle of the arc: where its label goes. */
-    labelOffset: Point;
 };
 
-/** Just outside the middle of an arc of this frame, radius and sweep. */
-const arcLabelOffset = (orientation: number[], radius: number, sweepDegrees: number): Point => {
+/**
+ * Just outside the middle of an arc of this frame, radius and sweep, from its origin: where an
+ * arc object's label goes (see getThreeDObjectsLabelBuffers), so that it moves with the arc.
+ */
+export const arcLabelOffset = (orientation: number[], radius: number, sweepDegrees: number): Point => {
     const half = (sweepDegrees * Math.PI) / 360;
     const out = 1.4 * radius;
     return [0, 1, 2].map(i => out * (Math.cos(half) * orientation[i] + Math.sin(half) * orientation[4 + i])) as Point;
@@ -114,7 +115,7 @@ export const angleArc = (a: Segment, b: Segment): AngleArc | null => {
         if (!orientation) return null;
         // Inside the shorter arm, so the arc sits between the two.
         const radius = 0.35 * Math.min(length(u), length(v));
-        return { kind: "angle", origin: vertex, orientation, radius, sweepDegrees: measured.degrees, labelOffset: arcLabelOffset(orientation, radius, measured.degrees) };
+        return { kind: "angle", origin: vertex, orientation, radius, sweepDegrees: measured.degrees };
     }
 
     const [p1, p2, p3, p4] = torsionPoints(a, b);
@@ -126,5 +127,5 @@ export const angleArc = (a: Segment, b: Segment): AngleArc | null => {
     const middle: Point = [(p2[0] + p3[0]) / 2, (p2[1] + p3[1]) / 2, (p2[2] + p3[2]) / 2];
     const radius = 0.5 * Math.min(length(sub(p2, p1)), length(sub(p4, p3)));
     const sweepDegrees = Math.abs(measured.degrees);
-    return { kind: "dihedral", origin: middle, orientation, radius, sweepDegrees, labelOffset: arcLabelOffset(orientation, radius, sweepDegrees) };
+    return { kind: "dihedral", origin: middle, orientation, radius, sweepDegrees };
 };

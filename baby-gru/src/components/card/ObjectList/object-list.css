@@ -38,6 +38,13 @@
     text-align: center;
 }
 
+/* A summary's text and its icon buttons (keep, clear), on one line. */
+.moorhen__object-list-summary-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+
 .moorhen__object-list-hint {
     font-size: 0.8rem;
     opacity: 0.7;

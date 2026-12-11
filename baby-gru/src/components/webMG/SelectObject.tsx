@@ -1,4 +1,5 @@
-import { useDispatch } from "react-redux";
+import { useDispatch, useStore } from "react-redux";
+import type { RootState } from "../../store/MoorhenReduxStore";
 import { useEffect } from "react";
 import { setSelectedThreeDObject } from "../../store/generalStatesSlice";
 import { MOORHEN_3D_OBJECT_TAG_KIND } from "../../utils/enums";
@@ -16,6 +17,7 @@ import { MOORHEN_3D_OBJECT_TAG_KIND } from "../../utils/enums";
  */
 export const SelectClickedObject = () => {
     const dispatch = useDispatch();
+    const store = useStore<RootState>();
 
     useEffect(() => {
         const onClick = (event: CustomEvent) => {
@@ -26,12 +28,15 @@ export const SelectClickedObject = () => {
                 // handle's own label, say - throw away what the user had chosen.
                 return;
             }
-            dispatch(setSelectedThreeDObject(tag ?? null));
+            // One with its geometry locked (an angle) is fixed in place: a click on it selects nothing,
+            // as a click on nothing does.
+            const clicked = tag ? store.getState().threeDObjects.objects.find(object => object.uniqueId === tag) : undefined;
+            dispatch(setSelectedThreeDObject(clicked?.geometryLocked ? null : (tag ?? null)));
         };
 
         document.addEventListener("meshClicked", onClick);
         return () => document.removeEventListener("meshClicked", onClick);
-    }, [dispatch]);
+    }, [dispatch, store]);
 
     return null;
 };

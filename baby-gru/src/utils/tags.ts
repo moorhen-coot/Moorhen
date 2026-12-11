@@ -27,16 +27,21 @@ export const SOURCE_XPID = "xpid";
 export const SOURCE_NEF = "nef";
 export const SOURCE_DEV_TEST = "dev-test";
 export const SOURCE_LIGAND_CONTACTS = "ligand-contacts";
-/** Vectors made by measuring between atoms (the measure shortcut): listed as "Measure"; "Clear atom labels, measures and arrows" (c) removes them. */
+/** Vectors made by measuring between atoms (the measure shortcut): listed as "Measure"; "Clear labels, measures, arrows and angles" (c) removes them. */
 export const SOURCE_MEASURE = "measure";
-/** Arrows drawn between atoms with the arrow shortcut (v + click); "Clear atom labels, measures and arrows" (c) removes them too. */
+/** Arrows drawn between atoms with the arrow shortcut (v + click); "Clear labels, measures, arrows and angles" (c) removes them too. */
 export const SOURCE_CLICKED_ARROW = "clicked-arrow";
 /** The arc drawn for the angle between the vectors selected in the Vectors panel: there while they are. */
 export const SOURCE_VECTOR_ANGLE = "vector-angle";
+/** An angle arc kept as a 3D object ("keep as 3D object" in the Vectors panel): the scene's, but cleared by c as measures are. */
+export const SOURCE_KEPT_ANGLE = "kept-angle";
 /** A new 3D object being made in the objects editor: shown, but not kept until Apply. */
 export const SOURCE_DRAFT = "draft";
-/** Atom labels, made with the label shortcut (l + click) as annotations; "Clear atom labels, measures and arrows" (c) removes them. */
+/** Atom labels, made with the label shortcut (l + click) as annotations; "Clear labels, measures, arrows and angles" (c) removes them. */
 export const SOURCE_ATOM_LABEL = "atom-label";
+
+/** Is it in its side panel's list? (`listed` absent means yes.) */
+export const isListed = (item: { listed?: boolean }) => item.listed !== false;
 
 /**
  * Made for the moment and kept by nothing: a new 3D object's draft, the angle arc of the vectors

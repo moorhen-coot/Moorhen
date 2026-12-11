@@ -34,6 +34,19 @@ interface ThreeDObjectBase {
      * leave the owner unable to clear its own on redraw.
      */
     locked?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
+    /**
+     * Its place and shape are fixed in the viewer's controls: it cannot be picked in the view, offers
+     * no handles, and its editor changes only its colour and label. Unlike `locked`, the user may
+     * still recolour, relabel and delete it. For what stands for something - an angle kept from the
+     * Vectors panel, or an app's marker that the user may restyle but not move. The API still edits it.
+     */
+    geometryLocked?: boolean;
     /** Drawn or not. Absent means shown, so objects made before this existed still are. */
     visible?: boolean;
     /**
@@ -41,7 +54,10 @@ interface ThreeDObjectBase {
      * store objects field by field.
      */
     label?: string;
-    /** Where the label sits, from `origin`: so that it moves with the object. At the origin without one. */
+    /**
+     * Where the label sits, from `origin`: so that it moves with the object. At the origin without
+     * one. Not used by an arc, whose label goes mid-sweep just outside it (arcLabelOffset).
+     */
     labelOffset?: Position3D;
     /**
      * A texture id from the texture registry, multiplied into the object's colour.

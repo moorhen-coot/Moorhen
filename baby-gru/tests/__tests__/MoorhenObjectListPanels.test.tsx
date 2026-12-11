@@ -9,6 +9,10 @@ import "./testUtils";
 import { createMoorhenStore } from "@/store/MoorhenReduxStore";
 import { addVector, labelScreenOffsetOf, setVectorVisible, updateVector } from "@/store/vectorsSlice";
 import { addObject, setObjectVisible, updateObject } from "@/store/threeDObjectsSlice";
+import type { Matrix4x4 } from "@/store/threeDObjectsSlice";
+import { isTransient } from "@/utils/tags";
+import { SelectClickedObject } from "@/components/webMG/SelectObject";
+import { MOORHEN_3D_OBJECT_TAG_KIND } from "@/utils/enums";
 import { OVERLAY_SCENE_ID, addTextOverlay, addShapeOverlay, newCircleOverlay, overlaysInDrawOrder, reorderOverlay } from "@/store/overlaysSlice";
 import { setSelected2DObject, setSelectedThreeDObject } from "@/store/generalStatesSlice";
 import { setOrigin } from "@/store/sceneSettingsSlice";
@@ -18,10 +22,10 @@ import { DEFAULT_ATOM_LABEL_DEFAULTS, setAtomLabelDefaults } from "@/store/label
 import { naturalAtomLabel } from "@/utils/atomLabelText";
 import { addAnnotation, annotationScreenOffsetOf, newAnnotation } from "@/store/annotationsSlice";
 import { applyAtomLabelDefaults, atomLabelText, toggleAtomLabel } from "@/WebGLgComponents/mgWebGLParts/atomLabels";
-import { newCubeObject, newSphereObject } from "@/utils/threeDObjectFactories";
+import { newArcObject, newCubeObject, newSphereObject } from "@/utils/threeDObjectFactories";
 import { vectorEnds, vectorLengthLabel } from "@/WebGLgComponents/vectorsDraw";
 import { getThreeDObjectsLabelBuffers } from "@/WebGLgComponents/threeDObjectsDraw";
-import { angleArc, angleBetweenVectors } from "@/utils/vectorAngles";
+import { angleArc, angleBetweenVectors, arcLabelOffset } from "@/utils/vectorAngles";
 import { newClickedVector, newMeasureVector, revealVectorsPanel } from "@/WebGLgComponents/mgWebGLParts/measureVectors";
 import { removeSidePanelTab, setShownSidePanel } from "@/store/globalUISlice";
 import { MoorhenMenuSystem } from "@/components/menu-system/MenuSystem";
@@ -263,7 +267,9 @@ describe("measure vectors", () => {
         });
         expect(a).not.toHaveClass("moorhen__object-chip-selected");
         expect(screen.getByTestId("vector-angle")).toHaveTextContent("Angle: 90.0°");
-        click("clear");
+        act(() => {
+            fireEvent.click(screen.getByLabelText("Clear the selection"));
+        });
         expect(a).not.toHaveClass("moorhen__object-chip-selected");
         expect(b).not.toHaveClass("moorhen__object-chip-selected");
     });
@@ -357,13 +363,16 @@ describe("deleting all", () => {
         expect(chips("vector-chip")).toHaveLength(1);
     });
 
-    test("a locked one's own Delete is disabled, as Delete all spares it", () => {
+    test("a locked one can still be deleted from its chip: its owner redraws what it owns", () => {
         const store = renderPanel(<Moorhen3DObjectsPanel />);
         act(() => {
             store.dispatch(addObject({ ...newSphereObject(), uniqueId: "l", locked: true }));
         });
         const [chip] = chips("3d-object-chip");
-        expect(within(chip).getByLabelText("Delete")).toBeDisabled();
+        act(() => {
+            fireEvent.click(within(chip).getByLabelText("Delete"));
+        });
+        expect(store.getState().threeDObjects.objects).toEqual([]);
     });
 
     test("3D objects: deletes all but the locked, and lets the selection go", () => {
@@ -411,6 +420,42 @@ describe("deleting all", () => {
     });
 });
 
+describe("listed: false", () => {
+    test("keeps a vector, a 3D object, an annotation or a 2D object out of its list and out of Delete all", () => {
+        const store = createMoorhenStore();
+        store.dispatch(addVector(newVector({ uniqueId: "v" })));
+        store.dispatch(addVector(newVector({ uniqueId: "v-app", listed: false })));
+        store.dispatch(addObject({ ...newSphereObject(), uniqueId: "o" }));
+        store.dispatch(addObject({ ...newSphereObject(), uniqueId: "o-app", listed: false }));
+        store.dispatch(addAnnotation(newAnnotation({ uniqueId: "a" })));
+        store.dispatch(addAnnotation(newAnnotation({ uniqueId: "a-app", listed: false })));
+        store.dispatch(addShapeOverlay(newCircleOverlay({ uniqueId: "s" })));
+        store.dispatch(addShapeOverlay(newCircleOverlay({ uniqueId: "s-app", listed: false })));
+        render(
+            <Provider store={store}>
+                <MoorhenInstanceProvider menuSystem={new MoorhenMenuSystem()}>
+                    <MoorhenVectorsPanel />
+                    <Moorhen3DObjectsPanel />
+                    <MoorhenAnnotationsPanel />
+                    <Moorhen2DObjectsPanel />
+                </MoorhenInstanceProvider>
+            </Provider>
+        );
+        for (const testId of ["vector-chip", "3d-object-chip", "annotation-chip", "2d-object-chip"]) expect(chips(testId)).toHaveLength(1);
+        for (const noun of ["vectors", "3D objects", "annotations", "2D objects"]) {
+            act(() => {
+                fireEvent.click(screen.getByRole("button", { name: `Delete all ${noun}` }));
+            });
+            click("Delete all");
+        }
+        const state = store.getState();
+        expect(state.vectors.vectorsList.map(v => v.uniqueId)).toEqual(["v-app"]);
+        expect(state.threeDObjects.objects.map(o => o.uniqueId)).toEqual(["o-app"]);
+        expect(state.annotations.annotationsList.map(a => a.uniqueId)).toEqual(["a-app"]);
+        expect(state.overlays.shapeOverlayList.map(o => o.uniqueId)).toEqual(["s-app"]);
+    });
+});
+
 describe("angle arcs", () => {
     type P = [number, number, number];
     /** Where an arc's sweep ends, by its frame: x turned by the sweep towards y. */
@@ -433,7 +478,20 @@ describe("angle arcs", () => {
         arcEnd(arc).forEach((c, i) => expect(c).toBeCloseTo([0, 0, 1][i]));
         // Its label just outside the middle of the arc, halfway between the two.
         const out = 1.4 * 0.7 * Math.SQRT1_2;
-        arc.labelOffset.forEach((c, i) => expect(c).toBeCloseTo([out, 0, out][i]));
+        arcLabelOffset(arc.orientation, arc.radius, arc.sweepDegrees).forEach((c, i) => expect(c).toBeCloseTo([out, 0, out][i]));
+    });
+
+    test("an arc object's label goes mid-sweep just outside it, and follows a change of its size", () => {
+        const store = createMoorhenStore();
+        const arc = angleArc([[1, 1, 1], [3, 1, 1]], [[1, 1, 1], [1, 1, 5]]);
+        const object = { ...newArcObject(), uniqueId: "a", origin: arc.origin, orientation: arc.orientation as Matrix4x4, major_radius: 1, sweep_angle: 90, label: "90.0°", labelOffset: [9, 9, 9] as [number, number, number] };
+        store.dispatch(addObject(object));
+        const out = 1.4 * Math.SQRT1_2;
+        expect(getThreeDObjectsLabelBuffers(store)[0].label).toMatchObject({ text: "90.0°" });
+        const at = (buffer: { label: { x: number; y: number; z: number } }) => [buffer.label.x, buffer.label.y, buffer.label.z];
+        at(getThreeDObjectsLabelBuffers(store)[0]).forEach((c, i) => expect(c).toBeCloseTo([1 + out, 1, 1 + out][i]));
+        store.dispatch(updateObject({ ...object, major_radius: 2 }));
+        at(getThreeDObjectsLabelBuffers(store)[0]).forEach((c, i) => expect(c).toBeCloseTo([1 + 2 * out, 1, 1 + 2 * out][i]));
     });
 
     test("a 3D object's label is drawn at its origin plus its offset; hidden or unlabelled ones have none", () => {
@@ -488,6 +546,67 @@ describe("angle arcs", () => {
             fireEvent.click(b);
         });
         expect(arcs()).toHaveLength(0);
+    });
+
+    test("keep as 3D object adds the arc and its label as an object of the scene's, and hides the live one", () => {
+        const store = renderPanel(<MoorhenVectorsPanel />);
+        act(() => {
+            store.dispatch(addVector(newVector({ uniqueId: "a", coordsMode: "points", xTo: 2 })));
+            store.dispatch(addVector(newVector({ uniqueId: "b", coordsMode: "points", yTo: 2 })));
+        });
+        act(() => {
+            store.dispatch(setShownSidePanel("vectors"));
+        });
+        const [a, b] = chips("vector-chip");
+        act(() => {
+            fireEvent.click(a);
+            fireEvent.click(b);
+        });
+        act(() => {
+            fireEvent.click(screen.getByLabelText("Keep as 3D object"));
+        });
+        // The 3D objects panel gets a tab, behind the Vectors panel still in front.
+        expect(store.getState().globalUI.sidePanelTabs).toEqual(["vectors", "3DObjects"]);
+        expect(store.getState().globalUI.shownSidePanel).toBe("vectors");
+        const objects = store.getState().threeDObjects.objects;
+        expect(objects).toHaveLength(1);
+        expect(objects[0]).toMatchObject({ type: "arc", sweep_angle: 90, label: "90.0°" });
+        expect(objects[0].locked).toBeFalsy();
+        expect(isTransient(objects[0])).toBe(false);
+        // The scene's, but cleared with the measures by "c".
+        expect(objects[0].tags).toEqual({ source: "kept-angle" });
+        // Fixed in place: what it measures.
+        expect(objects[0].geometryLocked).toBe(true);
+        expect(screen.queryByLabelText("Keep as 3D object")).toBeNull();
+        // Another pair: the live arc again, and a link to keep it.
+        act(() => {
+            fireEvent.click(b);
+            store.dispatch(addVector(newVector({ uniqueId: "c", coordsMode: "points", zTo: 2 })));
+        });
+        act(() => {
+            fireEvent.click(chips("vector-chip")[2]);
+        });
+        expect(store.getState().threeDObjects.objects).toHaveLength(2);
+        expect(screen.getByLabelText("Keep as 3D object")).toBeInTheDocument();
+    });
+
+    test("a click in the view on an object with its geometry locked selects nothing; on another object, that object", () => {
+        const store = createMoorhenStore();
+        store.dispatch(addObject({ ...newArcObject(), uniqueId: "k", geometryLocked: true }));
+        store.dispatch(addObject({ ...newSphereObject(), uniqueId: "s" }));
+        render(
+            <Provider store={store}>
+                <SelectClickedObject />
+            </Provider>
+        );
+        const clickOn = (tag: string) =>
+            act(() => {
+                document.dispatchEvent(new CustomEvent("meshClicked", { detail: { tag, kind: MOORHEN_3D_OBJECT_TAG_KIND } }));
+            });
+        clickOn("s");
+        expect(store.getState().generalStates.selectedThreeDObjectId).toBe("s");
+        clickOn("k");
+        expect(store.getState().generalStates.selectedThreeDObjectId).toBeNull();
     });
 
     test("two Vectors panels (side panel and modal) each keep their own arc", () => {

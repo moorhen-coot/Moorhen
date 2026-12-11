@@ -29,6 +29,12 @@ export interface MoorhenAnnotation extends MoorhenTextStyle {
     tags?: Tags;
     /** Set by an owner to mean "do not edit in place"; the API's edit leaves a locked one alone. */
     locked?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
     /** Drawn or not. Absent means shown, so annotations made before this existed still are. */
     visible?: boolean;
     /**

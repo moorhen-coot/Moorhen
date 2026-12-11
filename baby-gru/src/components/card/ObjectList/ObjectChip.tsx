@@ -1,5 +1,5 @@
-import { useState } from "react";
 import { useSelector } from "react-redux";
+import { useState } from "react";
 import type { RootState } from "../../../store/MoorhenReduxStore";
 import { getHexForCanvasColourName, hexToRGB } from "../../../utils/utils";
 import { MoorhenButton, MoorhenColourPicker } from "../../inputs";
@@ -35,7 +35,7 @@ export type ObjectChipProps = {
     selected?: boolean;
     /** Its editor is open, in the edit button's popover. */
     editing?: boolean;
-    /** Owned by something else: offered no edit, and no delete. */
+    /** Owned by something else: offered no edit (deleting is still allowed). */
     locked?: boolean;
     /** A click on the chip itself (not its buttons): select it, or let it go. */
     onSelect?: () => void;
@@ -150,9 +150,8 @@ export const ObjectChip = (props: ObjectChipProps) => {
                         type="icon-only"
                         size="accordion"
                         icon="MatSymDelete"
-                        // Its owner keeps it, as "Delete all" does.
-                        disabled={props.locked}
-                        tooltip={props.locked ? "Drawn by something else, which keeps it: not deleted here" : "Delete"}
+                        // A locked one too: its owner redraws what it owns (see ThreeDObjectBase.locked).
+                        tooltip="Delete"
                         ariaLabel="Delete"
                         onClick={stop(props.onDelete)}
                     />
@@ -212,6 +211,18 @@ export const ObjectListLayout = (props: {
     </MoorhenStack>
 );
 
+/** In a list's summary line: let the selection go. */
+export const ClearSelectionButton = (props: { onClear: () => void }) => (
+    <MoorhenButton
+        type="icon-only"
+        size="accordion"
+        icon="MatSymClose"
+        tooltip="Clear the selection"
+        ariaLabel="Clear the selection"
+        onClick={props.onClear}
+    />
+);
+
 /**
  * Beside "+": the colour of the selected objects, all of them at once. Shows the first one's
  * colour; faded and inert while nothing is selected.
@@ -259,7 +270,9 @@ export const DeleteAllButton = (props: {
             setIsShown={setShown}
         >
             <MoorhenStack direction="vertical" gap="0.5rem" align="center">
-                <span>{props.selected ? `Delete the ${props.count} selected ${props.noun}?` : `Delete all ${props.count} ${props.noun}?`}</span>
+                <span>
+                    {props.selected ? `Delete the ${props.count} selected ${props.noun}?` : `Delete all ${props.count} ${props.noun}?`}
+                </span>
                 {props.note && <span className="moorhen__object-list-hint">{props.note}</span>}
                 <MoorhenButton
                     type="default"
