@@ -13,6 +13,7 @@ import type { moorhen } from '../../types/moorhen';
 import { webGL } from '../../types/mgWebGL';
 import { addVector } from '../../store/vectorsSlice';
 import { newClickedVector, revealVectorsPanel, type ClickedVectorKind, type MeasureEnd } from './measureVectors';
+import { toggleAtomLabel } from './atomLabels';
 
 /**
  * Pointer / keyboard event handlers for the MGWebGL canvas. These were methods
@@ -90,25 +91,23 @@ export function doClick(self: MGWebGL, event) {
                 if(self.drawEnvBOcc) {
                     theAtom.label = displayBuffers[minidx].atoms[minj].tempFactor.toFixed(2) + " " + displayBuffers[minidx].atoms[minj].occupancy.toFixed(2) + " " + theAtom.label
                 }
-                updateLabels = true
-                if (self.labelledAtoms.length === 0) {
-                    self.labelledAtoms.push([]);
-                }
-                const idx = self.labelledAtoms[0].findIndex(o => Math.abs(o.x-theAtom.x)<1e-3 && Math.abs(o.y-theAtom.y)<1e-4 && Math.abs(o.z-theAtom.z)<1e-4)
-                if(idx===-1)
-                    self.labelledAtoms[0].push(theAtom);
-                else
-                    self.labelledAtoms[0].splice(idx,1)
+                const molecule = onSymmetryCopy
+                    ? null
+                    : self.store.getState().molecules.moleculeList.find(mol => mol.buffersInclude(displayBuffers[minidx]))
+                toggleAtomLabel(self.store, {
+                    text: theAtom.label,
+                    position: [theAtom.x, theAtom.y, theAtom.z],
+                    atom: molecule ? { moleculeUniqueId: molecule.uniqueId, cid: atomLabel } : null,
+                })
             } else if (self.keysDown['measure_distances'] || self.keysDown['draw_vector']) {
                 // Two clicks make a vector: a measurement (m) or an arrow (v). The first picks the
                 // start, the second makes the vector and starts over. Clicking the start again
-                // lets it go; finishing with the other key starts afresh from the atom clicked.
-                updateLabels = true
+                // lets it go; finishing with the other key starts afresh from the atom clicked. The
+                // start is not labelled: it is only a place to draw from.
                 const kind: ClickedVectorKind = self.keysDown['measure_distances'] ? "measure" : "arrow"
                 const start = self.measureStartKind === kind ? self.measureEnds[0] : undefined
-                const sameAsStart = self.measuredAtoms[0]?.some(o => Math.abs(o.x-theAtom.x)<1e-3 && Math.abs(o.y-theAtom.y)<1e-4 && Math.abs(o.z-theAtom.z)<1e-4)
-                if (start && sameAsStart) {
-                    self.measuredAtoms = []
+                const sameAsStart = !!start && Math.abs(start.position[0]-theAtom.x)<1e-3 && Math.abs(start.position[1]-theAtom.y)<1e-4 && Math.abs(start.position[2]-theAtom.z)<1e-4
+                if (sameAsStart) {
                     self.measureEnds = []
                 } else {
                     const molecule = onSymmetryCopy
@@ -119,13 +118,10 @@ export function doClick(self: MGWebGL, event) {
                         atom: molecule ? { moleculeUniqueId: molecule.uniqueId, cid: atomLabel } : null,
                     }
                     if (start) {
-                        self.measuredAtoms = []
                         self.measureEnds = []
                         self.store.dispatch(addVector(newClickedVector(kind, start, end)))
                         revealVectorsPanel(self.store)
                     } else {
-                        // Shown by its name until the second atom is clicked.
-                        self.measuredAtoms = [[theAtom]]
                         self.measureEnds = [end]
                         self.measureStartKind = kind
                     }

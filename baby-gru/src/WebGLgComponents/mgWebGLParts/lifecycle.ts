@@ -201,8 +201,6 @@ export function initInstanceState(self: MGWebGL): void {
     self.drawEnvBOcc = false;
     self.environmentRadius = 3.5;
     self.environmentAtoms = [];
-    self.labelledAtoms = [];
-    self.measuredAtoms = [];
     self.measureEnds = [];
     self.measureStartKind = "measure";
 

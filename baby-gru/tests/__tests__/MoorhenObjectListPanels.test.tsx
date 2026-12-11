@@ -14,6 +14,9 @@ import { setSelected2DObject, setSelectedThreeDObject } from "@/store/generalSta
 import { setOrigin } from "@/store/sceneSettingsSlice";
 import { newVector } from "@/utils/vectorFactories";
 import { setShortCuts } from "@/store/shortCutsSlice";
+import { setGLLabelsFontFamily, setGLLabelsFontSize } from "@/store/labelSettingsSlice";
+import { addAnnotation, newAnnotation } from "@/store/annotationsSlice";
+import { toggleAtomLabel } from "@/WebGLgComponents/mgWebGLParts/atomLabels";
 import { newCubeObject, newSphereObject } from "@/utils/threeDObjectFactories";
 import { vectorEnds, vectorLengthLabel } from "@/WebGLgComponents/vectorsDraw";
 import { getThreeDObjectsLabelBuffers } from "@/WebGLgComponents/threeDObjectsDraw";
@@ -22,7 +25,7 @@ import { newClickedVector, newMeasureVector, revealVectorsPanel } from "@/WebGLg
 import { removeSidePanelTab, setShownSidePanel } from "@/store/globalUISlice";
 import { MoorhenMenuSystem } from "@/components/menu-system/MenuSystem";
 import { MoorhenInstanceProvider } from "@/InstanceManager";
-import { Moorhen2DObjectsPanel, Moorhen3DObjectsPanel, MoorhenVectorsPanel } from "@/components/panels/SidePanels/ObjectPanels";
+import { Moorhen2DObjectsPanel, Moorhen3DObjectsPanel, MoorhenAnnotationsPanel, MoorhenVectorsPanel } from "@/components/panels/SidePanels/ObjectPanels";
 
 HTMLCanvasElement.prototype.getContext = (() => new Proxy({}, { get: () => () => undefined })) as never;
 // Enough of OffscreenCanvas for reading a colour: what is set is what is read back, as hex.
@@ -273,14 +276,15 @@ describe("measure vectors", () => {
         expect(chips("vector-chip")[0]).not.toHaveClass("moorhen__object-chip-selected");
     });
 
-    test("a measurement edited in the panel is the user's own: it loses the measure tag", () => {
+    test("a measurement edited in the panel stays a measurement, its tags kept", () => {
         const store = renderPanel(<MoorhenVectorsPanel />);
         act(() => {
             store.dispatch(addVector({ ...newMeasureVector({ position: [0, 0, 0], atom: null }, { position: [1, 0, 0], atom: null }), tags: { source: "measure", other: "kept" } }));
         });
         press(chips("vector-chip")[0], "Edit");
         click("Apply");
-        expect(store.getState().vectors.vectorsList[0].tags).toEqual({ other: "kept" });
+        expect(store.getState().vectors.vectorsList[0].tags).toEqual({ source: "measure", other: "kept" });
+        expect(chips("vector-chip")[0]).toHaveTextContent(/^Measure/);
     });
 });
 
@@ -529,6 +533,100 @@ describe("label offset", () => {
         });
         click("Apply");
         expect(store.getState().vectors.vectorsList[0].labelScreenOffsetDistance).toBeCloseTo(0.3);
+    });
+});
+
+describe("atom labels", () => {
+    const labels = (store: ReturnType<typeof createMoorhenStore>) => store.getState().annotations.annotationsList;
+
+    test("a click labels the atom with an annotation on it, in the atom label font; a second takes it away", () => {
+        const store = createMoorhenStore();
+        store.dispatch(setGLLabelsFontFamily("Courier"));
+        store.dispatch(setGLLabelsFontSize(14));
+        const clicked = { text: "/1/A/12(ALA)/CA", position: [1, 2, 3] as [number, number, number], atom: { moleculeUniqueId: "m", cid: "/1/A/12(ALA)/CA" } };
+        toggleAtomLabel(store, clicked);
+        expect(labels(store)).toEqual([
+            expect.objectContaining({ text: "/1/A/12(ALA)/CA", positionMode: "atom", molUniqueId: "m", cid: "/1/A/12(ALA)/CA", fontFamily: "Courier", fontPixelSize: 14, tags: { source: "atom-label" } }),
+        ]);
+        toggleAtomLabel(store, clicked);
+        expect(labels(store)).toEqual([]);
+    });
+
+    test("a symmetry copy is labelled where it is; an annotation of one's own on the same atom is left alone", () => {
+        const store = createMoorhenStore();
+        store.dispatch(addAnnotation(newAnnotation({ positionMode: "atom", molUniqueId: "m", cid: "/1/A/12(ALA)/CA", text: "mine" })));
+        toggleAtomLabel(store, { text: "/1/A/12(ALA)/CA 2_555", position: [7, 8, 9], atom: null });
+        expect(labels(store)[1]).toMatchObject({ positionMode: "point", x: 7, y: 8, z: 9 });
+        toggleAtomLabel(store, { text: "/1/A/12(ALA)/CA", position: [1, 2, 3], atom: { moleculeUniqueId: "m", cid: "/1/A/12(ALA)/CA" } });
+        expect(labels(store).map(a => a.text)).toEqual(["mine", "/1/A/12(ALA)/CA 2_555", "/1/A/12(ALA)/CA"]);
+    });
+});
+
+describe("annotations panel", () => {
+    const atomLabel = () =>
+        newAnnotation({ uniqueId: "l", text: "/1/A/12(ALA)/CA", positionMode: "atom", molUniqueId: "m", cid: "/1/A/12(ALA)/CA", tags: { source: "atom-label" } });
+
+    test("lists annotations as chips, atom labels marked; hides one and deletes another", () => {
+        const store = renderPanel(<MoorhenAnnotationsPanel />);
+        expect(screen.getByTestId("annotation-shortcuts-hint")).toHaveTextContent("<L> + click an atom to label it");
+        act(() => {
+            store.dispatch(addAnnotation(atomLabel()));
+            store.dispatch(addAnnotation(newAnnotation({ uniqueId: "mine", text: "Active site" })));
+        });
+        const [label, mine] = chips("annotation-chip");
+        expect(label).toHaveTextContent("Atom label · /1/A/12(ALA)/CA");
+        expect(mine).toHaveTextContent("Annotation · Active site");
+        press(label, "Hide");
+        expect(store.getState().annotations.annotationsList[0].visible).toBe(false);
+        press(mine, "Delete");
+        expect(store.getState().annotations.annotationsList.map(a => a.uniqueId)).toEqual(["l"]);
+    });
+
+    test("an atom label edited in its popover becomes the user's own", () => {
+        const store = renderPanel(<MoorhenAnnotationsPanel />);
+        act(() => {
+            store.dispatch(addAnnotation(atomLabel()));
+        });
+        press(chips("annotation-chip")[0], "Edit");
+        act(() => {
+            // The text, not the atom selection box, which shows the same
+            const text = screen.getAllByDisplayValue("/1/A/12(ALA)/CA").find(box => box.classList.contains("moorhen__input-text-box"));
+            fireEvent.change(text, { target: { value: "Catalytic Ser" } });
+        });
+        click("Apply");
+        expect(store.getState().annotations.annotationsList[0]).toMatchObject({ text: "Catalytic Ser", tags: {} });
+        expect(chips("annotation-chip")[0]).toHaveTextContent(/^Annotation · Catalytic Ser/);
+    });
+
+    test("+ makes a new one; delete with some selected takes just those", () => {
+        const store = renderPanel(<MoorhenAnnotationsPanel />);
+        press(document.body, "New annotation");
+        click("Apply");
+        press(document.body, "Close");
+        act(() => {
+            store.dispatch(addAnnotation(atomLabel()));
+        });
+        expect(chips("annotation-chip")).toHaveLength(2);
+        act(() => {
+            fireEvent.click(chips("annotation-chip")[1]);
+        });
+        act(() => {
+            fireEvent.click(screen.getByRole("button", { name: "Delete the selected annotations" }));
+        });
+        click("Delete");
+        expect(store.getState().annotations.annotationsList).toHaveLength(1);
+        expect(store.getState().annotations.annotationsList[0].uniqueId).not.toBe("l");
+    });
+
+    test("labelling an atom shows the Annotations panel, unless it is minimised", () => {
+        const store = createMoorhenStore();
+        const clicked = { text: "CA", position: [0, 0, 0] as [number, number, number], atom: { moleculeUniqueId: "m", cid: "//A/1/CA" } };
+        toggleAtomLabel(store, clicked);
+        expect(store.getState().globalUI.shownSidePanel).toBe("annotations");
+        toggleAtomLabel(store, clicked);
+        store.dispatch(setShownSidePanel(null));
+        toggleAtomLabel(store, clicked);
+        expect(store.getState().globalUI.shownSidePanel).toBeNull();
     });
 });
 

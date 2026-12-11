@@ -252,8 +252,6 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         background_colour: [number, number, number, number];
         drawEnvBOcc: boolean;
         environmentAtoms: {atom:webGL.clickAtom,label:string}[][];
-        labelledAtoms: webGL.clickAtom[][];
-        measuredAtoms: webGL.clickAtom[][];
         /** A measurement's start, once its first atom is clicked and until its second is. */
         measureEnds: MeasureEnd[];
         /** Which shortcut picked that start: a measurement (m) or an arrow (v). */
@@ -2011,20 +2009,6 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         let newBuffers = []
         const self = this;
         this.clearMeasureCylinderBuffers()
-        // Measurements are measure vectors now (see doClick); only a pending start atom's name
-        // is drawn here.
-        self.measuredAtoms.forEach(atoms => {
-            atoms.forEach(atom => {
-                self.measureTextCanvasTexture.addBigTextureTextImage({font:self.glTextFont,text:atom.label,x:atom.x,y:atom.y,z:atom.z})
-            })
-        })
-
-        self.labelledAtoms.forEach(atoms => {
-            atoms.forEach(atom => {
-                self.measureTextCanvasTexture.addBigTextureTextImage({font:self.glTextFont,text:atom.label,x:atom.x,y:atom.y,z:atom.z})
-            })
-        })
-
         self.environmentAtoms.forEach(atoms => {
             atoms.forEach(atom => {
                 self.measureTextCanvasTexture.addBigTextureTextImage({font:self.glTextFont,text:atom.label,x:atom.atom.x,y:atom.atom.y,z:atom.atom.z})

@@ -1,7 +1,5 @@
 import { useEffect, useCallback, forwardRef, useState, useReducer, useRef } from 'react';
 import { useDispatch, useSelector, useStore } from 'react-redux';
-import { removeVectorsByTag } from '../../store/vectorsSlice';
-import { SOURCE_MEASURE, TAG_SOURCE } from '../../utils/tags';
 import * as quat4 from 'gl-matrix/quat';
 import { FIELD_DEPTH_FRONT, FIELD_DEPTH_BACK } from '../../WebGLgComponents/slab';
 import { ScreenRecorder } from '../../utils/MoorhenScreenRecorder';
@@ -9,6 +7,8 @@ import { MGWebGL } from '../../WebGLgComponents/mgWebGL';
 import { buildBuffers, appendOtherData, } from '../../WebGLgComponents/buildBuffers'
 import { getVectorsBuffers } from '../../WebGLgComponents/vectorsDraw'
 import { getAnnotationLabels } from '../../WebGLgComponents/annotationsDraw'
+import { removeAnnotationsByTag } from '../../store/annotationsSlice'
+import { SOURCE_ATOM_LABEL, TAG_SOURCE } from '../../utils/tags'
 import { getThreeDObjectsBuffers, getThreeDObjectsLabelBuffers } from '../../WebGLgComponents/threeDObjectsDraw'
 import { getGizmoBuffers } from '../../WebGLgComponents/gizmoDraw'
 import { currentRadius } from '../../utils/Representation/mapRepresentationData'
@@ -907,18 +907,17 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
 
     useEffect(() => {
         if (glRef !== null && typeof glRef !== 'function' && glRef.current) {
-            glRef.current.labelledAtoms = []
-            glRef.current.measuredAtoms = []
+            // A measure or arrow half made is let go; the measure vectors themselves stay, deleted
+            // from the Vectors panel.
             glRef.current.measureEnds = []
             glRef.current.measurePointsArray = []
             glRef.current.clearMeasureCylinderBuffers()
             glRef.current.drawScene()
         }
-        // The measurements made with the measure shortcut, which are vectors now.
-        // Only on a flip: on mount there is nothing to clear, and a scene restored before the view
-        // mounted would lose its measurements.
+        // The atom labels, which are annotations: only on a flip, as on mount there is nothing to
+        // clear, and a scene restored before the view mounted would lose its labels.
         if (clearLabelsSwitchSeenRef.current !== clearLabelsSwitch) {
-            if (clearLabelsSwitchSeenRef.current !== null) dispatch(removeVectorsByTag({ [TAG_SOURCE]: SOURCE_MEASURE }))
+            if (clearLabelsSwitchSeenRef.current !== null) dispatch(removeAnnotationsByTag({ [TAG_SOURCE]: SOURCE_ATOM_LABEL }))
             clearLabelsSwitchSeenRef.current = clearLabelsSwitch
         }
     }, [clearLabelsSwitch])

@@ -111,7 +111,7 @@ export const DEFAULT_SHORTCUTS: { [key: string]: Shortcut } = {
     clear_labels: {
         modifiers: [],
         keyPress: "c",
-        label: "Clear labels",
+        label: "Clear atom labels",
         viewOnly: true,
     },
     move_up: {

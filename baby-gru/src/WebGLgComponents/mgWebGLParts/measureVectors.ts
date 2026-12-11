@@ -1,6 +1,7 @@
 import type { Store } from "@reduxjs/toolkit";
 import type { RootState } from "../../store/MoorhenReduxStore";
 import { setShownSidePanel } from "../../store/globalUISlice";
+import type { SidePanelIDs } from "../../components/panels/SidePanels/SidePanelList";
 import type { MoorhenVector } from "../../store/vectorsSlice";
 import { newVector } from "../../utils/vectorFactories";
 import { SOURCE_MEASURE, TAG_SOURCE } from "../../utils/tags";
@@ -71,12 +72,14 @@ export const newClickedVector = (kind: ClickedVectorKind, from: MeasureEnd, to: 
 export const newMeasureVector = (from: MeasureEnd, to: MeasureEnd): MoorhenVector => newClickedVector("measure", from, to);
 
 /**
- * After a clicked vector is made: show the Vectors panel, where it can be seen, styled, or picked
- * with another for an angle - unless that panel is minimised (has a tab, but nothing is shown),
- * which it is left.
+ * After something is made from the view (a clicked vector, an atom label): show the panel that
+ * lists it - unless that panel is minimised (has a tab, but nothing is shown), which it is left.
  */
-export const revealVectorsPanel = (store: Store<RootState>) => {
+export const revealSidePanel = (store: Store<RootState>, id: SidePanelIDs) => {
     const { shownSidePanel, sidePanelTabs } = store.getState().globalUI;
-    if (shownSidePanel === null && sidePanelTabs.includes("vectors")) return;
-    store.dispatch(setShownSidePanel("vectors"));
+    if (shownSidePanel === null && sidePanelTabs.includes(id)) return;
+    store.dispatch(setShownSidePanel(id));
 };
+
+/** The Vectors panel, where a clicked vector can be seen, styled, or picked with another for an angle. */
+export const revealVectorsPanel = (store: Store<RootState>) => revealSidePanel(store, "vectors");

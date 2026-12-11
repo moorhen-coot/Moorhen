@@ -29,6 +29,8 @@ export interface MoorhenAnnotation extends MoorhenTextStyle {
     tags?: Tags;
     /** Set by an owner to mean "do not edit in place"; the API's edit leaves a locked one alone. */
     locked?: boolean;
+    /** Drawn or not. Absent means shown, so annotations made before this existed still are. */
+    visible?: boolean;
 }
 
 /**

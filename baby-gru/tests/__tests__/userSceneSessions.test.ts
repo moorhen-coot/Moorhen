@@ -4,6 +4,8 @@
  */
 import { appendKeyframe, setMoviePlaying } from "@/store/movieSlice";
 import { setSelectedThreeDObject } from "@/store/generalStatesSlice";
+import { addObject } from "@/store/threeDObjectsSlice";
+import { newArcObject, newCubeObject } from "@/utils/threeDObjectFactories";
 import { setDoSSAO, setDrawCrosshairs } from "@/store/sceneSettingsSlice";
 import { builtInSceneDefaults } from "@/store/userScenesSlice";
 import { ColourRule } from "@/utils/MoorhenColourRule";
@@ -525,6 +527,23 @@ describe("vectors and 3D shapes", () => {
         await userScene.select(snapshotId);
         expect(objectIds()).toEqual([]);
         expect(state().generalStates.selectedThreeDObjectId).toBeNull();
+    });
+
+    test("a draft or an angle arc is not the scene's: neither recorded, nor taken away by a switch", async () => {
+        const { userScene, object } = cloud.instance;
+        const sphere = object.create({ type: "sphere", origin: [0, 0, 0], radius: 2 });
+        const draft = { ...newCubeObject(), tags: { source: "draft" } };
+        const arc = { ...newArcObject(), tags: { source: "vector-angle" } };
+        cloud.store.dispatch(addObject(draft));
+        cloud.store.dispatch(addObject(arc));
+
+        const snapshotId = userScene.takeSnapshot("With a draft");
+        const recorded = state().userScenes.snapshots.find(entry => entry.id === snapshotId);
+        expect(recorded.content.sections.threeDObjects.map(o => o.uniqueId)).toEqual([sphere]);
+
+        object.delete(sphere);
+        await userScene.select(snapshotId);
+        expect(objectIds()).toEqual([sphere, draft.uniqueId, arc.uniqueId]);
     });
 
     test("are saved with the scenes in a session", async () => {

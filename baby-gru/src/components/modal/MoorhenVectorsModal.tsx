@@ -1,7 +1,6 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useEffect, useRef, useState } from "react";
 import { newVector } from "../../utils/vectorFactories";
-import { SOURCE_MEASURE, TAG_SOURCE } from "../../utils/tags";
 import { addVector, labelScreenOffsetOf, removeVector, updateVector } from "../../store/vectorsSlice";
 import type { MoorhenVector, VectorsArrowMode, VectorsCoordMode, VectorsDrawMode, VectorsLabelMode } from "../../store/vectorsSlice";
 import type { RootState } from "../../store/MoorhenReduxStore";
@@ -75,12 +74,8 @@ export const MoorhenVectors = (props: ObjectEditorProps = {}) => {
     };
 
     const handleApply = () => {
-        // A measurement edited here is the user's own from then on: "Clear labels" leaves it.
-        const { [TAG_SOURCE]: source, ...otherTags } = theVector.tags ?? {};
-        const applied = source === SOURCE_MEASURE ? { ...theVector, tags: otherTags } : theVector;
         // In place when it is already there, so it keeps its place in the list (and its visibility).
-        dispatch(selectedOption === "new" ? addVector(applied) : updateVector(applied));
-        setVector(applied);
+        dispatch(selectedOption === "new" ? addVector(theVector) : updateVector(theVector));
         setSelectedOption(theVector.uniqueId);
     };
 

@@ -188,7 +188,7 @@ export const ObjectListLayout = (props: {
                 tooltip={props.newTooltip}
                 ariaLabel={props.newTooltip}
                 style={{ width: "5rem" }}
-                popoverPlacement="left"
+                popoverPlacement="bottom"
                 closeButton
                 isShown={!!props.newEditor}
                 setIsShown={shown => (shown ? props.onNew() : props.onCloseEditor())}

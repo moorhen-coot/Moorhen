@@ -20,12 +20,17 @@ import {
     updateOverlay,
 } from "../../../store/overlaysSlice";
 import type { Overlay2DObject } from "../../../store/overlaysSlice";
-import { LEGACY_TAG_PREFIX, SOURCE_LIGAND_CONTACTS, SOURCE_MEASURE, SOURCE_DRAFT, SOURCE_NEF, SOURCE_VECTOR_ANGLE, SOURCE_XPID, TAG_SOURCE } from "../../../utils/tags";
+import { LEGACY_TAG_PREFIX, SOURCE_LIGAND_CONTACTS, SOURCE_MEASURE, SOURCE_ATOM_LABEL, SOURCE_NEF, SOURCE_VECTOR_ANGLE, SOURCE_XPID, TAG_SOURCE, isTransient } from "../../../utils/tags";
 import { vectorEnds, vectorLengthLabel } from "../../../WebGLgComponents/vectorsDraw";
 import { angleArc, angleBetweenVectors } from "../../../utils/vectorAngles";
 import { newArcObject } from "../../../utils/threeDObjectFactories";
 import { DeleteAllButton, ObjectChip, ObjectListLayout, SelectedColourPicker, cssColourToRgb } from "../../card/ObjectList/ObjectChip";
 import { MoorhenVectors } from "../../modal/MoorhenVectorsModal";
+import { MoorhenAnnotations, annotationWhere } from "../../modal/MoorhenAnnotationsModal";
+import { removeAnnotationById, updateAnnotation } from "../../../store/annotationsSlice";
+import type { MoorhenAnnotation } from "../../../store/annotationsSlice";
+import { annotationPosition } from "../../../WebGLgComponents/annotationsDraw";
+import { contrastingTextColour } from "../../../utils/textStyle";
 import { Moorhen3DObjects } from "../../modal/Moorhen3DObjectsModal";
 import { Moorhen2DCanvasObjects } from "../../modal/Moorhen2DCanvasObjectsModal";
 
@@ -69,7 +74,11 @@ const ARROWS: Record<MoorhenVector["arrowMode"], string> = { none: "—", end: "
  * The other way to draw a vector: the two-click shortcuts, by the keys they are bound to now (they
  * can be rebound, or unbound). The defaults stand in until the user's set is loaded.
  */
-const VectorShortcutsHint = () => {
+/**
+ * Under the buttons: the shortcuts that make these objects from the view, named by the keys they
+ * are bound to now. One left unbound is left out.
+ */
+const ShortcutsHint = (props: { testId: string; items: [action: string, what: string][] }) => {
     const stored = useSelector((state: RootState) => state.shortcutSettings.shortCuts);
     let shortcuts: Record<string, Shortcut> = DEFAULT_SHORTCUTS;
     try {
@@ -78,12 +87,19 @@ const VectorShortcutsHint = () => {
         // A stored set that does not parse: the defaults, as the shortcuts themselves fall back to.
     }
     const key = (action: string) => (shortcuts[action]?.keyPress ? getTooltipShortcutLabel(shortcuts[action]) : null);
-    const parts = [
-        key("measure_distances") && `${key("measure_distances")} + click two atoms to measure`,
-        key("draw_vector") && `${key("draw_vector")} + click two atoms for an arrow`,
-    ].filter(Boolean);
-    return parts.length > 0 ? <span data-testid="vector-shortcuts-hint">{parts.join(" · ")}</span> : null;
+    const parts = props.items.filter(([action]) => key(action)).map(([action, what]) => `${key(action)} + ${what}`);
+    return parts.length > 0 ? <span data-testid={props.testId}>{parts.join(" · ")}</span> : null;
 };
+
+const VectorShortcutsHint = () => (
+    <ShortcutsHint
+        testId="vector-shortcuts-hint"
+        items={[
+            ["measure_distances", "click two atoms to measure"],
+            ["draw_vector", "click two atoms for an arrow"],
+        ]}
+    />
+);
 
 export const MoorhenVectorsPanel = () => {
     const dispatch = useDispatch();
@@ -266,7 +282,7 @@ export const Moorhen3DObjectsPanel = () => {
     // Not the vectors panel's angle arc, nor the draft of a new object: they come and go with that
     // panel's selection and the editor.
     const objects = useSelector((state: RootState) => state.threeDObjects.objects).filter(
-        obj => obj.tags?.[TAG_SOURCE] !== SOURCE_VECTOR_ANGLE && obj.tags?.[TAG_SOURCE] !== SOURCE_DRAFT
+        obj => !isTransient(obj)
     );
     const selectedId = useSelector((state: RootState) => state.generalStates.selectedThreeDObjectId);
     const [editId, setEditId] = useEditId();
@@ -511,6 +527,107 @@ export const Moorhen2DObjectsPanel = () => {
             onCloseEditor={close}
             toolbar={<DeleteAllButton noun="2D objects" count={byId.size} onDeleteAll={() => [...byId.values()].forEach(remove)} />}
             emptyText="No 2D objects yet: + to add one."
+            chips={chips}
+        />
+    );
+};
+
+// ---------------------------------------------------------------------------------------------
+// Annotations
+// ---------------------------------------------------------------------------------------------
+/**
+ * The 3D annotations, as the vectors are: chips to select (several, coloured or deleted together),
+ * show or hide, centre on, edit in a popover, delete. Atom labels (the label shortcut) are among
+ * them, marked as such until edited.
+ */
+export const MoorhenAnnotationsPanel = () => {
+    const dispatch = useDispatch();
+    const store = useStore<RootState>();
+    const annotations = useSelector((state: RootState) => state.annotations.annotationsList);
+    const [editId, setEditId] = useEditId();
+    /** The selected annotations, in the order selected. */
+    const [picked, setPicked] = useState<string[]>([]);
+
+    // One deleted elsewhere takes its editor with it, and leaves the selection.
+    useEffect(() => {
+        if (editId && editId !== "new" && !annotations.some(a => a.uniqueId === editId)) setEditId(null);
+        if (picked.some(id => !annotations.some(a => a.uniqueId === id))) setPicked(picked.filter(id => annotations.some(a => a.uniqueId === id)));
+    }, [annotations, editId, setEditId, picked]);
+
+    const toggleSelected = (uniqueId: string) =>
+        setPicked(prev => (prev.includes(uniqueId) ? prev.filter(id => id !== uniqueId) : [...prev, uniqueId]));
+    const selected = picked.map(id => annotations.find(a => a.uniqueId === id)).filter(a => a !== undefined);
+    const summary =
+        picked.length > 1 ? (
+            <span>
+                {picked.length} annotations selected{" "}
+                <a href="#" onClick={evt => { evt.preventDefault(); setPicked([]); }}>
+                    clear
+                </a>
+            </span>
+        ) : null;
+
+    /** An annotation without a colour of its own is drawn in one that stands out from the background. */
+    const shownColour = (annotation: MoorhenAnnotation) =>
+        cssColourToRgb(annotation.colour ?? contrastingTextColour(store.getState().sceneSettings.backgroundColor));
+    const colourSelected = ([r, g, b]: [number, number, number]) =>
+        picked.forEach(uniqueId => dispatch(updateAnnotation({ uniqueId, changes: { colour: rgbToHex(r, g, b) } })));
+
+    /** What delete takes: the selected ones if any, else all; never the locked. */
+    const deletable = (picked.length > 0 ? selected : annotations).filter(a => !a.locked);
+
+    const centreOn = (annotation: MoorhenAnnotation) => {
+        const position = annotationPosition(annotation, store.getState().molecules.moleculeList);
+        if (position) dispatch(setOrigin([-position[0], -position[1], -position[2]]));
+    };
+
+    /** One editor, in the popover of what it is on: a chip's edit button, or "+" for a new one. */
+    const editor = editId && <MoorhenAnnotations editId={editId} onEditIdChange={setEditId} />;
+
+    const chips = annotations.map(annotation => (
+        <ObjectChip
+            key={annotation.uniqueId}
+            editor={editId === annotation.uniqueId ? editor : null}
+            editorTitle="Edit annotation"
+            onCloseEditor={() => setEditId(null)}
+            testId="annotation-chip"
+            title={`${annotation.tags?.[TAG_SOURCE] === SOURCE_ATOM_LABEL ? "Atom label" : annotation.latex ? "LaTeX annotation" : "Annotation"} · ${annotation.text}`}
+            info={annotationWhere(annotation)}
+            colour={shownColour(annotation)}
+            visible={annotation.visible !== false}
+            selected={picked.includes(annotation.uniqueId)}
+            editing={editId === annotation.uniqueId}
+            onSelect={() => toggleSelected(annotation.uniqueId)}
+            locked={annotation.locked}
+            onToggleVisible={() => dispatch(updateAnnotation({ uniqueId: annotation.uniqueId, changes: { visible: annotation.visible === false } }))}
+            onCentre={() => centreOn(annotation)}
+            onEdit={() => setEditId(annotation.uniqueId)}
+            onDelete={() => dispatch(removeAnnotationById(annotation.uniqueId))}
+        />
+    ));
+
+    return (
+        <ObjectListLayout
+            newTooltip="New annotation"
+            onNew={() => setEditId("new")}
+            newEditor={editId === "new" ? editor : null}
+            newEditorTitle="New annotation"
+            onCloseEditor={() => setEditId(null)}
+            hint={<ShortcutsHint testId="annotation-shortcuts-hint" items={[["label_atom", "click an atom to label it"]]} />}
+            toolbar={
+                <>
+                    <SelectedColourPicker noun="annotations" colour={selected[0] ? shownColour(selected[0]) : null} setColour={colourSelected} />
+                    <DeleteAllButton
+                        noun="annotations"
+                        selected={picked.length > 0}
+                        count={deletable.length}
+                        note={(picked.length > 0 ? selected : annotations).some(a => a.locked) ? "Locked ones, kept up to date by something else, stay." : undefined}
+                        onDeleteAll={() => deletable.forEach(a => dispatch(removeAnnotationById(a.uniqueId)))}
+                    />
+                </>
+            }
+            emptyText="No annotations yet: + to add one, or label an atom."
+            summary={summary}
             chips={chips}
         />
     );

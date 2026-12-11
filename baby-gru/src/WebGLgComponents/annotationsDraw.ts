@@ -40,7 +40,7 @@ export const getAnnotationLabels = async (
     atlasWidth = 1024
 ): Promise<{ inScene: AnnotationLabel[]; onTop: AnnotationLabel[] }> => {
     const state = store.getState();
-    const annotations = state.annotations.annotationsList;
+    const annotations = state.annotations.annotationsList.filter(annotation => annotation.visible !== false);
     const molecules = state.molecules.moleculeList;
     const fallbackColour = contrastingTextColour(state.sceneSettings.backgroundColor);
     const pixelRatio = window.devicePixelRatio || 1;

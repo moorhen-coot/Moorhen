@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useDispatch, useSelector, useStore } from "react-redux";
 import { v4 as uuidv4 } from "uuid";
 import type { RootState } from "../../store/MoorhenReduxStore";
@@ -6,27 +6,26 @@ import { addAnnotation, newAnnotation, removeAnnotationById, updateAnnotation } 
 import type { AnnotationPositionMode, MoorhenAnnotation } from "../../store/annotationsSlice";
 import { modalKeys } from "../../utils/enums";
 import { convertRemToPx, convertViewtoPx } from "../../utils/utils";
-import { MoorhenButton, MoorhenCoordinateInput, MoorhenSelect, MoorhenTextStyleEditor, MoorhenToggle } from "../inputs";
+import { SOURCE_ATOM_LABEL, TAG_SOURCE } from "../../utils/tags";
+import { MoorhenButton, MoorhenCoordinateInput, MoorhenTextStyleEditor, MoorhenToggle } from "../inputs";
 import { MoorhenCidAndMoleculeSelect } from "../inputs/Cid/CidAndMoleculeSelect";
 import { MoorhenStack } from "../interface-base";
 import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/DraggableModalBase";
+import { MoorhenAnnotationsPanel } from "../panels/SidePanels/ObjectPanels";
+import type { ObjectEditorProps } from "./Moorhen3DObjectsModal";
 
-/** What the chooser shows for an annotation: its text, and where it is. */
-const describeAnnotation = (annotation: MoorhenAnnotation): string => {
-    const text = annotation.text.length > 30 ? annotation.text.substring(0, 30) + "..." : annotation.text;
-    const where =
-        annotation.positionMode === "atom"
-            ? annotation.cid
-            : [annotation.x, annotation.y, annotation.z].map(coord => coord.toFixed(1)).join(" ");
-    return `${annotation.latex ? "LaTeX" : "Text"}: ${text} (${where})`;
-};
+/** Where an annotation is, in words: its selection, or its point. */
+export const annotationWhere = (annotation: MoorhenAnnotation): string =>
+    annotation.positionMode === "atom"
+        ? annotation.cid
+        : [annotation.x, annotation.y, annotation.z].map(coord => coord.toFixed(1)).join(" ");
 
 /**
- * Create and edit 3D annotations: text placed in the scene at a point or on atoms.
- *
- * Laid out as the vectors panel is: choose one (or New), change it, Apply.
+ * The editor for one 3D annotation (text placed in the scene at a point or on atoms): a new one
+ * (Apply adds it) or one already there (Apply changes it in place). Which one is `editId`; on its
+ * own it starts on a new one.
  */
-export const MoorhenAnnotations = () => {
+export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
     const dispatch = useDispatch();
     const store = useStore<RootState>();
     const annotationsList = useSelector((state: RootState) => state.annotations.annotationsList);
@@ -39,7 +38,6 @@ export const MoorhenAnnotations = () => {
 
     const [theAnnotation, setTheAnnotation] = useState<MoorhenAnnotation>(freshAnnotation);
     const [selectedOption, setSelectedOption] = useState<string>("new");
-    const selectRef = useRef<HTMLSelectElement>(null);
 
     const isExisting = selectedOption !== "new" && annotationsList.some(a => a.uniqueId === selectedOption);
 
@@ -47,8 +45,7 @@ export const MoorhenAnnotations = () => {
         setTheAnnotation(prev => ({ ...prev, ...changes }));
     };
 
-    const handleSelect = (evt: React.ChangeEvent<HTMLSelectElement>) => {
-        const id = evt.target.value;
+    const load = (id: string) => {
         if (id === "new") {
             setSelectedOption("new");
             setTheAnnotation(freshAnnotation());
@@ -61,10 +58,36 @@ export const MoorhenAnnotations = () => {
         }
     };
 
+    // Take on a colour set from outside (the panel's colour picker), so that Apply does not put
+    // the old one back; anything else being edited here is kept.
+    const lastStoredRef = useRef<MoorhenAnnotation | null>(null);
+    const stored = annotationsList.find(a => a.uniqueId === selectedOption) ?? null;
+    useEffect(() => {
+        const last = lastStoredRef.current;
+        lastStoredRef.current = stored;
+        if (!stored || !last || last.uniqueId !== stored.uniqueId || last.colour === stored.colour) return;
+        setTheAnnotation(prev => ({ ...prev, colour: stored.colour }));
+    }, [stored]);
+
+    useEffect(() => {
+        if (props.editId === undefined || props.editId === selectedOption) return;
+        load(props.editId);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [props.editId]);
+
+    useEffect(() => {
+        if (selectedOption !== "new") props.onEditIdChange?.(selectedOption);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedOption]);
+
     const handleApply = () => {
         if (isExisting) {
-            const { uniqueId, ...changes } = theAnnotation;
+            const { uniqueId, ...edited } = theAnnotation;
+            // An atom label edited here is the user's own from then on: "Clear atom labels" leaves it.
+            const { [TAG_SOURCE]: source, ...otherTags } = edited.tags ?? {};
+            const changes = source === SOURCE_ATOM_LABEL ? { ...edited, tags: otherTags } : edited;
             dispatch(updateAnnotation({ uniqueId, changes }));
+            setTheAnnotation({ uniqueId, ...changes });
         } else {
             dispatch(addAnnotation(theAnnotation));
             setSelectedOption(theAnnotation.uniqueId);
@@ -75,6 +98,7 @@ export const MoorhenAnnotations = () => {
         dispatch(removeAnnotationById(theAnnotation.uniqueId));
         setSelectedOption("new");
         setTheAnnotation(freshAnnotation());
+        props.onEditIdChange?.(null);
     };
 
     const setPositionMode = (mode: AnnotationPositionMode) => update({ positionMode: mode });
@@ -88,16 +112,6 @@ export const MoorhenAnnotations = () => {
 
     return (
         <>
-            <MoorhenStack card inputGrid>
-                <MoorhenSelect ref={selectRef} label="Annotation" value={selectedOption} onChange={handleSelect}>
-                    <option value="new">New annotation</option>
-                    {annotationsList.map(annotation => (
-                        <option key={annotation.uniqueId} value={annotation.uniqueId}>
-                            {describeAnnotation(annotation)}
-                        </option>
-                    ))}
-                </MoorhenSelect>
-            </MoorhenStack>
             <MoorhenStack card>
                 Position
                 <MoorhenToggle
@@ -176,7 +190,7 @@ export const MoorhenAnnotationsModal = () => {
             overflowX="auto"
             headerTitle="Annotations"
             resizeNodeRef={resizeNodeRef}
-            body={<MoorhenAnnotations />}
+            body={<MoorhenAnnotationsPanel />}
             footer={null}
         />
     );

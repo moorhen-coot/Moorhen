@@ -1,8 +1,7 @@
 import React from "react";
 import { MoorhenSVG } from "../../icons";
 import { MoorhenSceneSettings } from "../../modal/MoorhenSceneSettingsModal";
-import { Moorhen2DObjectsPanel, Moorhen3DObjectsPanel, MoorhenVectorsPanel } from "./ObjectPanels";
-import { MoorhenAnnotations } from "../../modal/MoorhenAnnotationsModal";
+import { Moorhen2DObjectsPanel, Moorhen3DObjectsPanel, MoorhenAnnotationsPanel, MoorhenVectorsPanel } from "./ObjectPanels";
 import { LigandsPanel } from "./LigandsPanel";
 import { MapsPanel } from "./MapsPanel";
 import { ModelsPanel } from "./ModelsPanel";
@@ -47,7 +46,7 @@ export const PanelsList: Partial<Record<SidePanelIDs, MoorhenPanel>> = {
         label: "Annotations",
         panelContent: (
             <SidePanelContainer title="Annotations">
-                <MoorhenAnnotations/>
+                <MoorhenAnnotationsPanel />
             </SidePanelContainer>
         )
     },
