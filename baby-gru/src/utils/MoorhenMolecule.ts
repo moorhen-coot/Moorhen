@@ -42,7 +42,7 @@ import type { WorkerWrapper } from "@/InstanceManager/CommandCentre/WorkerWrappe
 import type { WorkerCommandOptions } from "@/InstanceManager/CommandCentre/WorkerQueue";
 import { LatestRun } from "@/InstanceManager/CommandCentre/LatestRun";
 import { MoleculeRevisions } from "@/InstanceManager/MoleculeRevisions";
-import { CommandSquashedError } from "@/InstanceManager/CommandCentre/CootCommandError";
+import { CommandSquashedError, throwIfModelNotReplaced } from "@/InstanceManager/CommandCentre/CootCommandError";
 import { fetchMonomerDictionary } from "./monomerLibrary";
 import { queueMoleculeRecord, queuedMoleculeRecord } from "./moleculeRecords";
 import {
@@ -584,11 +584,13 @@ export class MoorhenMolecule {
             // this revision for every command queued from here on
             this.revisions.sentToWorker(this, revision);
             // The generic command: the typed one reports a change, and this is the worker catching up with one
-            await this.workerCommand.command({
+            const status = await this.workerCommand.command<number>({
                 command: "replace_molecule_by_model_from_string",
                 commandArgs: [this.molNo, text],
                 returnType: "status",
             });
+            // Coot says nothing when it cannot read the structure, and keeps the atoms from before: the status tells
+            throwIfModelNotReplaced(status);
             // Both copies have the edit: those who listen for molecule changes are told
             this.revisions.workerAnswered(this, revision);
             void this.refreshMissingDictionaries();

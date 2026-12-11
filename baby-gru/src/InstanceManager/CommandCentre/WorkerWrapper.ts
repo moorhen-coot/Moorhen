@@ -22,7 +22,7 @@
 import type { libcootApi } from "@/types/libcoot";
 import type { privateer } from "@/types/privateer";
 import type { MapUnitCellGrid } from "@/WebGPUComponents/mapContour/mapContourBox";
-import { throwIfCootFailed } from "./CootCommandError";
+import { throwIfCootFailed, throwIfModelNotReplaced } from "./CootCommandError";
 import type { WorkerResponse } from "./MoorhenCommandCentre";
 import { WorkerQueue } from "./WorkerQueue";
 import type { WorkerCommandOptions } from "./WorkerQueue";
@@ -680,13 +680,18 @@ export class WorkerWrapper extends WorkerQueue {
         return this.runCoot({ command: "read_coords_string", commandArgs: [coordData, name], returnType: "status" }, true, options);
     }
 
-    /** Replace a molecule's model by the one in a coordinates string. Journalled by default. */
+    /**
+     * Replace a molecule's model by the one in a coordinates string. Journalled by default.
+     * @throws {CootCommandError} if Coot did not take the new model (it could not read the string): the molecule
+     * keeps its atoms.
+     */
     async replace_molecule_by_model_from_string(imol: number, coordData: string, options?: WorkerCommandOptions): Promise<void> {
-        return this.runCoot(
+        const status: number = await this.runCoot(
             { command: "replace_molecule_by_model_from_string", commandArgs: [imol, coordData], returnType: "status", changesMolecules: [imol] },
             true,
             options
         );
+        throwIfModelNotReplaced(status);
     }
 
     /** The molecule as PDB file contents */

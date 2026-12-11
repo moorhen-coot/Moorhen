@@ -523,7 +523,7 @@ export interface molecules_container_js extends molecules_container_t {
   get_neighbours_cid(_0: number, _1: EmbindString, _2: number): string;
   model_has_glycans(_0: number): boolean;
   get_molecule_atoms(_0: number, _1: EmbindString): string;
-  replace_molecule_by_model_from_string(_0: number, _1: EmbindString): void;
+  replace_molecule_by_model_from_string(_0: number, _1: EmbindString): number;
   read_dictionary_string(_0: EmbindString, _1: number): number;
   molecule_to_mmCIF_string_with_gemmi(_0: number): string;
   export_molecular_representation_as_obj(_0: number, _1: EmbindString, _2: EmbindString, _3: EmbindString, _4: number, _5: EmbindString): void;
