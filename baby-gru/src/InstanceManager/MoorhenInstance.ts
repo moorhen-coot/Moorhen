@@ -1,77 +1,58 @@
 import localforage from "localforage";
 import { Dispatch, Store, UnknownAction } from "redux";
+import { v4 as uuidv4 } from "uuid";
 import React from "react";
 import { MoorhenWebComponent } from "@/WebComponent/MoorhenWebComponent";
-import { Preferences } from "./Preferences/MoorhenPreferences";
+import { makeWebGPUApi } from "@/WebGPUComponents/instanceApi";
+import type { WebGPUApi } from "@/WebGPUComponents/instanceApi";
 import type { MoorhenMenuSystem } from "@/components/menu-system/MenuSystem";
-import { MoorhenUiExtensions } from "./UiExtensions";
 import { addCustomRepresentation, removeCustomRepresentation, setOrigin } from "@/store";
-import { setCootInitialized, toggleCootCommandExit, toggleCootCommandStart } from "@/store/generalStatesSlice";
-import { setBusy, setGlobalInstanceReady } from "@/store/globalUISlice";
+import type { AppDispatch, MoorhenReduxStoreType } from "@/store/MoorhenReduxStore";
 import {
-    addObject,
-    emptyObjects,
-    removeObjectById,
-    removeObjectsByTag,
-    updateObject,
-    ThreeDObject
-} from "@/store/threeDObjectsSlice";
-import {
-    addVector,
-    emptyVectors,
-    removeVectorById,
-    removeVectorsByTag,
-    MoorhenVector
-} from "@/store/vectorsSlice";
-import {
+    MoorhenAnnotation,
     addAnnotation,
     emptyAnnotations,
     newAnnotation,
     removeAnnotationById,
     removeAnnotationsByTag,
     updateAnnotation,
-    MoorhenAnnotation
 } from "@/store/annotationsSlice";
-import { matchesTags, Tags } from "@/utils/tags";
-import { newVector } from "@/utils/vectorFactories";
-import {
-    newObjectOfType,
-    OBJECT_TYPES,
-    AllowedObjectKeys,
-    ThreeDObjectCreateParams
-} from "@/utils/threeDObjectFactories";
-import { v4 as uuidv4 } from "uuid";
+import { setCootInitialized, toggleCootCommandExit, toggleCootCommandStart } from "@/store/generalStatesSlice";
+import { setBusy, setGlobalInstanceReady } from "@/store/globalUISlice";
+import { ThreeDObject, addObject, emptyObjects, removeObjectById, removeObjectsByTag, updateObject } from "@/store/threeDObjectsSlice";
+import { MoorhenVector, addVector, emptyVectors, removeVectorById, removeVectorsByTag } from "@/store/vectorsSlice";
 import { MoorhenMap, MoorhenMolecule } from "@/utils";
-import { autoOpenFiles } from "@/utils/FileLoading";
 import { batchLoadLigands } from "@/utils/BatchLigandLoading";
 import type { BatchLigandSource, BatchLoadLigandsOptions, BatchLoadLigandsResult } from "@/utils/BatchLigandLoading";
+import { autoOpenFiles } from "@/utils/FileLoading";
+import { ScreenRecorder } from "@/utils/MoorhenScreenRecorder";
+import { MoorhenTimeCapsule, backupSession } from "@/utils/MoorhenTimeCapsule";
 import { loadMtzMaps } from "@/utils/MtzLoading";
 import type { MtzMapRequest } from "@/utils/MtzLoading";
 import { MoleculeRepresentation } from "@/utils/Representation/MoorhenMoleculeRepresentation";
 import { runPictureWizard } from "@/utils/Representation/PictureWizard";
 import type { PictureWizardType } from "@/utils/Representation/PictureWizard";
-import { ScreenRecorder } from "@/utils/MoorhenScreenRecorder";
-import { MoorhenTimeCapsule, backupSession } from "@/utils/MoorhenTimeCapsule";
 import { INTERNAL_REPRESENTATION_STYLES } from "@/utils/Representation/RepresentationBuilder";
 import type { CreateRepresentationParams, PublicRepresentationStyles } from "@/utils/Representation/RepresentationBuilder";
+import { Tags, matchesTags } from "@/utils/tags";
+import { AllowedObjectKeys, OBJECT_TYPES, ThreeDObjectCreateParams, newObjectOfType } from "@/utils/threeDObjectFactories";
 import { guid } from "@/utils/utils";
+import { newVector } from "@/utils/vectorFactories";
+import { type DefaultRepresentationStyle, setDefaultRepresentationStyle } from "../store/sceneSettingsSlice";
 import { moorhen } from "../types/moorhen";
 import { CommandCentre } from "./CommandCentre";
 import { WorkerWrapper } from "./CommandCentre/WorkerWrapper";
+import { MapDisplayDriver } from "./MapDisplayDriver";
 import { MoleculeRevisions } from "./MoleculeRevisions";
-import { StructureHistory } from "./StructureHistory";
+import { Preferences } from "./Preferences/MoorhenPreferences";
+import { initPreferencePersistence } from "./Preferences/PreferencePersistence";
 import { StoreExtension } from "./StoreExtension";
 import { startStoreSyncs } from "./StoreSync";
-import { MapDisplayDriver } from "./MapDisplayDriver";
+import { StructureHistory } from "./StructureHistory";
+import { MoorhenUiExtensions } from "./UiExtensions";
+import { MoorhenUserSceneManager } from "./UserSceneManager";
 import { makeMapRepresentationApi } from "./mapRepresentationApi";
 import type { MapRepresentationApi } from "./mapRepresentationApi";
-import { MoorhenUserSceneManager } from "./UserSceneManager";
-import { type DefaultRepresentationStyle, setDefaultRepresentationStyle } from "../store/sceneSettingsSlice";
-import { initPreferencePersistence } from "./Preferences/PreferencePersistence";
-import { makeWebGPUApi } from "@/WebGPUComponents/instanceApi";
-import type { WebGPUApi } from "@/WebGPUComponents/instanceApi";
-import type { AppDispatch, MoorhenReduxStoreType } from "@/store/MoorhenReduxStore";
-
 
 /**
  * What `MoorhenInstance.files.save` writes: a molecule as `"mmcif"` or `"pdb"` text, a map as the bytes of a
@@ -119,9 +100,7 @@ export type LoadFileOptions = {
 
 /** Where a {@link LoadFileSource} comes from: a URL to fetch, a `File`, or contents already in memory */
 export type LoadFileFrom =
-    | { url: string | URL; filename?: string }
-    | { file: File }
-    | { data: string | ArrayBuffer | ArrayBufferView; filename?: string };
+    { url: string | URL; filename?: string } | { file: File } | { data: string | ArrayBuffer | ArrayBufferView; filename?: string };
 
 /**
  * One file for `files.loadFiles`: where it comes from ({@link LoadFileFrom}), with either
@@ -154,7 +133,6 @@ export type StoredPreferences = {
     format: "moorhen-1.0";
     entries: { [label: string]: { version: number; value: unknown } };
 };
-
 
 /**
  * MoorhenInstance is the key public API entry point for the whole application.
@@ -302,7 +280,8 @@ export class MoorhenInstance extends StoreExtension {
                 this.moleculesToCatchUp.clear();
                 for (const molecule of molecules) {
                     // Removed since, or not in the worker (any more)
-                    if (this.getMolecule(molecule.uniqueId) !== molecule || typeof molecule.molNo !== "number" || molecule.molNo < 0) continue;
+                    if (this.getMolecule(molecule.uniqueId) !== molecule || typeof molecule.molNo !== "number" || molecule.molNo < 0)
+                        continue;
                     try {
                         if (molecule.gemmiStructureStale) {
                             await molecule.updateAtoms();
@@ -510,7 +489,7 @@ export class MoorhenInstance extends StoreExtension {
         store: MoorhenReduxStoreType,
         dispatch: AppDispatch,
         onUserPreferencesChange?: (key: string, value: unknown) => void
-    ): (() => void) {
+    ): () => void {
         if (this.preferencesUnsubscribe) {
             this.preferencesUnsubscribe();
         }
@@ -671,10 +650,7 @@ export class MoorhenInstance extends StoreExtension {
              *   ] },
              * ]);
              */
-            async loadFiles(
-                files: LoadFileInput | LoadFileInput[] | FileList,
-                origin?: string
-            ): Promise<LoadFilesResult> {
+            async loadFiles(files: LoadFileInput | LoadFileInput[] | FileList, origin?: string): Promise<LoadFilesResult> {
                 const getFileFromURL = async (url: string | URL, filename?: string): Promise<File | null> => {
                     const urlString = url instanceof URL ? url.toString() : url;
                     const finalFilename = filename || urlString.split(/[?#]/)[0].split("/").pop() || "downloaded_file";
@@ -860,6 +836,22 @@ export class MoorhenInstance extends StoreExtension {
                 (uniqueID: string, options: { format: "mmcif" | "pdb" }): Promise<string>;
                 (uniqueID: string, options: { format: "map" }): Promise<Uint8Array>;
                 (uniqueID: string, options?: { format?: SaveFormat }): Promise<string | Uint8Array>;
+            },
+
+            /**
+             * Whether a molecule's atoms changed since it was last read from a file: loaded, replaced with `replace`,
+             * or restored from a session or backup. Undoing every change makes it false again, and so does
+             * `replace`. A molecule made in Moorhen (a monomer, a copy) is unmodified until its atoms change.
+             *
+             * @param uniqueID - The unique ID of the molecule, as returned by `loadFiles`.
+             * @returns Whether the molecule changed. Throws if there is no molecule with that unique ID.
+             * @example
+             * const changed = instance.getMoleculeList().filter(molecule => instance.files.isModified(molecule.uniqueId));
+             */
+            isModified(uniqueID: string): boolean {
+                const molecule = moorhenInstance.getMolecule(uniqueID);
+                if (!molecule) throw new Error(`No molecule with uniqueID ${uniqueID}`);
+                return molecule.isModified;
             },
 
             /**
@@ -1218,9 +1210,7 @@ export class MoorhenInstance extends StoreExtension {
                 params: P & { [Key in Exclude<keyof P, AllowedObjectKeys<P>>]: never }
             ): string | null {
                 if (!params || !(OBJECT_TYPES as readonly string[]).includes(params.type)) {
-                    console.warn(
-                        `3D object type "${params?.type}" is not one of ${OBJECT_TYPES.join(", ")}.`
-                    );
+                    console.warn(`3D object type "${params?.type}" is not one of ${OBJECT_TYPES.join(", ")}.`);
                     return null;
                 }
                 // The default first, then the caller's fields over the top, then a fresh id
@@ -1228,7 +1218,7 @@ export class MoorhenInstance extends StoreExtension {
                 const object = {
                     ...newObjectOfType(params.type),
                     ...params,
-                    uniqueId: uuidv4()
+                    uniqueId: uuidv4(),
                 } as ThreeDObject;
                 moorhenInstance.dispatch(addObject(object));
                 return object.uniqueId;
@@ -1314,7 +1304,7 @@ export class MoorhenInstance extends StoreExtension {
                 const count = this.list(tags).length;
                 moorhenInstance.dispatch(removeObjectsByTag(tags));
                 return count;
-            }
+            },
         };
     }
 
@@ -1449,7 +1439,7 @@ export class MoorhenInstance extends StoreExtension {
                 const count = this.list(tags).length;
                 moorhenInstance.dispatch(removeVectorsByTag(tags));
                 return count;
-            }
+            },
         };
     }
 
@@ -1558,7 +1548,7 @@ export class MoorhenInstance extends StoreExtension {
                 const count = this.list(tags).length;
                 moorhenInstance.dispatch(removeAnnotationsByTag(tags));
                 return count;
-            }
+            },
         };
     }
 
@@ -1589,7 +1579,7 @@ export class MoorhenInstance extends StoreExtension {
             get defaultStyle(): DefaultRepresentationStyle {
                 return moorhenInstance.store.getState().sceneSettings.defaultRepresentationStyle;
             },
-            
+
             /**
              * Get a representation by its unique ID, searching across all molecules.
              * @param uniqueID - The unique identifier of the representation.
@@ -1710,10 +1700,12 @@ export class MoorhenInstance extends StoreExtension {
                 if (!molecule) {
                     return [];
                 }
-                const representations = moorhenInstance.store.getState().molecules.customRepresentations.filter(
-                    (rep: MoleculeRepresentation) => rep.parentMolecule.uniqueId === molecule.uniqueId)
+                const representations = moorhenInstance.store
+                    .getState()
+                    .molecules.customRepresentations.filter(
+                        (rep: MoleculeRepresentation) => rep.parentMolecule.uniqueId === molecule.uniqueId
+                    );
                 return representations;
-        
             },
 
             /**
@@ -1733,7 +1725,6 @@ export class MoorhenInstance extends StoreExtension {
                     representation.parentMolecule.removeRepresentation(representationUid); //it's a bit roundabout way but it works
                     moorhenInstance.dispatch(removeCustomRepresentation(representation));
                     return true;
-
                 }
                 return false;
             },
@@ -1973,8 +1964,6 @@ export class MoorhenInstance extends StoreExtension {
     }
 
     // ================= Molecules changed callbacks =================
-
-    
 
     private _moleculeChangedCallbacks: { [callbackUID: string]: { applyTo: string; callback: (moleculeUID: string) => void } } = {};
 
