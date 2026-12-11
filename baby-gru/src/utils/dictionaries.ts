@@ -102,8 +102,10 @@ export const splitDictionary = (text: string): [string, string][] => {
     const blocks: [string, string][] = [];
     let compId = "list";
     let lines: string[] = [];
-    const rx1 = /data_comp_(.*)/;
-    const rx2 = /data_(.*)/;
+    // At the start of the line only: a tag may have "data_" in its name (Grade2's
+    // _gphl_chem_comp_info.mogul_data_libraries), and is not the start of a block
+    const rx1 = /^data_comp_(.*)/;
+    const rx2 = /^data_(.*)/;
     for (const line of text.split("\n")) {
         const trimmed = line.trim();
         const match = rx1.exec(trimmed) ?? rx2.exec(trimmed);
@@ -174,6 +176,31 @@ export const dictionaryCompoundName = (content: string, compId: string): string 
 };
 
 /**
+ * Whether a compound's dictionary (one data_comp_ block) is a minimal description: its atoms, and
+ * usually its bonds, with none of the angles a refinement holds a molecule with (nor torsions,
+ * planes or chiral centres, which come with them). What Moorhen derives from a small-molecule CIF or
+ * a SMILES string is one, and so is a PDB chemical component file (PDBe's); a monomer library's or
+ * AceDRG's is not. Told from the content, not from `_chem_comp.desc_level` (M for these): that is in
+ * the list of compounds, which only the first compound of a file keeps (splitDictionary), and not
+ * every program sets it. A compound of one or two atoms has no angle to give, and is never one.
+ */
+export const isMinimalDictionary = (content: string): boolean => {
+    if (/^_chem_comp_angle\./m.test(content)) return false;
+    const lines = content.split("\n").map(line => line.trim());
+    const firstTag = lines.findIndex(line => line.startsWith("_chem_comp_atom."));
+    // Not a table (one atom, as tag and value pairs), or no atoms at all
+    if (firstTag === -1 || lines[firstTag - 1] !== "loop_") return false;
+    let atoms = 0;
+    for (let index = firstTag; index < lines.length && atoms < 3; index++) {
+        const line = lines[index];
+        if (line.startsWith("_chem_comp_atom.") || line === "" || line.startsWith("#")) continue;
+        if (line === "loop_" || line.startsWith("_") || line.startsWith("data_")) break;
+        atoms++;
+    }
+    return atoms >= 3;
+};
+
+/**
  * Read a ligand dictionary into Coot, for every molecule or for one, and record it in the instance's
  * list of loaded dictionaries (store `dictionaries`), which sessions save. Every path that loads a
  * dictionary goes through here (.roadmaps/ligand-dictionaries.md, phase 3), so the list is complete
@@ -199,7 +226,13 @@ export const readDictionary = async (
     if (blocks.length === 0 || (molecule && !molecule.uniqueId)) return;
     recordDictionaries(
         target.store,
-        blocks.map(([compId, content]) => ({ compId, content, moleculeUid: molecule?.uniqueId ?? null, source }))
+        blocks.map(([compId, content]) => ({
+            compId,
+            content,
+            moleculeUid: molecule?.uniqueId ?? null,
+            source,
+            ...(isMinimalDictionary(content) ? { minimal: true } : {}),
+        }))
     );
     // Read for every molecule: those whose records list one of its types as missing ask Coot again
     // (the one it was read for, if any, does so itself)
