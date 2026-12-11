@@ -5,7 +5,7 @@ import type { SidePanelExtension } from "@/InstanceManager/UiExtensions";
 import { ActivityCompat } from "@/components/interface-base/Compatibility";
 import useStateWithRef from "@/hooks/useStateWithRef";
 import { RootState, setEnableAtomHovering, setShownSidePanel } from "@/store";
-import { setSidePanelWidth } from "@/store/globalUISlice";
+import { removeSidePanelTab, setSidePanelWidth } from "@/store/globalUISlice";
 import { PanelsList, SidePanelIDs, MoorhenPanel } from "./SidePanelList";
 import { TabsToggle } from "./TabsToggle";
 import { SidePanelContainer } from "./utils/SidePanelContainer";
@@ -40,7 +40,8 @@ export const MoorhenSidePanel = () => {
     const shownPanel = useSelector((state: RootState) => state.globalUI.shownSidePanel);
     const sidePanelIsOpen = shownPanel !== null;
     const timeoutRef = useRef<NodeJS.Timeout | null>(null);
-    const [activePanels, setActivePanels] = useState<SidePanelIDs[]>([]);
+    // In the store, so that what opens a panel can tell a minimised one from one never opened.
+    const activePanels = useSelector((state: RootState) => state.globalUI.sidePanelTabs);
     const enableAtomHovering = useSelector((state: RootState) => state.hoveringStates.enableAtomHovering);
     const cachedEnableAtomHovering = useRef(false);
     const abortControllerRef = useRef<AbortController | null>(null);
@@ -72,20 +73,11 @@ export const MoorhenSidePanel = () => {
             if (activePanels.length === 1) {
                 setShowHintLabel(false);
             }
-            setActivePanels(prev => prev.filter(panelId => panelId !== id));
-            if (shownPanel === id) {
-                dispatch(setShownSidePanel(null));
-                setShowHintLabel(false);
-            }
+            dispatch(removeSidePanelTab(id));
+            if (shownPanel === id) setShowHintLabel(false);
         },
-        [dispatch, shownPanel]
+        [dispatch, shownPanel, activePanels.length]
     );
-
-    useEffect(() => {
-        if (shownPanel) {
-            setActivePanels(prev => prev.includes(shownPanel) ? prev : [...prev, shownPanel]);
-        }
-    }, [shownPanel]);
 
     // Tell extensions when they are shown or hidden. An extension registered while its id is already
     // shown counts as opening then, and one removed while shown as closing.

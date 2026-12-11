@@ -1,9 +1,7 @@
 import React from "react";
 import { MoorhenSVG } from "../../icons";
 import { MoorhenSceneSettings } from "../../modal/MoorhenSceneSettingsModal";
-import { MoorhenVectors } from "../../modal/MoorhenVectorsModal";
-import { Moorhen2DCanvasObjects } from "../../modal/Moorhen2DCanvasObjectsModal";
-import { Moorhen3DObjects } from "../../modal/Moorhen3DObjectsModal";
+import { Moorhen2DObjectsPanel, Moorhen3DObjectsPanel, MoorhenVectorsPanel } from "./ObjectPanels";
 import { MoorhenAnnotations } from "../../modal/MoorhenAnnotationsModal";
 import { LigandsPanel } from "./LigandsPanel";
 import { MapsPanel } from "./MapsPanel";
@@ -22,7 +20,7 @@ export const PanelsList: Partial<Record<SidePanelIDs, MoorhenPanel>> = {
         label: "Vectors",
         panelContent: (
             <SidePanelContainer title="Vectors">
-                <MoorhenVectors/>
+                <MoorhenVectorsPanel />
             </SidePanelContainer>
         )
     },
@@ -31,7 +29,7 @@ export const PanelsList: Partial<Record<SidePanelIDs, MoorhenPanel>> = {
         label: "2D Objects",
         panelContent: (
             <SidePanelContainer title="2D objects">
-                <Moorhen2DCanvasObjects/>
+                <Moorhen2DObjectsPanel />
             </SidePanelContainer>
         )
     },
@@ -40,7 +38,7 @@ export const PanelsList: Partial<Record<SidePanelIDs, MoorhenPanel>> = {
         label: "3D Objects",
         panelContent: (
             <SidePanelContainer title="3D objects">
-                <Moorhen3DObjects/>
+                <Moorhen3DObjectsPanel />
             </SidePanelContainer>
         )
     },
