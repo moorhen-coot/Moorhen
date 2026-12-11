@@ -216,7 +216,8 @@ describe("measure vectors", () => {
         const vec = newClickedVector("arrow", { position: [0, 0, 0], atom: atom("/1/A/1(ALA)/CA") }, { position: [1, 0, 0], atom: atom("/1/A/2(GLY)/CA") });
         expect(vec).toMatchObject({ coordsMode: "atoms", cidFrom: "/1/A/1(ALA)/CA", cidTo: "/1/A/2(GLY)/CA", arrowMode: "end", labelMode: "none" });
         expect(vec.labelIsMeasure).toBeFalsy();
-        expect(vec.tags?.source).toBeUndefined();
+        // Not a measure, but made from the view as measures are: "c" clears both.
+        expect(vec.tags).toEqual({ source: "clicked-arrow" });
     });
 
     test("an arrow keeps its direction: from a symmetry copy to an atom, both ends are points", () => {

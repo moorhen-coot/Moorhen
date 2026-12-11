@@ -25,13 +25,15 @@ export const SOURCE_XPID = "xpid";
 export const SOURCE_NEF = "nef";
 export const SOURCE_DEV_TEST = "dev-test";
 export const SOURCE_LIGAND_CONTACTS = "ligand-contacts";
-/** Vectors made by measuring between atoms (the measure shortcut): listed as "Measure". */
+/** Vectors made by measuring between atoms (the measure shortcut): listed as "Measure"; "Clear atom labels, measures and arrows" (c) removes them. */
 export const SOURCE_MEASURE = "measure";
+/** Arrows drawn between atoms with the arrow shortcut (v + click); "Clear atom labels, measures and arrows" (c) removes them too. */
+export const SOURCE_CLICKED_ARROW = "clicked-arrow";
 /** The arc drawn for the angle between the vectors selected in the Vectors panel: there while they are. */
 export const SOURCE_VECTOR_ANGLE = "vector-angle";
 /** A new 3D object being made in the objects editor: shown, but not kept until Apply. */
 export const SOURCE_DRAFT = "draft";
-/** Atom labels, made with the label shortcut (l + click) as annotations; "Clear atom labels" removes them. */
+/** Atom labels, made with the label shortcut (l + click) as annotations; "Clear atom labels, measures and arrows" (c) removes them. */
 export const SOURCE_ATOM_LABEL = "atom-label";
 
 /**

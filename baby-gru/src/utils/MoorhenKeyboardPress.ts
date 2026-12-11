@@ -287,7 +287,7 @@ export const moorhenKeyPress = (
     else if (action === 'clear_labels') {
         dispatch(triggerClearLabels(true))
         molecules.forEach(molecule => molecule.clearBuffersOfStyle('residueSelection'))
-        if (showShortcutToast) dispatch(enqueueSnackbar({ message:"Clear atom labels",  variant: "info"}))
+        if (showShortcutToast) dispatch(enqueueSnackbar({ message:"Clear atom labels, measures and arrows",  variant: "info"}))
     }
 
     else if (action === 'move_up') {

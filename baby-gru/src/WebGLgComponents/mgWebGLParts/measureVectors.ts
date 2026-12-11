@@ -4,7 +4,7 @@ import { setShownSidePanel } from "../../store/globalUISlice";
 import type { SidePanelIDs } from "../../components/panels/SidePanels/SidePanelList";
 import type { MoorhenVector } from "../../store/vectorsSlice";
 import { newVector } from "../../utils/vectorFactories";
-import { SOURCE_MEASURE, TAG_SOURCE } from "../../utils/tags";
+import { SOURCE_CLICKED_ARROW, SOURCE_MEASURE, TAG_SOURCE } from "../../utils/tags";
 
 /**
  * One end of a measurement: where it is, and - for an atom of a loaded molecule rather than a
@@ -33,6 +33,7 @@ const ARROW_STYLE: Partial<MoorhenVector> = {
     labelMode: "none",
     vectorColour: { r: 255, g: 140, b: 0 },
     radius: 0.07,
+    tags: { [TAG_SOURCE]: SOURCE_CLICKED_ARROW },
 };
 
 /** What the two-click shortcuts make: a measurement (m) or an arrow (v). */

@@ -8,7 +8,8 @@ import { buildBuffers, appendOtherData, } from '../../WebGLgComponents/buildBuff
 import { getVectorsBuffers } from '../../WebGLgComponents/vectorsDraw'
 import { getAnnotationLabels } from '../../WebGLgComponents/annotationsDraw'
 import { removeAnnotationsByTag } from '../../store/annotationsSlice'
-import { SOURCE_ATOM_LABEL, TAG_SOURCE } from '../../utils/tags'
+import { SOURCE_ATOM_LABEL, SOURCE_CLICKED_ARROW, SOURCE_MEASURE, TAG_SOURCE } from '../../utils/tags'
+import { removeVectorsByTag } from '../../store/vectorsSlice'
 import { getThreeDObjectsBuffers, getThreeDObjectsLabelBuffers } from '../../WebGLgComponents/threeDObjectsDraw'
 import { getGizmoBuffers } from '../../WebGLgComponents/gizmoDraw'
 import { currentRadius } from '../../utils/Representation/mapRepresentationData'
@@ -907,17 +908,21 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
 
     useEffect(() => {
         if (glRef !== null && typeof glRef !== 'function' && glRef.current) {
-            // A measure or arrow half made is let go; the measure vectors themselves stay, deleted
-            // from the Vectors panel.
+            // A measure or arrow half made is let go (the measures themselves go below).
             glRef.current.measureEnds = []
             glRef.current.measurePointsArray = []
             glRef.current.clearMeasureCylinderBuffers()
             glRef.current.drawScene()
         }
-        // The atom labels, which are annotations: only on a flip, as on mount there is nothing to
-        // clear, and a scene restored before the view mounted would lose its labels.
+        // The atom labels (annotations), the measures and the clicked arrows (vectors made with
+        // m / v + click): only on a flip, as on mount there is nothing to clear, and a scene restored
+        // before the view mounted would lose them. Vectors made in the panel stay.
         if (clearLabelsSwitchSeenRef.current !== clearLabelsSwitch) {
-            if (clearLabelsSwitchSeenRef.current !== null) dispatch(removeAnnotationsByTag({ [TAG_SOURCE]: SOURCE_ATOM_LABEL }))
+            if (clearLabelsSwitchSeenRef.current !== null) {
+                dispatch(removeAnnotationsByTag({ [TAG_SOURCE]: SOURCE_ATOM_LABEL }))
+                dispatch(removeVectorsByTag({ [TAG_SOURCE]: SOURCE_MEASURE }))
+                dispatch(removeVectorsByTag({ [TAG_SOURCE]: SOURCE_CLICKED_ARROW }))
+            }
             clearLabelsSwitchSeenRef.current = clearLabelsSwitch
         }
     }, [clearLabelsSwitch])
