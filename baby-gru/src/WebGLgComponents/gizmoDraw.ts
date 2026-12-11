@@ -4,7 +4,6 @@ import {
 import { IDENTITY_ORIENTATION, createMeshInstances } from './meshInstancing'
 import { ThreeDObject, centreOfObject, extentOfObject, hasOrientation } from '../store/threeDObjectsSlice'
 import { MOORHEN_GIZMO_TAG_KIND } from '../utils/enums'
-import { isTransient } from '../utils/tags'
 import { RootState } from '@/store'
 import { Store } from '@reduxjs/toolkit'
 import { selectMapRepresentation } from '../store/mapRepresentationsSlice'
@@ -229,11 +228,11 @@ export const handleTargetOf = (state: RootState): HandleTarget | null => {
     if (!object || object.locked || object.visible === false) {
         return null
     }
-    // Nor a draft (its editor sets where it is), nor one whose geometry is locked.
-    if (isTransient(object) || object.geometryLocked) {
+    // Nor one whose geometry is locked. A draft does, if asked: its editor takes the drag in.
+    if (object.geometryLocked) {
         return null
     }
-    return { kind: 'object', object, centre: centreOfObject(object), extent: extentOfObject(object), turnable: hasOrientation(object) }
+    return { kind: 'object', object, centre: centreOfObject(object), extent: extentOfObject(object), turnable: hasOrientation(object) || object.type === 'cylinder' || object.type === 'cone' }
 }
 
 /**

@@ -7,6 +7,7 @@ import type { RootState } from "../../store/MoorhenReduxStore";
 import { modalKeys } from "../../utils/enums";
 import { convertRemToPx, convertViewtoPx } from "../../utils/utils";
 import { MoorhenNumberInput, MoorhenSelect, MoorhenTextInput, MoorhenToggle } from "../inputs";
+import { POSITION_STEP } from "./Moorhen3DObjectsModal";
 import { MoorhenButton, MoorhenColourPicker } from "../inputs";
 import { MoorhenStack } from "../interface-base";
 import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/DraggableModalBase";
@@ -89,6 +90,7 @@ export const MoorhenVectors = (props: ObjectEditorProps = {}) => {
                         value={theVector[key]}
                         type="number"
                         label={`${axis}:`}
+                        buttonSteps={POSITION_STEP}
                         setValue={val => {
                             const n = Number(val);
                             if (Number.isFinite(n)) updateVector_({ [key]: n });

@@ -12,6 +12,8 @@ type MoorhenCoordinateInputProps = {
     /** One per box, shown as "x:" and so on. Defaults to x, y, z. */
     labels?: string[];
     decimalDigits?: number;
+    /** What the +/- buttons add or take away. Defaults to the last decimal shown (0.01 for 2 digits). */
+    step?: number;
     allowNegativeValues?: boolean;
     disabled?: boolean;
     /** Anything to go under the numbers, such as a "Current origin" button. */
@@ -40,6 +42,7 @@ export const MoorhenCoordinateInput = (props: MoorhenCoordinateInputProps) => {
                         type="number"
                         label={`${labels[i] ?? i}:`}
                         decimalDigits={decimalDigits}
+                        buttonSteps={props.step}
                         allowNegativeValues={allowNegativeValues}
                         disabled={disabled}
                         setValue={val => {

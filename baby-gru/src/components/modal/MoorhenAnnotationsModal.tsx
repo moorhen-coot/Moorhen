@@ -1,18 +1,24 @@
-import { useEffect, useRef, useState } from "react";
 import { useDispatch, useSelector, useStore } from "react-redux";
 import { v4 as uuidv4 } from "uuid";
+import { useEffect, useRef, useState } from "react";
 import type { RootState } from "../../store/MoorhenReduxStore";
-import { addAnnotation, annotationScreenOffsetOf, newAnnotation, removeAnnotationById, updateAnnotation } from "../../store/annotationsSlice";
+import {
+    addAnnotation,
+    annotationScreenOffsetOf,
+    newAnnotation,
+    removeAnnotationById,
+    updateAnnotation,
+} from "../../store/annotationsSlice";
 import type { AnnotationPositionMode, MoorhenAnnotation } from "../../store/annotationsSlice";
 import { modalKeys } from "../../utils/enums";
-import { convertRemToPx, convertViewtoPx } from "../../utils/utils";
 import { SOURCE_ATOM_LABEL, SOURCE_DRAFT, TAG_SOURCE } from "../../utils/tags";
+import { convertRemToPx, convertViewtoPx } from "../../utils/utils";
 import { MoorhenButton, MoorhenCoordinateInput, MoorhenNumberInput, MoorhenTextStyleEditor, MoorhenToggle } from "../inputs";
 import { MoorhenCidAndMoleculeSelect } from "../inputs/Cid/CidAndMoleculeSelect";
 import { MoorhenStack } from "../interface-base";
 import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/DraggableModalBase";
 import { MoorhenAnnotationsPanel } from "../panels/SidePanels/ObjectPanels";
-import type { ObjectEditorProps } from "./Moorhen3DObjectsModal";
+import { type ObjectEditorProps, POSITION_STEP } from "./Moorhen3DObjectsModal";
 
 /** Where an annotation is, in words: its selection, or its point. */
 export const annotationWhere = (annotation: MoorhenAnnotation): string =>
@@ -33,7 +39,8 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
     /** A new annotation, at the centre of the view so that it can be seen as soon as it is applied. */
     const freshAnnotation = (): MoorhenAnnotation => {
         const origin = store.getState().sceneSettings.origin;
-        return newAnnotation({ x: -origin[0], y: -origin[1], z: -origin[2], uniqueId: uuidv4() });
+        // 0 - x, not -x: no -0 at an origin of 0.
+        return newAnnotation({ x: 0 - origin[0], y: 0 - origin[1], z: 0 - origin[2], uniqueId: uuidv4() });
     };
 
     const [theAnnotation, setTheAnnotation] = useState<MoorhenAnnotation>(freshAnnotation);
@@ -43,10 +50,10 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
     const isNew = selectedOption === "new";
 
     /**
-     * A new annotation, until Apply, stays at the centre of the view as it moves - until it is put
-     * somewhere by hand in the position boxes.
+     * A new annotation, until Apply, stays at the centre of the view as it moves, while its "Follow
+     * the view centre" toggle is on: on for each new one, off once it is put somewhere by hand.
      */
-    const followsViewRef = useRef(true);
+    const [followsView, setFollowsView] = useState(true);
 
     const update = (changes: Partial<MoorhenAnnotation>) => {
         setTheAnnotation(prev => ({ ...prev, ...changes }));
@@ -54,7 +61,7 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
 
     const load = (id: string) => {
         if (id === "new") {
-            followsViewRef.current = true;
+            setFollowsView(true);
             setSelectedOption("new");
             setTheAnnotation(freshAnnotation());
             return;
@@ -131,10 +138,10 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
 
     const sceneOrigin = useSelector((state: RootState) => state.sceneSettings.origin);
     useEffect(() => {
-        if (!isNew || !followsViewRef.current) return;
+        if (!isNew || !followsView) return;
         const [x, y, z] = [0 - sceneOrigin[0], 0 - sceneOrigin[1], 0 - sceneOrigin[2]];
         setTheAnnotation(prev => (prev.x === x && prev.y === y && prev.z === z ? prev : { ...prev, x, y, z }));
-    }, [sceneOrigin, isNew]);
+    }, [sceneOrigin, isNew, followsView]);
 
     const handleApply = () => {
         if (isExisting) {
@@ -161,7 +168,7 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
 
     const currentOrigin = () => {
         const origin = store.getState().sceneSettings.origin;
-        update({ x: -origin[0], y: -origin[1], z: -origin[2] });
+        update({ x: 0 - origin[0], y: 0 - origin[1], z: 0 - origin[2] });
     };
 
     const locked = isExisting && !!theAnnotation.locked;
@@ -200,14 +207,22 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
             {theAnnotation.positionMode === "point" && (
                 <MoorhenCoordinateInput
                     value={[theAnnotation.x, theAnnotation.y, theAnnotation.z]}
+                    step={POSITION_STEP}
                     onChange={([x, y, z]) => {
-                        followsViewRef.current = false;
+                        setFollowsView(false);
                         update({ x, y, z });
                     }}
                 >
                     <MoorhenButton size="sm" onClick={currentOrigin} tooltip="Put the annotation at the centre of the view">
                         Current origin
                     </MoorhenButton>
+                    {isNew && (
+                        <MoorhenToggle
+                            label="Follow the view centre"
+                            checked={followsView}
+                            onChange={evt => setFollowsView(evt.target.checked)}
+                        />
+                    )}
                 </MoorhenCoordinateInput>
             )}
             <MoorhenStack card inputGrid>
@@ -222,7 +237,11 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
                     setValue={value => update({ screenOffsetDistance: value })}
                 />
                 <span>Always on top</span>
-                <MoorhenToggle label="" checked={!!theAnnotation.alwaysOnTop} onChange={evt => update({ alwaysOnTop: evt.target.checked })} />
+                <MoorhenToggle
+                    label=""
+                    checked={!!theAnnotation.alwaysOnTop}
+                    onChange={evt => update({ alwaysOnTop: evt.target.checked })}
+                />
             </MoorhenStack>
             <MoorhenStack direction="line">
                 {isExisting && (

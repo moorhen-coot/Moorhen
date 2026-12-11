@@ -12,10 +12,13 @@ import { setOrigin } from "../../store/sceneSettingsSlice";
 import {
     DEFAULT_WIREFRAME_RADIUS,
     addObject,
+    axisOfObject,
     centreOfObject,
     isWireframeableType,
+    orientationAlong,
     removeObjectById,
     updateObject,
+    withAxis,
     withOriginAt,
 } from "../../store/threeDObjectsSlice";
 import type {
@@ -102,6 +105,9 @@ import {
 import { MoorhenStack } from "../interface-base";
 import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/DraggableModalBase";
 import { Moorhen3DObjectsPanel } from "../panels/SidePanels/ObjectPanels";
+
+/** What a position's +/- buttons move it by, in Å. */
+export const POSITION_STEP = 0.05;
 
 const getOffsetRect = (elem: HTMLCanvasElement) => {
     const box = elem.getBoundingClientRect();
@@ -450,30 +456,31 @@ export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
     };
 
     /**
-     * A new object, until Apply, stays at the centre of the view as it moves - until it is put
-     * somewhere by hand in the position boxes. Not a path traced along a backbone, whose points
-     * are where its atoms are.
+     * A new object, until Apply, stays at the centre of the view as it moves, while its "Follow the
+     * view centre" toggle is on: on for each new object, off once it is put somewhere by hand in the
+     * position boxes, and back on (snapping it to the centre) when the user switches it on. Not a
+     * path traced along a backbone, whose points are where its atoms are.
      */
-    const followsViewRef = useRef(true);
+    const [followsView, setFollowsView] = useState(true);
     const sceneOrigin = useSelector((state: RootState) => state.sceneSettings.origin);
     useEffect(() => {
-        if (!objectNew || !followsViewRef.current) return;
+        if (!objectNew || !followsView) return;
         if (theObject.type === "path" && theObject.section_tags.length > 0) return;
         const [x, y, z] = viewCentre();
         if (theObject.origin[0] === x && theObject.origin[1] === y && theObject.origin[2] === z) return;
         moveToCurrentOrigin();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [sceneOrigin, objectNew]);
+    }, [sceneOrigin, objectNew, followsView]);
 
     // The coordinate boxes edit the object directly. The matching texts are kept in step because
     // Apply is still gated on positionText, and a later type change seeds from them.
     const setObjectOrigin = ([x, y, z]: number[]) => {
-        followsViewRef.current = false;
+        setFollowsView(false);
         setPositionText([x, y, z].join(","));
         updateTheObject({ x, y, z }, theObject.type);
     };
     const setObjectSecondPoint = ([x2, y2, z2]: number[]) => {
-        followsViewRef.current = false;
+        setFollowsView(false);
         setEndPositionText([x2, y2, z2].join(","));
         updateTheObject({ x2, y2, z2 }, theObject.type);
     };
@@ -677,6 +684,15 @@ export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
 
     const updateTheRotation = useCallback(({ orientation = undefined }) => {
         setObject(prev => {
+            // A cylinder or cone has no orientation of its own: turning it moves its far end.
+            const axis = axisOfObject(prev);
+            if (axis && orientation) {
+                const length = Math.hypot(...axis.to.map((c, i) => c - axis.from[i]));
+                const turned = withAxis(prev, orientation, length);
+                const far = axisOfObject(turned).to;
+                setEndPositionText(far.map(v => v.toFixed(3)).join(","));
+                return turned;
+            }
             return {
                 ...prev,
                 ...(orientation && { orientation }),
@@ -729,9 +745,18 @@ export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
             pendingSync.current = null;
         }
     };
+    /** The draft as this editor last put it in the store: anything else there was a handle drag. */
+    const lastDraftRef = useRef<ThreeDObject | null>(null);
+    /** The object last taken in from a handle drag on the draft. */
+    const takenFromDraftRef = useRef<ThreeDObject | null>(null);
     const dropDraft = () => {
-        if (draftIdRef.current) dispatch(removeObjectById(draftIdRef.current));
+        if (draftIdRef.current) {
+            // Its handles go with it.
+            if (store.getState().generalStates.selectedThreeDObjectId === draftIdRef.current) dispatch(setSelectedThreeDObject(null));
+            dispatch(removeObjectById(draftIdRef.current));
+        }
         draftIdRef.current = null;
+        lastDraftRef.current = null;
     };
     /** Apply on a new object: its draft, as it is now in the dialog, becomes an object of the scene. */
     const keepDraft = () => {
@@ -754,12 +779,17 @@ export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
     useEffect(() => {
         if (objectNew) {
             cancelPendingSync();
+            // Taken in from a handle drag: the store has it already, and sending it back a frame
+            // later could put an older drag position over a newer one.
+            if (theObject === takenFromDraftRef.current) return;
             pendingSync.current = requestAnimationFrame(() => {
                 pendingSync.current = null;
                 const draft = { ...theObject, tags: { ...theObject.tags, [TAG_SOURCE]: SOURCE_DRAFT } };
+                lastDraftRef.current = draft;
                 if (draftIdRef.current === theObject.uniqueId) dispatch(updateObject(draft));
                 else {
                     dropDraft();
+                    lastDraftRef.current = draft;
                     dispatch(addObject(draft));
                     draftIdRef.current = theObject.uniqueId;
                 }
@@ -799,7 +829,20 @@ export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
      * object back to where it used to be.
      */
     useEffect(() => {
-        if (objectNew) return;
+        if (objectNew) {
+            // The draft moved by its handles: taken in (without its draft tag, which only the store
+            // copy carries), and placed by hand, so no longer following the view.
+            const draft = draftIdRef.current ? threeDObjects.find(obj => obj.uniqueId === draftIdRef.current) : undefined;
+            if (!draft || !lastDraftRef.current || draft === lastDraftRef.current) return;
+            const taken = { ...draft, tags: theObject.tags } as ThreeDObject;
+            lastDraftRef.current = draft;
+            takenFromDraftRef.current = taken;
+            setFollowsView(false);
+            setObject(taken);
+            seedTextsFromObject(taken);
+            seedRotationFromObject(taken);
+            return;
+        }
         const stored = threeDObjects.find(obj => obj.uniqueId === theObject.uniqueId);
         if (!stored || stored === theObject || stored === lastPublishedRef.current) return;
         lastPublishedRef.current = stored;
@@ -840,8 +883,10 @@ export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
      * goes on showing the orientation the object used to have.
      */
     const seedRotationFromObject = (obj: ThreeDObject) => {
-        if (!("orientation" in obj)) return;
-        const m4 = obj.orientation;
+        const axis = axisOfObject(obj);
+        if (!("orientation" in obj) && !axis) return;
+        // A cylinder or cone is shown turned along its axis, from its origin to its far end.
+        const m4 = "orientation" in obj ? obj.orientation : orientationAlong(axis.from, axis.to);
         const m3 = [m4[0], m4[1], m4[2], m4[4], m4[5], m4[6], m4[8], m4[9], m4[10]];
         const q = quat4.create();
         quat4.fromMat3(q, m3);
@@ -1024,7 +1069,7 @@ export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
     const handleObjectChange = (evt: React.ChangeEvent<HTMLSelectElement>) => {
         if (evt.target.value === "new") {
             const fresh = newObjectAtViewCentre();
-            followsViewRef.current = true;
+            setFollowsView(true);
             setObjectNew(true);
             setSelectedOption("new");
             setPositionText(originText(fresh));
@@ -1237,6 +1282,8 @@ export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
     // offered. The rest stays mounted, hidden: the rotation canvas sets itself
     // up once, on mount.
     const fixedGeometry = !objectNew && !!theObject.geometryLocked;
+    /** A cylinder's or cone's two ends, for its Length. */
+    const objectAxis = axisOfObject(theObject);
 
     return (
         <>
@@ -1288,6 +1335,7 @@ export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
                 <MoorhenCoordinateInput
                     title={drawMode === "cylinder" ? "Start" : drawMode === "cone" ? "Base" : "Position"}
                     value={theObject.origin}
+                    step={POSITION_STEP}
                     onChange={setObjectOrigin}
                 >
                     <MoorhenButton
@@ -1298,11 +1346,20 @@ export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
                     >
                         Current origin
                     </MoorhenButton>
+                    {objectNew && !(theObject.type === "path" && theObject.section_tags.length > 0) && (
+                        <MoorhenToggle
+                            label="Follow the view centre"
+                            checked={followsView}
+                            onChange={evt => setFollowsView(evt.target.checked)}
+                        />
+                    )}
                 </MoorhenCoordinateInput>
                 {theObject.type === "cylinder" && (
-                    <MoorhenCoordinateInput title="End" value={theObject.end} onChange={setObjectSecondPoint} />
+                    <MoorhenCoordinateInput title="End" value={theObject.end} step={POSITION_STEP} onChange={setObjectSecondPoint} />
                 )}
-                {theObject.type === "cone" && <MoorhenCoordinateInput title="Top" value={theObject.top} onChange={setObjectSecondPoint} />}
+                {theObject.type === "cone" && (
+                    <MoorhenCoordinateInput title="Top" value={theObject.top} step={POSITION_STEP} onChange={setObjectSecondPoint} />
+                )}
                 {theObject.type === "plane" && (
                     <MoorhenCoordinateInput
                         title="Size"
@@ -1347,6 +1404,7 @@ export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
                                         key={`point-${i}`}
                                         title={`Point ${i + 1}`}
                                         value={theObject.points.slice(3 * i, 3 * i + 3)}
+                                        step={POSITION_STEP}
                                         onChange={xyz => {
                                             if (theObject.type !== "path") return;
                                             const points = [...theObject.points];
@@ -1408,6 +1466,29 @@ export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
                                 decimalDigits: 2,
                             })}
                         </>
+                    )}
+                    {objectAxis && (
+                        // Its size along its axis, as the oriented shapes' height: the far end moves.
+                        <MoorhenNumberInput
+                            label="Length"
+                            type="number"
+                            value={Math.hypot(...objectAxis.to.map((c, i) => c - objectAxis.from[i]))}
+                            buttonSteps={0.1}
+                            decimalDigits={2}
+                            allowNegativeValues={false}
+                            setValue={value => {
+                                const length = Number(value);
+                                if (!Number.isFinite(length) || length <= 0) return;
+                                const turned = withAxis(theObject, orientationAlong(objectAxis.from, objectAxis.to), length);
+                                setFollowsView(false);
+                                setObject(turned);
+                                setEndPositionText(
+                                    axisOfObject(turned)
+                                        .to.map(v => v.toFixed(3))
+                                        .join(",")
+                                );
+                            }}
+                        />
                     )}
                     {(drawMode === "pyramid" || drawMode === "prism") && (
                         <>
@@ -1551,14 +1632,16 @@ export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
                         drawMode === "frustum" ||
                         drawMode === "flatfrustum" ||
                         drawMode === "prism" ||
-                        drawMode === "pyramid") && (
+                        drawMode === "pyramid" ||
+                        drawMode === "cylinder" ||
+                        drawMode === "cone") && (
                         <>
                             <span>Orientation</span>
                             <canvas ref={canvasRef} width={120} height={120}></canvas>
                         </>
                     )}
                     {!fixedGeometry && colourRow}
-                    {!objectNew && (
+                    {(!objectNew || draftIdRef.current) && (
                         <MoorhenStack direction="line">
                             <MoorhenToggle
                                 label="Show object handles"

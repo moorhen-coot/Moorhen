@@ -155,6 +155,23 @@ describe("annotations panel", () => {
         expect(store.getState().annotations.annotationsList[0].x).toBe(7);
     });
 
+    test("following the view centre is a toggle: off, the draft stays; on again, it snaps back", () => {
+        const { store } = renderEditor();
+        const follow = () => screen.getByLabelText("Follow the view centre") as HTMLInputElement;
+        expect(follow().checked).toBe(true);
+        act(() => {
+            fireEvent.click(follow());
+        });
+        act(() => {
+            store.dispatch(setOrigin([-4, -5, -6]));
+        });
+        expect(store.getState().annotations.annotationsList[0]).toMatchObject({ x: 0, y: 0, z: 0 });
+        act(() => {
+            fireEvent.click(follow());
+        });
+        expect(store.getState().annotations.annotationsList[0]).toMatchObject({ x: 4, y: 5, z: 6 });
+    });
+
     test("the panel does not list a draft", () => {
         const store = createMoorhenStore();
         store.dispatch(addAnnotation(newAnnotation({ text: "half made", tags: { source: "draft" } })));

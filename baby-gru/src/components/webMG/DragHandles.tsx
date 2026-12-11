@@ -12,6 +12,7 @@ import {
     distanceAlongAxis,
     pointOnPlane,
     rotatedOrientation,
+    rotatedPointAbout,
     shortestAngleBetween,
 } from "../../utils/handleDrag";
 
@@ -198,6 +199,18 @@ export const DragHandles = () => {
                 const now = pointOnPlane(drag.centre, drag.planeNormal, front, back);
                 if (!now) return;
                 moveBy(now.map((c, i) => c - drag.startHit[i]));
+            }
+
+            // A cylinder or cone, stored by its two ends, turns by both ends turning about its centre.
+            if (action === "rotate" && drag.startAngle !== null && !drag.orientation && drag.farPoint && target.kind === "object") {
+                const now = angleAboutAxis(drag.centre, axis, referenceFor(axis), front, back);
+                if (now === null) return;
+                const angle = shortestAngleBetween(drag.startAngle, now);
+                const origin = rotatedPointAbout(drag.origin, drag.centre, axis, angle);
+                const far = rotatedPointAbout(drag.farPoint, drag.centre, axis, angle);
+                const object = target.object;
+                if (object.type === "cylinder") publish(updateObject({ ...object, origin, end: far }));
+                else if (object.type === "cone") publish(updateObject({ ...object, origin, top: far }));
             }
 
             if (action === "rotate" && drag.startAngle !== null && drag.orientation) {

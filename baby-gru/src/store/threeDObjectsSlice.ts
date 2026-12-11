@@ -534,6 +534,43 @@ export const meshParts = (obj: MeshObject): MeshPart[] => {
     }];
 };
 
+/**
+ * A cylinder's or cone's axis: from its origin to its far end (`end`, `top`). Null for the other
+ * shapes, which are turned by `orientation` instead.
+ */
+export const axisOfObject = (obj: ThreeDObject): { from: Position3D; to: Position3D } | null =>
+    obj.type === "cylinder" ? { from: obj.origin, to: obj.end } : obj.type === "cone" ? { from: obj.origin, to: obj.top } : null;
+
+/**
+ * An orientation whose z axis points from `from` to `to`: how a cylinder or cone, stored by its two
+ * ends, is shown and turned like the shapes that have an orientation. Its turn about that axis is
+ * arbitrary (a round shape looks the same), but fixed for a given axis.
+ */
+export const orientationAlong = (from: Position3D, to: Position3D): Matrix4x4 => {
+    const d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    const length = Math.hypot(d[0], d[1], d[2]);
+    if (length === 0) return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    const z = d.map(c => c / length);
+    const helper = Math.abs(z[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const cross = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const yRaw = cross(z, helper);
+    const yLength = Math.hypot(yRaw[0], yRaw[1], yRaw[2]);
+    const y = yRaw.map(c => c / yLength);
+    const x = cross(y, z);
+    return [x[0], x[1], x[2], 0, y[0], y[1], y[2], 0, z[0], z[1], z[2], 0, 0, 0, 0, 1];
+};
+
+/**
+ * A cylinder or cone with its far end put `length` along the z axis of `orientation` from its
+ * origin: turning or resizing one as the oriented shapes are. Other shapes come back unchanged.
+ */
+export const withAxis = <T extends ThreeDObject>(obj: T, orientation: number[], length: number): T => {
+    const far: Position3D = [0, 1, 2].map(i => obj.origin[i] + length * orientation[8 + i]) as Position3D;
+    if (obj.type === "cylinder") return { ...obj, end: far };
+    if (obj.type === "cone") return { ...obj, top: far };
+    return obj;
+};
+
 export const centreOfObject = (obj: ThreeDObject): [number, number, number] => {
     const midpoint = (a: number[], b: number[]): [number, number, number] =>
         [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
