@@ -41,7 +41,6 @@ export const RandomJiggleBlur = () => {
 
         await moorhenInstance.workerCommand.fit_to_map_by_random_jiggle_with_blur_using_cid(selectedMolNo, selectedMap, cid, bFactor, noTrials, scaleFactor);
 
-        selectedMolecule.setAtomsDirty(true);
         await selectedMolecule.redraw();
     }, [moorhenInstance, molecules, residueSelection, selectedMolNo, selectedMap, cid, bFactor, noTrials, scaleFactor]);
 

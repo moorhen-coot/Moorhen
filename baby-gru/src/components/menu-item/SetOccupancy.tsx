@@ -82,7 +82,6 @@ export const SetOccupancy = () => {
         if (isValid) {
             await selectedMolecule.moorhenInstance.workerCommand.set_occupancy(selectedMolecule.molNo, cid, occupancy);
             dispatch(triggerUpdate(selectedMolecule.molNo));
-            selectedMolecule.setAtomsDirty(true);
             await selectedMolecule.redraw();
             dispatch(triggerRedrawEnv(true));
             document.body.click();

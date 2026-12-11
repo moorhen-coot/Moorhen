@@ -17,11 +17,10 @@ import { setShownControl, RootState, enqueueSnackbar  } from '@/store';
 import { MoorhenInstance } from '@/InstanceManager';
 
 const apresEdit = (molecule: moorhen.Molecule, moorhenInstance: MoorhenInstance ) => {
-    molecule.setAtomsDirty(true)
+    molecule.markAtomsChanged()
     molecule.redraw()
     moorhenInstance.dispatch( setHoveredAtom({ molecule: null, cid: null,  atomInfo: null }) )
     moorhenInstance.dispatch( triggerUpdate(molecule.molNo) )
-    moorhenInstance.triggerMoleculeChanged(molecule.uniqueId, "refine");
 }
 
 

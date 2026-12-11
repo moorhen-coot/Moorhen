@@ -154,7 +154,6 @@ export const MoorhenMutateButton = (props: ContextButtonProps) => {
                     }
                 },
             }}
-            onExit={() => moorhenInstance.triggerMoleculeChanged(props.selectedMolecule.uniqueId, "modify")}
             {...props}
         />
     );

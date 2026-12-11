@@ -43,7 +43,6 @@ export const ModelTrajectory = () => {
         const singleStepPercent = 1 / stepPercent;
 
         for (const iMolecule of multiModelMolecules) {
-            iMolecule.setAtomsDirty(true);
             await iMolecule.updateAtoms();
             representation.setParentMolecule(iMolecule);
             representation.colourRules = molecule.defaultColourRules;

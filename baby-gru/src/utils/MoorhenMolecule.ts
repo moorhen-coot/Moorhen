@@ -41,10 +41,20 @@ import { CommandCentre, CootCommandError } from "@/InstanceManager/CommandCentre
 import type { WorkerWrapper } from "@/InstanceManager/CommandCentre/WorkerWrapper";
 import type { WorkerCommandOptions } from "@/InstanceManager/CommandCentre/WorkerQueue";
 import { LatestRun } from "@/InstanceManager/CommandCentre/LatestRun";
+import { MoleculeRevisions } from "@/InstanceManager/MoleculeRevisions";
 import { CommandSquashedError } from "@/InstanceManager/CommandCentre/CootCommandError";
 import { fetchMonomerDictionary } from "./monomerLibrary";
 import { queueMoleculeRecord, queuedMoleculeRecord } from "./moleculeRecords";
-import { ALL_MOLECULES, findLoadedDictionary, readDictionary, splitDictionary } from "./dictionaries";
+import {
+    ALL_MOLECULES,
+    findLoadedDictionary,
+    flushDictionaryRecords,
+    isReadForEveryMolecule,
+    readDictionary,
+    splitDictionary,
+} from "./dictionaries";
+import type { LoadedDictionary } from "@/store/dictionariesSlice";
+import { version as moorhenVersion } from "../version";
 import { symmetryOperatorCode } from "./symmetryOperatorCode";
 
 export type ResidueInfo = {
@@ -112,10 +122,18 @@ export const FIT_CORRELATION_KEY = "Fit correlation";
 export const FIT_CLUSTER_VOLUME_KEY = "Fitted density volume";
 
 /**
+ * The record of a structure: a gemmi structure holding models (chains, residues, atoms), with the cell and space
+ * group, the links and the cis peptides, and no metadata. What `MoorhenMolecule.editStructureRecord` hands out and
+ * takes back.
+ */
+export type GemmiStructureRecord = gemmi.Structure;
+
+/**
  * Represents a molecule
  * @property {string} name - The name assigned to this molecule instance
  * @property {number} molNo - The imol assigned to this molecule instance
- * @property {boolean} atomsDirty - Whether the cached atoms are outdated
+ * @property {boolean} gemmiStructureStale - Whether the gemmi structure is older than the molecule's atoms
+ * @property {number} revision - Raised each time the atoms are changed
  * @property {boolean} symmetryOn - Whether the symmetry is currently being displayed
  * @property {object} sequences - List of sequences present in the molecule
  * @property {object} gemmiStructure - Object representation of the cached gemmi structure for this molecule
@@ -155,12 +173,21 @@ export class MoorhenMolecule {
     atomCount: number;
     moorhenInstance: MoorhenInstance;
     commandCentre: CommandCentre;
-    atomsDirty: boolean;
     name: string;
-    molNo: number | null;
+    private _molNo: number | null = null;
+    /** Revisions for a molecule whose instance keeps none (a stand-in instance in a test) */
+    private ownRevisions: MoleculeRevisions<MoorhenMolecule> | null = null;
     gemmiStructure: gemmi.Structure;
     private _numberOfModels: number;
     gemmiDocument: gemmi.cifDocument;
+    /**
+     * The {@link revision} at which the structure and its document were read from a file. At another revision the
+     * atoms have changed since, and the file written says so ({@link writeStructure}). It follows the revision
+     * over changes that changed nothing ({@link updateAtoms}): the structure is then still the file's.
+     */
+    private fileRevision = 0;
+    /** The revision of an edited structure the worker could not read ({@link sendGemmiStructureToWorker}) */
+    private workerRefusedRevision: number | null = null;
     sequences: Sequence[];
     representations: moorhen.MoleculeRepresentation[];
     ligands: LigandInfo[];
@@ -238,7 +265,6 @@ export class MoorhenMolecule {
         this.store = moorhenInstance.store;
         this.commandCentre = moorhenInstance.commandCentre;
         this.monomerLibraryPath = moorhenInstance.paths.monomerLibraryPath;
-        this.atomsDirty = true;
         this.name = "unnamed";
         this.molNo = null;
         this.coordsFormat = null;
@@ -337,6 +363,198 @@ export class MoorhenMolecule {
         return this.moorhenInstance.workerCommand;
     }
 
+    /** Where the revisions of the instance's molecules are kept */
+    private get revisions(): MoleculeRevisions<MoorhenMolecule> {
+        return this.moorhenInstance?.moleculeRevisions ?? (this.ownRevisions ??= new MoleculeRevisions<MoorhenMolecule>());
+    }
+
+    /** The number of this molecule in the worker; null until the worker has read it */
+    get molNo(): number | null {
+        return this._molNo;
+    }
+
+    set molNo(molNo: number | null) {
+        this._molNo = molNo;
+        // From now on, what worker commands change under this number is this molecule, and the worker's copy is
+        // at the molecule's revision (-1: a file the worker could not read)
+        if (typeof molNo === "number" && molNo >= 0) {
+            this.revisions.bind(molNo, this);
+        } else {
+            this.revisions.unbind(this);
+        }
+    }
+
+    /**
+     * The revision of this molecule's atoms: 0 when the molecule is made, raised by one each time its atoms change.
+     * Worker commands sent through `moorhenInstance.workerCommand` raise it themselves (they report the molecules
+     * they change), and so does {@link editStructureRecord}.
+     *
+     * The atoms exist twice, in the worker and as the gemmi structure. A change is made in one, and the other is
+     * stale ({@link gemmiStructureStale}, {@link workerCopyStale}) until it is brought up to date, which happens
+     * by itself: the gemmi structure is given the worker's atoms when it is needed, the worker is sent the structure ahead of
+     * its next command.
+     */
+    get revision(): number {
+        return this.revisions.get(this);
+    }
+
+    /**
+     * Whether the gemmi structure (and what is cached from it) is older than the molecule's atoms: read at another
+     * {@link revision}, or never read. {@link updateAtoms} reads it again.
+     */
+    get gemmiStructureStale(): boolean {
+        return this.revisions.isStale(this, "gemmi");
+    }
+
+    /**
+     * Whether the worker's copy of the atoms is older than the molecule's: the gemmi structure was edited
+     * ({@link editStructureRecord}) and no worker command was sent since. The structure is sent ahead of the next one.
+     */
+    get workerCopyStale(): boolean {
+        return this.revisions.isStale(this, "worker");
+    }
+
+    /**
+     * The molecule's atoms changed in the worker without the worker queue knowing: raises its {@link revision}, so
+     * the gemmi structure is stale and the next redraw fetches new bonds.
+     *
+     * Not needed after a command sent through `moorhenInstance.workerCommand`: those report the molecules they
+     * change. For the command centre called directly, or a command run with the generic `command` without
+     * `changesMolecules`. To change the atoms on the main thread, use {@link editStructureRecord}.
+     * @returns The new revision
+     */
+    markAtomsChanged(): number {
+        return this.revisions.recordChange(this, "worker");
+    }
+
+    /**
+     * The gemmi structure was just made from the molecule's current atoms (e.g. parsed from the text the worker is
+     * given), so it does not need reading again.
+     */
+    markGemmiStructureCurrent(): void {
+        this.revisions.markCurrent(this, "gemmi");
+    }
+
+    /**
+     * Change the molecule's atoms on the main thread. `edit` is given the structure record: a gemmi structure
+     * holding this molecule's models (with its cell and space group, its links and cis peptides) and none of its
+     * metadata. It changes the record in place or returns another one, and only the record is put back into the
+     * molecule's gemmi structure: an edit cannot reach the metadata, which stays as the file had it
+     * (.roadmaps/structure-record.md). Residues that are still there keep their entity, subchain and
+     * `label_seq_id`; new ones are given them.
+     *
+     * Raises the {@link revision}; the worker is sent the record ahead of its next command, or by the instance once
+     * its queue has nothing to do (MoorhenInstance.catchUp), so several edits in a row cost one transfer. The
+     * molecule's sequences and ligands are read again. Those who listen for molecule changes are told once the
+     * worker has the record too.
+     *
+     * Waits for the worker to have replied to everything queued, so that no command changes the worker's copy of
+     * the atoms meanwhile. `edit` runs without interruption (it cannot be async); if it throws, the molecule is
+     * left as it was.
+     */
+    async editStructureRecord(edit: (record: GemmiStructureRecord) => GemmiStructureRecord | void): Promise<void> {
+        const queue = this.moorhenInstance?.workerCommand;
+        // Until the structure is the molecule's atoms and nothing is on its way that could change them
+        for (;;) {
+            if (this.gemmiStructureStale) {
+                if (typeof this.molNo !== "number" || this.molNo < 0) {
+                    throw new Error(`Molecule ${this.name} has no structure to edit`);
+                }
+                await this.updateAtoms();
+            } else if (queue && !queue.idle) {
+                await queue.whenIdle();
+            } else {
+                break;
+            }
+        }
+        if (!this.gemmiStructure || this.gemmiStructure.isDeleted()) {
+            throw new Error(`Molecule ${this.name} has no structure to edit`);
+        }
+        const record: GemmiStructureRecord = window.gemmiModule.structure_record(this.gemmiStructure);
+        let edited: GemmiStructureRecord = record;
+        let changed: boolean;
+        try {
+            edited = edit(record) || record;
+            changed = this.putStructureRecord(edited, false);
+        } finally {
+            if (edited !== record && !edited.isDeleted()) edited.delete();
+            if (!record.isDeleted()) record.delete();
+        }
+        // An edit that left the record as it was is no change
+        if (changed) this.revisions.recordChange(this, "gemmi");
+    }
+
+    /**
+     * Put the record of `incoming` (its models, links and cis peptides) into this molecule's gemmi structure, whose
+     * metadata stays: see `replace_structure_record` (wasm_src/gemmi-wrappers-helpers.h). Then what is read from
+     * the structure (sequences, ligands) is read again.
+     * @param askWorker - Whether the worker has these atoms, and can be asked about their dictionaries
+     * @returns Whether anything was replaced: false when the incoming record is the one the structure has (the
+     * serial numbers of the atoms aside), and the structure and what was read from it are then left as they are
+     */
+    private putStructureRecord(incoming: gemmi.Structure, askWorker: boolean): boolean {
+        if (!window.gemmiModule.replace_structure_record(this.gemmiStructure, incoming)) return false;
+        this.cachedGemmiAtoms = null;
+        this.cachedPrivateerValidation = null;
+        this.cachedPrivateerCremerPopleParameters = null;
+        this.parseSequences();
+        void this.updateLigands(askWorker);
+        return true;
+    }
+
+    /**
+     * Give the worker the gemmi structure, when its copy is stale ({@link workerCopyStale}): queued as a worker
+     * command, in the format the molecule was read in. Called before any worker command is queued
+     * (MoorhenInstance); nothing else needs to call it.
+     *
+     * The whole structure, not its record alone: the worker orders the chains by the first line that names each,
+     * which in a PDB file is a header line (SEQRES, DBREF, HELIX), so without the header the chains change
+     * order; and the header panel still reads the worker's copy.
+     * @returns Once the worker has the structure; logs if it could not read it
+     */
+    async sendGemmiStructureToWorker(): Promise<void> {
+        if (!this.workerCopyStale) return;
+        if (!this.gemmiStructure || this.gemmiStructure.isDeleted()) {
+            console.warn(`Molecule ${this.name}: the edited structure is gone before the worker was given it`);
+            this.revisions.markCurrent(this, "worker");
+            return;
+        }
+        const revision = this.revision;
+        // Refused already: not sent again until the structure changes
+        if (this.workerRefusedRevision === revision) return;
+        try {
+            const text =
+                this.coordsFormat === "mmcif"
+                    ? window.gemmiModule.get_mmcif_string_from_gemmi_struct(this.gemmiStructure)
+                    : window.gemmiModule.get_pdb_string_from_gemmi_struct(this.gemmiStructure);
+            // Now, not on the reply: the command is queued ahead of whatever follows, so the worker's copy is at
+            // this revision for every command queued from here on
+            this.revisions.sentToWorker(this, revision);
+            // The generic command: the typed one reports a change, and this is the worker catching up with one
+            await this.workerCommand.command({
+                command: "replace_molecule_by_model_from_string",
+                commandArgs: [this.molNo, text],
+                returnType: "status",
+            });
+            // Both copies have the edit: those who listen for molecule changes are told
+            this.revisions.workerAnswered(this, revision);
+            void this.refreshMissingDictionaries();
+        } catch (err) {
+            console.error(`Molecule ${this.name}: the worker could not read the edited structure`, err);
+            // The worker still has the atoms from before the edit, and is not said to have these: its copy is at
+            // the revision before, unless a command has changed its atoms since
+            this.workerRefusedRevision = revision;
+            if (this.revision === revision) this.revisions.markCurrent(this, "worker", revision - 1);
+            this.revisions.workerAnswered(this, revision);
+            this.store.dispatch(
+                enqueueSnackbar({
+                    message: `The change made to ${this.name} could not be given to Coot: its commands still run on the atoms from before`,
+                    variant: "warning",
+                })
+            );
+        }
+    }
+
     private _symmetryRun: LatestRun | null = null;
 
     /**
@@ -375,15 +593,79 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Replace the current molecule some file contents
+     * Replace the current molecule with the contents of another file, whole: its atoms in the worker, and the
+     * structure and document that hold what the file says beside them
      * @param {string} coordData - The coord data for new model
      */
     async replaceModelWithCoordData(coordData: string): Promise<void> {
-        // Rejects with a CootCommandError if Coot cannot read it
-        await this.workerCommand.replace_molecule_by_model_from_string(this.molNo, coordData);
-        this.atomsDirty = true;
-        // as these call are often chained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "new"));
+        // The file is exchanged whole, not its atoms alone: the structure and the document are read from the new
+        // text, as at load, so that what the molecule writes is the new file and not the new atoms in the old one.
+        // Before the worker is given the text: the backup that journaling the command can make is then written
+        // from the new file already. The old ones are kept until the worker has accepted it.
+        // Once the worker has nothing left to do: a command still on its way would change the atoms of the old
+        // file after the new one is in place, and the revision the new file is at would not be the next one
+        const queue = this.moorhenInstance?.workerCommand;
+        while (queue && !queue.idle) await queue.whenIdle();
+        const previous = {
+            structure: this.gemmiStructure,
+            document: this.gemmiDocument,
+            coordsFormat: this.coordsFormat,
+            fileRevision: this.fileRevision,
+            gemmiRevision: this.revisions.revisionOf(this, "gemmi"),
+        };
+        this.gemmiStructure = null;
+        this.gemmiDocument = null;
+        try {
+            this.gemmiDocument = readGemmiCifDocument(coordData);
+        } catch (err) {
+            // Not CIF: a PDB file
+        }
+        this.coordsFormat = this.gemmiDocument ? "mmcif" : "pdb";
+        try {
+            await this.updateGemmiStructure(coordData);
+        } catch (err) {
+            // As at load: Coot may read what gemmi cannot. The structure is then made from the worker's text
+            console.warn(`Replacing ${this.name}: gemmi could not read the new coordinates`, err);
+        }
+        // An edit of the old structure the worker was not given yet is of no use to it now. Sent, not current: the
+        // new file is what the worker is given for it, and there is nothing to tell of the edit by itself
+        if (this.workerCopyStale) this.revisions.sentToWorker(this);
+        // The revision the command raises the molecule to is the one of this file
+        this.fileRevision = this.revision + 1;
+        // The structure is the new file's from here on, and no revision of the molecule's atoms until the worker
+        // has taken the text: whoever reads the atoms meanwhile (a backup made as the command is journalled)
+        // reads them from the worker, and is not to conclude that nothing changed
+        this.revisions.gemmiStructureExchanged(this);
+        try {
+            // Rejects with a CootCommandError if Coot cannot read it
+            await this.workerCommand.replace_molecule_by_model_from_string(this.molNo, coordData);
+        } catch (err) {
+            // The molecule is as it was
+            this.freeGemmiStructure();
+            this.freeGemmiDocument();
+            this.gemmiStructure = previous.structure;
+            this.gemmiDocument = previous.document;
+            this.coordsFormat = previous.coordsFormat;
+            this.fileRevision = previous.fileRevision;
+            this.cachedGemmiAtoms = null;
+            if (this.gemmiStructure && !this.gemmiStructure.isDeleted()) {
+                if (previous.gemmiRevision !== null) this.revisions.markCurrent(this, "gemmi", previous.gemmiRevision);
+                this.parseSequences();
+                void this.updateLigands();
+            }
+            throw err;
+        }
+        if (previous.structure && !previous.structure.isDeleted()) previous.structure.delete();
+        if (previous.document && !previous.document.isDeleted()) previous.document.delete();
+        // As at load: the structure was read from the text the worker has just taken, and is at the revision that
+        // made. Said here, not found by reading the atoms back: they would be found to be the ones the structure
+        // has, which is what a change that changed nothing looks like
+        if (this.gemmiStructure && !this.gemmiStructure.isDeleted()) this.markGemmiStructureCurrent();
+        await this.readDictionariesOfFileOrWarn();
+        // What the worker says of the atoms, asked again now that it has the new ones: the structure asked as it
+        // was read, which the worker answered for the old file
+        void this.refreshMissingDictionaries();
+        await this.checkHasGlycans();
         await this.redraw();
     }
 
@@ -818,7 +1100,9 @@ export class MoorhenMolecule {
         } else {
             await this.workerCommand.close_molecule(this.molNo, { journal: doJournal });
         }
+        this.revisions.unbind(this);
         this.freeGemmiStructure();
+        this.freeGemmiDocument();
     }
 
     /**
@@ -827,7 +1111,9 @@ export class MoorhenMolecule {
      */
     forget(): void {
         this.closeRecord();
+        this.revisions.unbind(this);
         this.freeGemmiStructure();
+        this.freeGemmiDocument();
     }
 
     /**
@@ -844,6 +1130,14 @@ export class MoorhenMolecule {
             this.gemmiStructure.delete();
         }
         this.gemmiStructure = null;
+    }
+
+    /** Free the document the molecule was read from and drop the reference to it, as {@link freeGemmiStructure} */
+    private freeGemmiDocument(): void {
+        if (this.gemmiDocument && !this.gemmiDocument.isDeleted()) {
+            this.gemmiDocument.delete();
+        }
+        this.gemmiDocument = null;
     }
 
     /** No more record for this molecule, and none written back by a refresh still in flight */
@@ -888,21 +1182,33 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Copy molecule into a new instance
+     * Copy molecule into a new instance. The copy is read from the file {@link writeStructureForSession} gives,
+     * so it has what this molecule's file said beside the atoms, and is written with it in turn.
      * @returns {moorhen.Molecule} New molecule instance
      */
     async copyMolecule(doRedraw: boolean = true): Promise<moorhen.Molecule> {
         const state = this.store.getState();
         const useGemmi = state.generalStates.useGemmi;
         await this.workerCommand.set_use_gemmi(useGemmi);
-        const coordString = await this.getAtoms();
+        const { text: coordString, written } = await this.writeStructureForSession();
         const newMolecule = new MoorhenMolecule(this.moorhenInstance);
         newMolecule.name = `${this.name}-copy`;
 
+        if (written) {
+            // The copy's own structure and document, from the text the worker is given: as when a file is loaded
+            try {
+                await newMolecule.updateGemmiStructure(coordString);
+                newMolecule.markGemmiStructureCurrent();
+            } catch (err) {
+                console.warn(`Copy of ${this.name}: its structure will be read from the worker`, err);
+            }
+        }
         const readResult = await this.workerCommand.read_coords_string(coordString, newMolecule.name);
         newMolecule.molNo = readResult.first;
 
         await this.transferMetaData(newMolecule);
+        // The format of the text the copy was read from, not of the file this molecule was
+        newMolecule.coordsFormat = readResult.second as moorhen.coorFormats;
         await newMolecule.fetchDefaultColourRules();
         if (doRedraw) {
             await newMolecule.fetchIfDirtyAndDraw("CBs");
@@ -929,7 +1235,6 @@ export class MoorhenMolecule {
         await this.transferMetaData(newMolecule);
         await newMolecule.fetchDefaultColourRules();
         if (doRecentre) {
-            newMolecule.setAtomsDirty(true);
             await newMolecule.fetchIfDirtyAndDraw(style);
             await newMolecule.centreOn("/*/*/*/*", true, true);
         }
@@ -959,7 +1264,6 @@ export class MoorhenMolecule {
             // dictionaries before its refinement is set up, or a ligand is refined with no restraints
             await this.transferLigandDicts(newMolecule);
             await this.workerCommand.init_refinement_of_molecule_as_fragment_based_on_reference(newMolecule.molNo, this.molNo, refinementMap.molNo);
-            newMolecule.setAtomsDirty(true);
             if (redraw) {
                 const drawMissingLoops = this.store.getState().sceneSettings.drawMissingLoops;
                 if (drawMissingLoops) {
@@ -1010,13 +1314,10 @@ export class MoorhenMolecule {
             if (refineAfterMerge) {
                 await this.refineResiduesUsingAtomCid(cid, "LITERAL", 4000, false);
             }
-            this.setAtomsDirty(true);
         }
 
         await this.unhideAll();
         await fragmentMolecule.delete(true);
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "new")
     }
 
     /**
@@ -1024,15 +1325,22 @@ export class MoorhenMolecule {
      * @param {string} url - The url to the path with the data for the new molecule
      * @param {string} molName - The new molecule name
      * @param {object} [options] - Options passed to fetch API
+     * @param {object} [loadOptions] - As for {@link loadToCootFromString}: `readDictionaries: false` leaves the
+     * dictionaries the file carries unread
      * @returns {Promise<moorhen.Molecule>} The new molecule
      */
-    async loadToCootFromURL(url: RequestInfo | URL, molName: string, options?: RequestInit): Promise<moorhen.Molecule> {
+    async loadToCootFromURL(
+        url: RequestInfo | URL,
+        molName: string,
+        options?: RequestInit,
+        loadOptions: { readDictionaries?: boolean } = {}
+    ): Promise<moorhen.Molecule> {
         console.log(url);
         const response = await fetch(url, options);
         try {
             if (response.ok) {
                 const coordData = await response.text();
-                return this.loadToCootFromString(coordData, molName);
+                return this.loadToCootFromString(coordData, molName, loadOptions);
             } else {
                 return Promise.reject(`Error fetching data from url ${url}`);
             }
@@ -1140,10 +1448,19 @@ export class MoorhenMolecule {
      * Load a new molecule from a string: PDB, mmCIF, or a small-molecule CIF (made into mmCIF first)
      * @param {string} coordData - The molecule data
      * @param {string} name - The new molecule name
+     * @param options.readDictionaries - false to leave the dictionaries the file carries unread
+     * ({@link readDictionariesOfFile}): for a caller that restores the instance's dictionaries itself, as a
+     * session does
      * @returns {Promise<moorhen.Molecule>} The new molecule
      */
-    async loadToCootFromString(coordData: ArrayBuffer | string, name: string): Promise<moorhen.Molecule> {
+    async loadToCootFromString(
+        coordData: ArrayBuffer | string,
+        name: string,
+        options: { readDictionaries?: boolean } = {}
+    ): Promise<moorhen.Molecule> {
         this.freeGemmiStructure();
+        // Of a file read into this molecule before: the document is the one of the file read now
+        this.freeGemmiDocument();
 
         if (MoorhenMolecule.isSmallMoleculeCif(coordData)) {
             coordData = await this.smallMoleculeCifToMMCif(coordData as string, name);
@@ -1166,7 +1483,11 @@ export class MoorhenMolecule {
             } catch (err) {
                 gemmiParseError = err;
             }
-            this.atomsDirty = false;
+            // Only a structure that was read: without one the molecule's structure is made from the worker's atoms
+            // the first time it is needed (updateAtoms), where Coot could read what gemmi could not
+            if (gemmiParseError === null) this.markGemmiStructureCurrent();
+            this.fileRevision = this.revision;
+            if (options.readDictionaries !== false) await this.readDictionariesOfFileOrWarn();
             const readResult = await this.workerCommand.read_coords_string(coordData as string, this.name);
             this.molNo = readResult.first;
             this.coordsFormat = readResult.second as moorhen.coorFormats;
@@ -1265,15 +1586,6 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Set the cached molecule atoms as "dirty". This means new bond representations need to be fetched
-     * next time the molecule is redrawn.
-     * @param {boolean} state - Indicate whether the current atom representation is dirty
-     */
-    setAtomsDirty(state: boolean): void {
-        this.atomsDirty = state;
-    }
-
-    /**
      * Get a string with the PDB file contents of the molecule in its current state
      * @param {string} [format='pdb'] - File format will match the one of the original file unless specified here
      * @returns {string}  A string representation file contents
@@ -1289,12 +1601,121 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Download the PDB file contents of the molecule in its current state
-     * @param {string} [format='pdb'] - File format will match the one of the original file unless specified here
+     * The molecule as an mmCIF file, in its current state: the one way Moorhen writes a structure
+     * (.roadmaps/structure-record.md, Phase 2). Written from the gemmi structure and the document the molecule was
+     * read from, so what the file said beside the atoms is still there:
+     *  - a molecule whose atoms have not changed is written as it was read;
+     *  - one whose atoms changed has the categories that follow from them brought up to date, the categories
+     *    known to stay true whatever the atoms (entry, cell, experiment, sample...) as they were, no other
+     *    (`stays_true_when_the_atoms_change` in wasm_src/gemmi-wrappers-helpers.h), and a row of `_software`
+     *    saying Moorhen changed it, with Moorhen's version;
+     *  - one that came from a PDB file is written by gemmi from what it read, remarks included.
+     * Then the dictionaries of its residue types, from the instance's list of them (`dictionaries.loaded`: the
+     * one read for this molecule, else the one read for every molecule), as further blocks.
+     *
+     * The gemmi structure is read from the worker first if the worker has the newer atoms.
+     * @param options.dictionaries - false for the structure alone
+     */
+    async writeStructure(options: { dictionaries?: boolean } = {}): Promise<string> {
+        if (this.gemmiStructureStale && typeof this.molNo === "number" && this.molNo >= 0) await this.updateAtoms();
+        if (!this.gemmiStructure || this.gemmiStructure.isDeleted()) {
+            throw new Error(`Molecule ${this.name} has no structure to write`);
+        }
+        const document = this.gemmiDocument && !this.gemmiDocument.isDeleted() ? this.gemmiDocument : null;
+        const dictionaries = new window.gemmiModule.VectorString();
+        try {
+            if (options.dictionaries !== false) this.dictionariesToWrite().forEach(text => dictionaries.push_back(text));
+            const changed = this.revision !== this.fileRevision;
+            return window.gemmiModule.write_structure(this.gemmiStructure, document, changed, "Moorhen", moorhenVersion, dictionaries);
+        } finally {
+            dictionaries.delete();
+        }
+    }
+
+    /**
+     * The molecule as text for what Moorhen itself reads back: a session, a backup, a copy. The file
+     * {@link writeStructure} gives, so that the molecule read back has what the file said beside the atoms, without
+     * the dictionaries of the instance's list: a session saves that list, with which molecule each dictionary was
+     * read for (which a file cannot say), and a copy is given its dictionaries.
+     *
+     * A molecule gemmi has no structure of (or cannot write) is given as the worker writes it, as before, so that
+     * a backup never fails on one molecule.
+     * @returns The text, its format, and whether the writer wrote it
+     */
+    async writeStructureForSession(): Promise<{ text: string; format: MoorhenMolecule["coordsFormat"]; written: boolean }> {
+        try {
+            return { text: await this.writeStructure({ dictionaries: false }), format: "mmcif", written: true };
+        } catch (err) {
+            console.warn(`Molecule ${this.name} is saved as the worker writes it, without what its file said beside the atoms`, err);
+            return { text: await this.getAtoms(), format: this.coordsFormat, written: false };
+        }
+    }
+
+    /**
+     * A coordinate file that carries the dictionaries of its ligands, as {@link writeStructure} writes them (the
+     * blocks after the structure): read for every molecule and recorded in the instance's list, before the
+     * worker reads the coordinates, so that the ligands are restrained from the start. Not read again when the
+     * list has the same text already (a thousand poses saved with the one dictionary). Called by what loads a
+     * molecule, after {@link updateGemmiStructure}.
+     */
+    async readDictionariesOfFile(): Promise<void> {
+        if (!this.gemmiDocument || this.gemmiDocument.isDeleted()) return;
+        const dictionaries = window.gemmiModule.document_dictionaries(this.gemmiDocument);
+        if (dictionaries && !isReadForEveryMolecule(this.store, dictionaries)) await readDictionary(this, dictionaries, null, this.name);
+    }
+
+    /**
+     * {@link readDictionariesOfFile} for a load: a dictionary that cannot be read is no reason not to read the
+     * coordinates. The ligand is then looked for like any other without a dictionary.
+     */
+    private async readDictionariesOfFileOrWarn(): Promise<void> {
+        try {
+            await this.readDictionariesOfFile();
+        } catch (err) {
+            console.warn(`The dictionaries in the file of ${this.name} could not be read: its coordinates are read without them`, err);
+        }
+    }
+
+    /**
+     * The dictionaries a file of this molecule carries: those of the instance's list for the residue types it
+     * has, the ones read for this molecule before the ones read for every molecule (the writer takes the first
+     * of each type).
+     */
+    private dictionariesToWrite(): string[] {
+        flushDictionaryRecords(this.store);
+        const loaded: LoadedDictionary[] = Object.values(this.store.getState().dictionaries?.loaded ?? {});
+        const names = window.gemmiModule.structure_residue_names(this.gemmiStructure);
+        const types = new Set<string>();
+        for (let i = 0; i < names.size(); i++) types.add(names.get(i));
+        names.delete();
+        const mine = loaded.filter(dictionary => dictionary.moleculeUid === this.uniqueId);
+        const everyones = loaded.filter(dictionary => dictionary.moleculeUid === null);
+        const chosen = [...mine, ...everyones].filter(dictionary => types.has(dictionary.compId));
+        const texts = chosen.map(dictionary => dictionary.content);
+        // The list of a dictionary file (data_comp_list: the group of each compound) is kept with the first
+        // compound of the file only: for one chosen without its list, the texts that have one are passed too,
+        // and the writer takes the rows it needs from them
+        if (chosen.some(dictionary => !dictionary.content.includes("data_comp_list"))) {
+            for (const dictionary of [...mine, ...everyones]) {
+                if (!chosen.includes(dictionary) && dictionary.content.includes("data_comp_list")) texts.push(dictionary.content);
+            }
+        }
+        return texts;
+    }
+
+    /**
+     * Download the molecule in its current state, as an mmCIF file with its dictionaries ({@link writeStructure}),
+     * named `.mmcif`: the file is mmCIF (the PDBx/mmCIF dictionary), of which CIF is only the syntax
+     * @param format - "pdb" for a PDB file of the atoms instead, as the worker writes it: without what the
+     * file said beside the atoms, and without dictionaries
+     * @param fileName - The name of the file, without extension; the molecule's name if omitted
      */
     async downloadAtoms(format?: moorhen.coorFormats, fileName?: string) {
-        const coordsString = await this.getAtoms(format);
-        doDownload([coordsString], `${fileName ?? this.name}.${format ? format : this.coordsFormat ? this.coordsFormat : "pdb"}`);
+        if (format === "pdb") {
+            doDownload([await this.getAtoms("pdb")], `${fileName ?? this.name}.pdb`);
+            return;
+        }
+        doDownload([await this.writeStructure()], `${fileName ?? this.name}.mmcif`);
     }
 
     /**
@@ -1317,18 +1738,45 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Update the cached atoms with the latest information from the libcoot api
+     * Bring the gemmi structure up to date with the worker's atoms. The structure is kept: the atoms the worker
+     * returns replace its record (models, links, cis peptides) and nothing else, so what the file said beside
+     * its atoms stays, and residues that are still there keep their entity, subchain and `label_seq_id`
+     * (.roadmaps/structure-record.md). A molecule with no structure yet (one the worker made) gets one from the
+     * worker's text.
      */
     async updateAtoms() {
-        this.freeGemmiStructure();
+        // What the atoms fetched below are at least as new as: a command that changes them while this waits for the
+        // worker raises the revision past it, and the molecule stays out of date
+        const revision = this.revision;
+        const structure = this.gemmiStructure;
+        // The structure is the copy with the newer atoms: the worker gets them first
+        if (this.workerCopyStale) void this.sendGemmiStructureToWorker();
         // The diameter used to be fetched here too, on every atom update. It fed only the initial
         // zoom, which now measures the atoms directly, so this is one fewer round trip to the
         // worker after every modification.
         const [_hasGlycans, coordString] = await Promise.all([this.checkHasGlycans(), this.getAtoms()]);
+        // The structure was changed on the main thread while this waited (editStructureRecord, a file read): it
+        // is the newer copy, and the atoms fetched are from before it
+        if (this.revision !== revision && !this.gemmiStructureStale) return;
+        // The structure was exchanged for another while this waited (a file read in place of the molecule's,
+        // replaceModelWithCoordData): the atoms fetched are the old file's, and not to be put into the new one
+        if (this.gemmiStructure !== structure) return;
+        const kept = Boolean(this.gemmiStructure) && !this.gemmiStructure.isDeleted();
+        // Whether the worker's atoms are other than the ones the structure had
+        let changed = true;
         try {
-            // Awaited: updateGemmiStructure is async, so without it an error from gemmi escaped
-            // this catch as an unhandled rejection instead of the warning and toast below.
-            await this.updateGemmiStructure(coordString);
+            if (kept) {
+                const incoming = readGemmiStructure(coordString, this.name);
+                try {
+                    changed = this.putStructureRecord(incoming, true);
+                } finally {
+                    incoming.delete();
+                }
+            } else {
+                // Awaited: updateGemmiStructure is async, so without it an error from gemmi escaped
+                // this catch as an unhandled rejection instead of the warning and toast below.
+                await this.updateGemmiStructure(coordString);
+            }
         } catch (err) {
             // The text Coot handed back is the useful thing to see when this happens.
             console.warn("Coordinates gemmi could not parse:", coordString);
@@ -1338,11 +1786,32 @@ export class MoorhenMolecule {
             // count is fetched only on this path, so a normal update costs nothing extra.
             if ((await this.getNumberOfAtoms()) > 0) {
                 this.warnGemmiParseFailure(err);
+                // The structure does not have these atoms: none is better than one that would be written,
+                // edited or read as if it had them. The next change reads it again from the worker's text
+                this.freeGemmiStructure();
+                this.cachedGemmiAtoms = null;
             } else {
                 console.warn("Issue parsing coordinates into Gemmi structure (molecule has no atoms)", err);
+                // The kept structure has no atoms either then; its metadata stays
+                if (kept && !this.gemmiStructure.isDeleted()) {
+                    const empty = this.gemmiStructure.empty_copy();
+                    try {
+                        this.putStructureRecord(empty, true);
+                    } finally {
+                        empty.delete();
+                    }
+                }
             }
         }
-        this.atomsDirty = false;
+        if (changed) {
+            this.revisions.markCurrent(this, "gemmi", revision);
+        } else {
+            // What was recorded since the structure was last read changed nothing: a command that failed or had
+            // nothing to do, an edit and its undo. The file the structure was read from is still what it holds,
+            // and nobody is told of a change
+            if (this.fileRevision === this.revisions.revisionOf(this, "gemmi")) this.fileRevision = revision;
+            this.revisions.sameAtoms(this, revision);
+        }
     }
 
     /**
@@ -1361,7 +1830,7 @@ export class MoorhenMolecule {
     }
 
     async fetchIfDirtyAndDraw(style: moorhen.RepresentationStyles): Promise<void> {
-        if (this.atomsDirty) {
+        if (this.gemmiStructureStale) {
             await this.updateAtoms();
         }
 
@@ -1380,7 +1849,7 @@ export class MoorhenMolecule {
      * @param {number} [zoomLevel=0.3] - Indicates the zoom level to use
      */
     async centreAndAlignViewOn(selectionCid: string, alignWithCB: boolean = false, zoomLevel: number = 0.3): Promise<void> {
-        if (this.atomsDirty) {
+        if (this.gemmiStructureStale) {
             await this.updateAtoms();
         }
 
@@ -1463,7 +1932,7 @@ export class MoorhenMolecule {
      * @param {boolean} [animate=true] - Indicates whether the change will be animated
      */
     async centreOn(selectionCid: string = "/*/*/*/*", animate: boolean = true, doSetZoom: boolean = true): Promise<void> {
-        if (this.atomsDirty) {
+        if (this.gemmiStructureStale) {
             await this.updateAtoms();
         }
 
@@ -1752,7 +2221,7 @@ export class MoorhenMolecule {
      */
     async updateCrossRepresentationLinks(): Promise<void> {
         if (this.crossLinksDisposed) return;
-        if (this.atomsDirty) await this.updateAtoms();
+        if (this.gemmiStructureStale) await this.updateAtoms();
         if (!this.gemmiStructure || this.gemmiStructure.isDeleted()) return;
 
         const participants = new Set<string>();
@@ -2000,7 +2469,7 @@ export class MoorhenMolecule {
      * Redraw the molecule representations
      */
     async redraw(): Promise<void> {
-        if (this.atomsDirty) {
+        if (this.gemmiStructureStale) {
             try {
                 await this.updateAtoms();
             } catch (err) {
@@ -2141,10 +2610,7 @@ export class MoorhenMolecule {
         this.displayObjectsTransformation.origin = [0, 0, 0];
         this.displayObjectsTransformation.quat = null;
         this.displayObjectsTransformation.centre = [0, 0, 0];
-        this.setAtomsDirty(true);
         await this.redraw();
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
     }
 
     /**
@@ -2209,8 +2675,6 @@ export class MoorhenMolecule {
             if (doRedraw) {
                 await this.redraw();
             }
-                    // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
         } catch (err) {
             console.log(err);
         }
@@ -2252,7 +2716,6 @@ export class MoorhenMolecule {
                 await this.workerCommand.delete_hydrogen_atoms(monomerMolNo);
             }
             const newMolecule = new MoorhenMolecule(this.moorhenInstance);
-            newMolecule.setAtomsDirty(true);
             newMolecule.molNo = monomerMolNo;
             newMolecule.name = resType.toUpperCase();
             newMolecule.defaultBondOptions = this.defaultBondOptions;
@@ -2290,7 +2753,9 @@ export class MoorhenMolecule {
         for (const [compId, block] of splitDictionary(fileContent)) {
             this.ligandDicts[compId] = block;
         }
-        this.moorhenInstance.triggerMoleculeChanged(this.uniqueId)
+        // Not a change of the atoms, which is told by itself (MoleculeRevisions.onChangeResolved): what is drawn
+        // of the molecule's ligands depends on its dictionaries too
+        this.moorhenInstance.triggerMoleculeChanged(this.uniqueId);
     }
 
     /**
@@ -2314,9 +2779,6 @@ export class MoorhenMolecule {
      */
     async undo(): Promise<void> {
         await this.workerCommand.undo(this.molNo);
-        this.setAtomsDirty(true);
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
         return this.redraw();
     }
 
@@ -2325,16 +2787,15 @@ export class MoorhenMolecule {
      */
     async redo(): Promise<void> {
         await this.workerCommand.redo(this.molNo);
-        this.setAtomsDirty(true);
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
         return this.redraw();
     }
 
     /**
      * Update the ligand dictionaries for this molecule instance
+     * @param askWorker - Also ask the worker which residue types have no dictionary (default). False when the
+     * worker does not have these atoms yet: it is asked once it does (sendGemmiStructureToWorker).
      */
-    async updateLigands(): Promise<void> {
+    async updateLigands(askWorker: boolean = true): Promise<void> {
         this.cachedLigandSVGs = null;
         const ligandList: LigandInfo[] = [];
         const ligandInfoVec = window.gemmiModule.get_ligand_info_for_structure(this.gemmiStructure);
@@ -2348,7 +2809,7 @@ export class MoorhenMolecule {
         this.ligands = ligandList;
         this.checkIsLigand();
         this.refreshRecord();
-        void this.refreshMissingDictionaries();
+        if (askWorker) void this.refreshMissingDictionaries();
     }
 
     /** Set once deleted: a refresh still in flight must not write the record back */
@@ -2397,7 +2858,7 @@ export class MoorhenMolecule {
      * @returns {Promise<moorhen.AtomInfo[]>} JS objects containing atom information
      */
     async gemmiAtomsForCid(cid: string, omitExcludedCids: boolean = false): Promise<moorhen.AtomInfo[]> {
-        if (this.atomsDirty || !this.gemmiStructure || this.gemmiStructure.isDeleted()) {
+        if (this.gemmiStructureStale || !this.gemmiStructure || this.gemmiStructure.isDeleted()) {
             await this.updateAtoms();
         }
 
@@ -2519,12 +2980,9 @@ export class MoorhenMolecule {
     async rigidBodyFit(cidsString: string, mapNo: number, redraw: boolean = true): Promise<void> {
         await this.workerCommand.rigid_body_fit(this.molNo, cidsString, mapNo);
 
-        this.setAtomsDirty(true);
         if (redraw) {
             await this.redraw();
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
     }
 
     /**
@@ -2575,9 +3033,7 @@ export class MoorhenMolecule {
      */
     async autoFitRotamer(chainId: string, resNo: number, insCode: string, altConf: string, map: moorhen.Map): Promise<number> {
         if (!altConf) {
-            const status = await this.workerCommand.auto_fit_rotamer(this.molNo, chainId, resNo, insCode, "", map.molNo);
-            this.setAtomsDirty(true);
-            return status;
+            return this.workerCommand.auto_fit_rotamer(this.molNo, chainId, resNo, insCode, "", map.molNo);
         }
 
         // The flanking residues give the fit its backrub neighbours
@@ -2594,7 +3050,6 @@ export class MoorhenMolecule {
                 return 0;
             }
             await this.workerCommand.replace_fragment(this.molNo, fragmentMolNo, fragmentCid);
-            this.setAtomsDirty(true);
             return 1;
         } finally {
             await this.workerCommand.close_molecule(fragmentMolNo, { journal: false });
@@ -2655,12 +3110,9 @@ export class MoorhenMolecule {
             await this.workerCommand.refine_residues_using_atom_cid(this.molNo, cid, mode, ncyc);
         }
 
-        this.setAtomsDirty(true);
         if (redraw) {
             await this.redraw();
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "refine", cid)
     }
 
     /**
@@ -2674,12 +3126,9 @@ export class MoorhenMolecule {
     async refineResidueRange(chainId: string, start: number, stop: number, ncyc: number = 4000, redraw: boolean = true): Promise<void> {
         await this.workerCommand.refine_residue_range(this.molNo, chainId, start, stop, ncyc);
 
-        this.setAtomsDirty(true);
         if (redraw) {
             await this.redraw();
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "refine", `//${chainId}/${start}-${stop}`)
     }
 
     /**
@@ -2712,8 +3161,6 @@ export class MoorhenMolecule {
         const newMolecule = await this.copyFragmentForRefinement(cidList, activeMap, redraw, redrawFragmentFirst);
         await newMolecule.animateRefine(50, 30, 50);
         await this.mergeFragmentFromRefinement(cidList.join("||"), newMolecule, true, true);
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "refine", cidList.join("||"))
     }
     
 
@@ -2735,7 +3182,6 @@ export class MoorhenMolecule {
                 await this.drawWithStyleFromMesh("CBs", [result.mesh]);
             }
         }
-        this.setAtomsDirty(true);
         await this.fetchIfDirtyAndDraw("CBs");
     }
 
@@ -2748,13 +3194,10 @@ export class MoorhenMolecule {
     async deleteCid(cid: string, redraw: boolean = true): Promise<libcootApi.PairType<number, number>> {
         const result = await this.workerCommand.delete_using_cid(this.molNo, cid, "LITERAL");
 
-        this.setAtomsDirty(true);
         if (redraw) {
             await this.redraw();
         }
 
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "delete", cid)
 
         return result;
     }
@@ -2771,13 +3214,10 @@ export class MoorhenMolecule {
         // report it rather than redraw a molecule that has not moved.
         await this.workerCommand.SSM_superpose(refMolNo, refChainId, this.molNo, movChainId);
 
-        this.setAtomsDirty(true);
         if (redraw) {
             await this.redraw();
             await this.centreOn("/*/*/*/*", true);
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
     }
 
     /**
@@ -2811,7 +3251,6 @@ export class MoorhenMolecule {
 
         await this.workerCommand.lsq_superpose(refMolNo, this.molNo);
 
-        this.setAtomsDirty(true);
         if (redraw) {
             await this.redraw();
             await this.centreOn("/*/*/*/*", true);
@@ -2896,8 +3335,6 @@ export class MoorhenMolecule {
         } else {
             console.warn("Something went wrong when finding ligands...");
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "add")
         return newMolecules;
     }
 
@@ -3069,7 +3506,6 @@ export class MoorhenMolecule {
      */
     async moveMoleculeHere(x: number, y: number, z: number): Promise<void> {
         await this.workerCommand.move_molecule_to_new_centre(this.molNo, x, y, z);
-        this.setAtomsDirty(true);
         await this.redraw();
     }
 
@@ -3160,7 +3596,7 @@ export class MoorhenMolecule {
      * @returns {Promise<privateer.ResultsEntry[]>} A list of results from privateer validation
      */
     async getPrivateerValidation(useCache: boolean = false): Promise<privateer.ResultsEntry[]> {
-        if (useCache && this.cachedPrivateerValidation && !this.atomsDirty) {
+        if (useCache && this.cachedPrivateerValidation && !this.gemmiStructureStale) {
             return this.cachedPrivateerValidation;
         }
 
@@ -3180,7 +3616,7 @@ export class MoorhenMolecule {
      * @returns {Promise<privateer.CremerPopleParameters[]>} A list of results from privateer validation
      */
     async getPrivateerCremerPopleParameters(useCache: boolean = false): Promise<privateer.CremerPopleParameters[]> {
-        if (useCache && this.cachedPrivateerCremerPopleParameters && !this.atomsDirty) {
+        if (useCache && this.cachedPrivateerCremerPopleParameters && !this.gemmiStructureStale) {
             return this.cachedPrivateerCremerPopleParameters;
         }
 
@@ -3220,7 +3656,7 @@ export class MoorhenMolecule {
      * @returns {Promise<string[]>} A list of SVG descriptions for the ligands in this molecule instance
      */
     async getLigandSVG(resName: string, useCache: boolean = false): Promise<string> {
-        if (useCache && this.cachedLigandSVGs && !this.atomsDirty && resName in this.cachedLigandSVGs) {
+        if (useCache && this.cachedLigandSVGs && !this.gemmiStructureStale && resName in this.cachedLigandSVGs) {
             return this.cachedLigandSVGs[resName];
         }
 
@@ -3262,7 +3698,6 @@ export class MoorhenMolecule {
         );
 
         if (status.first === 1) {
-            this.setAtomsDirty(true);
             // If the chain is new, then we need to create a random colour rule for it...
             const selectedColour = getRandomMoleculeColour();
             this.addColourRule("chain", `//${newId}`, selectedColour);
@@ -3319,7 +3754,6 @@ export class MoorhenMolecule {
                 newMolecule.name = `${this.name}-${index + 1}`;
                 newMolecule.molNo = molNo;
                 await this.transferMetaData(newMolecule, transferDicts);
-                newMolecule.setAtomsDirty(true);
                 await newMolecule.fetchDefaultColourRules();
                 if (draw) {
                     await newMolecule.fetchIfDirtyAndDraw("CBs");
@@ -3366,7 +3800,6 @@ export class MoorhenMolecule {
                 await this.drawWithStyleFromMesh("CBs", [result.mesh]);
             }
         }
-        this.setAtomsDirty(true);
         await this.redraw();
     }
 

@@ -117,40 +117,46 @@ stopHover();</code></pre>
         <h2>3. Molecule changed</h2>
 
         <p>
-            <code>newMoleculeChangedCallback(callback, moleculeUid?)</code> fires whenever Moorhen reports a change
-            to a molecule. Its editing actions pass an <code>action</code>: mutate, refine, delete, add waters,
-            rotamer changes and so on. Some internal paths report a change without one, for example when Moorhen
-            caches a monomer dictionary it had to fetch while loading a structure, so <code>action</code> is
-            optional and can be <code>undefined</code>. Treat this callback as &ldquo;this molecule
-            changed&rdquo;, not as &ldquo;a file finished loading&rdquo;: use the
+            <code>newMoleculeChangedCallback(callback, moleculeUid?)</code> fires each time the atoms of a loaded
+            molecule have changed, whatever changed them: an edit from the interface, a command you sent to the
+            worker, an undo, <code>files.replace()</code>. Moorhen fires it itself, once the molecule is up to
+            date both on the main thread (its sequences, ligands and atoms) and in the worker, so the callback
+            can read either. That is shortly after the command that made the change returns, not when it does,
+            and several changes made in a row are reported once. A command that turns out to have changed
+            nothing is not reported. Treat this callback as &ldquo;this molecule changed&rdquo;, not as
+            &ldquo;a file finished loading&rdquo;: use the
             <a href="#files-loaded">files-loaded callback</a> for that.
         </p>
 
-        <pre class="code-block" data-lang="typescript"><code>const stopChanges = moorhenInstance.newMoleculeChangedCallback(
-    (moleculeId, action, cid) =&gt; {
-        console.log(`Molecule ${moleculeId}: ${action}${cid ? ` (${cid})` : ""}`);
-    },
-);
+        <pre class="code-block" data-lang="typescript"><code>const stopChanges = moorhenInstance.newMoleculeChangedCallback(moleculeId =&gt; {
+    console.log(`Molecule ${moleculeId} changed`);
+});
 
 // Later, to stop listening:
 stopChanges();</code></pre>
 
         <ul>
-            <li><code>action</code>, when Moorhen provides one, is <code>"new"</code>, <code>"add"</code>,
-                <code>"delete"</code>, <code>"modify"</code> or <code>"refine"</code>
-                (<a href="../../api/types/moorhen.moleculeChangeAction.html"><code>moleculeChangeAction</code></a>).
-            </li>
-            <li><code>cid</code> is the CID of the changed region, when relevant.</li>
+            <li>The callback is given the unique ID of the molecule and nothing else: read the molecule to see
+                what it holds now. (Earlier versions also passed an <code>action</code> and a <code>cid</code>;
+                both are gone.)</li>
             <li>Pass a molecule unique ID as the second argument to only receive changes for that molecule.</li>
+            <li>It also fires when Moorhen caches a monomer dictionary it had to fetch for the molecule.</li>
         </ul>
 
         <p>
-            If you change a molecule through your own code and want registered callbacks to know, fire the change
-            yourself with
-            <a href="../../api/classes/moorhen.MoorhenInstance.html#triggermoleculechanged"><code>triggerMoleculeChanged()</code></a>:
+            You do not need to report a change to a molecule's atoms yourself. To wait until every change made
+            so far has been reported, use
+            <a href="../../api/classes/moorhen.MoorhenInstance.html#whenmoleculesresolved"><code>whenMoleculesResolved()</code></a>:
         </p>
 
-        <pre class="code-block" data-lang="typescript"><code>moorhenInstance.triggerMoleculeChanged(moleculeUid, "modify", cid);</code></pre>
+        <pre class="code-block" data-lang="typescript"><code>await moorhenInstance.workerCommand.delete_using_cid(molNo, "//A/10", "LITERAL");
+await moorhenInstance.whenMoleculesResolved(); // the callbacks for it have run</code></pre>
+
+        <p>
+            <a href="../../api/classes/moorhen.MoorhenInstance.html#triggermoleculechanged"><code>triggerMoleculeChanged(moleculeUid)</code></a>
+            is still there for what the atoms do not say, for example to tell your own listeners about a
+            molecule you have just added.
+        </p>
 
         <p class="note-technical">
             <strong>Resolving the molecule:</strong> the callback can fire before the molecule shows up in
@@ -210,8 +216,8 @@ stopFiles();</code></pre>
         console.log(`${atomName} in residue ${residueNumber} of ${moleculeId}`);
     });
 
-    const stopChanges = instance.newMoleculeChangedCallback((moleculeId, action) =&gt; {
-        console.log(`Molecule ${moleculeId}: ${action}`);
+    const stopChanges = instance.newMoleculeChangedCallback(moleculeId =&gt; {
+        console.log(`Molecule ${moleculeId} changed`);
     });
 
     return () =&gt; {

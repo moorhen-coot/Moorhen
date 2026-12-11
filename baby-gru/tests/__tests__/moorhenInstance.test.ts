@@ -577,7 +577,7 @@ describe('Callbacks', () => {
         const callback = jest.fn();
         moorhenInstance.newMoleculeChangedCallback(callback);
         moorhenInstance.triggerMoleculeChanged('test-mol-uid');
-        expect(callback).toHaveBeenCalledWith('test-mol-uid', undefined, undefined);
+        expect(callback).toHaveBeenCalledWith('test-mol-uid');
     });
 
     test('newMoleculeChangedCallback with specific moleculeUID', () => {
@@ -590,7 +590,7 @@ describe('Callbacks', () => {
 
         // Trigger for the target molecule - SHOULD fire
         moorhenInstance.triggerMoleculeChanged('target-mol');
-        expect(callback).toHaveBeenCalledWith('target-mol', undefined, undefined);
+        expect(callback).toHaveBeenCalledWith('target-mol');
     });
 
     test('newMoleculeChangedCallback unsubscribe works', () => {

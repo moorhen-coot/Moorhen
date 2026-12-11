@@ -95,7 +95,6 @@ export const MultiplyBfactor = () => {
         if (isValid) {
             await selectedMolecule.moorhenInstance.workerCommand.multiply_residue_temperature_factors(selectedMolecule.molNo, cid, 1 + bfactor / 100);
             dispatch(triggerUpdate(selectedMolecule.molNo));
-            selectedMolecule.setAtomsDirty(true);
             await selectedMolecule.redraw();
             dispatch(triggerRedrawEnv(true));
             // document.body.click();

@@ -423,11 +423,12 @@ export class MoorhenTimeCapsule {
 
         const promises = await Promise.all([
             ...this.moleculesRef.current.map(molecule => {
-                return molecule.getAtoms().then(result => {
+                // The file the one writer gives (metadata kept), not the worker's text of the atoms
+                return molecule.writeStructureForSession().then(result => {
                     return {
                         data: {
                             message: "get_atoms",
-                            result: { result: result },
+                            result: { result: result.text, format: result.format },
                         },
                     };
                 });
@@ -477,6 +478,7 @@ export class MoorhenTimeCapsule {
         ]);
 
         const moleculeDataPromises: string[] = [];
+        const moleculeFormats: moorhen.coorFormats[] = [];
         const mapDataPromises: Uint8Array[] = [];
         const reflectionDataPromises: Uint8Array[] = [];
         promises.forEach((promise: string | moorhen.WorkerResponse) => {
@@ -491,6 +493,7 @@ export class MoorhenTimeCapsule {
                     reflectionDataPromises.push(new TextEncoder().encode("NODATA"));
                 }
             } else if (typeof promise === "object" && promise.data.message === "get_atoms") {
+                moleculeFormats.push(promise.data.result.format);
                 if (embedData) {
                     moleculeDataPromises.push(promise.data.result.result);
                 } else {
@@ -511,7 +514,8 @@ export class MoorhenTimeCapsule {
             return {
                 name: molecule.name,
                 molNo: molecule.molNo,
-                coordFormat: molecule.coordsFormat,
+                // Of the text saved (mmCIF, as the writer gives it), not of the file the molecule was read from
+                coordFormat: moleculeFormats[index],
                 coordString: moleculeDataPromises[index],
                 uniqueId: molecule.uniqueId,
                 // The shown ones: the session's scenes keep every representation, hidden ones included,
@@ -689,7 +693,11 @@ export class MoorhenTimeCapsule {
             moleculeData: moleculeData,
             mapData: mapData,
             viewData: viewData,
-            activeMapIndex: this.mapsRef.current.findIndex(map => map.molNo === this.activeMapRef.current?.molNo),
+            // The store's active map: the ref this was read from is one MoorhenInstance makes and nothing writes to,
+            // so every session was saved without its active map
+            activeMapIndex: this.mapsRef.current.findIndex(
+                map => map.molNo === (state.generalStates.activeMap ?? this.activeMapRef.current)?.molNo
+            ),
             version: this.version,
             dataIsEmbedded: embedData,
             overlay2dData: overlay2dData,
@@ -1021,12 +1029,17 @@ export class MoorhenTimeCapsule {
                 newMolecule.metadata = { ...(storedMoleculeData.metadata ?? {}) };
                 if (sessionData.dataIsEmbedded || sessionData.dataIsEmbedded === undefined) {
                     newMolecule.uniqueId = storedMoleculeData.uniqueId;
-                    return newMolecule.loadToCootFromString(storedMoleculeData.coordString, storedMoleculeData.name);
+                    // The session's own list of dictionaries is what is restored (above and below, each for the
+                    // molecules it was read for): a dictionary block the molecule's file carries is not read
+                    return newMolecule.loadToCootFromString(storedMoleculeData.coordString, storedMoleculeData.name, {
+                        readDictionaries: false,
+                    });
                 } else {
                     if (fetchExternalUrl) {
                         newMolecule.uniqueId = storedMoleculeData.uniqueId;
                         const doppioUrl = await fetchExternalUrl(storedMoleculeData.uniqueId);
-                        return newMolecule.loadToCootFromURL(doppioUrl, storedMoleculeData.name);
+                        // As for a session that holds its files: the session's list of dictionaries is what is restored
+                        return newMolecule.loadToCootFromURL(doppioUrl, storedMoleculeData.name, undefined, { readDictionaries: false });
                     }
                     console.warn("No function provided for fetchExternalUrl");
                 }

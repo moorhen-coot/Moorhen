@@ -22,10 +22,8 @@ export const AddRemoveHydrogenAtoms = () => {
                     await moorhenInstance.workerCommand.delete_hydrogen_atoms(selectedMolNo);
                 }
                 const selectedMolecule = molecules.find(molecule => molecule.molNo === selectedMolNo);
-                selectedMolecule?.setAtomsDirty(true);
                 selectedMolecule?.redraw();
                 document.body.click();
-                moorhenInstance.triggerMoleculeChanged(selectedMolNo, "modify");
             }
             document.body.click();
             

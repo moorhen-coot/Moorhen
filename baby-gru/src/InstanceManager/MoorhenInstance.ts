@@ -58,6 +58,7 @@ import { guid } from "@/utils/utils";
 import { moorhen } from "../types/moorhen";
 import { CommandCentre } from "./CommandCentre";
 import { WorkerWrapper } from "./CommandCentre/WorkerWrapper";
+import { MoleculeRevisions } from "./MoleculeRevisions";
 import { StoreExtension } from "./StoreExtension";
 import { startStoreSyncs } from "./StoreSync";
 import { MapDisplayDriver } from "./MapDisplayDriver";
@@ -70,6 +71,12 @@ import { makeWebGPUApi } from "@/WebGPUComponents/instanceApi";
 import type { WebGPUApi } from "@/WebGPUComponents/instanceApi";
 import type { AppDispatch, MoorhenReduxStoreType } from "@/store/MoorhenReduxStore";
 
+
+/**
+ * What `MoorhenInstance.files.save` writes: a molecule as `"mmcif"` or `"pdb"` text, a map as the bytes of a
+ * CCP4/MRC `"map"` file.
+ */
+export type SaveFormat = "mmcif" | "pdb" | "map";
 
 /**
  * Result of a file-loading operation: one entry per successfully loaded file,
@@ -147,7 +154,6 @@ export type StoredPreferences = {
     entries: { [label: string]: { version: number; value: unknown } };
 };
 
-export type moleculeChangeAction = "new" | "add" | "delete" | "modify" | "refine";
 
 /**
  * MoorhenInstance is the key public API entry point for the whole application.
@@ -158,7 +164,7 @@ export type moleculeChangeAction = "new" | "add" | "delete" | "modify" | "refine
  *
  * High-level operations are grouped behind getters that each return an object of
  * related methods:
- * - `files` - loading molecules and maps (from files, URLs, strings or SMILES)
+ * - `files` - loading molecules and maps (from files, URLs, strings or SMILES), and saving them
  * - `session` - restoring data from a saved session
  * - `representation` - creating, editing, deleting and styling representations
  *
@@ -185,6 +191,12 @@ export class MoorhenInstance extends StoreExtension {
     private moleculesRef: React.RefObject<MoorhenMolecule[] | null>;
     private mapsRef: React.RefObject<MoorhenMap[] | null>;
     private _workerCommand: WorkerWrapper;
+    /**
+     * The revision of each molecule's atoms, and which of its two copies (the worker's, the gemmi structure) is at
+     * it: see {@link MoleculeRevisions}. Every change to a molecule's atoms is recorded here: worker commands
+     * through the worker queue, edits on the main thread through `molecule.editStructureRecord`.
+     */
+    public readonly moleculeRevisions = new MoleculeRevisions<MoorhenMolecule>();
     private _menuSystem: MoorhenMenuSystem;
     private _uiExtensions = new MoorhenUiExtensions();
     private ready: boolean = false;
@@ -229,6 +241,74 @@ export class MoorhenInstance extends StoreExtension {
         this._menuSystem = menuSystem || null;
         this.containerRef = containerRef;
         this._userScene = new MoorhenUserSceneManager(this);
+        // The one place molecule-changed callbacks are fired from for a change of atoms: a molecule of this
+        // instance, once the change is resolved (its gemmi structure and the worker both have the atoms). Not a
+        // molecule made on the side (a fragment being refined, a copy not yet added), which nobody was shown
+        this.moleculeRevisions.onChangeResolved = molecule => {
+            if (this.getMolecule(molecule.uniqueId) === molecule) this.triggerMoleculeChanged(molecule.uniqueId);
+        };
+        // And the one place that sees to it that a change gets resolved, for the same molecules: see catchUp
+        this.moleculeRevisions.onChangeUnresolved = molecule => {
+            if (this.getMolecule(molecule.uniqueId) !== molecule) return;
+            this.moleculesToCatchUp.add(molecule);
+            if (!this.catchingUp) this.catchingUp = this.catchUp();
+        };
+    }
+
+    /** The instance's molecules with a change recorded that one of their two copies of the atoms does not have */
+    private readonly moleculesToCatchUp = new Set<MoorhenMolecule>();
+    private catchingUp: Promise<void> | null = null;
+
+    /**
+     * Resolves once every change made so far to the instance's molecules is resolved, or cannot be (the worker
+     * refused an edited structure): the molecule-changed callbacks for them have been called. At once when there
+     * is nothing to resolve.
+     */
+    public whenMoleculesResolved(): Promise<void> {
+        return this.catchingUp ?? Promise.resolve();
+    }
+
+    /**
+     * Brings the copy that is behind up to date, for each molecule a change left unresolved: the gemmi structure is
+     * read again from the worker after a worker command, the worker is sent the structure after an edit of it.
+     * Nothing else has to (a redraw, the next command), so a change is always resolved and those who listen for
+     * molecule changes always told.
+     *
+     * Not at once: when the worker queue has had nothing to do for a turn of the event loop. Whoever made the
+     * change goes on first, so commands awaited one after the other are caught up with once, after the last, and
+     * a caller that reads or draws the molecule itself has done the work by then.
+     */
+    private async catchUp(): Promise<void> {
+        const turn = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+        try {
+            while (this.moleculesToCatchUp.size > 0) {
+                await turn();
+                const queue = this._workerCommand;
+                if (queue && !queue.idle) {
+                    await queue.whenIdle();
+                    continue;
+                }
+                const molecules = [...this.moleculesToCatchUp];
+                // Each is tried once: a change made meanwhile puts its molecule back
+                this.moleculesToCatchUp.clear();
+                for (const molecule of molecules) {
+                    // Removed since, or not in the worker (any more)
+                    if (this.getMolecule(molecule.uniqueId) !== molecule || typeof molecule.molNo !== "number" || molecule.molNo < 0) continue;
+                    try {
+                        if (molecule.gemmiStructureStale) {
+                            await molecule.updateAtoms();
+                        } else if (molecule.workerCopyStale) {
+                            await molecule.sendGemmiStructureToWorker();
+                        }
+                    } catch (err) {
+                        console.error(`Molecule ${molecule.name}: could not bring its two copies of the atoms in step`, err);
+                    }
+                }
+            }
+        } finally {
+            // Here and not by whoever started it: a change recorded once the loop has ended must start another
+            this.catchingUp = null;
+        }
     }
 
     /**
@@ -286,6 +366,11 @@ export class MoorhenInstance extends StoreExtension {
         this._commandCentre = commandCentre;
         this.commandCentreRef.current = commandCentre;
         this._workerCommand = new WorkerWrapper(this.commandCentre);
+        this._workerCommand.onMoleculesChanged = molNos => this.moleculeRevisions.changedInWorker(molNos);
+        // A molecule whose gemmi structure was edited is sent to the worker ahead of the next command, whatever
+        // the command: the worker then never answers from atoms older than the molecule's
+        this._workerCommand.beforeCommand = () =>
+            this.moleculeRevisions.workerStale().forEach(molecule => void molecule.sendGemmiStructureToWorker());
     }
     /**
      * The typed API to send commands to the worker, queued and sent one at a time (see {@link WorkerWrapper}).
@@ -514,10 +599,11 @@ export class MoorhenInstance extends StoreExtension {
     // Files loading and saving methods
 
     /**
-     * File-loading API for this instance.
+     * File loading and saving API for this instance.
      *
-     * All methods return a {@link LoadFilesResult}: one entry per successfully
+     * The loading methods return a {@link LoadFilesResult}: one entry per successfully
      * loaded file. Loaded objects are automatically added to the store and drawn.
+     * `save` gives a loaded molecule or map back as a file.
      */
     public get files() {
         const moorhenInstance = this;
@@ -667,7 +753,9 @@ export class MoorhenInstance extends StoreExtension {
              * Replace the contents of a loaded molecule or map in place, keeping its unique ID,
              * name, representations and display settings.
              *
-             * - A molecule takes new coordinates (PDB or mmCIF), as text or bytes.
+             * - A molecule takes new coordinates (PDB or mmCIF), as text or bytes. The file is exchanged
+             *   whole: what the molecule had from its first file beside the atoms (cell, entities, header)
+             *   is replaced by what the new one says, and `save` then gives the new file.
              * - A map read from an MTZ file takes new MTZ data, as bytes, and is recalculated
              *   from the same columns. Its reflection data (for R-factors and updating maps) is
              *   replaced too, if it had any.
@@ -689,7 +777,6 @@ export class MoorhenInstance extends StoreExtension {
                     if (molecule) {
                         const coordData = typeof data === "string" ? data : await new Blob([data as BlobPart]).text();
                         await molecule.replaceModelWithCoordData(coordData);
-                        moorhenInstance.triggerMoleculeChanged(uniqueID, "modify");
                         return;
                     }
                     const map = moorhenInstance.getMap(uniqueID);
@@ -706,6 +793,60 @@ export class MoorhenInstance extends StoreExtension {
                     }
                     throw new Error(`No molecule or map with uniqueID ${uniqueID}`);
                 });
+            },
+
+            /**
+             * A loaded molecule or map as a file, in its current state: what a host stores, or sends back to
+             * where the data came from.
+             *
+             * A molecule is by default an mmCIF file, the one Moorhen writes everywhere (downloads, sessions,
+             * backups):
+             * - a molecule whose atoms have not changed is the file it was read from;
+             * - one whose atoms changed keeps what its file said that is true whatever the atoms (the entry,
+             *   cell, experiment, entities, sequences, citations...), is named as edited by Moorhen
+             *   (`_software`), and has no other table: not those that described the atoms as they were
+             *   (validation, refinement statistics, binding sites...), nor one Moorhen does not know;
+             * - the dictionaries of its ligands follow, from the instance's list, so the file can be read
+             *   anywhere with its ligands restrained.
+             *
+             * `format: "pdb"` gives a PDB file of the atoms instead, as Coot writes it: nothing of the above,
+             * and no dictionaries. Residue names longer than three characters do not fit that format.
+             *
+             * A map is a CCP4/MRC map file (`format: "map"`), whatever it was read from: the map as Coot
+             * holds it, not the reflection data of an MTZ.
+             *
+             * The format need not be given. Giving it says what is expected back, text or bytes, and the call
+             * rejects if the object is not of that kind.
+             *
+             * @param uniqueID - The unique ID of the molecule or map, as returned by `loadFiles`.
+             * @param options.format - `"mmcif"` (default for a molecule) or `"pdb"`; `"map"` for a map.
+             * @returns A promise that resolves to the contents of the file, text for a molecule and bytes for a
+             * map, and rejects if there is no such molecule or map, or if it cannot be saved in that format.
+             * @example
+             * const mmcif = await instance.files.save(moleculeID, { format: "mmcif" });
+             * await fetch(`${jobUrl}/model.mmcif`, { method: "PUT", body: mmcif });
+             * const map = await instance.files.save(mapID, { format: "map" });
+             */
+            save: (async (uniqueID: string, options: { format?: SaveFormat } = {}): Promise<string | Uint8Array> => {
+                return execWhenReady(async () => {
+                    const { format } = options;
+                    const molecule = moorhenInstance.getMolecule(uniqueID);
+                    if (molecule) {
+                        if (format === "pdb") return molecule.getAtoms("pdb");
+                        if (format === undefined || format === "mmcif") return molecule.writeStructure();
+                        throw new Error(`Molecule ${molecule.name} is saved as "mmcif" or "pdb", not as "${format}"`);
+                    }
+                    const map = moorhenInstance.getMap(uniqueID);
+                    if (map) {
+                        if (format === undefined || format === "map") return new Uint8Array(await workerCommand.get_map(map.molNo));
+                        throw new Error(`Map ${map.name} is saved as "map", not as "${format}"`);
+                    }
+                    throw new Error(`No molecule or map with uniqueID ${uniqueID}`);
+                });
+            }) as {
+                (uniqueID: string, options: { format: "mmcif" | "pdb" }): Promise<string>;
+                (uniqueID: string, options: { format: "map" }): Promise<Uint8Array>;
+                (uniqueID: string, options?: { format?: SaveFormat }): Promise<string | Uint8Array>;
             },
 
             /**
@@ -1822,26 +1963,33 @@ export class MoorhenInstance extends StoreExtension {
 
     
 
-    private _moleculeChangedCallbacks: { [callbackUID: string]: { applyTo: string; callback: (moleculeUID: string, action?: moleculeChangeAction, cid?: string) => void } } = {};
+    private _moleculeChangedCallbacks: { [callbackUID: string]: { applyTo: string; callback: (moleculeUID: string) => void } } = {};
 
     /**
-     * Register a callback that fires whenever a molecule changes (new, added,
-     * deleted, modified or refined).
+     * Register a callback that fires whenever a molecule changes.
+     *
+     * It fires by itself each time the atoms of one of the instance's molecules have changed and the change
+     * is resolved: the molecule on the main thread (its sequences, ligands and atoms) and the one in the worker
+     * both hold the new atoms, so a callback may read either. That is shortly after the command that changes
+     * it returns, not when it does: the instance brings the two in step once the worker has nothing left to do
+     * (sooner if the molecule is read or drawn), and several changes before that are told as one;
+     * {@link whenMoleculesResolved} waits for it. Nothing that changes a molecule needs to call
+     * {@link triggerMoleculeChanged} for it.
+     *
+     * The callback is not told what changed: it reads the molecule.
      *
      * If `moleculeUID` is provided the callback only runs for that molecule;
      * otherwise it runs for any molecule change.
      *
-     * @param callback - Function invoked with the unique ID of the changed molecule,
-     * the change `action` ("new", "add", "delete", "modify" or "refine") and, when
-     * relevant, the CID of the modified region.
+     * @param callback - Function invoked with the unique ID of the changed molecule.
      * @param moleculeUID - Optional unique ID restricting the callback to a single molecule.
      * @returns A function that unsubscribes the callback.
      * @example
-     * const unsubscribe = instance.newMoleculeChangedCallback((uid, action, cid) => {
-     *     console.log(`Molecule ${uid} changed (${action})`);
+     * const unsubscribe = instance.newMoleculeChangedCallback(uid => {
+     *     console.log(`Molecule ${uid} changed`);
      * });
      */
-    public newMoleculeChangedCallback(callback: (moleculeUID: string, action?: moleculeChangeAction, cid?: string) => void, moleculeUID?: string): () => void {
+    public newMoleculeChangedCallback(callback: (moleculeUID: string) => void, moleculeUID?: string): () => void {
         const callbackUID = guid();
         this._moleculeChangedCallbacks[callbackUID] = { applyTo: moleculeUID ?? "any", callback: callback };
 
@@ -1851,18 +1999,20 @@ export class MoorhenInstance extends StoreExtension {
     }
 
     /**
-     * Notify all registered molecule-change callbacks that a molecule changed.
+     * Notify all registered molecule-change callbacks that a molecule changed. Not needed after a change to a
+     * molecule's atoms, which is told by itself (see {@link newMoleculeChangedCallback}): for what the atoms
+     * do not say, such as a molecule that was just added.
      *
      * `UIDorMolNo` can be either a molecule unique ID or a molecule number. When a
      * number is provided it is resolved to the current molecule unique ID before
      * invoking the matching callbacks.
      *
+     * A callback that throws is logged and does not stop the others.
+     *
      * @param UIDorMolNo - The unique ID (string) or molecule number (number) of the
      * molecule that changed.
-     * @param action - Optional change action ("new", "add", "delete", "modify", "refine").
-     * @param cid - Optional CID of the region that changed.
      */
-    public triggerMoleculeChanged(UIDorMolNo: string | number, action?: moleculeChangeAction, cid?: string): void {
+    public triggerMoleculeChanged(UIDorMolNo: string | number): void {
         const state = this.store.getState();
         const molecule =
             typeof UIDorMolNo === "number" ? state.molecules.moleculeList.filter(mol => mol.molNo === UIDorMolNo)[0] : undefined;
@@ -1870,7 +2020,13 @@ export class MoorhenInstance extends StoreExtension {
 
         Object.values(this._moleculeChangedCallbacks).forEach(callbackInfo => {
             if (callbackInfo.applyTo === "any" || callbackInfo.applyTo === resolvedMoleculeUID) {
-                callbackInfo.callback(resolvedMoleculeUID, action, cid);
+                // Called from where the molecule is updated: what a listener throws must stop neither that nor
+                // the other listeners
+                try {
+                    callbackInfo.callback(resolvedMoleculeUID);
+                } catch (err) {
+                    console.error(`A molecule-changed callback failed for molecule ${resolvedMoleculeUID}`, err);
+                }
             }
         });
     }
@@ -2051,9 +2207,6 @@ export class MoorhenInstance extends StoreExtension {
                 onCommandStart: () => {
                     if (!this.store.getState().generalStates.jobProgress) this.dispatch(toggleCootCommandStart());
                 },
-                // onMoleculeChanged: (cootMolNo: number) => {
-                //     this.triggerMoleculeChanged(cootMolNo);
-                // },
             });
             // Only when it changes: called twice per command, and each dispatch notifies every subscriber.
             // Kept on while a task shows its progress: its worker queue empties for a moment between

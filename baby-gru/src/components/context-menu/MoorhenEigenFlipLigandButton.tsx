@@ -3,9 +3,7 @@ import { useSelector } from "react-redux";
 import { getTooltipShortcutLabel } from "../../utils/utils";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenContextButtonBase, ContextButtonProps } from "./MoorhenContextButtonBase";
-import { useMoorhenInstance } from "@/hooks"; 
 export const MoorhenEigenFlipLigandButton = (props: ContextButtonProps) => {
-    const moorhenInstance = useMoorhenInstance();
     const [toolTipLabel, setToolTipLabel] = useState("Eigen Flip: flip the ligand around its eigenvectors");
     const shortCuts = useSelector((state: moorhen.State) => state.shortcutSettings.shortCuts);
 
@@ -33,7 +31,6 @@ export const MoorhenEigenFlipLigandButton = (props: ContextButtonProps) => {
             toolTipLabel={toolTipLabel}
             ligandOnly={true}
             editCommand={editCommand}
-            onExit={() => moorhenInstance.triggerMoleculeChanged(props.selectedMolecule.uniqueId, "modify")}
             {...props}
         />
     );

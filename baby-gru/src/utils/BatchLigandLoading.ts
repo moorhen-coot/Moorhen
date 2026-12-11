@@ -282,11 +282,19 @@ export const batchLoadLigands = async (
             molecule.metadata = sourceMetadata(sources[index]);
             try {
                 await molecule.updateGemmiStructure(text);
-                molecule.atomsDirty = false;
+                molecule.markGemmiStructureCurrent();
             } catch {
                 fail(index, fileName, "could not be parsed as coordinates");
                 await discard([molecule]);
                 continue;
+            }
+            // The dictionaries a file saved by Moorhen carries, before Coot reads its coordinates. One that cannot
+            // be read is no reason to leave the ligand out: its coordinates are good, and it is then looked for
+            // like any other without a dictionary
+            try {
+                await molecule.readDictionariesOfFile();
+            } catch (err) {
+                console.warn(`The dictionaries in ${fileName} could not be read: its coordinates are read without them`, err);
             }
             items.push({ index, fileName, text, molecule, missingCompIds: [], ownDictionary: converted.get(index)?.dictionary || undefined });
         }

@@ -2,6 +2,7 @@ import { gemmiAtomPairsToCylindersInfo,  guid} from '../utils/utils'
 import { contrastingTextColour, rasteriseTextStyle } from '../utils/textStyle'
 import { RootState } from '@/store'
 import { Store } from '@reduxjs/toolkit'
+import type { gemmi } from '../types/gemmi'
 
 const get1LetterElementPaddedCid = (cid): string  => {
     let newCid
@@ -51,7 +52,7 @@ const get2LetterElementPaddedCid = (cid): string  => {
  * Names given without the PDB column padding (" CA " written "CA") are retried with one-letter
  * and two-letter element padding, as a selection typed by hand or saved from elsewhere often is.
  */
-export const selectionCentroid = (molecule: { gemmiStructure: unknown }, cid: string): [number, number, number] | null => {
+export const selectionCentroid = (molecule: { gemmiStructure: gemmi.Structure }, cid: string): [number, number, number] | null => {
     if (!molecule || !cid) return null
     let atoms = null
     let nAtoms = 0

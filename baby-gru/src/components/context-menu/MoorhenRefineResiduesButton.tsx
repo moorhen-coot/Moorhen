@@ -5,7 +5,6 @@ import { triggerUpdate } from "../../store/moleculeMapUpdateSlice";
 import { moorhen } from "../../types/moorhen";
 import { getTooltipShortcutLabel, residueCidForRefinement } from "../../utils/utils";
 import { ContextButtonProps, MoorhenContextButtonBase } from "./MoorhenContextButtonBase";
-import { useMoorhenInstance } from "@/hooks";
 
 export const MoorhenRefineResiduesButton = (props: ContextButtonProps) => {
     const dispatch = useDispatch();
@@ -15,7 +14,6 @@ export const MoorhenRefineResiduesButton = (props: ContextButtonProps) => {
     const refinementSelection = useSelector((state: moorhen.State) => state.refinementSettings.refinementSelection);
 
     const [toolTipLabel, setToolTipLabel] = useState<string>("Refine Residues");
-    const moorhenInstance = useMoorhenInstance();
 
     useEffect(() => {
         if (shortCuts) {
@@ -36,9 +34,8 @@ export const MoorhenRefineResiduesButton = (props: ContextButtonProps) => {
                 await molecule.refineResiduesUsingAtomCid(cid, refinementSelection, 4000);
             }
             dispatch(triggerUpdate(molecule.molNo));
-            moorhenInstance.triggerMoleculeChanged(props.selectedMolecule.uniqueId, "refine")
         },
-        [animateRefine, refinementSelection, activeMap, moorhenInstance, props.selectedMolecule]
+        [animateRefine, refinementSelection, activeMap]
     );
 
     return (

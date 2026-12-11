@@ -25,8 +25,16 @@
  *  - CootCommandError and throwIfCootFailed (CootCommandError.ts) are the shared way to turn an Exception reply into a
  *    thrown error.
  *
+ * The queue also reports which molecules the worker changed ({@link WorkerQueue.onMoleculesChanged}): the numbers a
+ * command names in `changesMolecules`, as soon as the worker has replied, before the next command is sent and before
+ * the caller carries on. The instance raises the molecules' revisions from that (InstanceManager/MoleculeRevisions.ts).
+ * And it tells when a command is about to be queued ({@link WorkerQueue.beforeCommand}), so that what the worker
+ * has not been given yet (a molecule edited on the main thread) is queued ahead of it.
+ *
  * Calling the command centre directly (`commandCentre.cootCommand`, `postMessage`...) bypasses the queue: use the
- * bindings, or the generic {@link WorkerQueue.command} for commands that have none.
+ * bindings, or the generic {@link WorkerQueue.command} for commands that have none. A direct call that changes atoms
+ * is not reported here, so backups and saved files are written without the change until
+ * `molecule.markAtomsChanged()` is called (see CommandCentre.cootCommand).
  */
 import { CommandSquashedError, CootCommandError, commandName, throwIfCootFailed } from "./CootCommandError";
 import type { molecules_container_js } from "@/types/libcoot.generated";
@@ -124,11 +132,43 @@ export class WorkerQueue {
     private readonly listeners = new Set<() => void>();
 
     /**
+     * Called with the worker's numbers of the molecules whose atoms a command changed (its `changesMolecules`; for a
+     * command list, those of all its commands), once the worker has replied. Set by the instance, which raises the
+     * molecules' revisions.
+     */
+    onMoleculesChanged: ((molNos: number[]) => void) | null = null;
+
+    /**
+     * Called when something is about to be queued, before it is: what it queues itself is sent first. Not called
+     * for what it queues. Set by the instance, which sends the worker the molecules edited on the main thread
+     * since the last command.
+     */
+    beforeCommand: (() => void) | null = null;
+    private inBeforeCommand = false;
+
+    /**
      * @param transport - The command centre. A bare `cootCommand` function is still accepted; the queue then cannot
      * send command lists or other worker messages.
      */
     constructor(transport: WorkerTransport | WorkerTransport["cootCommand"]) {
         this.transport = typeof transport === "function" ? { cootCommand: transport } : transport;
+    }
+
+    /** Whether the worker has replied to everything queued so far: nothing is waiting and nothing is running */
+    get idle(): boolean {
+        return this.queue.length === 0 && this.running === null;
+    }
+
+    /** Resolves once the queue is {@link idle} (at once if it is) */
+    whenIdle(): Promise<void> {
+        if (this.idle) return Promise.resolve();
+        return new Promise<void>(resolve => {
+            const stop = this.subscribe(() => {
+                if (!this.idle) return;
+                stop();
+                resolve();
+            });
+        });
     }
 
     /** Number of commands waiting to be sent (not counting the one the worker is running) */
@@ -166,6 +206,16 @@ export class WorkerQueue {
 
     /** Queue something to send; resolves with the worker's reply once it has been sent and run */
     private enqueueExecute(name: string, execute: Execute, squashKey?: string): Promise<WorkerResponse> {
+        if (this.beforeCommand && !this.inBeforeCommand) {
+            this.inBeforeCommand = true;
+            try {
+                this.beforeCommand();
+            } catch (err) {
+                console.error("Error before queuing a worker command", err);
+            } finally {
+                this.inBeforeCommand = false;
+            }
+        }
         return new Promise<WorkerResponse>((resolve, reject) => {
             const command: QueuedCommand = { name, squashKey, queuedAt: performance.now(), execute, resolve, reject };
             const position = squashKey === undefined ? -1 : this.queue.findIndex(waiting => waiting.squashKey === squashKey);
@@ -227,12 +277,43 @@ export class WorkerQueue {
         this.sending = false;
     }
 
+    /**
+     * What to call once the worker has replied to these commands: reports the molecules they change
+     * ({@link onMoleculesChanged}), the first time it is called. Whether or not the commands succeeded: one that
+     * failed may have changed atoms before it did, and a change reported for nothing only costs reading the atoms
+     * again.
+     */
+    private changeReporter(commands: cootCommandKwargs[]): () => void {
+        let reported = false;
+        return () => {
+            if (reported) return;
+            reported = true;
+            const molNos = new Set<number>();
+            commands.forEach(kwargs =>
+                kwargs.changesMolecules?.forEach(molNo => {
+                    if (typeof molNo === "number" && molNo >= 0) molNos.add(molNo);
+                })
+            );
+            if (molNos.size > 0) this.onMoleculesChanged?.([...molNos]);
+        };
+    }
+
     /** Queue a coot command; resolves with the worker's reply */
     protected enqueue(kwargs: cootCommandKwargs, doJournal: boolean, options: WorkerCommandOptions = {}): Promise<WorkerResponse> {
         const journal = options.journal ?? doJournal;
+        const reportChanges = this.changeReporter([kwargs]);
         return this.enqueueExecute(
             commandName(kwargs),
-            onReplied => this.transport.cootCommand(kwargs, journal, onReplied),
+            async onReplied => {
+                // On the reply, so before the journal's backup reads the molecule and before the next command; and
+                // once the command has resolved, for a transport that does not report the reply (tests)
+                const reply = await this.transport.cootCommand(kwargs, journal, () => {
+                    reportChanges();
+                    onReplied();
+                });
+                reportChanges();
+                return reply;
+            },
             options.squashKey
         );
     }
@@ -292,9 +373,17 @@ export class WorkerQueue {
             throw new CootCommandError("coot_command_list", "this queue has no command centre to send command lists through");
         }
         const journal = options.journal ?? doJournal;
+        const reportChanges = this.changeReporter(commandList);
         return this.enqueueExecute(
             "coot_command_list",
-            onReplied => transport.cootCommandList(commandList, journal, asOneJob, onReplied),
+            async onReplied => {
+                const reply = await transport.cootCommandList(commandList, journal, asOneJob, () => {
+                    reportChanges();
+                    onReplied();
+                });
+                reportChanges();
+                return reply;
+            },
             options.squashKey
         );
     }

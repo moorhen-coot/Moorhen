@@ -858,6 +858,7 @@ export class WorkerWrapper extends WorkerQueue {
                 command: "change_chain_id",
                 commandArgs: [imol, fromChainId, toChainId, useResnoRange, startResNo, endResNo],
                 returnType: "pair_int_str",
+                changesMolecules: [imol],
             },
             false,
             options
@@ -866,7 +867,7 @@ export class WorkerWrapper extends WorkerQueue {
 
     /** Move the molecule so that its centre is at (x, y, z); 1 on success */
     async move_molecule_to_new_centre(imol: number, x: number, y: number, z: number, options?: WorkerCommandOptions): Promise<number> {
-        return this.runCoot({ command: "move_molecule_to_new_centre", commandArgs: [imol, x, y, z], returnType: "int" }, false, options);
+        return this.runCoot({ command: "move_molecule_to_new_centre", commandArgs: [imol, x, y, z], returnType: "int", changesMolecules: [imol] }, false, options);
     }
 
     /**
@@ -1060,27 +1061,27 @@ export class WorkerWrapper extends WorkerQueue {
 
     /** Move a residue to its next rotamer */
     async change_to_next_rotamer(imol: number, residueCid: string, altConf: string, options?: WorkerCommandOptions): Promise<libcootApi.RotamerInfoJS> {
-        return this.runCoot({ command: "change_to_next_rotamer", commandArgs: [imol, residueCid, altConf], returnType: "rotamer_info_t" }, false, options);
+        return this.runCoot({ command: "change_to_next_rotamer", commandArgs: [imol, residueCid, altConf], returnType: "rotamer_info_t", changesMolecules: [imol] }, false, options);
     }
 
     /** Move a residue to its previous rotamer */
     async change_to_previous_rotamer(imol: number, residueCid: string, altConf: string, options?: WorkerCommandOptions): Promise<libcootApi.RotamerInfoJS> {
-        return this.runCoot({ command: "change_to_previous_rotamer", commandArgs: [imol, residueCid, altConf], returnType: "rotamer_info_t" }, false, options);
+        return this.runCoot({ command: "change_to_previous_rotamer", commandArgs: [imol, residueCid, altConf], returnType: "rotamer_info_t", changesMolecules: [imol] }, false, options);
     }
 
     /** Move a residue to its first (most likely) rotamer */
     async change_to_first_rotamer(imol: number, residueCid: string, altConf: string, options?: WorkerCommandOptions): Promise<libcootApi.RotamerInfoJS> {
-        return this.runCoot({ command: "change_to_first_rotamer", commandArgs: [imol, residueCid, altConf], returnType: "rotamer_info_t" }, false, options);
+        return this.runCoot({ command: "change_to_first_rotamer", commandArgs: [imol, residueCid, altConf], returnType: "rotamer_info_t", changesMolecules: [imol] }, false, options);
     }
 
     /** Set the occupancy of the atoms of a selection */
     async set_occupancy(imol: number, cid: string, occupancy: number, options?: WorkerCommandOptions): Promise<void> {
-        return this.runCoot({ command: "set_occupancy", commandArgs: [imol, cid, occupancy], returnType: "status" }, false, options);
+        return this.runCoot({ command: "set_occupancy", commandArgs: [imol, cid, occupancy], returnType: "status", changesMolecules: [imol] }, false, options);
     }
 
     /** Multiply the B-factors of the atoms of a selection by `factor` */
     async multiply_residue_temperature_factors(imol: number, cid: string, factor: number, options?: WorkerCommandOptions): Promise<void> {
-        return this.runCoot({ command: "multiply_residue_temperature_factors", commandArgs: [imol, cid, factor], returnType: "status" }, false, options);
+        return this.runCoot({ command: "multiply_residue_temperature_factors", commandArgs: [imol, cid, factor], returnType: "status", changesMolecules: [imol] }, false, options);
     }
 
     /** Move atoms of residues to new positions (e.g. after dragging). Journalled by default. */
@@ -1173,7 +1174,7 @@ export class WorkerWrapper extends WorkerQueue {
 
     /** Run `nCycles` cycles of the refinement started on a molecule; status -2 means it has not converged yet */
     async refine(imol: number, nCycles: number, options?: WorkerCommandOptions): Promise<StatusInstancedMeshPair> {
-        return this.runCoot({ command: "refine", commandArgs: [imol, nCycles], returnType: "status_instanced_mesh_pair" }, false, options);
+        return this.runCoot({ command: "refine", commandArgs: [imol, nCycles], returnType: "status_instanced_mesh_pair", changesMolecules: [imol] }, false, options);
     }
 
     /** Stop the refinement of a molecule */
@@ -1200,6 +1201,7 @@ export class WorkerWrapper extends WorkerQueue {
                 command: "add_target_position_restraint_and_refine",
                 commandArgs: [imol, atomCid, x, y, z, nCycles],
                 returnType: "instanced_mesh",
+                changesMolecules: [imol],
             },
             false,
             options
@@ -1231,6 +1233,7 @@ export class WorkerWrapper extends WorkerQueue {
                 command: "minimize_energy",
                 commandArgs: [imol, cid, nCycles, useRamaRestraints, ramaWeight, useTorsionRestraints, torsionWeight, quiet],
                 returnType: "status_instanced_mesh_pair",
+                changesMolecules: [imol],
             },
             false,
             options
@@ -1253,7 +1256,7 @@ export class WorkerWrapper extends WorkerQueue {
 
     /** Refine the B-factors of a molecule against a map (shift-field); true on success */
     async shift_field_b_factor_refinement(imol: number, imolMap: number, options?: WorkerCommandOptions): Promise<boolean> {
-        return this.runCoot({ command: "shift_field_b_factor_refinement", commandArgs: [imol, imolMap], returnType: "status" }, false, options);
+        return this.runCoot({ command: "shift_field_b_factor_refinement", commandArgs: [imol, imolMap], returnType: "status", changesMolecules: [imol] }, false, options);
     }
 
     /** R-factors after the last map update (for maps from reflection data) */
@@ -1352,7 +1355,7 @@ export class WorkerWrapper extends WorkerQueue {
 
     /** Superpose molecule `imolMoving` onto `imolReference` using the matches added; false if too few atoms matched */
     async lsq_superpose(imolReference: number, imolMoving: number, options?: WorkerCommandOptions): Promise<boolean> {
-        return this.runCoot({ command: "lsq_superpose", commandArgs: [imolReference, imolMoving], returnType: "status" }, false, options);
+        return this.runCoot({ command: "lsq_superpose", commandArgs: [imolReference, imolMoving], returnType: "status", changesMolecules: [imolMoving] }, false, options);
     }
 
     // ---- Ligands, monomers and dictionaries ----
@@ -1476,7 +1479,7 @@ export class WorkerWrapper extends WorkerQueue {
     /** Move and twist the ligand of molecule `imolMoving` to match the ligand `cid` of `imolReference`; true on success */
     async match_ligand_torsions_and_position_using_cid(imolMoving: number, imolReference: number, cid: string, options?: WorkerCommandOptions): Promise<boolean> {
         return this.runCoot(
-            { command: "match_ligand_torsions_and_position_using_cid", commandArgs: [imolMoving, imolReference, cid], returnType: "boolean" },
+            { command: "match_ligand_torsions_and_position_using_cid", commandArgs: [imolMoving, imolReference, cid], returnType: "boolean", changesMolecules: [imolMoving] },
             false,
             options
         );
@@ -1772,6 +1775,7 @@ export class WorkerWrapper extends WorkerQueue {
                 command: "fit_to_map_by_random_jiggle_with_blur_using_cid",
                 commandArgs: [imol, imolMap, cid, bFactor, nTrials, translationScaleFactor],
                 returnType: "status",
+                changesMolecules: [imol],
             },
             false,
             options
