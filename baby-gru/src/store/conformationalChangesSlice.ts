@@ -1,11 +1,45 @@
 
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
-import type { ConformationalChange } from "@/utils/conformationalChange";
+import type {
+    ConformationalChange,
+    ConformationalAnalysis
+} from "@/utils/conformationalChange";
+
+export interface SavedConformationalAnalysis {
+    uniqueId: string;
+    analysis: ConformationalAnalysis;
+
+    reference: {
+        structureName: string;
+        modelNumber: number;
+    };
+
+    comparison: {
+        structureName: string;
+        modelNumber: number;
+    };
+
+    alignmentSelection: {
+        reference: string;
+        comparison: string;
+    };
+
+    analysisSelection: {
+        reference: string;
+        comparison: string;
+    };
+}
 
 export interface SavedConformationalChange {
     transformation: ConformationalChange;
     moleculeUniqueId: string;
+    analyses: SavedConformationalAnalysis[];
 }
+
+type NewSavedConformationalChange = Omit<
+    SavedConformationalChange,
+    "analyses"
+>;
 
 export interface ConformationalChangesState {
     transformationsList: SavedConformationalChange[];
@@ -21,16 +55,24 @@ const conformationalChangesSlice = createSlice({
     reducers: {
         addTransformation: (
             state,
-            action: PayloadAction<SavedConformationalChange>
+            action: PayloadAction<NewSavedConformationalChange>
         ) => {
-            state.transformationsList.push(action.payload);
+            state.transformationsList.push({
+                ...action.payload,
+                analyses: []
+            });
         },
 
         addTransformations: (
             state,
-            action: PayloadAction<SavedConformationalChange[]>
+            action: PayloadAction<NewSavedConformationalChange[]>
         ) => {
-            state.transformationsList.push(...action.payload);
+            state.transformationsList.push(
+                ...action.payload.map(item => ({
+                    ...item,
+                    analyses: []
+                }))
+            );
         },
 
         removeTransformationById: (
@@ -65,7 +107,51 @@ const conformationalChangesSlice = createSlice({
                 item.transformation.name = action.payload.name;
             }
         },
-        emptyTransformations: () => initialState,
+
+        emptyTransformations: state => {
+            state.transformationsList = [];
+        },
+
+        addAnalysisToTransformation: (
+            state,
+            action: PayloadAction<{
+                transformationUniqueId: string;
+                analysis: SavedConformationalAnalysis;
+            }>
+        ) => {
+            const transformation = state.transformationsList.find(
+                item =>
+                    item.transformation.uniqueId ===
+                    action.payload.transformationUniqueId
+            );
+
+            if (transformation) {
+                transformation.analyses.push(action.payload.analysis);
+            }
+        },
+
+        removeAnalysisFromTransformation: (
+            state,
+            action: PayloadAction<{
+                transformationUniqueId: string;
+                analysisUniqueId: string;
+            }>
+        ) => {
+            const transformation = state.transformationsList.find(
+                item =>
+                    item.transformation.uniqueId ===
+                    action.payload.transformationUniqueId
+            );
+
+            if (transformation) {
+                transformation.analyses =
+                    transformation.analyses.filter(
+                        analysis =>
+                            analysis.uniqueId !==
+                            action.payload.analysisUniqueId
+                    );
+            }
+        },
     },
 });
 
@@ -76,6 +162,8 @@ export const {
     removeTransformationsByIds,
     updateTransformationName,
     emptyTransformations,
+    addAnalysisToTransformation,
+    removeAnalysisFromTransformation,
 } = conformationalChangesSlice.actions;
 
 export default conformationalChangesSlice.reducer;

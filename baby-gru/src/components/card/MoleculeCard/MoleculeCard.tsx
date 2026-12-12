@@ -102,6 +102,9 @@ export const MoleculeCard = (props: MoleculeCardProps) => {
 
     const [symmetryRadius, setSymmetryRadius] = useState<number>(props.molecule.symmetryRadius);
     const [showClashDetails, setShowClashDetails] = useState(false);
+    const molecules = useSelector(
+        (state: RootState) => state.molecules.moleculeList
+    );
     const [showMinimize, setShowMinimize] = useState(false);
     const initialClashStats = (
         props.molecule as moorhen.Molecule & {
@@ -743,8 +746,8 @@ export const MoleculeCard = (props: MoleculeCardProps) => {
 
                         </MoorhenStack>
                         }
-                {props.molecule.numberOfModels > 1 && (
-                    <MoorhenStack direction="row" align="center">
+                    {molecules.some(molecule => molecule.numberOfModels > 0) && (
+                        <MoorhenStack direction="row" align="center">
                         <MoorhenPopoverButton
                         tooltip="Conformational change"
                         icon="MatSymCalculate"
@@ -758,11 +761,11 @@ export const MoleculeCard = (props: MoleculeCardProps) => {
                         <MoorhenInfoCard
                             infoText={
                                 <>
-                                    Calculate the conformational change between two
-                                    models of this molecule. The structures are
-                                    superposed before calculating atomic displacement
-                                    vectors.
+                                    Calculate the conformational change between two models,
+                                    including models from separate molecules. The structures
+                                    are superposed before calculating atomic displacement vectors.
                                 </>
+                            
                             }
                         />
                     </MoorhenStack>

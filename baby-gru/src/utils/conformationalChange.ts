@@ -75,10 +75,34 @@ export interface ConformationalAtomKey {
 /**
  * Atom correspondence between structures A and B.
  */
+export interface ResidueKey {
+    chainId: string;
+    residueId: string;
+    residueName: string;
+}
+
+export interface AtomCorrespondence {
+    referenceAtom: ConformationalAtomKey;
+    comparisonAtom: ConformationalAtomKey;
+}
+
+export interface ChainSelectionPair {
+    chainA: string;
+    chainB: string;
+}
+
+export interface ResidueCorrespondence {
+    referenceResidue: ResidueKey;
+    comparisonResidue: ResidueKey;
+    identical: boolean;
+    atomCorrespondences: AtomCorrespondence[];
+}
+
 export interface MatchedAtom {
-    key: ConformationalAtomKey
-    atomA: ConformationalAtom
-    atomB: ConformationalAtom
+    key: ConformationalAtomKey;
+    comparisonKey: ConformationalAtomKey;
+    atomA: ConformationalAtom;
+    atomB: ConformationalAtom;
 }
 
 /**
@@ -99,9 +123,12 @@ export interface StructuralAlignment {
  * Stored displacement for an individual atom.
  */
 export interface AtomDisplacement {
-    key: ConformationalAtomKey
-    referencePosition: Vector3
-    displacement: Vector3
+    // The reference-side key is used for reporting and matching the
+    // transformation to a new target structure.
+    key: ConformationalAtomKey;
+    comparisonKey?: ConformationalAtomKey;
+    referencePosition: Vector3;
+    displacement: Vector3;
 }
 
 /**
@@ -110,7 +137,7 @@ export interface AtomDisplacement {
 export interface ConformationalChange {
     uniqueId: string
     format: "moorhen-conformational-change"
-    version: 1
+    version: 1 | 2
 
     name: string
 
@@ -125,11 +152,17 @@ export interface ConformationalChange {
     }
 
     alignment: StructuralAlignment
-    overallRmsd: number
 
+    // Displacements across the complete molecular correspondence.
     displacements: AtomDisplacement[]
 
+    // Complete coordinates used for subsequent structural comparison.
+    referenceAtoms: ConformationalAtom[]
+    alignedAtoms: ConformationalAtom[]
+
+    // Atoms used to calculate the original alignment.
     alignmentAtomKeys: ConformationalAtomKey[];
+    alignmentComparisonAtomKeys?: ConformationalAtomKey[];
 }
 
 /**
@@ -141,24 +174,366 @@ export interface ConformationalChange {
  * Displacements are still calculated for all matched atoms.
  */
 export interface ConformationalChangeOptions {
-    name?: string
+    name?: string;
+    alignmentMode: AlignmentMode;
 
-    alignmentMode: AlignmentMode
+    // Atom keys from the reference structure (A).
+    alignmentAtomKeys?: string[];
 
-    alignmentAtomKeys?: string[]
+    // Atom keys from the comparison structure (B).
+    alignmentAtomKeysB?: string[];
+
+    // Full model coordinates are retained for applying the saved transform.
+    referenceAtoms?: ConformationalAtom[];
+    comparisonAtoms?: ConformationalAtom[];
+    alignmentCorrespondenceAtomsA?: ConformationalAtom[];
+    alignmentCorrespondenceAtomsB?: ConformationalAtom[];
+
+    alignmentChainPairs?: ChainSelectionPair[];
+}   
+
+export interface AnalysisSelection {
+    label: string;
+    atomKeysA: string[];
+    atomKeysB: string[];
 }
 
+export interface AnalysisSelectionRmsd {
+    label: string;
+    matchedAtomCount: number;
+    rmsd: number;
+}
 
-export function getAtomKey(atom: ConformationalAtom): string {
+export interface ConformationalAnalysisOptions {
+    analysisAtomKeys?: string[];
+    analysisAtomKeysB?: string[];
+
+    analysisCorrespondenceAtomsA?: ConformationalAtom[];
+    analysisCorrespondenceAtomsB?: ConformationalAtom[];
+
+    analysisChainPairs?: ChainSelectionPair[];
+
+    // The individual selections supplied by the card.
+    // These are evaluated against the same atom correspondence
+    // and alignment as the overall analysis.
+    analysisSelections?: AnalysisSelection[];
+}
+
+export interface ConformationalAnalysis {
+    overallRmsd: number;
+    matchedAtomCount: number;
+    selectionRmsds: AnalysisSelectionRmsd[];
+
+    residueCorrespondences: ResidueCorrespondence[];
+
+    correspondenceSummary: {
+        matchedResidues: number;
+        identicalResidues: number;
+        substitutedResidues: number;
+        matchedAtoms: number;
+        selectedAtomsA: number;
+        selectedAtomsB: number;
+        unmatchedResiduesA: number;
+        unmatchedResiduesB: number;
+    };
+}
+
+export function getAtomKey(
+    atom: Pick<
+        ConformationalAtom,
+        "chainId" | "residueId" | "residueName" | "atomName" | "altLoc"
+    >
+): string {
     return JSON.stringify([
         atom.chainId,
         atom.residueId,
         atom.residueName,
         atom.atomName,
         atom.altLoc
-    ])
+    ]);
 }
 
+
+interface ResidueRecord {
+    chainId: string;
+    residueId: string;
+    residueName: string;
+    sequenceCode: string;
+}
+
+interface ResiduePair {
+    residueA: ResidueRecord;
+    residueB: ResidueRecord;
+}
+
+interface ChainPair {
+    chainA: string;
+    chainB: string;
+    identity: number;
+    residuePairs: ResiduePair[];
+}
+
+function getResidueKey(residue: ResidueRecord): string {
+    return JSON.stringify([
+        residue.chainId,
+        residue.residueId,
+        residue.residueName
+    ]);
+}
+
+const aminoAcidCodes: Record<string, string> = {
+    ALA: "A", ARG: "R", ASN: "N", ASP: "D",
+    CYS: "C", GLN: "Q", GLU: "E", GLY: "G",
+    HIS: "H", ILE: "I", LEU: "L", LYS: "K",
+    MET: "M", PHE: "F", PRO: "P", SER: "S",
+    THR: "T", TRP: "W", TYR: "Y", VAL: "V",
+    MSE: "M"
+};
+
+function getChainResidues(
+    atoms: ConformationalAtom[],
+    chainId: string
+): ResidueRecord[] {
+    const residues = new Map<string, ResidueRecord>();
+
+    for (const atom of atoms) {
+        if (atom.chainId !== chainId) continue;
+        const residueCode = aminoAcidCodes[atom.residueName.trim().toUpperCase()];
+        // Sequence correspondence is protein-focused. Waters and arbitrary
+        // ligands must not become artificial runs of X residues.
+        if (!residueCode) continue;
+
+        const residue: ResidueRecord = {
+            chainId: atom.chainId,
+            residueId: atom.residueId,
+            residueName: atom.residueName,
+            sequenceCode: residueCode
+        };
+
+        const key = getResidueKey(residue);
+
+        if (!residues.has(key)) {
+            residues.set(key, residue);
+        }
+    }
+
+    return Array.from(residues.values());
+}
+
+/**
+ * Global Needleman-Wunsch sequence alignment.
+ *
+ * Returns corresponding residue indices and sequence identity.
+ */
+function alignResidueSequences(
+    residuesA: ResidueRecord[],
+    residuesB: ResidueRecord[]
+): {
+    pairs: Array<[number, number]>;
+    identity: number;
+} {
+    const sequenceA = residuesA.map(residue => residue.sequenceCode);
+    const sequenceB = residuesB.map(residue => residue.sequenceCode);
+
+    const matchScore = 2;
+    const mismatchScore = -1;
+    const gapScore = -2;
+
+    const rows = sequenceA.length + 1;
+    const columns = sequenceB.length + 1;
+
+    const scores = Array.from(
+        { length: rows },
+        () => Array<number>(columns).fill(0)
+    );
+
+    for (let i = 1; i < rows; i++) {
+        scores[i][0] = i * gapScore;
+    }
+
+    for (let j = 1; j < columns; j++) {
+        scores[0][j] = j * gapScore;
+    }
+
+    for (let i = 1; i < rows; i++) {
+        for (let j = 1; j < columns; j++) {
+            const diagonal =
+                scores[i - 1][j - 1] +
+                (sequenceA[i - 1] === sequenceB[j - 1]
+                    ? matchScore
+                    : mismatchScore);
+
+            const up = scores[i - 1][j] + gapScore;
+            const left = scores[i][j - 1] + gapScore;
+
+            scores[i][j] = Math.max(diagonal, up, left);
+        }
+    }
+
+    const pairs: Array<[number, number]> = [];
+
+    let i = sequenceA.length;
+    let j = sequenceB.length;
+
+    let identical = 0;
+    let aligned = 0;
+
+    while (i > 0 || j > 0) {
+        if (
+            i > 0 &&
+            j > 0 &&
+            scores[i][j] ===
+                scores[i - 1][j - 1] +
+                (sequenceA[i - 1] === sequenceB[j - 1]
+                    ? matchScore
+                    : mismatchScore)
+        ) {
+            pairs.push([i - 1, j - 1]);
+
+            if (sequenceA[i - 1] === sequenceB[j - 1]) {
+                identical++;
+            }
+
+            aligned++;
+            i--;
+            j--;
+        } else if (
+            i > 0 &&
+            scores[i][j] === scores[i - 1][j] + gapScore
+        ) {
+            i--;
+        } else {
+            j--;
+        }
+    }
+
+    pairs.reverse();
+
+    return {
+        pairs,
+        identity: aligned > 0 ? identical / aligned : 0
+    };
+}
+
+/**
+ * Automatically pair selected chains by sequence similarity.
+ *
+ * Each chain can only be assigned once.
+ */
+function buildChainCorrespondence(
+    atomsA: ConformationalAtom[],
+    atomsB: ConformationalAtom[],
+    explicitChainPairs?: ChainSelectionPair[]
+): ChainPair[] {
+    if (explicitChainPairs?.length) {
+        return explicitChainPairs.map(({ chainA, chainB }) => {
+            const residuesA = getChainResidues(atomsA, chainA);
+            const residuesB = getChainResidues(atomsB, chainB);
+            if (!residuesA.length || !residuesB.length) {
+                throw new Error(`Could not find protein residues for selected chain pair ${chainA} → ${chainB}.`);
+            }
+            const aligned = alignResidueSequences(residuesA, residuesB);
+            return {
+                chainA,
+                chainB,
+                identity: aligned.identity,
+                residuePairs: aligned.pairs.map(([indexA, indexB]) => ({
+                    residueA: residuesA[indexA],
+                    residueB: residuesB[indexB]
+                }))
+            };
+        });
+    }
+
+    const chainIdsA = Array.from(
+        new Set(atomsA.map(atom => atom.chainId))
+    ).sort();
+
+    const chainIdsB = Array.from(
+        new Set(atomsB.map(atom => atom.chainId))
+    ).sort();
+
+    const residuesA = new Map(
+        chainIdsA.map(chain => [
+            chain,
+            getChainResidues(atomsA, chain)
+        ])
+    );
+
+    const residuesB = new Map(
+        chainIdsB.map(chain => [
+            chain,
+            getChainResidues(atomsB, chain)
+        ])
+    );
+
+    const candidates: Array<{
+        chainA: string;
+        chainB: string;
+        identity: number;
+        residuePairs: ResiduePair[];
+    }> = [];
+
+    for (const chainA of chainIdsA) {
+        for (const chainB of chainIdsB) {
+            const sequenceAlignment = alignResidueSequences(
+                residuesA.get(chainA)!,
+                residuesB.get(chainB)!
+            );
+
+            const residuePairs = sequenceAlignment.pairs.map(
+                ([indexA, indexB]) => ({
+                    residueA: residuesA.get(chainA)![indexA],
+                    residueB: residuesB.get(chainB)![indexB]
+                })
+            );
+
+            candidates.push({
+                chainA,
+                chainB,
+                identity: sequenceAlignment.identity,
+                residuePairs
+            });
+        }
+    }
+
+    candidates.sort((a, b) =>
+        b.identity - a.identity ||
+        Number(b.chainA === b.chainB) - Number(a.chainA === a.chainB) ||
+        a.chainA.localeCompare(b.chainA) ||
+        a.chainB.localeCompare(b.chainB)
+    );
+
+    const usedChainsA = new Set<string>();
+    const usedChainsB = new Set<string>();
+    const correspondence: ChainPair[] = [];
+
+    for (const candidate of candidates) {
+        if (
+            usedChainsA.has(candidate.chainA) ||
+            usedChainsB.has(candidate.chainB)
+        ) {
+            continue;
+        }
+
+        if (candidate.identity < 0.15) {
+            continue;
+        }
+
+        usedChainsA.add(candidate.chainA);
+        usedChainsB.add(candidate.chainB);
+
+        correspondence.push(candidate);
+    }
+
+    if (correspondence.length === 0) {
+        throw new Error(
+            "Could not establish chain correspondence using sequence similarity."
+        );
+    }
+
+    return correspondence;
+}
 
 /**
  * Check whether an atom belongs to the protein backbone.
@@ -171,72 +546,107 @@ function isBackboneAtom(atom: ConformationalAtom): boolean {
 
 
 /**
- * Match corresponding atoms between structures A and B.
- *
- * At this stage, matching requires equivalent structural
- * identifiers in both structures.
+ * Match residues by sequence alignment, then match shared atom names within
+ * each residue pair. Residue names and residue numbering are deliberately
+ * not part of the correspondence test: substitutions and renumbering are
+ * expected in real structure comparisons.
  */
 export function matchAtoms(
-        atomsA: ConformationalAtom[],
-        atomsB: ConformationalAtom[]
-    ): MatchedAtom[] {
+    atomsA: ConformationalAtom[],
+    atomsB: ConformationalAtom[],
+    explicitChainPairs?: ChainSelectionPair[]
+): { matchedAtoms: MatchedAtom[]; residueCorrespondences: ResidueCorrespondence[]; unmatchedResiduesA: number; unmatchedResiduesB: number } {
+    const chainPairs = buildChainCorrespondence(atomsA, atomsB, explicitChainPairs);
+    const matchedAtoms: MatchedAtom[] = [];
+    const residueCorrespondences: ResidueCorrespondence[] = [];
+    const pairedResiduesA = new Set<string>();
+    const pairedResiduesB = new Set<string>();
 
-    // Check that structure A doesn't contain duplicate atom identifiers.
-    const atomsAKeys = new Set<string>()
+    const toResidueKey = (residue: ResidueRecord): ResidueKey => ({
+        chainId: residue.chainId,
+        residueId: residue.residueId,
+        residueName: residue.residueName
+    });
+    const toAtomKey = (atom: ConformationalAtom): ConformationalAtomKey => ({
+        chainId: atom.chainId,
+        residueId: atom.residueId,
+        residueName: atom.residueName,
+        atomName: atom.atomName,
+        altLoc: atom.altLoc
+    });
 
-    for (const atom of atomsA) {
-        const key = getAtomKey(atom)
+    for (const chainPair of chainPairs) {
+        for (const { residueA, residueB } of chainPair.residuePairs) {
+            const residueKeyA = getResidueKey(residueA);
+            const residueKeyB = getResidueKey(residueB);
+            pairedResiduesA.add(residueKeyA);
+            pairedResiduesB.add(residueKeyB);
 
-        if (atomsAKeys.has(key)) {
-            throw new Error(`Duplicate atom identifier in structure A: ${key}`)
+            const residueAtomsA = atomsA.filter(atom =>
+                atom.chainId === residueA.chainId &&
+                atom.residueId === residueA.residueId &&
+                atom.residueName === residueA.residueName
+            );
+            const residueAtomsB = atomsB.filter(atom =>
+                atom.chainId === residueB.chainId &&
+                atom.residueId === residueB.residueId &&
+                atom.residueName === residueB.residueName
+            );
+
+            const atomsBMap = new Map<string, ConformationalAtom>();
+            for (const atom of residueAtomsB) {
+                const atomName = atom.atomName.trim().toUpperCase();
+                const atomKey = JSON.stringify([atomName, atom.altLoc]);
+                if (!atomsBMap.has(atomKey)) atomsBMap.set(atomKey, atom);
+            }
+
+            const atomCorrespondences: AtomCorrespondence[] = [];
+            for (const atomA of residueAtomsA) {
+                const atomKey = JSON.stringify([
+                    atomA.atomName.trim().toUpperCase(),
+                    atomA.altLoc
+                ]);
+                const atomB = atomsBMap.get(atomKey);
+                if (!atomB) continue;
+
+                const referenceAtom = toAtomKey(atomA);
+                const comparisonAtom = toAtomKey(atomB);
+                atomCorrespondences.push({ referenceAtom, comparisonAtom });
+                matchedAtoms.push({
+                    key: referenceAtom,
+                    comparisonKey: comparisonAtom,
+                    atomA,
+                    atomB
+                });
+            }
+
+            residueCorrespondences.push({
+                referenceResidue: toResidueKey(residueA),
+                comparisonResidue: toResidueKey(residueB),
+                identical: residueA.residueName.trim().toUpperCase() === residueB.residueName.trim().toUpperCase(),
+                atomCorrespondences
+            });
         }
-
-        atomsAKeys.add(key)
-    }
-
-    // Build a lookup of atoms in structure B.
-    const atomsBMap = new Map<string, ConformationalAtom>()
-
-    for (const atom of atomsB) {
-        const key = getAtomKey(atom)
-
-        if (atomsBMap.has(key)) {
-            throw new Error(`Duplicate atom identifier in structure B: ${key}`)
-        }
-
-        atomsBMap.set(key, atom)
-    }
-
-    const matchedAtoms: MatchedAtom[] = []
-
-    for (const atomA of atomsA) {
-        const key = getAtomKey(atomA)
-        const atomB = atomsBMap.get(key)
-
-        if (!atomB) {
-            continue
-        }
-
-        matchedAtoms.push({
-            key: {
-                chainId: atomA.chainId,
-                residueId: atomA.residueId,
-                residueName: atomA.residueName,
-                atomName: atomA.atomName,
-                altLoc: atomA.altLoc
-            },
-            atomA,
-            atomB
-        })
     }
 
     if (matchedAtoms.length === 0) {
-        throw new Error("No corresponding atoms were found between structures A and B.")
+        throw new Error("No corresponding atoms were found between structures A and B.");
     }
 
-    return matchedAtoms
-}
+    const allResiduesA = new Set(atomsA
+        .filter(atom => Boolean(aminoAcidCodes[atom.residueName.trim().toUpperCase()]))
+        .map(atom => JSON.stringify([atom.chainId, atom.residueId, atom.residueName])));
+    const allResiduesB = new Set(atomsB
+        .filter(atom => Boolean(aminoAcidCodes[atom.residueName.trim().toUpperCase()]))
+        .map(atom => JSON.stringify([atom.chainId, atom.residueId, atom.residueName])));
 
+    return {
+        matchedAtoms,
+        residueCorrespondences,
+        unmatchedResiduesA: Math.max(0, allResiduesA.size - pairedResiduesA.size),
+        unmatchedResiduesB: Math.max(0, allResiduesB.size - pairedResiduesB.size)
+    };
+}
 
 /**
  * Calculate the centroid of a set of coordinates.
@@ -430,6 +840,33 @@ export function calculateAlignment(
         throw new Error("At least three corresponding coordinates are required.")
     }
 
+    const hasNonCollinearPoints = (points: Vector3[]): boolean => {
+        const origin = points[0];
+        let firstVector: Vector3 | null = null;
+        for (let i = 1; i < points.length; i++) {
+            const candidate = subtract(points[i], origin);
+            if (Math.hypot(...candidate) > 1e-6) {
+                firstVector = candidate;
+                break;
+            }
+        }
+        if (!firstVector) return false;
+        for (let i = 1; i < points.length; i++) {
+            const candidate = subtract(points[i], origin);
+            const cross: Vector3 = [
+                firstVector[1] * candidate[2] - firstVector[2] * candidate[1],
+                firstVector[2] * candidate[0] - firstVector[0] * candidate[2],
+                firstVector[0] * candidate[1] - firstVector[1] * candidate[0]
+            ];
+            if (Math.hypot(...cross) > 1e-6) return true;
+        }
+        return false;
+    };
+
+    if (!hasNonCollinearPoints(reference) || !hasNonCollinearPoints(moving)) {
+        throw new Error("The alignment selection must contain at least three non-collinear corresponding atoms.");
+    }
+
     const centroidReference = calculateCentroid(reference)
     const centroidMoving = calculateCentroid(moving)
 
@@ -563,54 +1000,28 @@ export function applyConformationalChange(
     transformation: ConformationalChange,
     targetAtoms: ConformationalAtom[]
 ): ConformationalAtom[] {
-
-    const targetAtomsByKey = new Map<string, ConformationalAtom>();
-
-    for (const atom of targetAtoms) {
-        const key = getAtomKey(atom);
-
-        if (targetAtomsByKey.has(key)) {
-            throw new Error(`Duplicate atom identifier in target structure: ${key}`);
-        }
-
-        targetAtomsByKey.set(key, atom);
+    // Map the saved reference structure onto the target by sequence and
+    // shared atom identity. This permits different chain IDs and residue
+    // numbering in the target model.
+    const targetMapping = matchAtoms(transformation.referenceAtoms, targetAtoms).matchedAtoms;
+    const targetByReferenceKey = new Map<string, ConformationalAtom>();
+    for (const pair of targetMapping) {
+        targetByReferenceKey.set(getAtomKey(pair.atomA), pair.atomB);
     }
 
-    const displacementsByKey = new Map(
-        transformation.displacements.map(displacement => [
-            JSON.stringify([
-                displacement.key.chainId,
-                displacement.key.residueId,
-                displacement.key.residueName,
-                displacement.key.atomName,
-                displacement.key.altLoc
-            ]),
-            displacement
-        ])
-    );
-
-    // Reconstruct the original reference coordinates and match
-    // them against the selected target structure.
     const referencePositions: Vector3[] = [];
     const targetPositions: Vector3[] = [];
-
     for (const key of transformation.alignmentAtomKeys) {
-        const atomKey = JSON.stringify([
-            key.chainId,
-            key.residueId,
-            key.residueName,
-            key.atomName,
-            key.altLoc
+        const referenceKey = JSON.stringify([
+            key.chainId, key.residueId, key.residueName,
+            key.atomName, key.altLoc
         ]);
-
-        const displacement = displacementsByKey.get(atomKey);
-        const targetAtom = targetAtomsByKey.get(atomKey);
-
-        if (!displacement || !targetAtom) {
-            continue;
-        }
-
-        referencePositions.push(displacement.referencePosition);
+        const referenceAtom = transformation.referenceAtoms.find(atom =>
+            getAtomKey(atom) === referenceKey
+        );
+        const targetAtom = targetByReferenceKey.get(referenceKey);
+        if (!referenceAtom || !targetAtom) continue;
+        referencePositions.push(referenceAtom.position);
         targetPositions.push(targetAtom.position);
     }
 
@@ -620,25 +1031,33 @@ export function applyConformationalChange(
         );
     }
 
-    // Align the original reference structure onto the new target.
-    const alignment = calculateAlignment(
-        targetPositions,
-        referencePositions
+    // Align the stored reference coordinates onto the new target model.
+    const alignment = calculateAlignment(targetPositions, referencePositions);
+    const displacementByReferenceKey = new Map(
+        transformation.displacements.map(item => [
+            JSON.stringify([
+                item.key.chainId, item.key.residueId, item.key.residueName,
+                item.key.atomName, item.key.altLoc
+            ]), item
+        ])
     );
 
-    // Apply the transformed displacement vectors to matching atoms.
-    return targetAtoms.map(atom => {
-        const displacement = displacementsByKey.get(getAtomKey(atom));
-
-        if (!displacement) {
-            return atom;
+    const displacementByTargetKey = new Map<string, AtomDisplacement>();
+    for (const [referenceKey, targetAtom] of targetByReferenceKey) {
+        const displacement = displacementByReferenceKey.get(referenceKey);
+        if (displacement) {
+            displacementByTargetKey.set(getAtomKey(targetAtom), displacement);
         }
+    }
+
+    return targetAtoms.map(atom => {
+        const displacement = displacementByTargetKey.get(getAtomKey(atom));
+        if (!displacement) return atom;
 
         const rotatedDisplacement = rotateVector(
             alignment.rotation,
             displacement.displacement
         );
-
         return {
             ...atom,
             position: [
@@ -650,9 +1069,8 @@ export function applyConformationalChange(
     });
 }
 
-
 /**
- * Create a conformational change from structure A to structure B.
+ * c a conformational change from structure A to structure B.
  *
  * Structure B is aligned onto structure A.
  *
@@ -667,84 +1085,146 @@ export function createConformationalChange(
     options: ConformationalChangeOptions
 ): ConformationalChange {
 
-    const matchedAtoms = matchAtoms(atomsA, atomsB)
+    // ---------------------------------------------------------
+    // 1. Calculate the alignment using the requested selection.
+    // ---------------------------------------------------------
 
-    let alignmentAtoms = matchedAtoms
+    const alignmentA = options.alignmentCorrespondenceAtomsA ?? atomsA;
+    const alignmentB = options.alignmentCorrespondenceAtomsB ?? atomsB;
+
+    const alignmentCorrespondence = matchAtoms(
+        alignmentA,
+        alignmentB,
+        options.alignmentChainPairs
+    );
+
+    let alignmentAtoms = alignmentCorrespondence.matchedAtoms;
 
     if (options.alignmentMode === "backbone") {
-        alignmentAtoms = matchedAtoms.filter(({ atomA }) =>
+        alignmentAtoms = alignmentAtoms.filter(({ atomA }) =>
             isBackboneAtom(atomA)
-        )
-    }
-
-    if (options.alignmentMode === "region") {
-
-        if (!options.alignmentAtomKeys?.length) {
+        );
+    } else if (options.alignmentMode === "region") {
+        if (
+            !options.alignmentAtomKeys?.length ||
+            !options.alignmentAtomKeysB?.length
+        ) {
             throw new Error(
-                "Region alignment requires alignmentAtomKeys."
-            )
+                "Region alignment requires atom selections from both structures."
+            );
         }
 
-        const selectedKeys = new Set(options.alignmentAtomKeys)
+        const selectedA = new Set(options.alignmentAtomKeys);
+        const selectedB = new Set(options.alignmentAtomKeysB);
 
-        alignmentAtoms = matchedAtoms.filter(({ atomA }) =>
-            selectedKeys.has(getAtomKey(atomA))
-        )
+        alignmentAtoms = alignmentAtoms.filter(({ atomA, atomB }) =>
+            selectedA.has(getAtomKey(atomA)) &&
+            selectedB.has(getAtomKey(atomB))
+        );
     }
 
     if (alignmentAtoms.length < 3) {
         throw new Error(
-            "Insufficient corresponding atoms for structural alignment."
-        )
+            "Fewer than three corresponding atoms are available for alignment. Check the alignment chain pair and selection."
+        );
     }
 
     const alignment = calculateAlignment(
         alignmentAtoms.map(({ atomA }) => atomA.position),
         alignmentAtoms.map(({ atomB }) => atomB.position)
-    )
+    );
 
-    alignment.mode = options.alignmentMode
+    alignment.mode = options.alignmentMode;
 
-    // Calculate displacement vectors for ALL matched atoms,
-    // not just the atoms used for alignment.
-    const displacements: AtomDisplacement[] = matchedAtoms.map(
-        ({ key, atomA, atomB }) => {
 
-            const rotatedB = rotateVector(
-                alignment.rotation,
-                atomB.position
-            )
+    // ---------------------------------------------------------
+    // 2. Establish correspondence across the complete molecules.
+    // ---------------------------------------------------------
 
-            const alignedB: Vector3 = [
-                rotatedB[0] + alignment.translation[0],
-                rotatedB[1] + alignment.translation[1],
-                rotatedB[2] + alignment.translation[2]
-            ]
+    // This deliberately does not use the alignment selection or
+    // analysis selection. Every corresponding atom in the complete
+    // structures contributes to the saved transformation.
 
-            return {
-                key: { ...key },
-                referencePosition: [...atomA.position] as Vector3,
-                displacement: subtract(
-                    alignedB,
-                    atomA.position
-                )
+    const transformationCorrespondence = matchAtoms(
+        atomsA,
+        atomsB
+    );
+
+    if (transformationCorrespondence.matchedAtoms.length === 0) {
+        throw new Error(
+            "No corresponding atoms were found between the complete structures."
+        );
+    }
+
+
+    // ---------------------------------------------------------
+    // 3. Calculate displacements for every corresponding atom.
+    // ---------------------------------------------------------
+
+    const displacements: AtomDisplacement[] =
+        transformationCorrespondence.matchedAtoms.map(
+            ({ key, comparisonKey, atomA, atomB }) => {
+
+                const rotatedB = rotateVector(
+                    alignment.rotation,
+                    atomB.position
+                );
+
+                const alignedB: Vector3 = [
+                    rotatedB[0] + alignment.translation[0],
+                    rotatedB[1] + alignment.translation[1],
+                    rotatedB[2] + alignment.translation[2]
+                ];
+
+                return {
+                    key: { ...key },
+                    comparisonKey: { ...comparisonKey },
+                    referencePosition: [...atomA.position] as Vector3,
+                    displacement: subtract(
+                        alignedB,
+                        atomA.position
+                    )
+                };
             }
-        }
-    )
-    // Calculate RMSD across ALL matched atoms after applying
-    // the alignment transformation determined by the selected atoms.
-    const overallSquaredError = displacements.reduce(
-        (sum, { displacement }) =>
-            sum + dot(displacement, displacement),
-        0
-    )
+        );
 
-    const overallRmsd = Math.sqrt(
-        overallSquaredError / displacements.length
-    )
+
+    // ---------------------------------------------------------
+    // 4. Retain complete reference and aligned comparison models.
+    // ---------------------------------------------------------
+
+    const referenceAtoms = atomsA.map(atom => ({
+        ...atom,
+        position: [...atom.position] as Vector3
+    }));
+
+    const alignedAtoms = atomsB.map(atom => {
+        const rotated = rotateVector(
+            alignment.rotation,
+            atom.position
+        );
+
+        return {
+            ...atom,
+            position: [
+                rotated[0] + alignment.translation[0],
+                rotated[1] + alignment.translation[1],
+                rotated[2] + alignment.translation[2]
+            ] as Vector3
+        };
+    });
+
+
+ 
+
+    // ---------------------------------------------------------
+    // 6. Return the saved transformation.
+    // ---------------------------------------------------------
+
     return {
         format: "moorhen-conformational-change",
-        version: 1,
+        version: 2,
+        uniqueId: crypto.randomUUID(),
 
         name: options.name ?? `${sourceName} to ${targetName}`,
 
@@ -759,13 +1239,249 @@ export function createConformationalChange(
         },
 
         alignment,
-        overallRmsd,
+        
+
         displacements,
-        alignmentAtomKeys: alignmentAtoms.map(({ key }) => ({ ...key })),
-        uniqueId: crypto.randomUUID(),
-    }
+
+        referenceAtoms,
+        alignedAtoms,
+
+        // These keys describe the actual alignment selection.
+        // They are used when reproducing the alignment against
+        // another target structure.
+        alignmentAtomKeys: alignmentAtoms.map(({ atomA }) => ({
+            chainId: atomA.chainId,
+            residueId: atomA.residueId,
+            residueName: atomA.residueName,
+            atomName: atomA.atomName,
+            altLoc: atomA.altLoc
+        })),
+
+        alignmentComparisonAtomKeys: alignmentAtoms.map(({ atomB }) => ({
+            chainId: atomB.chainId,
+            residueId: atomB.residueId,
+            residueName: atomB.residueName,
+            atomName: atomB.atomName,
+            altLoc: atomB.altLoc
+        })),
+    };
 }
 
+export function analyseConformationalChange(
+    transformation: ConformationalChange,
+    atomsA: ConformationalAtom[],
+    atomsB: ConformationalAtom[],
+    options: ConformationalAnalysisOptions
+): ConformationalAnalysis {
+
+    const analysisA =
+        options.analysisCorrespondenceAtomsA ?? atomsA;
+
+    const analysisB =
+        options.analysisCorrespondenceAtomsB ?? atomsB;
+
+    const analysisCorrespondence = matchAtoms(
+        analysisA,
+        analysisB,
+        options.analysisChainPairs
+    );
+
+    let analysisAtoms = analysisCorrespondence.matchedAtoms;
+
+    // Apply the independently selected analysis regions.
+    if (
+        options.analysisAtomKeys?.length ||
+        options.analysisAtomKeysB?.length
+    ) {
+        if (
+            !options.analysisAtomKeys?.length ||
+            !options.analysisAtomKeysB?.length
+        ) {
+            throw new Error(
+                "Analysis selection must be provided for both structures."
+            );
+        }
+
+        const selectedA = new Set(options.analysisAtomKeys);
+        const selectedB = new Set(options.analysisAtomKeysB);
+
+        analysisAtoms = analysisAtoms.filter(({ atomA, atomB }) =>
+            selectedA.has(getAtomKey(atomA)) &&
+            selectedB.has(getAtomKey(atomB))
+        );
+    }
+
+    if (analysisAtoms.length === 0) {
+        throw new Error(
+            "The analysis selections contain no corresponding atoms. Check the selected analysis chains and their sequence correspondence."
+        );
+    }
+
+    // Calculate analysis displacements using the already saved
+    // alignment. No new structural alignment is performed here.
+    const displacements: AtomDisplacement[] =
+        analysisAtoms.map(({ key, comparisonKey, atomA, atomB }) => {
+
+            const rotatedB = rotateVector(
+                transformation.alignment.rotation,
+                atomB.position
+            );
+
+            const alignedB: Vector3 = [
+                rotatedB[0] + transformation.alignment.translation[0],
+                rotatedB[1] + transformation.alignment.translation[1],
+                rotatedB[2] + transformation.alignment.translation[2]
+            ];
+
+            return {
+                key: { ...key },
+                comparisonKey: { ...comparisonKey },
+                referencePosition: [...atomA.position] as Vector3,
+                displacement: subtract(alignedB, atomA.position)
+            };
+        });
+
+    const calculateRmsd = (
+        selectedDisplacements: AtomDisplacement[]
+    ): number => {
+        if (selectedDisplacements.length === 0) {
+            return 0;
+        }
+
+        const squaredError = selectedDisplacements.reduce(
+            (sum, item) =>
+                sum + dot(item.displacement, item.displacement),
+            0
+        );
+
+        return Math.sqrt(
+            squaredError / selectedDisplacements.length
+        );
+    };
+
+    const overallRmsd = calculateRmsd(displacements);
+
+    // Calculate RMSD for each individual selection supplied by the card.
+    // Only matched atom pairs belonging to both sides of that selection
+    // contribute to its RMSD.
+    const selectionRmsds: AnalysisSelectionRmsd[] =
+        (options.analysisSelections ?? []).map(selection => {
+            const selectedKeysA = new Set(selection.atomKeysA);
+            const selectedKeysB = new Set(selection.atomKeysB);
+
+            const selectedDisplacements = displacements.filter(item =>
+                selectedKeysA.has(getAtomKey(item.key)) &&
+                selectedKeysB.has(getAtomKey(item.comparisonKey ?? item.key))
+            );
+
+            return {
+                label: selection.label,
+                matchedAtomCount: selectedDisplacements.length,
+                rmsd: calculateRmsd(selectedDisplacements)
+            };
+        });
+
+    // Calculate residue correspondence statistics for this analysis.
+    const residueKeyFromAtom = (atom: ConformationalAtom) =>
+        JSON.stringify([
+            atom.chainId,
+            atom.residueId,
+            atom.residueName
+        ]);
+
+    const analysisResidueKeysA = new Set(
+        analysisAtoms.map(({ atomA }) =>
+            residueKeyFromAtom(atomA)
+        )
+    );
+
+    const analysisResidueKeysB = new Set(
+        analysisAtoms.map(({ atomB }) =>
+            residueKeyFromAtom(atomB)
+        )
+    );
+
+    const selectedResidueKeysA = new Set(
+        (
+            options.analysisAtomKeys ??
+            analysisAtoms.map(({ atomA }) => getAtomKey(atomA))
+        )
+            .map(key => {
+                const atom = analysisA.find(
+                    candidate => getAtomKey(candidate) === key
+                );
+
+                return atom ? residueKeyFromAtom(atom) : null;
+            })
+            .filter((key): key is string => key !== null)
+    );
+
+    const selectedResidueKeysB = new Set(
+        (
+            options.analysisAtomKeysB ??
+            analysisAtoms.map(({ atomB }) => getAtomKey(atomB))
+        )
+            .map(key => {
+                const atom = analysisB.find(
+                    candidate => getAtomKey(candidate) === key
+                );
+
+                return atom ? residueKeyFromAtom(atom) : null;
+            })
+            .filter((key): key is string => key !== null)
+    );
+
+    const analysisResiduePairs =
+        analysisCorrespondence.residueCorrespondences.filter(item =>
+            analysisResidueKeysA.has(
+                JSON.stringify([
+                    item.referenceResidue.chainId,
+                    item.referenceResidue.residueId,
+                    item.referenceResidue.residueName
+                ])
+            )
+        );
+
+    const identicalResidues = analysisResiduePairs.filter(
+        item => item.identical
+    ).length;
+
+    const matchedResidues = analysisResidueKeysA.size;
+
+    return {
+        overallRmsd,
+        matchedAtomCount: displacements.length,
+        displacements,
+        selectionRmsds,
+
+        residueCorrespondences:
+            analysisCorrespondence.residueCorrespondences,
+
+        correspondenceSummary: {
+            matchedResidues,
+            identicalResidues,
+            substitutedResidues:
+                analysisResiduePairs.length - identicalResidues,
+            matchedAtoms: displacements.length,
+
+            selectedAtomsA:
+                options.analysisAtomKeys?.length ?? displacements.length,
+
+            selectedAtomsB:
+                options.analysisAtomKeysB?.length ?? displacements.length,
+
+            unmatchedResiduesA: Math.max(
+                0,
+                selectedResidueKeysA.size - analysisResidueKeysA.size
+            ),
+
+            unmatchedResiduesB: Math.max(
+                0,
+                selectedResidueKeysB.size - analysisResidueKeysB.size
+            )
+        }
+    };
+}
 
 export function updatePdbCoordinates(
     pdbString: string,
@@ -840,12 +1556,272 @@ export function updatePdbCoordinates(
             line.substring(54)
         );
     });
-
+        console.log("[PDB update] Matching diagnostics:", {
+        transformedAtomCount: transformedAtoms.length,
+        uniqueTransformedKeys: atomsByKey.size,
+        matchedKeys: matchedKeys.size,
+        unmatchedKeys: atomsByKey.size - matchedKeys.size,
+        transformedChains: [...new Set(transformedAtoms.map(atom => atom.chainId))],
+        unmatchedExamples: Array.from(atomsByKey.entries())
+            .filter(([key]) => !matchedKeys.has(key))
+            .slice(0, 20)
+            .map(([key, atom]) => ({
+                key,
+                chainId: atom.chainId,
+                residueId: atom.residueId,
+                residueName: atom.residueName,
+                atomName: atom.atomName,
+                altLoc: atom.altLoc
+            }))
+    });
     if (matchedKeys.size !== atomsByKey.size) {
         throw new Error(
             `Only ${matchedKeys.size} of ${atomsByKey.size} transformed atoms were found in the PDB structure.`
         );
     }
+    console.log("PDB coordinate update diagnostics:", {
+    transformedAtomCount: atomsByKey.size,
+    matchedAtomCount: matchedKeys.size,
+    unmatchedCount: atomsByKey.size - matchedKeys.size,
+    unmatchedExamples: Array.from(atomsByKey.entries())
+        .filter(([key]) => !matchedKeys.has(key))
+        .slice(0, 10)
+        .map(([key, atom]) => ({
+            key,
+            chainId: atom.chainId,
+            residueId: atom.residueId,
+            residueName: atom.residueName,
+            atomName: atom.atomName,
+            altLoc: atom.altLoc
+        }))
+});
 
     return updatedLines.join("\n");
+}
+
+export function updateMmcifCoordinates(
+    mmcifString: string,
+    transformedAtoms: ConformationalAtom[]
+): string {
+    const atomsByKey = new Map<string, ConformationalAtom>();
+
+    for (const atom of transformedAtoms) {
+        const key = getAtomKey(atom);
+
+        if (atomsByKey.has(key)) {
+            throw new Error(
+                `Duplicate atom identifier in transformed structure: ${key}`
+            );
+        }
+
+        atomsByKey.set(key, atom);
+    }
+
+    const lines = mmcifString.split(/\r?\n/);
+
+    // Find the atom_site loop and its column definitions.
+    const atomSiteStart = lines.findIndex(line =>
+        line.trim() === "loop_" &&
+        lines.slice(lines.indexOf(line) + 1).some(next =>
+            next.trim().startsWith("_atom_site.")
+        )
+    );
+
+    if (atomSiteStart === -1) {
+        throw new Error("Could not find the _atom_site loop in mmCIF.");
+    }
+
+    let headerStart = atomSiteStart + 1;
+    while (
+        headerStart < lines.length &&
+        !lines[headerStart].trim().startsWith("_atom_site.")
+    ) {
+        headerStart++;
+    }
+
+    const headers: string[] = [];
+    let dataStart = headerStart;
+
+    while (
+        dataStart < lines.length &&
+        lines[dataStart].trim().startsWith("_atom_site.")
+    ) {
+        headers.push(lines[dataStart].trim());
+        dataStart++;
+    }
+
+    const column = (name: string): number => {
+        const index = headers.indexOf(`_atom_site.${name}`);
+
+        if (index === -1) {
+            throw new Error(
+                `Required mmCIF column _atom_site.${name} was not found.`
+            );
+        }
+
+        return index;
+    };
+
+    // These are the identifiers corresponding to ConformationalAtom.
+    const chainIndex = column("auth_asym_id");
+    const residueIndex = column("auth_seq_id");
+    const residueNameIndex = column("label_comp_id");
+    const atomNameIndex = column("label_atom_id");
+    const altLocIndex = column("label_alt_id");
+
+    const xIndex = column("Cartn_x");
+    const yIndex = column("Cartn_y");
+    const zIndex = column("Cartn_z");
+
+    // Tokenise a CIF data row, preserving quoted values.
+    const parseRow = (line: string): string[] => {
+        const values: string[] = [];
+        const regex = /("(?:[^"]|"")*"|'(?:[^']|'')*'|\S+)/g;
+
+        let match: RegExpExecArray | null;
+
+        while ((match = regex.exec(line)) !== null) {
+            let value = match[0];
+
+            if (
+                (value.startsWith('"') && value.endsWith('"')) ||
+                (value.startsWith("'") && value.endsWith("'"))
+            ) {
+                value = value.slice(1, -1);
+            }
+
+            values.push(value);
+        }
+
+        return values;
+    };
+
+    const normalise = (value: string): string =>
+        value === "." || value === "?" ? "" : value;
+
+    const matchedKeys = new Set<string>();
+
+    for (let i = dataStart; i < lines.length; i++) {
+        const line = lines[i].trim();
+
+        // The atom_site loop ends at the next CIF control line.
+        if (
+            !line ||
+            line.startsWith("#") ||
+            line === "loop_" ||
+            line.startsWith("_") ||
+            line.startsWith("data_") ||
+            line.startsWith("save_")
+        ) {
+            if (line.startsWith("#") || line === "loop_" ||
+                line.startsWith("data_") || line.startsWith("save_")) {
+                break;
+            }
+
+            continue;
+        }
+
+        const fields = parseRow(line);
+
+        if (fields.length !== headers.length) {
+            continue;
+        }
+
+        const atom: ConformationalAtom = {
+            modelNumber: 1,
+            chainId: normalise(fields[chainIndex]),
+            residueId: normalise(fields[residueIndex]),
+            residueName: normalise(fields[residueNameIndex]),
+            atomName: normalise(fields[atomNameIndex]),
+            altLoc: normalise(fields[altLocIndex]),
+            element: "",
+            position: [
+                Number(fields[xIndex]),
+                Number(fields[yIndex]),
+                Number(fields[zIndex])
+            ]
+        };
+
+        const key = getAtomKey(atom);
+        const transformedAtom = atomsByKey.get(key);
+
+        if (!transformedAtom) {
+            continue;
+        }
+
+        matchedKeys.add(key);
+
+        const [x, y, z] = transformedAtom.position;
+
+        if (![x, y, z].every(Number.isFinite)) {
+            throw new Error(
+                `Invalid transformed coordinates for atom: ${key}`
+            );
+        }
+
+        fields[xIndex] = x.toFixed(3);
+        fields[yIndex] = y.toFixed(3);
+        fields[zIndex] = z.toFixed(3);
+
+        // Replace only the coordinate values in the original row.
+        // This preserves the original spacing and all other fields.
+        const replacements = [
+            { index: xIndex, value: fields[xIndex] },
+            { index: yIndex, value: fields[yIndex] },
+            { index: zIndex, value: fields[zIndex] }
+        ].sort((a, b) => b.index - a.index);
+
+        let updatedLine = lines[i];
+
+        // Locate tokens in the original line, accounting for quoted fields.
+        const tokenRegex = /("(?:[^"]|"")*"|'(?:[^']|'')*'|\S+)/g;
+        const matches = Array.from(updatedLine.matchAll(tokenRegex));
+
+        for (const replacement of replacements) {
+            const token = matches[replacement.index];
+
+            if (!token || token.index === undefined) {
+                throw new Error("Could not locate mmCIF coordinate field.");
+            }
+
+            updatedLine =
+                updatedLine.substring(0, token.index) +
+                replacement.value +
+                updatedLine.substring(token.index + token[0].length);
+        }
+
+        lines[i] = updatedLine;
+    }
+
+    console.log("[mmCIF update] Matching diagnostics:", {
+        transformedAtomCount: transformedAtoms.length,
+        uniqueTransformedKeys: atomsByKey.size,
+        matchedKeys: matchedKeys.size,
+        unmatchedKeys: atomsByKey.size - matchedKeys.size,
+        transformedChains: [
+            ...new Set(transformedAtoms.map(atom => atom.chainId))
+        ]
+    });
+
+    if (matchedKeys.size !== atomsByKey.size) {
+        const unmatched = Array.from(atomsByKey.entries())
+            .filter(([key]) => !matchedKeys.has(key))
+            .slice(0, 20)
+            .map(([key, atom]) => ({
+                key,
+                chainId: atom.chainId,
+                residueId: atom.residueId,
+                residueName: atom.residueName,
+                atomName: atom.atomName,
+                altLoc: atom.altLoc
+            }));
+
+        console.error("[mmCIF update] Unmatched atoms:", unmatched);
+
+        throw new Error(
+            `Only ${matchedKeys.size} of ${atomsByKey.size} transformed atoms were found in the mmCIF structure.`
+        );
+    }
+
+    return lines.join("\n");
 }
