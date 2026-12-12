@@ -1,115 +1,147 @@
+import * as quat4 from "gl-matrix/quat";
+import * as vec3 from "gl-matrix/vec3";
 import { useDispatch, useSelector, useStore } from "react-redux";
 import { v4 as uuidv4 } from "uuid";
-import {
-    IDENTITY_MATRIX,
-    newSphereObject,
-    newCylinderObject,
-    newConeObject,
-    newFrustumObject,
-    newFlatSidedFrustumObject,
-    newPrismObject,
-    newPyramidObject,
-    newCubeObject,
-    newCuboidObject,
-    newEllipsoidObject,
-    newPlaneObject,
-    newDiscObject,
-    newAnnulusObject,
-    newTetrahedronObject,
-    newOctahedronObject,
-    newDodecahedronObject,
-    newIcosahedronObject,
-    newFootballObject,
-    newTruncatedOctahedronObject,
-    newCuboctahedronObject,
-    newRhombicDodecahedronObject,
-    newArcObject,
-    newCapsuleObject,
-    newHelixObject,
-    newPathObject,
-    newTorusObject,
-} from "../../utils/threeDObjectFactories";
-import { useRef, useState, useEffect, useCallback } from "react";
-import * as quat4 from 'gl-matrix/quat';
-import * as vec3 from 'gl-matrix/vec3';
-import { createQuatFromAngle } from '../../../src/WebGLgComponents/quatUtils';
-import { quatToMat4, quat4Inverse } from '../../../src/WebGLgComponents/quatToMat4';
-import { setOrigin } from "../../store/sceneSettingsSlice";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { quat4Inverse, quatToMat4 } from "../../../src/WebGLgComponents/quatToMat4";
+import { createQuatFromAngle } from "../../../src/WebGLgComponents/quatUtils";
+import { smoothPath } from "../../WebGLgComponents/shapeGeometry";
 import type { RootState } from "../../store/MoorhenReduxStore";
 import { setSelectedThreeDObject } from "../../store/generalStatesSlice";
+import { setOrigin } from "../../store/sceneSettingsSlice";
 import {
     DEFAULT_WIREFRAME_RADIUS,
     addObject,
+    axisOfObject,
     centreOfObject,
-    withOriginAt,
     isWireframeableType,
+    orientationAlong,
     removeObjectById,
-    updateObject
+    updateObject,
+    withAxis,
+    withOriginAt,
 } from "../../store/threeDObjectsSlice";
-
 import type {
-    Matrix4x4,
-    SphereObject,
-    CylinderObject,
-    ConeObject,
-    FrustumObject,
-    FlatSidedFrustumObject,
-    PrismObject,
-    PyramidObject,
-    CubeObject,
-    CuboidObject,
-    EllipsoidObject,
-    PlaneObject,
-    DiscObject,
     AnnulusObject,
     ArcObject,
     CapsuleObject,
-    HelixObject,
-    TetrahedronObject,
-    OctahedronObject,
-    DodecahedronObject,
-    IcosahedronObject,
-    FootballObject,
-    TruncatedOctahedronObject,
+    ConeObject,
+    CubeObject,
     CuboctahedronObject,
-    RhombicDodecahedronObject,
-    TorusObject,
+    CuboidObject,
+    CylinderObject,
+    DiscObject,
+    DodecahedronObject,
+    EllipsoidObject,
+    FlatSidedFrustumObject,
+    FootballObject,
+    FrustumObject,
+    HelixObject,
+    IcosahedronObject,
+    Matrix4x4,
+    OctahedronObject,
     PathObject,
-    ThreeDObject
+    PlaneObject,
+    PrismObject,
+    PyramidObject,
+    RhombicDodecahedronObject,
+    SphereObject,
+    TetrahedronObject,
+    ThreeDObject,
+    TorusObject,
+    TruncatedOctahedronObject,
 } from "../../store/threeDObjectsSlice";
-
 import { moorhen } from "../../types/moorhen";
-import { MOORHEN_ATOM_TAG_KIND, moorhenAtomTagKey, modalKeys } from "../../utils/enums";
-import { colourToEmojiSwatch, componentToHex, convertRemToPx, convertViewtoPx, getHexForCanvasColourName, hexToRGB, parseAtomInfoLabel, rgbToHex } from "../../utils/utils";
-import { MoorhenToggle, MoorhenButton, MoorhenColourPicker, MoorhenCoordinateInput, MoorhenMoleculeSelect, MoorhenSelect, MoorhenTextInput } from "../inputs";
-import { smoothPath } from "../../WebGLgComponents/shapeGeometry";
+import { MOORHEN_ATOM_TAG_KIND, modalKeys, moorhenAtomTagKey } from "../../utils/enums";
+import { SOURCE_DRAFT, TAG_SOURCE } from "../../utils/tags";
+import {
+    IDENTITY_MATRIX,
+    newAnnulusObject,
+    newArcObject,
+    newCapsuleObject,
+    newConeObject,
+    newCubeObject,
+    newCuboctahedronObject,
+    newCuboidObject,
+    newCylinderObject,
+    newDiscObject,
+    newDodecahedronObject,
+    newEllipsoidObject,
+    newFlatSidedFrustumObject,
+    newFootballObject,
+    newFrustumObject,
+    newHelixObject,
+    newIcosahedronObject,
+    newOctahedronObject,
+    newPathObject,
+    newPlaneObject,
+    newPrismObject,
+    newPyramidObject,
+    newRhombicDodecahedronObject,
+    newSphereObject,
+    newTetrahedronObject,
+    newTorusObject,
+    newTruncatedOctahedronObject,
+} from "../../utils/threeDObjectFactories";
+import {
+    componentToHex,
+    convertRemToPx,
+    convertViewtoPx,
+    getHexForCanvasColourName,
+    hexToRGB,
+    parseAtomInfoLabel,
+    rgbToHex,
+} from "../../utils/utils";
+import {
+    MoorhenButton,
+    MoorhenColourPicker,
+    MoorhenCoordinateInput,
+    MoorhenMoleculeSelect,
+    MoorhenNumberInput,
+    MoorhenSelect,
+    MoorhenTextInput,
+    MoorhenToggle,
+} from "../inputs";
 import { MoorhenStack } from "../interface-base";
 import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/DraggableModalBase";
+import { Moorhen3DObjectsPanel } from "../panels/SidePanels/ObjectPanels";
+
+/** What a position's +/- buttons move it by, in Å. */
+export const POSITION_STEP = 0.05;
 
 const getOffsetRect = (elem: HTMLCanvasElement) => {
-    const box = elem.getBoundingClientRect()
-    const body = document.body
-    const docElem = document.documentElement
+    const box = elem.getBoundingClientRect();
+    const body = document.body;
+    const docElem = document.documentElement;
 
-    const scrollTop = window.pageYOffset || docElem.scrollTop || body.scrollTop
-    const scrollLeft = window.pageXOffset || docElem.scrollLeft || body.scrollLeft
-    const clientTop = docElem.clientTop || body.clientTop || 0
-    const clientLeft = docElem.clientLeft || body.clientLeft || 0
-    const top  = box.top +  scrollTop - clientTop
-    const left = box.left + scrollLeft - clientLeft
+    const scrollTop = window.pageYOffset || docElem.scrollTop || body.scrollTop;
+    const scrollLeft = window.pageXOffset || docElem.scrollLeft || body.scrollLeft;
+    const clientTop = docElem.clientTop || body.clientTop || 0;
+    const clientLeft = docElem.clientLeft || body.clientLeft || 0;
+    const top = box.top + scrollTop - clientTop;
+    const left = box.left + scrollLeft - clientLeft;
 
-    return { top: Math.round(top), left: Math.round(left) }
-}
+    return { top: Math.round(top), left: Math.round(left) };
+};
 
-export const Moorhen3DObjects = () => {
+/**
+ * The panel's way of driving an editor, both optional so the editor still works on its own.
+ *
+ * `editId` is what to show: an object's uniqueId, or "new". `onEditIdChange` hears which object the
+ * editor is on once that changes from inside it (a new one applied, one picked in the view), and
+ * null once it has deleted the one it was on.
+ */
+export type ObjectEditorProps = {
+    editId?: string;
+    onEditIdChange?: (uniqueId: string | null) => void;
+};
 
+export const Moorhen3DObjects = (props: ObjectEditorProps = {}) => {
     const threeDObjects = useSelector((state: moorhen.State) => state.threeDObjects.objects);
 
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
 
-    const selectedThreeDObjectId = useSelector(
-        (state: moorhen.State) => state.generalStates.selectedThreeDObjectId
-    );
+    const selectedThreeDObjectId = useSelector((state: moorhen.State) => state.generalStates.selectedThreeDObjectId);
 
     // The scene's own rotation, pushed to the store live by MGWebGL's onQuatChanged. Both the
     // gizmo and the drag are expressed relative to it, so that this widget agrees with what the
@@ -120,7 +152,6 @@ export const Moorhen3DObjects = () => {
 
     const dispatch = useDispatch();
 
-    const vectorSelectRef = useRef<null | HTMLSelectElement>(null);
     const drawModeRef = useRef<null | HTMLSelectElement>(null);
     const moleculeSelectRef = useRef<null | HTMLSelectElement>(null);
 
@@ -137,26 +168,15 @@ export const Moorhen3DObjects = () => {
     const formatCoord = (x: number) => String(Number(x.toFixed(4)));
 
     const pointsToTexts = (points: number[]): string[] =>
-        Array.from({ length: Math.floor(points.length / 3) }, (_unused, i) =>
-            [0, 1, 2].map(c => formatCoord(points[3 * i + c])).join(",")
-        );
+        Array.from({ length: Math.floor(points.length / 3) }, (_unused, i) => [0, 1, 2].map(c => formatCoord(points[3 * i + c])).join(","));
 
     /**
-     * Put a path into the store as well as into the dialog.
-     *
-     * The live-sync effect deliberately ignores an object that is not in the store yet - Apply is
-     * what puts it there - but the path controls are explicit actions whose whole point is to be
-     * looked at, so they add it themselves rather than drawing nothing until Apply.
+     * Put a path into the dialog, and the scene: a new one as the draft (see the live sync), which
+     * Apply keeps, an existing one at once.
      */
     const commitPath = (updated: PathObject) => {
         setObject(updated);
-        if (objectNew) {
-            dispatch(addObject(updated));
-            setObjectNew(false);
-            setSelectedOption(updated.uniqueId);
-        } else {
-            dispatch(updateObject(updated));
-        }
+        if (!objectNew) dispatch(updateObject(updated));
     };
 
     /**
@@ -174,7 +194,7 @@ export const Moorhen3DObjects = () => {
             point_stride: 1,
             // Whatever the sections used to stand for, they do not stand for it now.
             section_tags: [],
-            tag_kind: ""
+            tag_kind: "",
         });
     };
 
@@ -226,9 +246,7 @@ export const Moorhen3DObjects = () => {
      */
     const getPointsFromBackboneTrace = async () => {
         if (theObject.type !== "path") return;
-        const molecule = molecules.find(
-            mol => mol.molNo === parseInt(moleculeSelectRef.current?.value ?? "")
-        );
+        const molecule = molecules.find(mol => mol.molNo === parseInt(moleculeSelectRef.current?.value ?? ""));
         if (!molecule) return;
 
         const atoms = await molecule.gemmiAtomsForCid("/*/*/*/*");
@@ -242,9 +260,7 @@ export const Moorhen3DObjects = () => {
             if (residueAtoms.length === 0) return;
             for (const candidate of TRACE_ATOMS) {
                 const atom = residueAtoms.find(
-                    item =>
-                        item.name.trim() === candidate.name &&
-                        item.element.trim().toUpperCase() === candidate.element
+                    item => item.name.trim() === candidate.name && item.element.trim().toUpperCase() === candidate.element
                 );
                 if (atom) {
                     traced.push({ atom, kind: candidate.kind });
@@ -270,15 +286,13 @@ export const Moorhen3DObjects = () => {
         let run: moorhen.AtomInfo[] = [];
         traced.forEach(({ atom, kind }, i) => {
             const previous = i > 0 ? traced[i - 1] : null;
-            const broken = previous !== null && (
-                atom.chain_id !== previous.atom.chain_id ||
-                // A chain that changes polymer part way along is not one run: the step between
-                // an alpha carbon and a phosphate means nothing.
-                kind !== previous.kind ||
-                Math.hypot(
-                    atom.x - previous.atom.x, atom.y - previous.atom.y, atom.z - previous.atom.z
-                ) > BREAK_DISTANCE[kind]
-            );
+            const broken =
+                previous !== null &&
+                (atom.chain_id !== previous.atom.chain_id ||
+                    // A chain that changes polymer part way along is not one run: the step between
+                    // an alpha carbon and a phosphate means nothing.
+                    kind !== previous.kind ||
+                    Math.hypot(atom.x - previous.atom.x, atom.y - previous.atom.y, atom.z - previous.atom.z) > BREAK_DISTANCE[kind]);
             if (broken && run.length > 0) {
                 runAtoms.push(run);
                 run = [];
@@ -306,18 +320,17 @@ export const Moorhen3DObjects = () => {
             const atoms = runAtoms[runIndex];
             for (let section = 0; section + 1 < atoms.length; section++) {
                 const atom = atoms[section];
-                section_tags.push(
-                    `${moorhenAtomTagKey(molecule.uniqueId, atom.chain_id, atom.res_no)}` +
-                    `|${parseAtomInfoLabel(atom)}`
-                );
+                section_tags.push(`${moorhenAtomTagKey(molecule.uniqueId, atom.chain_id, atom.res_no)}` + `|${parseAtomInfoLabel(atom)}`);
             }
         });
         if (points.length < 6) return;
 
         const count = points.length / 3;
-        const centroid = [0, 1, 2].map(
-            c => points.reduce((total, x, i) => (i % 3 === c ? total + x : total), 0) / count
-        ) as [number, number, number];
+        const centroid = [0, 1, 2].map(c => points.reduce((total, x, i) => (i % 3 === c ? total + x : total), 0) / count) as [
+            number,
+            number,
+            number,
+        ];
 
         const updated: PathObject = {
             ...theObject,
@@ -327,7 +340,7 @@ export const Moorhen3DObjects = () => {
             // So that a section stays one residue whether or not the trace was splined.
             point_stride: splinePath ? SPLINE_SUBDIVISIONS : 1,
             section_tags,
-            tag_kind: MOORHEN_ATOM_TAG_KIND
+            tag_kind: MOORHEN_ATOM_TAG_KIND,
         };
         commitPath(updated);
         setPositionText(centroid.map(c => c.toFixed(2)).join(","));
@@ -335,64 +348,97 @@ export const Moorhen3DObjects = () => {
 
     const createNewObject = (type: ThreeDObject["type"]): ThreeDObject => {
         switch (type) {
-            case "sphere": return newSphereObject();
-            case "cylinder": return newCylinderObject();
-            case "cone": return newConeObject();
-            case "frustum": return newFrustumObject();
-            case "flatfrustum": return newFlatSidedFrustumObject();
-            case "prism": return newPrismObject();
-            case "pyramid": return newPyramidObject();
-            case "cube": return newCubeObject();
-            case "cuboid": return newCuboidObject();
-            case "ellipsoid": return newEllipsoidObject();
-            case "plane": return newPlaneObject();
-            case "disc": return newDiscObject();
-            case "annulus": return newAnnulusObject();
-            case "arc": return newArcObject();
-            case "capsule": return newCapsuleObject();
-            case "helix": return newHelixObject();
-            case "tetrahedron": return newTetrahedronObject();
-            case "octahedron": return newOctahedronObject();
-            case "dodecahedron": return newDodecahedronObject();
-            case "icosahedron": return newIcosahedronObject();
-            case "football": return newFootballObject();
-            case "path": return newPathObject();
-            case "truncatedoctahedron": return newTruncatedOctahedronObject();
-            case "cuboctahedron": return newCuboctahedronObject();
-            case "rhombicdodecahedron": return newRhombicDodecahedronObject();
-            case "torus": return newTorusObject();
+            case "sphere":
+                return newSphereObject();
+            case "cylinder":
+                return newCylinderObject();
+            case "cone":
+                return newConeObject();
+            case "frustum":
+                return newFrustumObject();
+            case "flatfrustum":
+                return newFlatSidedFrustumObject();
+            case "prism":
+                return newPrismObject();
+            case "pyramid":
+                return newPyramidObject();
+            case "cube":
+                return newCubeObject();
+            case "cuboid":
+                return newCuboidObject();
+            case "ellipsoid":
+                return newEllipsoidObject();
+            case "plane":
+                return newPlaneObject();
+            case "disc":
+                return newDiscObject();
+            case "annulus":
+                return newAnnulusObject();
+            case "arc":
+                return newArcObject();
+            case "capsule":
+                return newCapsuleObject();
+            case "helix":
+                return newHelixObject();
+            case "tetrahedron":
+                return newTetrahedronObject();
+            case "octahedron":
+                return newOctahedronObject();
+            case "dodecahedron":
+                return newDodecahedronObject();
+            case "icosahedron":
+                return newIcosahedronObject();
+            case "football":
+                return newFootballObject();
+            case "path":
+                return newPathObject();
+            case "truncatedoctahedron":
+                return newTruncatedOctahedronObject();
+            case "cuboctahedron":
+                return newCuboctahedronObject();
+            case "rhombicdodecahedron":
+                return newRhombicDodecahedronObject();
+            case "torus":
+                return newTorusObject();
         }
     };
 
-    const [theObject, setObject] = useState<ThreeDObject>(newSphereObject());
+    const store = useStore<RootState>();
+    /** The centre of the view (the scene origin is its negation): where a new object starts. */
+    const viewCentre = (): [number, number, number] => {
+        const sceneOrigin = store.getState().sceneSettings.origin;
+        // 0 - rather than unary minus, which would make a -0 of a centred view.
+        return [0 - sceneOrigin[0], 0 - sceneOrigin[1], 0 - sceneOrigin[2]];
+    };
+    const newObjectAtViewCentre = () => withOriginAt(newSphereObject(), viewCentre());
+    const originText = (obj: ThreeDObject) => obj.origin.map(v => v.toFixed(3)).join(",");
+
+    const [theObject, setObject] = useState<ThreeDObject>(newObjectAtViewCentre);
     const [selectedOption, setSelectedOption] = useState<string>("new");
-    const [positionText, setPositionText] = useState<string>("0,0,0");
+    const [positionText, setPositionText] = useState<string>(() => originText(theObject));
     const [endPositionText, setEndPositionText] = useState<string>("0,0,1");
     const [scaleXYZText, setScaleXYZText] = useState<string>("1,1,1");
     const [selectedAlpha, setSelectedAlpha] = useState<number>(1.0);
     const [sizeText, setSizeText] = useState<string>("1.0");
     const [size2Text, setSize2Text] = useState<string>("0.2");
     const [heightText, setHeightText] = useState<string>("5.0");
-    const [wireframeRadiusText, setWireframeRadiusText] =
-        useState<string>(String(DEFAULT_WIREFRAME_RADIUS));
+    const [wireframeRadiusText, setWireframeRadiusText] = useState<string>(String(DEFAULT_WIREFRAME_RADIUS));
     const [planeSizeText, setPlaneSizeText] = useState<string>("5,5");
     const [sweepAngleText, setSweepAngleText] = useState<string>("90");
     const [nSidesText, setNSidesText] = useState<string>("4");
-    const [mouseHeldDown, setMouseHeldDown] = useState<boolean>(false)
-    const [xyDown, setXYDown] = useState<[number,number]>([-100,-100])
-    const q = quat4.create()
+    const [mouseHeldDown, setMouseHeldDown] = useState<boolean>(false);
+    const [xyDown, setXYDown] = useState<[number, number]>([-100, -100]);
+    const q = quat4.create();
     quat4.set(q, 0, 0, 0, -1);
-    const [myQuat, setQuat] = useState<quat4>(q)
+    const [myQuat, setQuat] = useState<quat4>(q);
 
-    const canvasRef = useRef<HTMLCanvasElement>(null)
+    const canvasRef = useRef<HTMLCanvasElement>(null);
 
     /** Put the view on this object. The scene origin is the negated centre. */
     const centreOnObject = () => {
         const centre = centreOfObject(theObject);
         dispatch(setOrigin([-centre[0], -centre[1], -centre[2]]));
     };
-
-    const store = useStore<RootState>();
 
     /**
      * The other way round: put this object's origin at the centre of the view. A cylinder's end or
@@ -402,21 +448,39 @@ export const Moorhen3DObjects = () => {
      * waits for Apply, as any other edit to it does.
      */
     const moveToCurrentOrigin = () => {
-        const sceneOrigin = store.getState().sceneSettings.origin;
-        const next = withOriginAt(theObject, [-sceneOrigin[0], -sceneOrigin[1], -sceneOrigin[2]]);
+        const next = withOriginAt(theObject, viewCentre());
         setObject(next);
-        setPositionText(next.origin.map(v => v.toFixed(3)).join(","));
+        setPositionText(originText(next));
         if (next.type === "cone") setEndPositionText(next.top.map(v => v.toFixed(3)).join(","));
         if (next.type === "cylinder") setEndPositionText(next.end.map(v => v.toFixed(3)).join(","));
     };
 
+    /**
+     * A new object, until Apply, stays at the centre of the view as it moves, while its "Follow the
+     * view centre" toggle is on: on for each new object, off once it is put somewhere by hand in the
+     * position boxes, and back on (snapping it to the centre) when the user switches it on. Not a
+     * path traced along a backbone, whose points are where its atoms are.
+     */
+    const [followsView, setFollowsView] = useState(true);
+    const sceneOrigin = useSelector((state: RootState) => state.sceneSettings.origin);
+    useEffect(() => {
+        if (!objectNew || !followsView) return;
+        if (theObject.type === "path" && theObject.section_tags.length > 0) return;
+        const [x, y, z] = viewCentre();
+        if (theObject.origin[0] === x && theObject.origin[1] === y && theObject.origin[2] === z) return;
+        moveToCurrentOrigin();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sceneOrigin, objectNew, followsView]);
+
     // The coordinate boxes edit the object directly. The matching texts are kept in step because
     // Apply is still gated on positionText, and a later type change seeds from them.
     const setObjectOrigin = ([x, y, z]: number[]) => {
+        setFollowsView(false);
         setPositionText([x, y, z].join(","));
         updateTheObject({ x, y, z }, theObject.type);
     };
     const setObjectSecondPoint = ([x2, y2, z2]: number[]) => {
+        setFollowsView(false);
         setEndPositionText([x2, y2, z2].join(","));
         updateTheObject({ x2, y2, z2 }, theObject.type);
     };
@@ -429,41 +493,41 @@ export const Moorhen3DObjects = () => {
     const handleDelete = () => {
         dispatch(removeObjectById(theObject.uniqueId));
         setObjectNew(true);
+        setSelectedOption("new");
+        props.onEditIdChange?.(null);
     };
 
-    const getXY = (evt) => {
-        if(!canvasRef||!canvasRef.current) return
+    const getXY = evt => {
+        if (!canvasRef || !canvasRef.current) return;
 
-        const canvas = canvasRef.current
-        const offset = getOffsetRect(canvas)
-        let x: number
-        let y: number
+        const canvas = canvasRef.current;
+        const offset = getOffsetRect(canvas);
+        let x: number;
+        let y: number;
 
         if (evt.pageX || evt.pageY) {
-            x = evt.pageX
-            y = evt.pageY
+            x = evt.pageX;
+            y = evt.pageY;
         } else {
-            x = evt.clientX
-            y = evt.clientY
+            x = evt.clientX;
+            y = evt.clientY;
         }
-        x -= offset.left
-        y -= offset.top
+        x -= offset.left;
+        y -= offset.top;
 
-        return [x,y]
-    }
+        return [x, y];
+    };
 
     const drawCanvas = useCallback(() => {
-        if(!canvasRef)
-            return
+        if (!canvasRef) return;
 
-        if(!canvasRef.current)
-            return
+        if (!canvasRef.current) return;
 
-        const canvas = canvasRef.current
-        const ctx = canvas.getContext("2d")
-        const rot_x_axis = vec3.create()
-        const rot_y_axis = vec3.create()
-        const rot_z_axis = vec3.create()
+        const canvas = canvasRef.current;
+        const ctx = canvas.getContext("2d");
+        const rot_x_axis = vec3.create();
+        const rot_y_axis = vec3.create();
+        const rot_z_axis = vec3.create();
         vec3.set(rot_x_axis, 1.0, 0.0, 0.0);
         vec3.set(rot_y_axis, 0.0, 1.0, 0.0);
         vec3.set(rot_z_axis, 0.0, 0.0, 1.0);
@@ -476,35 +540,42 @@ export const Moorhen3DObjects = () => {
             vec3.transformMat4(axis, axis, theMat);
             vec3.transformMat4(axis, axis, sceneMat);
         });
-        ctx.save()
-        ctx.clearRect(0,0,canvas.width,canvas.height)
-        ctx.fillStyle = "#aaaaaa"
-        ctx.fillRect(0,0,canvas.width,canvas.height)
+        ctx.save();
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = "#aaaaaa";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
         // The canvas y axis points down, the WebGL one points up, so the y component of every
         // projected axis is negated - and only the y component. Negating both components (as the
         // green axis used to) mirrors the axis through the origin rather than flipping the
         // handedness, which is why the gizmo disagreed with the scene.
         const drawAxis = (axis: number[], colour: string) => {
-            ctx.save()
-            ctx.strokeStyle = colour
+            ctx.save();
+            ctx.strokeStyle = colour;
             ctx.beginPath();
-            ctx.moveTo(canvas.width/2, canvas.height/2);
-            ctx.lineTo(canvas.width/2 + 40*axis[0], canvas.height/2 - 40*axis[1])
-            ctx.stroke()
-            ctx.restore()
-        }
-        drawAxis(rot_x_axis, "#ff0000")
-        drawAxis(rot_y_axis, "#00ff00")
-        drawAxis(rot_z_axis, "#0000bb")
-        ctx.restore()
-    },[myQuat,sceneQuat])
+            ctx.moveTo(canvas.width / 2, canvas.height / 2);
+            ctx.lineTo(canvas.width / 2 + 40 * axis[0], canvas.height / 2 - 40 * axis[1]);
+            ctx.stroke();
+            ctx.restore();
+        };
+        drawAxis(rot_x_axis, "#ff0000");
+        drawAxis(rot_y_axis, "#00ff00");
+        drawAxis(rot_z_axis, "#0000bb");
+        ctx.restore();
+    }, [myQuat, sceneQuat]);
 
     const checkPositionText = () => {
         let isOk: boolean = false;
-        if(positionText.split(",").length!==3) return isOk
+        if (positionText.split(",").length !== 3) return isOk;
         try {
             const [_new_x, _new_y, _new_z] = positionText.split(",").map(a => parseFloat(a));
-            if (!Number.isNaN(_new_x) && !Number.isNaN(_new_y) && !Number.isNaN(_new_z) && !(_new_x === undefined) && !(_new_y === undefined) && !(_new_z === undefined)) {
+            if (
+                !Number.isNaN(_new_x) &&
+                !Number.isNaN(_new_y) &&
+                !Number.isNaN(_new_z) &&
+                !(_new_x === undefined) &&
+                !(_new_y === undefined) &&
+                !(_new_z === undefined)
+            ) {
                 isOk = true;
             } else {
                 console.log("Not a valid number triplet in position text.", positionText);
@@ -518,113 +589,116 @@ export const Moorhen3DObjects = () => {
     const checkSizeText = () => {
         let isOk: boolean = false;
         try {
-            const _new_x = parseFloat(sizeText)
+            const _new_x = parseFloat(sizeText);
             if (!Number.isNaN(_new_x) && !(_new_x === undefined)) {
                 isOk = true;
             } else {
                 console.log("Not a valid number in size.");
             }
-        } catch(e) {
+        } catch (e) {
             console.log("Not a valid number in size.");
         }
         return isOk;
-    }
-
+    };
 
     const checkSweepAngleText = () => {
         let isOk: boolean = false;
         try {
-            const _new_x = parseFloat(sweepAngleText)
+            const _new_x = parseFloat(sweepAngleText);
             if (!Number.isNaN(_new_x) && !(_new_x === undefined)) {
                 isOk = true;
             } else {
                 console.log("Not a valid number in sweep angle.");
             }
-        } catch(e) {
+        } catch (e) {
             console.log("Not a valid number in sweep angle.");
         }
         return isOk;
-    }
+    };
 
     const checkHeightText = () => {
         let isOk: boolean = false;
         try {
-            const _new_x = parseFloat(heightText)
+            const _new_x = parseFloat(heightText);
             if (!Number.isNaN(_new_x) && !(_new_x === undefined)) {
                 isOk = true;
             } else {
                 console.log("Not a valid number in height.");
             }
-        } catch(e) {
+        } catch (e) {
             console.log("Not a valid number in height.");
         }
         return isOk;
-    }
+    };
 
     const checkWireframeRadiusText = () => {
-        const value = parseFloat(wireframeRadiusText)
+        const value = parseFloat(wireframeRadiusText);
         // Zero or negative would be a tube with no thickness or an inside-out one, so unlike the
         // other sizes here this one has to be strictly positive.
         return !Number.isNaN(value) && value > 0;
-    }
+    };
 
     const checkNSidesText = () => {
         let isOk: boolean = false;
         try {
-            const _new_x = parseFloat(nSidesText)
+            const _new_x = parseFloat(nSidesText);
             if (!Number.isNaN(_new_x) && !(_new_x === undefined) && Number.isInteger(_new_x)) {
                 isOk = true;
             } else {
                 console.log("Not a valid number in n_sides.");
             }
-        } catch(e) {
+        } catch (e) {
             console.log("Not a valid number in n_sides.");
         }
         return isOk;
-    }
+    };
 
     const checkSize2Text = () => {
         let isOk: boolean = false;
         try {
-            const _new_x = parseFloat(size2Text)
+            const _new_x = parseFloat(size2Text);
             if (!Number.isNaN(_new_x) && !(_new_x === undefined)) {
                 isOk = true;
             } else {
                 console.log("Not a valid number in size.");
             }
-        } catch(e) {
+        } catch (e) {
             console.log("Not a valid number in size.");
         }
         return isOk;
-    }
-
+    };
 
     const handleApply = () => {
-        if (vectorSelectRef.current.value !== "new") {
-            handleDelete();
-        }
-        dispatch(addObject(theObject))
+        // A new one is its draft made real; an existing one is changed in place, so it keeps its
+        // place in the list.
+        if (objectNew) keepDraft();
+        else dispatch(updateObject(theObject));
         // What is now in the store came from here, so the "take on changes made elsewhere" effect
         // must not mistake it for one. Without this the first edit after Apply was undone: the
         // stored copy differed from the edited one and was not the last published, so it was
         // copied back over the edit before the live sync could send it.
         lastPublishedRef.current = theObject;
         setSelectedOption(theObject.uniqueId);
-        setObjectNew(false)
+        setObjectNew(false);
     };
 
-    const updateTheRotation = useCallback((
-        {
-            orientation = undefined
-        }
-    ) => {
+    const updateTheRotation = useCallback(({ orientation = undefined }) => {
         setObject(prev => {
+            // A cylinder or cone has no orientation of its own: turning it moves its far end.
+            const axis = axisOfObject(prev);
+            if (axis && orientation) {
+                const length = Math.hypot(...axis.to.map((c, i) => c - axis.from[i]));
+                const turned = withAxis(prev, orientation, length);
+                const far = axisOfObject(turned).to;
+                setEndPositionText(far.map(v => v.toFixed(3)).join(","));
+                return turned;
+            }
             return {
-            ...prev,
-            ...(orientation && { orientation }),
+                ...prev,
+                ...(orientation && { orientation }),
             };
         });
-    },[])
+    }, []);
 
     /**
      * Live-update the scene while an existing object is being edited, so that changes take effect
@@ -636,7 +710,9 @@ export const Moorhen3DObjects = () => {
      * can: setObject only schedules the change, so anything dispatching straight afterwards sends
      * the object as it was before the edit.
      *
-     * A "new" object is left alone. It is not in the store yet, and Apply is what puts it there.
+     * A new object is shown too, as a draft: in the store, so drawn like any other, but tagged
+     * SOURCE_DRAFT - which keeps it out of the object list - until Apply keeps it. Closing the
+     * editor, or moving it on to another object, without Apply takes the draft away again.
      */
     /**
      * Reseed the point rows whenever the path they belong to changes identity or length.
@@ -661,8 +737,65 @@ export const Moorhen3DObjects = () => {
      */
     const lastPublishedRef = useRef<ThreeDObject | null>(null);
 
+    /** The uniqueId of the new object's draft in the store, while there is one. */
+    const draftIdRef = useRef<string | null>(null);
+    const cancelPendingSync = () => {
+        if (pendingSync.current !== null) {
+            cancelAnimationFrame(pendingSync.current);
+            pendingSync.current = null;
+        }
+    };
+    /** The draft as this editor last put it in the store: anything else there was a handle drag. */
+    const lastDraftRef = useRef<ThreeDObject | null>(null);
+    /** The object last taken in from a handle drag on the draft. */
+    const takenFromDraftRef = useRef<ThreeDObject | null>(null);
+    const dropDraft = () => {
+        if (draftIdRef.current) {
+            // Its handles go with it.
+            if (store.getState().generalStates.selectedThreeDObjectId === draftIdRef.current) dispatch(setSelectedThreeDObject(null));
+            dispatch(removeObjectById(draftIdRef.current));
+        }
+        draftIdRef.current = null;
+        lastDraftRef.current = null;
+    };
+    /** Apply on a new object: its draft, as it is now in the dialog, becomes an object of the scene. */
+    const keepDraft = () => {
+        cancelPendingSync();
+        if (draftIdRef.current === theObject.uniqueId) dispatch(updateObject(theObject));
+        else {
+            dropDraft();
+            dispatch(addObject(theObject));
+        }
+        draftIdRef.current = null;
+    };
+    // Closed without Apply: the draft goes with the editor.
+    useEffect(() => () => dropDraft(), []);
+    // Moved on to an existing object without Apply: likewise.
     useEffect(() => {
-        if (objectNew) return;
+        if (!objectNew) dropDraft();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [objectNew]);
+
+    useEffect(() => {
+        if (objectNew) {
+            cancelPendingSync();
+            // Taken in from a handle drag: the store has it already, and sending it back a frame
+            // later could put an older drag position over a newer one.
+            if (theObject === takenFromDraftRef.current) return;
+            pendingSync.current = requestAnimationFrame(() => {
+                pendingSync.current = null;
+                const draft = { ...theObject, tags: { ...theObject.tags, [TAG_SOURCE]: SOURCE_DRAFT } };
+                lastDraftRef.current = draft;
+                if (draftIdRef.current === theObject.uniqueId) dispatch(updateObject(draft));
+                else {
+                    dropDraft();
+                    lastDraftRef.current = draft;
+                    dispatch(addObject(draft));
+                    draftIdRef.current = theObject.uniqueId;
+                }
+            });
+            return cancelPendingSync;
+        }
 
         // Push only what this dialog itself changed.
         //
@@ -696,7 +829,20 @@ export const Moorhen3DObjects = () => {
      * object back to where it used to be.
      */
     useEffect(() => {
-        if (objectNew) return;
+        if (objectNew) {
+            // The draft moved by its handles: taken in (without its draft tag, which only the store
+            // copy carries), and placed by hand, so no longer following the view.
+            const draft = draftIdRef.current ? threeDObjects.find(obj => obj.uniqueId === draftIdRef.current) : undefined;
+            if (!draft || !lastDraftRef.current || draft === lastDraftRef.current) return;
+            const taken = { ...draft, tags: theObject.tags } as ThreeDObject;
+            lastDraftRef.current = draft;
+            takenFromDraftRef.current = taken;
+            setFollowsView(false);
+            setObject(taken);
+            seedTextsFromObject(taken);
+            seedRotationFromObject(taken);
+            return;
+        }
         const stored = threeDObjects.find(obj => obj.uniqueId === theObject.uniqueId);
         if (!stored || stored === theObject || stored === lastPublishedRef.current) return;
         lastPublishedRef.current = stored;
@@ -737,17 +883,17 @@ export const Moorhen3DObjects = () => {
      * goes on showing the orientation the object used to have.
      */
     const seedRotationFromObject = (obj: ThreeDObject) => {
-        if (!("orientation" in obj)) return;
-        const m4 = obj.orientation;
-        const m3 = [
-            m4[0], m4[1], m4[2],
-            m4[4], m4[5], m4[6],
-            m4[8], m4[9], m4[10]
-        ];
+        const axis = axisOfObject(obj);
+        if (!("orientation" in obj) && !axis) return;
+        // A cylinder or cone is shown turned along its axis, from its origin to its far end.
+        const m4 = "orientation" in obj ? obj.orientation : orientationAlong(axis.from, axis.to);
+        const m3 = [m4[0], m4[1], m4[2], m4[4], m4[5], m4[6], m4[8], m4[9], m4[10]];
         const q = quat4.create();
         quat4.fromMat3(q, m3);
         //The fact that I have to do this is slightly worrying.
-        q[0] = -q[0]; q[1] = -q[1]; q[2] = -q[2];
+        q[0] = -q[0];
+        q[1] = -q[1];
+        q[2] = -q[2];
         setQuat(q);
     };
 
@@ -756,20 +902,26 @@ export const Moorhen3DObjects = () => {
         if (obj.type === "cone") setEndPositionText(obj.top.map(v => v.toFixed(3)).join(","));
         if (obj.type === "cylinder") setEndPositionText(obj.end.map(v => v.toFixed(3)).join(","));
         if ("height" in obj) setHeightText(obj.height.toFixed(3));
-        if ("radius" in obj){
-            console.log("Setting 'Radius' to ",obj.radius.toFixed(3))
+        if ("radius" in obj) {
+            console.log("Setting 'Radius' to ", obj.radius.toFixed(3));
             setSizeText(obj.radius.toFixed(3));
         }
         // The polyhedra size themselves through `scale` rather than `radius`.
         if ("scale" in obj) setSizeText(obj.scale.toFixed(3));
         if ("inner_radius" in obj) setSize2Text(obj.inner_radius.toFixed(3));
         if ("scalexyz" in obj) setScaleXYZText(obj.scalexyz.map(v => v.toFixed(3)).join(","));
-        if (obj.type === "plane") setPlaneSizeText(obj.scalexyz.slice(0, 2).map(v => v.toFixed(3)).join(","));
+        if (obj.type === "plane")
+            setPlaneSizeText(
+                obj.scalexyz
+                    .slice(0, 2)
+                    .map(v => v.toFixed(3))
+                    .join(",")
+            );
         if ("major_radius" in obj) setSizeText(obj.major_radius.toFixed(3));
         if ("minor_radius" in obj) setSize2Text(obj.minor_radius.toFixed(3));
         if ("sweep_angle" in obj) setSweepAngleText(obj.sweep_angle.toFixed(3));
         setWireframeRadiusText(
-            ("wireframe_radius" in obj && obj.wireframe_radius !== undefined)
+            "wireframe_radius" in obj && obj.wireframe_radius !== undefined
                 ? obj.wireframe_radius.toFixed(3)
                 : DEFAULT_WIREFRAME_RADIUS.toFixed(3)
         );
@@ -805,140 +957,94 @@ export const Moorhen3DObjects = () => {
         },
         objectType
     ) => {
-        if(objectType!==theObject.type){
-            const newObject = createNewObject(objectType)
-            if(newObject){
-                newObject.uniqueId = theObject.uniqueId
-                newObject.colour = colour ?? theObject.colour
-                setObject(newObject)
+        if (objectType !== theObject.type) {
+            // Where the old shape was: a new one at the centre of the view stays there.
+            const created = createNewObject(objectType);
+            const newObject = created && withOriginAt(created, theObject.origin);
+            if (newObject) {
+                newObject.uniqueId = theObject.uniqueId;
+                newObject.colour = colour ?? theObject.colour;
+                setObject(newObject);
                 // Otherwise the boxes go on showing the previous shape's values, which are then
                 // silently not what the new object holds.
-                seedTextsFromObject(newObject)
+                seedTextsFromObject(newObject);
             }
         } else {
             setObject(prev => ({
                 ...prev,
                 ...(colour && { colour }),
-                ...(
-                    x !== undefined &&
+                ...(x !== undefined &&
                     y !== undefined &&
                     z !== undefined &&
                     "origin" in prev && {
-                        origin: [
-                            Number(x),
-                            Number(y),
-                            Number(z)
-                        ] as [number, number, number]
-                    }
-                ),
-                ...(
-                    x2 !== undefined &&
+                        origin: [Number(x), Number(y), Number(z)] as [number, number, number],
+                    }),
+                ...(x2 !== undefined &&
                     y2 !== undefined &&
                     z2 !== undefined &&
                     "top" in prev && {
-                        top: [
-                            Number(x2),
-                            Number(y2),
-                            Number(z2)
-                        ] as [number, number, number]
-                    }
-                ),
-                ...(
-                    xscale !== undefined &&
+                        top: [Number(x2), Number(y2), Number(z2)] as [number, number, number],
+                    }),
+                ...(xscale !== undefined &&
                     yscale !== undefined &&
                     zscale !== undefined &&
                     "scalexyz" in prev && {
-                        scalexyz: [
-                            Number(xscale),
-                            Number(yscale),
-                            Number(zscale)
-                        ] as [number, number, number]
-                    }
-                ),
-                ...(
-                    x2 !== undefined &&
+                        scalexyz: [Number(xscale), Number(yscale), Number(zscale)] as [number, number, number],
+                    }),
+                ...(x2 !== undefined &&
                     y2 !== undefined &&
                     z2 !== undefined &&
                     "end" in prev && {
-                        end: [
-                            Number(x2),
-                            Number(y2),
-                            Number(z2)
-                        ] as [number, number, number]
-                    }
-                ),
-                ...(
-                    size !== undefined &&
+                        end: [Number(x2), Number(y2), Number(z2)] as [number, number, number],
+                    }),
+                ...(size !== undefined &&
                     "radius" in prev && {
-                        radius: Number(size)
-                    }
-                ),
-                ...(
-                    size !== undefined &&
+                        radius: Number(size),
+                    }),
+                ...(size !== undefined &&
                     "bottom_radius" in prev && {
-                        bottom_radius: Number(size)
-                    }
-                ),
-                ...(
-                    size !== undefined &&
+                        bottom_radius: Number(size),
+                    }),
+                ...(size !== undefined &&
                     "scale" in prev && {
-                        scale: Number(size)
-                    }
-                ),
-                ...(
-                    size !== undefined &&
+                        scale: Number(size),
+                    }),
+                ...(size !== undefined &&
                     "major_radius" in prev && {
-                        major_radius: Number(size)
-                    }
-                ),
-                ...(
-                    size2 !== undefined &&
+                        major_radius: Number(size),
+                    }),
+                ...(size2 !== undefined &&
                     "minor_radius" in prev && {
-                       minor_radius: Number(size2)
-                    }
-                ),
-                ...(
-                    size2 !== undefined &&
+                        minor_radius: Number(size2),
+                    }),
+                ...(size2 !== undefined &&
                     "top_radius" in prev && {
-                       top_radius: Number(size2)
-                    }
-                ),
-                ...(
-                    size2 !== undefined &&
+                        top_radius: Number(size2),
+                    }),
+                ...(size2 !== undefined &&
                     "inner_radius" in prev && {
-                       inner_radius: Number(size2)
-                    }
-                ),
-                ...(
-                    height !== undefined &&
+                        inner_radius: Number(size2),
+                    }),
+                ...(height !== undefined &&
                     "height" in prev && {
-                       height: Number(height)
-                    }
-                ),
-                ...(
-                    sweep_angle !== undefined &&
+                        height: Number(height),
+                    }),
+                ...(sweep_angle !== undefined &&
                     "sweep_angle" in prev && {
-                       sweep_angle: Number(sweep_angle)
-                    }
-                ),
-                ...(
-                    wireframe !== undefined &&
+                        sweep_angle: Number(sweep_angle),
+                    }),
+                ...(wireframe !== undefined &&
                     isWireframeableType(prev.type) && {
-                       wireframe: Boolean(wireframe)
-                    }
-                ),
-                ...(
-                    wireframe_radius !== undefined &&
+                        wireframe: Boolean(wireframe),
+                    }),
+                ...(wireframe_radius !== undefined &&
                     isWireframeableType(prev.type) && {
-                       wireframe_radius: Number(wireframe_radius)
-                    }
-                ),
-                ...(
-                    n_sides !== undefined &&
+                        wireframe_radius: Number(wireframe_radius),
+                    }),
+                ...(n_sides !== undefined &&
                     "n_sides" in prev && {
-                       n_sides: Number(n_sides)
-                    }
-                ),
+                        n_sides: Number(n_sides),
+                    }),
             }));
         }
     };
@@ -962,9 +1068,11 @@ export const Moorhen3DObjects = () => {
 
     const handleObjectChange = (evt: React.ChangeEvent<HTMLSelectElement>) => {
         if (evt.target.value === "new") {
+            const fresh = newObjectAtViewCentre();
+            setFollowsView(true);
             setObjectNew(true);
             setSelectedOption("new");
-            setPositionText("0,0,0");
+            setPositionText(originText(fresh));
             setEndPositionText("0,0,1");
             setScaleXYZText("1,1,1");
             setNSidesText("4");
@@ -974,10 +1082,10 @@ export const Moorhen3DObjects = () => {
             setPlaneSizeText("5,5");
             setSweepAngleText("90");
             setWireframeRadiusText(DEFAULT_WIREFRAME_RADIUS.toFixed(3));
-            setObject(newSphereObject());
+            setObject(fresh);
         } else {
             try {
-                const existingObject  = threeDObjects.find(element => element.uniqueId === evt.target.value);
+                const existingObject = threeDObjects.find(element => element.uniqueId === evt.target.value);
                 selectExistingObject(existingObject);
             } catch (e) {
                 console.log("Some problem?");
@@ -986,106 +1094,115 @@ export const Moorhen3DObjects = () => {
         }
     };
 
-    const handleMouseMove = useCallback((evt) => {
-        if(!mouseHeldDown) return
-        const [x,y] = getXY(evt)
-        const [dx,dy]= [xyDown[0]-x,xyDown[1]-y]
+    const handleMouseMove = useCallback(
+        evt => {
+            if (!mouseHeldDown) return;
+            const [x, y] = getXY(evt);
+            const [dx, dy] = [xyDown[0] - x, xyDown[1] - y];
 
-        // Rotate about the camera's axes, not the world's. Screen right and screen up are carried
-        // back into world space through the inverse of the scene rotation - the same derivation
-        // mgWebGL uses for its own `right` and `up` vectors when panning. Using the world axes
-        // instead is why a drag only behaved as expected while the scene sat at its unit rotation.
-        //
-        // The object's orientation itself stays in world space; only the frame the drag is
-        // expressed in has changed.
-        const invSceneQuat = quat4.create()
-        quat4Inverse(sceneQuat, invSceneQuat)
-        const invSceneMat = quatToMat4(invSceneQuat)
+            // Rotate about the camera's axes, not the world's. Screen right and screen up are carried
+            // back into world space through the inverse of the scene rotation - the same derivation
+            // mgWebGL uses for its own `right` and `up` vectors when panning. Using the world axes
+            // instead is why a drag only behaved as expected while the scene sat at its unit rotation.
+            //
+            // The object's orientation itself stays in world space; only the frame the drag is
+            // expressed in has changed.
+            const invSceneQuat = quat4.create();
+            quat4Inverse(sceneQuat, invSceneQuat);
+            const invSceneMat = quatToMat4(invSceneQuat);
 
-        const rot_x_axis = vec3.create()
-        const rot_y_axis = vec3.create()
-        vec3.set(rot_x_axis, 1.0, 0.0, 0.0);
-        vec3.set(rot_y_axis, 0.0, 1.0, 0.0);
-        vec3.transformMat4(rot_x_axis, rot_x_axis, invSceneMat);
-        vec3.transformMat4(rot_y_axis, rot_y_axis, invSceneMat);
+            const rot_x_axis = vec3.create();
+            const rot_y_axis = vec3.create();
+            vec3.set(rot_x_axis, 1.0, 0.0, 0.0);
+            vec3.set(rot_y_axis, 0.0, 1.0, 0.0);
+            vec3.transformMat4(rot_x_axis, rot_x_axis, invSceneMat);
+            vec3.transformMat4(rot_y_axis, rot_y_axis, invSceneMat);
 
-        // dx/dy are canvas deltas, so dy is positive when the mouse moves UP the screen. The
-        // horizontal drag already reads as a trackball (drag right, the front face swings right);
-        // the vertical one needs no extra negation to match, because the canvas y-down convention
-        // has already supplied one.
-        const xQ = createQuatFromAngle(dy, rot_x_axis);
-        const yQ = createQuatFromAngle(dx, rot_y_axis);
-        quat4.multiply(xQ, xQ, yQ);
-        quat4.multiply(myQuat, myQuat, xQ);
+            // dx/dy are canvas deltas, so dy is positive when the mouse moves UP the screen. The
+            // horizontal drag already reads as a trackball (drag right, the front face swings right);
+            // the vertical one needs no extra negation to match, because the canvas y-down convention
+            // has already supplied one.
+            const xQ = createQuatFromAngle(dy, rot_x_axis);
+            const yQ = createQuatFromAngle(dx, rot_y_axis);
+            quat4.multiply(xQ, xQ, yQ);
+            quat4.multiply(myQuat, myQuat, xQ);
 
-        setQuat(myQuat)
-        setXYDown([x,y])
+            setQuat(myQuat);
+            setXYDown([x, y]);
 
-        drawCanvas()
-        updateTheRotation({orientation:Array.from(quatToMat4(myQuat))})
+            drawCanvas();
+            updateTheRotation({ orientation: Array.from(quatToMat4(myQuat)) });
+        },
+        [mouseHeldDown, xyDown, myQuat, sceneQuat, drawCanvas, updateTheRotation]
+    );
 
-    },[mouseHeldDown,xyDown,myQuat,sceneQuat,drawCanvas,updateTheRotation])
+    const handleMouseDown = useCallback(evt => {
+        const [x, y] = getXY(evt);
+        setXYDown([x, y]);
+        setMouseHeldDown(true);
+    }, []);
 
-    const handleMouseDown = useCallback((evt) => {
-        const [x,y] = getXY(evt)
-        setXYDown([x,y])
-        setMouseHeldDown(true)
-    },[])
-
-    const handleMouseUp = useCallback((evt) => {
-        setMouseHeldDown(false)
-        const [x,y] = getXY(evt)
-        setXYDown([x,y])
-    },[])
-
-    useEffect(() => {
-        drawCanvas()
-    }, [canvasRef,theObject.type,drawCanvas])
+    const handleMouseUp = useCallback(evt => {
+        setMouseHeldDown(false);
+        const [x, y] = getXY(evt);
+        setXYDown([x, y]);
+    }, []);
 
     useEffect(() => {
+        drawCanvas();
+    }, [canvasRef, theObject.type, drawCanvas]);
 
-        if(!canvasRef)
-            return
+    useEffect(() => {
+        if (!canvasRef) return;
 
-        if(!canvasRef.current)
-            return
+        if (!canvasRef.current) return;
 
-        canvasRef.current.addEventListener("mousemove", handleMouseMove , false)
-        canvasRef.current.addEventListener("mousedown", handleMouseDown , false)
-        canvasRef.current.addEventListener("mouseup", handleMouseUp , false)
+        canvasRef.current.addEventListener("mousemove", handleMouseMove, false);
+        canvasRef.current.addEventListener("mousedown", handleMouseDown, false);
+        canvasRef.current.addEventListener("mouseup", handleMouseUp, false);
 
         return () => {
             if (canvasRef.current !== null) {
-                canvasRef.current.removeEventListener("mousemove", handleMouseMove)
-                canvasRef.current.removeEventListener("mousedown", handleMouseDown)
-                canvasRef.current.removeEventListener("mouseup", handleMouseUp)
+                canvasRef.current.removeEventListener("mousemove", handleMouseMove);
+                canvasRef.current.removeEventListener("mousedown", handleMouseDown);
+                canvasRef.current.removeEventListener("mouseup", handleMouseUp);
             }
-        }
-
-    }, [theObject.type,canvasRef,handleMouseMove,handleMouseUp,handleMouseDown])
+        };
+    }, [theObject.type, canvasRef, handleMouseMove, handleMouseUp, handleMouseDown]);
 
     const handleColorChange = (color: string) => {
         updateTheObject({ colour: color }, theObject.type);
     };
 
-    const headerContent = (
-        <MoorhenSelect ref={vectorSelectRef} label="Object"
-            onChange={(evt) => {
-                setObjectNew(evt.target.value==="new");
-                handleObjectChange(evt)}}
-            value={selectedOption}>
-            <option value="new">New</option>
-            {threeDObjects.map(obj => (
-                <option key={obj.uniqueId} value={obj.uniqueId}>
-                    {colourToEmojiSwatch(obj.colour)}
-                    {" "}
-                    {String(obj.type).charAt(0).toUpperCase() + String(obj.type).slice(1)}
-                    {" "}
-                    {obj.origin.map(v => v.toFixed(2)).join(", ")}
-                </option>
-            ))}
-        </MoorhenSelect>
-    );
+    /**
+     * A number box with +/- buttons over one of the shared size texts, which Apply still checks
+     * and a change of shape seeds from: the two are kept in step.
+     */
+    const numberField = (
+        label: string,
+        text: string,
+        setText: (text: string) => void,
+        apply: (value: number) => void,
+        opts: { step: number; decimalDigits?: number; integer?: boolean; minMax?: [number, number] }
+    ) => {
+        const parsed = parseFloat(text);
+        return (
+            <MoorhenNumberInput
+                label={label}
+                type="number"
+                value={Number.isFinite(parsed) ? parsed : null}
+                buttonSteps={opts.step}
+                decimalDigits={opts.decimalDigits}
+                integer={opts.integer}
+                minMax={opts.minMax}
+                allowNegativeValues={false}
+                setValue={value => {
+                    setText(String(value));
+                    apply(value);
+                }}
+            />
+        );
+    };
 
     const footer = (
         <>
@@ -1122,431 +1239,425 @@ export const Moorhen3DObjects = () => {
         existingColour[3] = !isNaN(selectedAlpha) ? selectedAlpha : 1.0;
     if (existingColour && existingColour.length === 3) existingColour[3] = !isNaN(selectedAlpha) ? selectedAlpha : 1.0;
 
-    const drawMode = theObject.type
+    const drawMode = theObject.type;
+
+    // Show what the panel asks for...
+    useEffect(() => {
+        if (props.editId === undefined || props.editId === selectedOption) return;
+        handleObjectChange({ target: { value: props.editId } } as React.ChangeEvent<HTMLSelectElement>);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [props.editId]);
+    // ...and tell it when the editor moves on to an object by itself.
+    useEffect(() => {
+        if (selectedOption !== "new") props.onEditIdChange?.(selectedOption);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedOption]);
+
+    /** Text in the scene with the object: at its origin, or mid-sweep outside an arc. */
+    const labelInput = (
+        <MoorhenTextInput
+            label="Label"
+            text={theObject.label ?? ""}
+            placeholder="None"
+            setText={text => setObject(prev => ({ ...prev, label: text || undefined }))}
+        />
+    );
+    const colourRow = (
+        <MoorhenStack direction="line">
+            <span>Colour</span>
+            <MoorhenColourPicker
+                colour={existingColour !== null ? existingColour : [1, 0, 0, selectedAlpha]}
+                setColour={color => {
+                    setSelectedAlpha(color[3]);
+                    handleColorChange(rgbToHex(color[0], color[1], color[2]) + componentToHex(Math.floor(color[3] * 255)));
+                }}
+                useAlpha={true}
+                showOpacity={true}
+                position="bottom"
+                tooltip="Change colour"
+            />
+        </MoorhenStack>
+    );
+    // Geometry locked (an angle kept from the Vectors panel, say): only its colour and label are
+    // offered. The rest stays mounted, hidden: the rotation canvas sets itself
+    // up once, on mount.
+    const fixedGeometry = !objectNew && !!theObject.geometryLocked;
+    /** A cylinder's or cone's two ends, for its Length. */
+    const objectAxis = axisOfObject(theObject);
 
     return (
         <>
-            <MoorhenStack card inputGrid>
-                {headerContent}
-                <MoorhenSelect
-                    label="Type"
-                    ref={drawModeRef}
-                    value={theObject.type}
-                    onChange={(evt) => {
-                        updateTheObject({}, evt.target.value);
-                    }}
-                >
-                    <option value="sphere">Sphere</option>
-                    <option value="cylinder">Cylinder</option>
-                    <option value="cone">Cone</option>
-                    <option value="frustum">Frustum</option>
-                    <option value="flatfrustum">Flat-Sided Frustum</option>
-                    <option value="prism">Prism</option>
-                    <option value="pyramid">Pyramid</option>
-                    <option value="cube">Cube</option>
-                    <option value="cuboid">Cuboid</option>
-                    <option value="ellipsoid">Ellipsoid</option>
-                    <option value="plane">Plane</option>
-                    <option value="disc">Disc</option>
-                    <option value="annulus">Annulus</option>
-                    <option value="arc">Arc</option>
-                    <option value="capsule">Capsule</option>
-                    <option value="helix">Helix</option>
-                    <option value="tetrahedron">Tetrahedron</option>
-                    <option value="octahedron">Octahedron</option>
-                    <option value="dodecahedron">Dodecahedron</option>
-                    <option value="icosahedron">Icosahedron</option>
-                    <option value="football">Football</option>
-                    <option value="truncatedoctahedron">Truncated Octahedron</option>
-                    <option value="cuboctahedron">Cuboctahedron</option>
-                    <option value="rhombicdodecahedron">Rhombic Dodecahedron</option>
-                    <option value="torus">Torus</option>
-                    <option value="path">Path</option>
-
-                </MoorhenSelect>
-            </MoorhenStack>
-            <MoorhenCoordinateInput
-                title={drawMode === "cylinder" ? "Start" : drawMode === "cone" ? "Base" : "Position"}
-                value={theObject.origin}
-                onChange={setObjectOrigin}
-            >
-                <MoorhenButton
-                    size="sm"
-                    onClick={moveToCurrentOrigin}
-                    disabled={!objectNew && !!theObject.locked}
-                    tooltip="Move this object to the centre of the view. A cylinder's end or a cone's top moves with it, keeping its length and direction"
-                >
-                    Current origin
-                </MoorhenButton>
-            </MoorhenCoordinateInput>
-            {theObject.type === "cylinder" && (
-                <MoorhenCoordinateInput title="End" value={theObject.end} onChange={setObjectSecondPoint} />
+            {fixedGeometry && (
+                <MoorhenStack card inputGrid>
+                    {labelInput}
+                    {colourRow}
+                </MoorhenStack>
             )}
-            {theObject.type === "cone" && (
-                <MoorhenCoordinateInput title="Top" value={theObject.top} onChange={setObjectSecondPoint} />
-            )}
-            {theObject.type === "plane" && (
+            <div style={{ display: fixedGeometry ? "none" : "contents" }}>
+                <MoorhenStack card inputGrid>
+                    <MoorhenSelect
+                        label="Type"
+                        ref={drawModeRef}
+                        value={theObject.type}
+                        onChange={evt => {
+                            updateTheObject({}, evt.target.value);
+                        }}
+                    >
+                        <option value="sphere">Sphere</option>
+                        <option value="cylinder">Cylinder</option>
+                        <option value="cone">Cone</option>
+                        <option value="frustum">Frustum</option>
+                        <option value="flatfrustum">Flat-Sided Frustum</option>
+                        <option value="prism">Prism</option>
+                        <option value="pyramid">Pyramid</option>
+                        <option value="cube">Cube</option>
+                        <option value="cuboid">Cuboid</option>
+                        <option value="ellipsoid">Ellipsoid</option>
+                        <option value="plane">Plane</option>
+                        <option value="disc">Disc</option>
+                        <option value="annulus">Annulus</option>
+                        <option value="arc">Arc</option>
+                        <option value="capsule">Capsule</option>
+                        <option value="helix">Helix</option>
+                        <option value="tetrahedron">Tetrahedron</option>
+                        <option value="octahedron">Octahedron</option>
+                        <option value="dodecahedron">Dodecahedron</option>
+                        <option value="icosahedron">Icosahedron</option>
+                        <option value="football">Football</option>
+                        <option value="truncatedoctahedron">Truncated Octahedron</option>
+                        <option value="cuboctahedron">Cuboctahedron</option>
+                        <option value="rhombicdodecahedron">Rhombic Dodecahedron</option>
+                        <option value="torus">Torus</option>
+                        <option value="path">Path</option>
+                    </MoorhenSelect>
+                    {!fixedGeometry && labelInput}
+                </MoorhenStack>
                 <MoorhenCoordinateInput
-                    title="Size"
-                    labels={["x", "y"]}
-                    allowNegativeValues={false}
-                    value={theObject.scalexyz.slice(0, 2)}
-                    onChange={([xscale, yscale]) => setObjectScales([xscale, yscale, 1])}
-                />
-            )}
-            {(theObject.type === "cuboid" || theObject.type === "ellipsoid") && (
-                <MoorhenCoordinateInput
-                    title="Scales"
-                    allowNegativeValues={false}
-                    value={theObject.scalexyz}
-                    onChange={setObjectScales}
-                />
-            )}
-            <MoorhenStack card inputGrid>
-
-                {(drawMode === "path")  &&
-                    <>
-                        <MoorhenMoleculeSelect
-                            ref={moleculeSelectRef}
-                            molecules={molecules}
-                            style={{ width: "20rem" }}
+                    title={drawMode === "cylinder" ? "Start" : drawMode === "cone" ? "Base" : "Position"}
+                    value={theObject.origin}
+                    step={POSITION_STEP}
+                    onChange={setObjectOrigin}
+                >
+                    <MoorhenButton
+                        size="sm"
+                        onClick={moveToCurrentOrigin}
+                        disabled={!objectNew && !!theObject.locked}
+                        tooltip="Move this object to the centre of the view. A cylinder's end or a cone's top moves with it, keeping its length and direction"
+                    >
+                        Current origin
+                    </MoorhenButton>
+                    {objectNew && !(theObject.type === "path" && theObject.section_tags.length > 0) && (
+                        <MoorhenToggle
+                            label="Follow the view centre"
+                            checked={followsView}
+                            onChange={evt => setFollowsView(evt.target.checked)}
                         />
+                    )}
+                </MoorhenCoordinateInput>
+                {theObject.type === "cylinder" && (
+                    <MoorhenCoordinateInput title="End" value={theObject.end} step={POSITION_STEP} onChange={setObjectSecondPoint} />
+                )}
+                {theObject.type === "cone" && (
+                    <MoorhenCoordinateInput title="Top" value={theObject.top} step={POSITION_STEP} onChange={setObjectSecondPoint} />
+                )}
+                {theObject.type === "plane" && (
+                    <MoorhenCoordinateInput
+                        title="Size"
+                        labels={["x", "y"]}
+                        allowNegativeValues={false}
+                        value={theObject.scalexyz.slice(0, 2)}
+                        onChange={([xscale, yscale]) => setObjectScales([xscale, yscale, 1])}
+                    />
+                )}
+                {(theObject.type === "cuboid" || theObject.type === "ellipsoid") && (
+                    <MoorhenCoordinateInput
+                        title="Scales"
+                        allowNegativeValues={false}
+                        value={theObject.scalexyz}
+                        onChange={setObjectScales}
+                    />
+                )}
+                <MoorhenStack card inputGrid>
+                    {drawMode === "path" && (
+                        <>
+                            <MoorhenMoleculeSelect ref={moleculeSelectRef} molecules={molecules} style={{ width: "20rem" }} />
+                            <MoorhenStack direction="line">
+                                <MoorhenToggle label="Spline" checked={splinePath} onChange={() => setSplinePath(!splinePath)} />
+                                <MoorhenButton
+                                    label="Get backbone"
+                                    onClick={() => {
+                                        getPointsFromBackboneTrace();
+                                    }}
+                                    tooltip="Replace this path's points with a backbone trace of the selected molecule: alpha carbons for protein, phosphates for nucleic acid"
+                                />
+                            </MoorhenStack>
+                            <span>
+                                {theObject.type === "path" && theObject.points.length > 0
+                                    ? `${theObject.points.length / 3} points in ${Math.max(1, theObject.run_starts?.length ?? 1)} run(s)`
+                                    : "No points yet"}
+                            </span>
+                            <span />
+                            {theObject.type === "path" &&
+                                pointTexts.length <= MAX_EDITABLE_POINTS &&
+                                pointTexts.map((_text, i) => (
+                                    <MoorhenCoordinateInput
+                                        key={`point-${i}`}
+                                        title={`Point ${i + 1}`}
+                                        value={theObject.points.slice(3 * i, 3 * i + 3)}
+                                        step={POSITION_STEP}
+                                        onChange={xyz => {
+                                            if (theObject.type !== "path") return;
+                                            const points = [...theObject.points];
+                                            xyz.forEach((value, c) => {
+                                                points[3 * i + c] = value;
+                                            });
+                                            setPathPoints(points);
+                                        }}
+                                    />
+                                ))}
+                            {theObject.type === "path" && pointTexts.length > MAX_EDITABLE_POINTS && (
+                                <MoorhenStack direction="line">
+                                    <span>Too many points to list; clear them to edit by hand.</span>
+                                    <span></span>
+                                </MoorhenStack>
+                            )}
+                            <MoorhenStack direction="line">
+                                <MoorhenButton
+                                    label="Add point"
+                                    onClick={() => {
+                                        if (theObject.type !== "path") return;
+                                        const points = [...theObject.points];
+                                        const last = points.length - 3;
+                                        // Offset along x from the last point, so the new one is
+                                        // somewhere visible rather than buried inside its neighbour.
+                                        points.push((points[last] ?? 0) + 2, points[last + 1] ?? 0, points[last + 2] ?? 0);
+                                        setPathPoints(points);
+                                    }}
+                                    tooltip="Append a point two units along x from the last"
+                                />
+                                <MoorhenButton
+                                    label="Remove last"
+                                    disabled={theObject.type !== "path" || theObject.points.length <= 6}
+                                    onClick={() => {
+                                        if (theObject.type !== "path") return;
+                                        setPathPoints(theObject.points.slice(0, -3));
+                                    }}
+                                    tooltip="A path needs two points, so the last pair cannot be removed"
+                                />
+                                <MoorhenButton
+                                    label="Clear"
+                                    onClick={() => setPathPoints([0, 0, 0, 5, 0, 0], [0])}
+                                    tooltip="Back to two points, discarding any generated trace"
+                                />
+                            </MoorhenStack>
+                            <span />
+                        </>
+                    )}
+                    {(drawMode === "sphere" ||
+                        drawMode === "cylinder" ||
+                        drawMode === "cone" ||
+                        drawMode === "disc" ||
+                        drawMode === "annulus" ||
+                        drawMode === "capsule" ||
+                        drawMode === "path") && (
+                        <>
+                            {numberField("Radius", sizeText, setSizeText, n => updateTheObject({ size: n }, theObject.type), {
+                                step: 0.1,
+                                decimalDigits: 2,
+                            })}
+                        </>
+                    )}
+                    {objectAxis && (
+                        // Its size along its axis, as the oriented shapes' height: the far end moves.
+                        <MoorhenNumberInput
+                            label="Length"
+                            type="number"
+                            value={Math.hypot(...objectAxis.to.map((c, i) => c - objectAxis.from[i]))}
+                            buttonSteps={0.1}
+                            decimalDigits={2}
+                            allowNegativeValues={false}
+                            setValue={value => {
+                                const length = Number(value);
+                                if (!Number.isFinite(length) || length <= 0) return;
+                                const turned = withAxis(theObject, orientationAlong(objectAxis.from, objectAxis.to), length);
+                                setFollowsView(false);
+                                setObject(turned);
+                                setEndPositionText(
+                                    axisOfObject(turned)
+                                        .to.map(v => v.toFixed(3))
+                                        .join(",")
+                                );
+                            }}
+                        />
+                    )}
+                    {(drawMode === "pyramid" || drawMode === "prism") && (
+                        <>
+                            {numberField("Size", sizeText, setSizeText, n => updateTheObject({ size: n }, theObject.type), {
+                                step: 0.1,
+                                decimalDigits: 2,
+                            })}
+                        </>
+                    )}
+                    {(drawMode === "frustum" || drawMode === "flatfrustum") && (
+                        <>
+                            {numberField("Bottom size", sizeText, setSizeText, n => updateTheObject({ size: n }, theObject.type), {
+                                step: 0.1,
+                                decimalDigits: 2,
+                            })}
+                            {numberField("Top size", size2Text, setSize2Text, n => updateTheObject({ size2: n }, theObject.type), {
+                                step: 0.1,
+                                decimalDigits: 2,
+                            })}
+                        </>
+                    )}
+                    {(drawMode === "torus" || drawMode === "arc" || drawMode === "helix") && (
+                        <>
+                            {numberField("Major radius", sizeText, setSizeText, n => updateTheObject({ size: n }, theObject.type), {
+                                step: 0.1,
+                                decimalDigits: 2,
+                            })}
+                        </>
+                    )}
+                    {(drawMode === "annulus" || drawMode === "path") && (
+                        <>
+                            {numberField("Inner radius", size2Text, setSize2Text, n => updateTheObject({ size2: n }, theObject.type), {
+                                step: 0.1,
+                                decimalDigits: 2,
+                            })}
+                        </>
+                    )}
+                    {(drawMode === "torus" || drawMode === "arc" || drawMode === "helix") && (
+                        <>
+                            {numberField("Minor radius", size2Text, setSize2Text, n => updateTheObject({ size2: n }, theObject.type), {
+                                step: 0.1,
+                                decimalDigits: 2,
+                            })}
+                        </>
+                    )}
+                    {(drawMode === "tetrahedron" ||
+                        drawMode === "cube" ||
+                        drawMode === "octahedron" ||
+                        drawMode === "dodecahedron" ||
+                        drawMode === "icosahedron" ||
+                        drawMode === "football" ||
+                        drawMode === "truncatedoctahedron" ||
+                        drawMode === "cuboctahedron" ||
+                        drawMode === "rhombicdodecahedron") && (
+                        <>
+                            {numberField("Size", sizeText, setSizeText, n => updateTheObject({ size: n }, theObject.type), {
+                                step: 0.1,
+                                decimalDigits: 2,
+                            })}
+                        </>
+                    )}
+                    {(drawMode === "frustum" ||
+                        drawMode === "flatfrustum" ||
+                        drawMode === "prism" ||
+                        drawMode === "pyramid" ||
+                        drawMode === "capsule" ||
+                        drawMode === "helix") && (
+                        <>
+                            {numberField("Height", heightText, setHeightText, n => updateTheObject({ height: n }, theObject.type), {
+                                step: 0.1,
+                                decimalDigits: 2,
+                            })}
+                        </>
+                    )}
+                    {(drawMode === "arc" || drawMode === "helix") && (
+                        <>
+                            {numberField(
+                                "Sweep angle (degrees)",
+                                sweepAngleText,
+                                setSweepAngleText,
+                                n => updateTheObject({ sweep_angle: n }, theObject.type),
+                                { step: 5, decimalDigits: 1 }
+                            )}
+                        </>
+                    )}
+                    {(drawMode === "prism" || drawMode === "pyramid" || drawMode === "flatfrustum") && (
+                        <>
+                            {numberField(
+                                "Number of sides",
+                                nSidesText,
+                                setNSidesText,
+                                n => updateTheObject({ n_sides: n }, theObject.type),
+                                { step: 1, integer: true, minMax: [3, 64] }
+                            )}
+                        </>
+                    )}
+                    {isWireframeableType(drawMode) && (
+                        <>
+                            <MoorhenToggle
+                                label="Wireframe"
+                                checked={"wireframe" in theObject && theObject.wireframe === true}
+                                onChange={() => {
+                                    const current = "wireframe" in theObject && theObject.wireframe === true;
+                                    updateTheObject({ wireframe: !current }, theObject.type);
+                                }}
+                            />
+                            <span />
+                        </>
+                    )}
+                    {isWireframeableType(drawMode) && "wireframe" in theObject && theObject.wireframe === true && (
+                        <>
+                            {numberField(
+                                "Wire thickness",
+                                wireframeRadiusText,
+                                setWireframeRadiusText,
+                                n => {
+                                    if (n > 0) updateTheObject({ wireframe_radius: n }, theObject.type);
+                                },
+                                { step: 0.01, decimalDigits: 3 }
+                            )}
+                        </>
+                    )}
+                    {(drawMode === "cube" ||
+                        drawMode === "cuboid" ||
+                        drawMode === "tetrahedron" ||
+                        drawMode === "octahedron" ||
+                        drawMode === "dodecahedron" ||
+                        drawMode === "icosahedron" ||
+                        drawMode === "football" ||
+                        drawMode === "truncatedoctahedron" ||
+                        drawMode === "cuboctahedron" ||
+                        drawMode === "rhombicdodecahedron" ||
+                        drawMode === "torus" ||
+                        drawMode === "ellipsoid" ||
+                        drawMode === "plane" ||
+                        drawMode === "disc" ||
+                        drawMode === "annulus" ||
+                        drawMode === "arc" ||
+                        drawMode === "capsule" ||
+                        drawMode === "helix" ||
+                        drawMode === "frustum" ||
+                        drawMode === "flatfrustum" ||
+                        drawMode === "prism" ||
+                        drawMode === "pyramid" ||
+                        drawMode === "cylinder" ||
+                        drawMode === "cone") && (
+                        <>
+                            <span>Orientation</span>
+                            <canvas ref={canvasRef} width={120} height={120}></canvas>
+                        </>
+                    )}
+                    {!fixedGeometry && colourRow}
+                    {(!objectNew || draftIdRef.current) && (
                         <MoorhenStack direction="line">
                             <MoorhenToggle
-                                label="Spline"
-                                checked={splinePath}
-                                onChange={() => setSplinePath(!splinePath)}
+                                label="Show object handles"
+                                checked={selectedThreeDObjectId === theObject.uniqueId}
+                                onChange={() =>
+                                    dispatch(
+                                        setSelectedThreeDObject(selectedThreeDObjectId === theObject.uniqueId ? null : theObject.uniqueId)
+                                    )
+                                }
+                                style={{ margin: "0.3rem" }}
                             />
-                            <MoorhenButton
-                                label="Get backbone"
-                                onClick={() => { getPointsFromBackboneTrace() }}
-                                tooltip="Replace this path's points with a backbone trace of the selected molecule: alpha carbons for protein, phosphates for nucleic acid"
-                            />
+                            <span />
                         </MoorhenStack>
-                        <span>
-                            {theObject.type === "path" && theObject.points.length > 0
-                                ? `${theObject.points.length / 3} points in ${Math.max(1, theObject.run_starts?.length ?? 1)} run(s)`
-                                : "No points yet"}
-                        </span>
-                        <span/>
-                        {theObject.type === "path" && pointTexts.length <= MAX_EDITABLE_POINTS &&
-                            pointTexts.map((text, i) => (
-                                <MoorhenTextInput
-                                    key={`point-${i}`}
-                                    label={`Point ${i + 1}`}
-                                    text={text}
-                                    onChange={evt => {
-                                        const next = [...pointTexts];
-                                        next[i] = evt.target.value;
-                                        setPointTexts(next);
-                                        const parts = evt.target.value.split(",").map(parseFloat);
-                                        if (parts.length === 3 && parts.every(Number.isFinite)
-                                            && theObject.type === "path") {
-                                            const points = [...theObject.points];
-                                            parts.forEach((value, c) => { points[3 * i + c] = value });
-                                            setPathPoints(points);
-                                        }
-                                    }}
-                                    isInvalid={
-                                        text.split(",").length !== 3 ||
-                                        text.split(",").map(parseFloat).some(v => !Number.isFinite(v))
-                                    }
-                                    style={{ height: "2rem", margin: "0.3rem" }}
-                                />
-                            ))
-                        }
-                        {theObject.type === "path" && pointTexts.length > MAX_EDITABLE_POINTS &&
-                        <MoorhenStack direction="line">
-                            <span>Too many points to list; clear them to edit by hand.</span>
-                            <span></span>
-                        </MoorhenStack>
-                        }
-                        <MoorhenStack direction="line">
-                            <MoorhenButton
-                                label="Add point"
-                                onClick={() => {
-                                    if (theObject.type !== "path") return;
-                                    const points = [...theObject.points];
-                                    const last = points.length - 3;
-                                    // Offset along x from the last point, so the new one is
-                                    // somewhere visible rather than buried inside its neighbour.
-                                    points.push(
-                                        (points[last] ?? 0) + 2,
-                                        points[last + 1] ?? 0,
-                                        points[last + 2] ?? 0
-                                    );
-                                    setPathPoints(points);
-                                }}
-                                tooltip="Append a point two units along x from the last"
-                            />
-                            <MoorhenButton
-                                label="Remove last"
-                                disabled={theObject.type !== "path" || theObject.points.length <= 6}
-                                onClick={() => {
-                                    if (theObject.type !== "path") return;
-                                    setPathPoints(theObject.points.slice(0, -3));
-                                }}
-                                tooltip="A path needs two points, so the last pair cannot be removed"
-                            />
-                            <MoorhenButton
-                                label="Clear"
-                                onClick={() => setPathPoints([0, 0, 0, 5, 0, 0], [0])}
-                                tooltip="Back to two points, discarding any generated trace"
-                            />
-                        </MoorhenStack>
-                        <span/>
-                    </>
-                }
-                {(drawMode === "sphere"||drawMode === "cylinder"||drawMode === "cone"||drawMode === "disc"||drawMode === "annulus"||drawMode === "capsule"||drawMode === "path")  &&
-                    <>
-                        <MoorhenTextInput
-                            label="Radius"
-                            text={sizeText}
-                            onChange={evt => {
-                                setSizeText(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSizeText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
-                    </>
-                }
-                {(drawMode === "pyramid"||drawMode === "prism")  &&
-                    <>
-                        <MoorhenTextInput
-                            label="Size"
-                            text={sizeText}
-                            onChange={evt => {
-                                setSizeText(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSizeText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
-                    </>
-                }
-                {(drawMode === "frustum"||drawMode === "flatfrustum")  &&
-                    <>
-                        <MoorhenTextInput
-                            label="Bottom size"
-                            text={sizeText}
-                            onChange={evt => {
-                                setSizeText(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSizeText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
-                        <MoorhenTextInput
-                            label="Top size"
-                            text={size2Text}
-                            onChange={evt => {
-                                setSize2Text(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size2:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSize2Text()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
-                    </>
-                }
-                {(drawMode === "torus" || drawMode === "arc" || drawMode === "helix")  &&
-                    <>
-                        <MoorhenTextInput
-                            label="Major radius"
-                            text={sizeText}
-                            onChange={evt => {
-                                setSizeText(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSizeText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
-                    </>
-                }
-                {(drawMode === "annulus" || drawMode === "path")  &&
-                    <>
-                        <MoorhenTextInput
-                            label="Inner radius"
-                            text={size2Text}
-                            onChange={evt => {
-                                setSize2Text(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size2:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSize2Text()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
-                    </>
-                }
-                {(drawMode === "torus" || drawMode === "arc" || drawMode === "helix")  &&
-                    <>
-                        <MoorhenTextInput
-                            label="Minor radius"
-                            text={size2Text}
-                            onChange={evt => {
-                                setSize2Text(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size2:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSize2Text()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
-                    </>
-                }
-                {(drawMode === "tetrahedron"||drawMode === "cube"||drawMode === "octahedron"
-                ||drawMode === "dodecahedron"||drawMode === "icosahedron"||drawMode === "football"
-                ||drawMode === "truncatedoctahedron"||drawMode === "cuboctahedron"
-                ||drawMode === "rhombicdodecahedron")  &&
-                    <>
-                        <MoorhenTextInput
-                            label="Size"
-                            text={sizeText}
-                            onChange={evt => {
-                                setSizeText(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({size:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSizeText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
-                    </>
-                }
-                {(drawMode === "frustum"||drawMode === "flatfrustum"||drawMode === "prism"||drawMode === "pyramid"||
-                  drawMode === "capsule"||drawMode === "helix")  &&
-                    <>
-                        <MoorhenTextInput
-                            label="Height"
-                            text={heightText}
-                            onChange={evt => {
-                                setHeightText(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({height:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkHeightText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
-                    </>
-                }
-                {(drawMode === "arc" || drawMode === "helix")  &&
-                    <>
-                        <MoorhenTextInput
-                            label="Sweep angle (degrees)"
-                            text={sweepAngleText}
-                            onChange={evt => {
-                                setSweepAngleText(evt.target.value);
-                                if(!isNaN(parseFloat(evt.target.value))){
-                                    updateTheObject({sweep_angle:parseFloat(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkSweepAngleText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
-                    </>
-                }
-                {(drawMode === "prism"||drawMode === "pyramid"||drawMode === "flatfrustum")  &&
-                    <>
-                        <MoorhenTextInput
-                            label="Number of sides"
-                            text={nSidesText}
-                            onChange={evt => {
-                                setNSidesText(evt.target.value);
-                                if(!isNaN(parseInt(evt.target.value))){
-                                    updateTheObject({n_sides:parseInt(evt.target.value)},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkNSidesText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
-                    </>
-                }
-                {isWireframeableType(drawMode) &&
-                    <>
-                        <MoorhenToggle
-                            label="Wireframe"
-                            checked={"wireframe" in theObject && theObject.wireframe === true}
-                            onChange={() => {
-                                const current = "wireframe" in theObject && theObject.wireframe === true
-                                updateTheObject({wireframe: !current},theObject.type)
-                            }}
-                        />
-                        <span/>
-                    </>
-                }
-                {isWireframeableType(drawMode) && "wireframe" in theObject && theObject.wireframe === true &&
-                    <>
-                        <MoorhenTextInput
-                            label="Wire thickness"
-                            text={wireframeRadiusText}
-                            onChange={evt => {
-                                setWireframeRadiusText(evt.target.value);
-                                const value = parseFloat(evt.target.value)
-                                if(!Number.isNaN(value) && value > 0){
-                                    updateTheObject({wireframe_radius: value},theObject.type)
-                                }
-                            }}
-                            isInvalid={!checkWireframeRadiusText()}
-                            style={{ height: "2rem", margin: "0.3rem" }}
-                        />
-                    </>
-                }
-                {(drawMode === "cube"||drawMode==="cuboid"||drawMode==="tetrahedron"||
-                   drawMode==="octahedron"||drawMode==="dodecahedron"||
-                   drawMode==="icosahedron"||drawMode==="football"||
-                   drawMode==="truncatedoctahedron"||drawMode==="cuboctahedron"||
-                   drawMode==="rhombicdodecahedron"||
-                   drawMode==="torus"||drawMode==="ellipsoid"||
-                   drawMode==="plane"||drawMode==="disc"||drawMode==="annulus"||
-                   drawMode==="arc"||drawMode==="capsule"||drawMode==="helix"||
-                   drawMode==="frustum"||
-                   drawMode==="flatfrustum"||drawMode==="prism"||
-                   drawMode==="pyramid")  &&
-                    <>
-                        <span>Orientation</span>
-                        <canvas ref={canvasRef} width={120} height={120}></canvas>
-                    </>
-                }
-                <MoorhenStack direction="line">
-                    <span>Colour</span>
-                    <MoorhenColourPicker
-                        colour={existingColour !== null ? existingColour : [1, 0, 0, selectedAlpha]}
-                        setColour={color => {
-                            setSelectedAlpha(color[3]);
-                            handleColorChange(rgbToHex(color[0], color[1], color[2]) + componentToHex(Math.floor(color[3] * 255)));
-                        }}
-                        useAlpha={true}
-                        showOpacity={true}
-                        position="bottom"
-                        tooltip="Change colour"
-                    />
+                    )}
                 </MoorhenStack>
-                {!objectNew && (
-                <MoorhenStack direction="line">
-                    <MoorhenToggle
-                        label="Show object handles"
-                        checked={selectedThreeDObjectId === theObject.uniqueId}
-                        onChange={() => dispatch(setSelectedThreeDObject(
-                            selectedThreeDObjectId === theObject.uniqueId ? null : theObject.uniqueId
-                        ))}
-                        style={{ margin: "0.3rem" }}
-                    />
-                    <span/>
-                </MoorhenStack>
-                )}
-            </MoorhenStack>
+            </div>
             {footer}
         </>
     );
@@ -1570,7 +1681,7 @@ export const Moorhen2DCanvasObjectsModal = () => {
             overflowX="auto"
             headerTitle="3D objects"
             resizeNodeRef={resizeNodeRef}
-            body={<Moorhen3DObjects />}
+            body={<Moorhen3DObjectsPanel />}
             footer={null}
         />
     );

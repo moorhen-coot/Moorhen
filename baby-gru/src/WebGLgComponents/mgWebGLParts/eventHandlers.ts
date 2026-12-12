@@ -11,6 +11,9 @@ import { centreOnMesh, coarseSectionPosition, meshCentringSetting, pickedMeshPos
 import { getOffsetRect, MGWebGL } from '../mgWebGL';
 import type { moorhen } from '../../types/moorhen';
 import { webGL } from '../../types/mgWebGL';
+import { addVector } from '../../store/vectorsSlice';
+import { newClickedVector, revealVectorsPanel, type ClickedVectorKind, type MeasureEnd } from './measureVectors';
+import { toggleAtomLabel } from './atomLabels';
 
 /**
  * Pointer / keyboard event handlers for the MGWebGL canvas. These were methods
@@ -85,28 +88,47 @@ export function doClick(self: MGWebGL, event) {
                 self.currentlyDraggedAtom = { atom: displayBuffers[minidx].atoms[minj], buffer: displayBuffers[minidx] }
             }
             if (self.keysDown['label_atom']) {
-                if(self.drawEnvBOcc) {
-                    theAtom.label = displayBuffers[minidx].atoms[minj].tempFactor.toFixed(2) + " " + displayBuffers[minidx].atoms[minj].occupancy.toFixed(2) + " " + theAtom.label
+                // Its B-factor and occupancy as they are now, for the label's text if the atom label
+                // defaults ask for them: written once, not kept up to date - that is the live display
+                // (drawEnvBOcc), a different thing.
+                const ofMolecule = self.store.getState().molecules.moleculeList.find(mol => mol.buffersInclude(displayBuffers[minidx]))
+                const molecule = onSymmetryCopy ? null : ofMolecule
+                toggleAtomLabel(self.store, {
+                    cid: atomLabel,
+                    symop,
+                    moleculeUniqueId: ofMolecule?.uniqueId,
+                    bFactor: displayBuffers[minidx].atoms[minj].tempFactor,
+                    occupancy: displayBuffers[minidx].atoms[minj].occupancy,
+                    position: [theAtom.x, theAtom.y, theAtom.z],
+                    atom: molecule ? { moleculeUniqueId: molecule.uniqueId, cid: atomLabel } : null,
+                })
+            } else if (self.keysDown['measure_distances'] || self.keysDown['draw_vector']) {
+                // Two clicks make a vector: a measurement (m) or an arrow (v). The first picks the
+                // start, the second makes the vector and starts over. Clicking the start again
+                // lets it go; finishing with the other key starts afresh from the atom clicked. The
+                // start is not labelled: it is only a place to draw from.
+                const kind: ClickedVectorKind = self.keysDown['measure_distances'] ? "measure" : "arrow"
+                const start = self.measureStartKind === kind ? self.measureEnds[0] : undefined
+                const sameAsStart = !!start && Math.abs(start.position[0]-theAtom.x)<1e-3 && Math.abs(start.position[1]-theAtom.y)<1e-4 && Math.abs(start.position[2]-theAtom.z)<1e-4
+                if (sameAsStart) {
+                    self.measureEnds = []
+                } else {
+                    const molecule = onSymmetryCopy
+                        ? null
+                        : self.store.getState().molecules.moleculeList.find(mol => mol.buffersInclude(displayBuffers[minidx]))
+                    const end: MeasureEnd = {
+                        position: [theAtom.x, theAtom.y, theAtom.z],
+                        atom: molecule ? { moleculeUniqueId: molecule.uniqueId, cid: atomLabel } : null,
+                    }
+                    if (start) {
+                        self.measureEnds = []
+                        self.store.dispatch(addVector(newClickedVector(kind, start, end)))
+                        revealVectorsPanel(self.store)
+                    } else {
+                        self.measureEnds = [end]
+                        self.measureStartKind = kind
+                    }
                 }
-                updateLabels = true
-                if (self.labelledAtoms.length === 0) {
-                    self.labelledAtoms.push([]);
-                }
-                const idx = self.labelledAtoms[0].findIndex(o => Math.abs(o.x-theAtom.x)<1e-3 && Math.abs(o.y-theAtom.y)<1e-4 && Math.abs(o.z-theAtom.z)<1e-4)
-                if(idx===-1)
-                    self.labelledAtoms[0].push(theAtom);
-                else
-                    self.labelledAtoms[0].splice(idx,1)
-            } else if (self.keysDown['measure_distances']) {
-                updateLabels = true
-                if (self.measuredAtoms.length === 0) {
-                    self.measuredAtoms.push([]);
-                }
-                const idx = self.measuredAtoms[0].findIndex(o => Math.abs(o.x-theAtom.x)<1e-3 && Math.abs(o.y-theAtom.y)<1e-4 && Math.abs(o.z-theAtom.z)<1e-4)
-                if(self.measuredAtoms[0].length>0&&(idx===self.measuredAtoms[0].length-1))
-                    self.measuredAtoms[0].pop()
-                else
-                    self.measuredAtoms[0].push(theAtom);
             }
         }
         if(updateLabels) self.updateLabels()
@@ -456,12 +478,13 @@ export function doMouseUp(self: MGWebGL, event) {
 /**
  * Whether a click means only itself.
  *
- * Each of these shortcuts already gives a click a meaning - label an atom, measure to it, take
+ * Each of these shortcuts already gives a click a meaning - label an atom, measure or draw to it, take
  * it as one end of a residue range - and a click cannot mean two things at once.
  */
 function clickWasFree(self: MGWebGL): boolean {
     return !self.keysDown['label_atom']
         && !self.keysDown['measure_distances']
+        && !self.keysDown['draw_vector']
         && !self.keysDown['residue_selection']
 }
 

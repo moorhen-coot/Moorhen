@@ -4,15 +4,25 @@
  */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Provider } from "react-redux";
-import "./testUtils";
-import { createMoorhenStore } from "@/store/MoorhenReduxStore";
-import { setOrigin } from "@/store/sceneSettingsSlice";
-import { OVERLAY_SCENE_ID, addShapeOverlay, addSvgPathOverlay, addTextOverlay, newCircleOverlay, regularPolygonPoints, updateOverlay } from "@/store/overlaysSlice";
-import { setSelected2DObject } from "@/store/generalStatesSlice";
-import { MoorhenMenuSystem } from "@/components/menu-system/MenuSystem";
 import { MoorhenInstanceProvider } from "@/InstanceManager";
-import { Moorhen3DObjects } from "@/components/modal/Moorhen3DObjectsModal";
+import { MoorhenMenuSystem } from "@/components/menu-system/MenuSystem";
 import { Moorhen2DCanvasObjects } from "@/components/modal/Moorhen2DCanvasObjectsModal";
+import { Moorhen3DObjects } from "@/components/modal/Moorhen3DObjectsModal";
+import { createMoorhenStore } from "@/store/MoorhenReduxStore";
+import { setSelected2DObject } from "@/store/generalStatesSlice";
+import {
+    OVERLAY_SCENE_ID,
+    addShapeOverlay,
+    addSvgPathOverlay,
+    addTextOverlay,
+    newCircleOverlay,
+    regularPolygonPoints,
+    updateOverlay,
+} from "@/store/overlaysSlice";
+import { setOrigin } from "@/store/sceneSettingsSlice";
+import { addObject, updateObject } from "@/store/threeDObjectsSlice";
+import { newArcObject } from "@/utils/threeDObjectFactories";
+import "./testUtils";
 
 // jsdom has no 2D canvas; the orientation widget only needs calls to succeed.
 HTMLCanvasElement.prototype.getContext = (() => new Proxy({}, { get: () => () => undefined })) as never;
@@ -47,6 +57,133 @@ const click = (text: string) =>
     });
 
 describe("3D objects panel", () => {
+    test("the size boxes have +/- buttons that step the object", () => {
+        const store = renderPanel(<Moorhen3DObjects />);
+        const radius = screen.getByLabelText("Radius") as HTMLInputElement;
+        const before = Number(radius.value);
+        const [plus] = Array.from(radius.parentElement.querySelectorAll("button"));
+        act(() => {
+            fireEvent.mouseDown(plus);
+            fireEvent.mouseUp(plus);
+        });
+        click("Apply");
+        expect((store.getState().threeDObjects.objects[0] as { radius: number }).radius).toBeCloseTo(before + 0.1);
+    });
+
+    test("a new object follows the centre of the view until it is placed by hand", async () => {
+        const store = renderPanel(<Moorhen3DObjects />);
+        act(() => {
+            store.dispatch(setOrigin([-1, -2, -3]));
+        });
+        click("Apply");
+        expect(store.getState().threeDObjects.objects[0].origin).toEqual([1, 2, 3]);
+    });
+
+    test("an object can be given a label, and lose it again", async () => {
+        const store = renderPanel(<Moorhen3DObjects />);
+        act(() => {
+            fireEvent.change(screen.getByPlaceholderText("None"), { target: { value: "Pocket" } });
+        });
+        click("Apply");
+        expect(store.getState().threeDObjects.objects[0].label).toBe("Pocket");
+        act(() => {
+            fireEvent.change(screen.getByPlaceholderText("None"), { target: { value: "" } });
+        });
+        click("Apply");
+        expect(store.getState().threeDObjects.objects[0].label).toBeUndefined();
+    });
+
+    test("an object with its geometry locked offers only its label and colour", () => {
+        const store = createMoorhenStore();
+        store.dispatch(addObject({ ...newArcObject(), uniqueId: "k", label: "90.0°", geometryLocked: true }));
+        render(
+            <Provider store={store}>
+                <MoorhenInstanceProvider menuSystem={new MoorhenMenuSystem()}>
+                    <Moorhen3DObjects editId="k" />
+                </MoorhenInstanceProvider>
+            </Provider>
+        );
+        expect(screen.getByDisplayValue("90.0°")).toBeVisible();
+        expect(screen.getByLabelText("Major radius")).not.toBeVisible();
+        expect(screen.getByDisplayValue("Arc")).not.toBeVisible();
+    });
+
+    test("following the view centre is a toggle: on to start, off by hand or by placing, on again snaps back", async () => {
+        const store = renderPanel(<Moorhen3DObjects />);
+        const follow = () => screen.getByLabelText("Follow the view centre") as HTMLInputElement;
+        expect(follow().checked).toBe(true);
+        act(() => {
+            fireEvent.click(follow());
+        });
+        act(() => {
+            store.dispatch(setOrigin([-1, -2, -3]));
+        });
+        expect(follow().checked).toBe(false);
+        // Off: the view moved without it.
+        expect(Number(box("Position", "x:").value)).toBe(0);
+        act(() => {
+            fireEvent.click(follow());
+        });
+        expect(Number(box("Position", "x:").value)).toBe(1);
+        act(() => {
+            fireEvent.change(box("Position", "y:"), { target: { value: "4.5" } });
+        });
+        expect(follow().checked).toBe(false);
+        click("Apply");
+        expect(store.getState().threeDObjects.objects[0].origin).toEqual([1, 4.5, 3]);
+        // Applied: no longer new, so no toggle.
+        expect(screen.queryByLabelText("Follow the view centre")).toBeNull();
+    });
+
+    test("a new object's draft can show handles, and a drag on it is taken in and stops it following the view", async () => {
+        const store = renderPanel(<Moorhen3DObjects />);
+        const handles = await screen.findByLabelText("Show object handles");
+        const draft = () => store.getState().threeDObjects.objects[0];
+        act(() => {
+            fireEvent.click(handles);
+        });
+        expect(store.getState().generalStates.selectedThreeDObjectId).toBe(draft().uniqueId);
+        // A handle drag: the store's draft moves.
+        act(() => {
+            store.dispatch(updateObject({ ...draft(), origin: [5, 6, 7] }));
+        });
+        expect(Number(box("Position", "x:").value)).toBe(5);
+        expect((screen.getByLabelText("Follow the view centre") as HTMLInputElement).checked).toBe(false);
+        click("Apply");
+        const kept = store.getState().threeDObjects.objects;
+        expect(kept).toHaveLength(1);
+        expect(kept[0].origin).toEqual([5, 6, 7]);
+        expect(kept[0].tags?.source).toBeUndefined();
+    });
+
+    test("a cylinder is turned and sized like the other shapes: an orientation, and a Length that moves its end", async () => {
+        const store = renderPanel(<Moorhen3DObjects />);
+        act(() => {
+            fireEvent.change(screen.getByLabelText("Type"), { target: { value: "cylinder" } });
+        });
+        expect(screen.getByText("Orientation")).toBeInTheDocument();
+        const length = screen.getByLabelText("Length") as HTMLInputElement;
+        act(() => {
+            fireEvent.change(length, { target: { value: "3" } });
+        });
+        click("Apply");
+        const cylinder = store.getState().threeDObjects.objects[0];
+        if (cylinder.type !== "cylinder") throw new Error("not a cylinder");
+        expect(Math.hypot(...cylinder.end.map((c, i) => c - cylinder.origin[i]))).toBeCloseTo(3);
+    });
+
+    test("a new object placed by hand stays put when the view moves", async () => {
+        const store = renderPanel(<Moorhen3DObjects />);
+        act(() => {
+            fireEvent.change(box("Position", "y:"), { target: { value: "4.5" } });
+        });
+        act(() => {
+            store.dispatch(setOrigin([-1, -2, -3]));
+        });
+        click("Apply");
+        expect(store.getState().threeDObjects.objects[0].origin).toEqual([0, 4.5, 0]);
+    });
+
     test("position boxes edit the new object, and Current origin moves it to the view centre", async () => {
         const store = renderPanel(<Moorhen3DObjects />);
         act(() => {
@@ -119,7 +256,12 @@ describe("2D objects panel: shapes", () => {
         const [first] = store.getState().overlays.shapeOverlayList;
         // Reshaped, turned and moved by the handles.
         act(() => {
-            store.dispatch(updateOverlay({ uniqueId: first.uniqueId, changes: { points: [-40, -40, 60, -40, 90, 70, -40, 40], rotation: 30, x: 0.2, y: 0.3 } }));
+            store.dispatch(
+                updateOverlay({
+                    uniqueId: first.uniqueId,
+                    changes: { points: [-40, -40, 60, -40, 90, 70, -40, 40], rotation: 30, x: 0.2, y: 0.3 },
+                })
+            );
         });
         click("Delete");
         expect(store.getState().overlays.shapeOverlayList).toHaveLength(0);
@@ -205,13 +347,17 @@ describe("2D objects panel: Apply changes an object in place", () => {
             fireEvent.change(screen.getByDisplayValue("Outline"), { target: { value: "fill" } });
         });
         click("Apply");
-        expect(store.getState().overlays.svgPathOverlayList).toEqual([expect.objectContaining({ uniqueId: "svg", drawStyle: "fill", offset: [30, 20] })]);
+        expect(store.getState().overlays.svgPathOverlayList).toEqual([
+            expect.objectContaining({ uniqueId: "svg", drawStyle: "fill", offset: [30, 20] }),
+        ]);
     });
 
     test("applying the lower of two objects leaves it lower, and keeps its turn", () => {
         const store = renderPanel(<Moorhen2DCanvasObjects />);
         act(() => {
-            store.dispatch(addTextOverlay({ x: 0.5, y: 0.5, text: "lower", fontFamily: "serif", fontPixelSize: 20, uniqueId: "lower", rotation: 30 }));
+            store.dispatch(
+                addTextOverlay({ x: 0.5, y: 0.5, text: "lower", fontFamily: "serif", fontPixelSize: 20, uniqueId: "lower", rotation: 30 })
+            );
             store.dispatch(addTextOverlay({ x: 0.5, y: 0.5, text: "upper", fontFamily: "serif", fontPixelSize: 20, uniqueId: "upper" }));
             store.dispatch(setSelected2DObject("lower"));
         });
@@ -224,4 +370,3 @@ describe("2D objects panel: Apply changes an object in place", () => {
         expect(texts[0].rotation).toBe(30);
     });
 });
-

@@ -263,7 +263,7 @@ export const MoorhenPopover = (props: MoorhenPopoverType) => {
 
     const container = (
         <div className={className} style={{ ...popoverStyle, ...props.style }} ref={popoverRef} data-theme={isDark ? "dark" : "light"}>
-            {closeButton && <MoorhenButton type="icon-only" onClick={() => props.setIsShown(false)} icon="MatSymClose" variant="danger" />}
+            {closeButton && <MoorhenButton type="icon-only" onClick={() => props.setIsShown(false)} icon="MatSymClose" variant="danger" ariaLabel="Close" />}
             <div style={{ overflow: props.hideOverflow ? "hidden" : "visible"}}>
             {popoverContent || props.children}</div>
         </div>

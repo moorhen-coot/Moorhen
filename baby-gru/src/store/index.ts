@@ -4,14 +4,6 @@
 export { setMenuSetting, resetMenuSetting, resetMenu }  from "./menusSlice";
 export { setEnableTimeCapsule, setMakeBackups, setMaxBackupCount, setModificationCountBackupThreshold, resetBackupSettings }  from "./backupSettingsSlice";
 export { setValidationJson }  from "./jsonValidation";
-export {
-    emptyAvailableFonts,
-    addAvailableFontList,
-    setAtomLabelDepthMode,
-    setGLLabelsFontFamily,
-    setGLLabelsFontSize,
-    resetLabelSettings,
-}  from "./labelSettingsSlice";
 export { resetLhasaSettings, addRdkitMoleculePickle, removeRdkitMoleculePickle, emptyRdkitMoleculePickleList }  from "./lhasaSlice";
 export {
     setConnectedMolecule,
@@ -71,9 +63,7 @@ export {
 }  from "./sliceNDiceSlice";
 export { showModal, hideModal, focusOnModal, unFocusModal, resetActiveModals }  from "./modalsSlice";
 export { addMap, removeMap, emptyMaps, addMapList }  from "./mapsSlice";
-export { addAnnotation, addAnnotations, updateAnnotation, removeAnnotationById, removeAnnotationsByTag, emptyAnnotations }  from "./annotationsSlice";
 export { setSeqViewerOption, setValidationOption, setValidationGradient, setShownBottomPanel }  from "./bottomPanelsSlice";
-export { addDictionaries, emptyDictionaries }  from "./dictionariesSlice";
 export {
     setRequestDrawScene,
     setCameraSnap,
@@ -104,6 +94,8 @@ export {
     setSceneSelectorOpen,
     setShortCutsBlocked,
     setShownSidePanel,
+    addSidePanelTab,
+    removeSidePanelTab,
     setSidePanelWidth,
     setBottomPanelHeight,
     setShownControl,
@@ -140,15 +132,6 @@ export {
     updateObjectOpacity, addObjectToMovie, removeObjectFromMovie,
 }  from "./movieSlice";
 export {
-    addObject,
-    removeObject,
-    removeObjectById,
-    removeObjectsByTag,
-    updateObject,
-    emptyObjects,
-
-}  from "./threeDObjectsSlice";
-export {
     addUserScene,
     addUserSnapshot,
     removeUserScene,
@@ -161,44 +144,6 @@ export {
     setSavedSceneSetting,
     saveSceneSettings,
 }  from "./userScenesSlice";
-export {
-    setDefaultMapSamplingRate,
-    setDefaultMapLitLines,
-    setMapLineWidth,
-    setDefaultMapSurface,
-    setReContourMapOnlyOnMouseUp,
-    resetMapContourSettings,
-}  from "./mapContourSettingsSlice";
-export {
-    addVector,
-    removeVector,
-    emptyVectors,
-    addVectors,
-    removeVectors,
-    removeVectorsMatchingIDString,
-    removeVectorsByTag,
-    removeVectorById,
-    removeVectorsByIds
-}  from "./vectorsSlice";
-export {
-    addImageOverlay,
-    addTextOverlay,
-    addSvgPathOverlay,
-    addFracPathOverlay,
-    emptyOverlays,
-    addCallback,
-    addLatexOverlay,
-    removeImageOverlay,
-    removeLatexOverlay,
-    removeTextOverlay,
-    removeSvgPathOverlay,
-    removeFracPathOverlay,
-    addShapeOverlay,
-    removeShapeOverlay,
-    updateOverlay,
-    reorderOverlay,
-    setOverlayDrawOrder,
-}  from "./overlaysSlice";
 export {
     setOrigin,
     setDrawCrosshairs,
@@ -306,7 +251,14 @@ export {
     setAllowMergeFittedLigand,
     setDisableFileUpload,
 }  from "./generalStatesSlice";
-export { enqueueSnackbar, closeSnackbar, closeSnackbarByTag, clearSnackbar }  from "./snackbarSlice";
+export {
+    setDefaultMapSamplingRate,
+    setDefaultMapLitLines,
+    setMapLineWidth,
+    setDefaultMapSurface,
+    setReContourMapOnlyOnMouseUp,
+    resetMapContourSettings,
+}  from "./mapContourSettingsSlice";
 export {
     addMapRepresentation,
     removeMapRepresentation,
@@ -324,6 +276,60 @@ export {
     setPrimaryMapRepresentationAlpha,
     setPrimaryMapRepresentationRadius,
 }  from "./mapRepresentationsSlice";
+export { enqueueSnackbar, closeSnackbar, closeSnackbarByTag, clearSnackbar }  from "./snackbarSlice";
+export { addDictionaries, emptyDictionaries }  from "./dictionariesSlice";
+export {
+    addImageOverlay,
+    addTextOverlay,
+    addSvgPathOverlay,
+    addFracPathOverlay,
+    emptyOverlays,
+    addCallback,
+    addLatexOverlay,
+    removeImageOverlay,
+    removeLatexOverlay,
+    removeTextOverlay,
+    removeSvgPathOverlay,
+    removeFracPathOverlay,
+    addShapeOverlay,
+    removeShapeOverlay,
+    updateOverlay,
+    reorderOverlay,
+    setOverlayDrawOrder,
+}  from "./overlaysSlice";
+export {
+    addObject,
+    removeObject,
+    removeObjectById,
+    removeObjectsByTag,
+    updateObject,
+    emptyObjects,
+    setObjectVisible,
+
+}  from "./threeDObjectsSlice";
+export {
+    addVector,
+    removeVector,
+    emptyVectors,
+    addVectors,
+    removeVectors,
+    removeVectorsMatchingIDString,
+    removeVectorsByTag,
+    removeVectorById,
+    removeVectorsByIds,
+    setVectorVisible,
+    updateVector,
+}  from "./vectorsSlice";
+export { addAnnotation, addAnnotations, updateAnnotation, removeAnnotationById, removeAnnotationsByTag, emptyAnnotations }  from "./annotationsSlice";
+export {
+    emptyAvailableFonts,
+    addAvailableFontList,
+    setAtomLabelDepthMode,
+    setGLLabelsFontFamily,
+    setGLLabelsFontSize,
+    setAtomLabelDefaults,
+    resetLabelSettings,
+}  from "./labelSettingsSlice";
 
 // Export store configuration and types
 export { reducers, type MoorhenReduxStoreType, type RootState, type AppDispatch } from "./MoorhenReduxStore";

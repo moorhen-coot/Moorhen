@@ -32,7 +32,7 @@ import {
     updateAnnotation,
     MoorhenAnnotation
 } from "@/store/annotationsSlice";
-import { matchesTags, Tags } from "@/utils/tags";
+import { isTransient, matchesTags, Tags } from "@/utils/tags";
 import { newVector } from "@/utils/vectorFactories";
 import {
     newObjectOfType,
@@ -1184,7 +1184,8 @@ export class MoorhenInstance extends StoreExtension {
              * instance.object.list({ source: "myApp" }).length;
              */
             list(tags?: Tags): ThreeDObject[] {
-                const all = moorhenInstance.store.getState().threeDObjects.objects;
+                // Not the transient ones (an editor's draft, the Vectors panel's angle arc): the UI's own, for the moment.
+                const all = moorhenInstance.store.getState().threeDObjects.objects.filter(obj => !isTransient(obj));
                 return tags ? all.filter(obj => matchesTags(obj, tags)) : all;
             },
 
@@ -1489,7 +1490,8 @@ export class MoorhenInstance extends StoreExtension {
              * @returns The matching annotations, to be treated as read-only.
              */
             list(tags?: Tags): MoorhenAnnotation[] {
-                const all = moorhenInstance.store.getState().annotations.annotationsList;
+                // Not an editor's draft: the UI's own, for the moment.
+                const all = moorhenInstance.store.getState().annotations.annotationsList.filter(a => !isTransient(a));
                 return tags ? all.filter(a => matchesTags(a, tags)) : all;
             },
 

@@ -14,6 +14,7 @@ const shortCutMouseActions = {
     residue_camera_wiggle: ["mouse-move", "circle-left-mouse-click", "one-finger-move"],
     residue_selection: ["circle-left-mouse-click", "one-finger-tap"],
     measure_distances: ["circle-left-mouse-click", "one-finger-tap"],
+    draw_vector: ["circle-left-mouse-click", "one-finger-tap"],
     measure_angles: ["circle-left-mouse-click", "one-finger-tap"],
     label_atom: ["circle-left-mouse-click", "one-finger-tap"],
     dist_ang_2d: ["circle-left-mouse-click", "one-finger-tap"],

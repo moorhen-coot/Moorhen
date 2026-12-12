@@ -61,6 +61,7 @@ import type { MoorhenMolecule } from "../utils/MoorhenMolecule";
 import type { MoleculeRepresentation } from "../utils/Representation/MoorhenMoleculeRepresentation";
 import { drawDefaultRepresentation } from "../utils/Representation/defaultRepresentation";
 import type { RepresentationBackup } from "../utils/Representation/RepresentationBuilder";
+import { isTransient } from "../utils/tags";
 // Type only: MoorhenInstance imports this module, a value import would be undefined while it loads
 import type { MoorhenInstance } from "./MoorhenInstance";
 
@@ -750,8 +751,9 @@ export class MoorhenUserSceneManager {
         const { vectors, threeDObjects, annotations } = this.instance.store.getState();
         // Copies: the store freezes what it holds, and the shown lists keep changing
         content.sections.vectors = structuredClone(vectors.vectorsList);
-        content.sections.annotations = structuredClone(annotations.annotationsList);
-        content.sections.threeDObjects = structuredClone(threeDObjects.objects);
+        // Not a draft being made, nor an angle arc: they belong to an editor and a panel, not to the scene
+        content.sections.annotations = structuredClone(annotations.annotationsList.filter(annotation => !isTransient(annotation)));
+        content.sections.threeDObjects = structuredClone(threeDObjects.objects.filter(object => !isTransient(object)));
         // The map representation records (map-display.md), of the maps loaded now
         const maps = this.instance.getMapList();
         content.objects.maps = Object.fromEntries(maps.map(map => [map.uniqueId, map.name]));
@@ -888,18 +890,24 @@ export class MoorhenUserSceneManager {
     private showAnnotations(content: SceneContent) {
         const { vectors, threeDObjects, annotations, generalStates } = this.instance.store.getState();
         const { vectors: sceneVectors, threeDObjects: sceneObjects, annotations: sceneAnnotations } = content.sections;
-        if (sceneAnnotations && JSON.stringify(sceneAnnotations) !== JSON.stringify(annotations.annotationsList)) {
+        // A draft stays through a switch, as it is not the scene's
+        const transientAnnotations = annotations.annotationsList.filter(annotation => isTransient(annotation));
+        const shownAnnotations = annotations.annotationsList.filter(annotation => !isTransient(annotation));
+        if (sceneAnnotations && JSON.stringify(sceneAnnotations) !== JSON.stringify(shownAnnotations)) {
             this.instance.dispatch(emptyAnnotations());
-            this.instance.dispatch(addAnnotations(structuredClone(sceneAnnotations)));
+            this.instance.dispatch(addAnnotations([...structuredClone(sceneAnnotations), ...transientAnnotations]));
         }
         if (sceneVectors && JSON.stringify(sceneVectors) !== JSON.stringify(vectors.vectorsList)) {
             this.instance.dispatch(emptyVectors());
             // Copies: the scene's are frozen in the store, the shown ones can be edited
             this.instance.dispatch(addVectors(structuredClone(sceneVectors)));
         }
-        if (sceneObjects && JSON.stringify(sceneObjects) !== JSON.stringify(threeDObjects.objects)) {
+        // The transient ones (a draft, an angle arc) stay through a switch, as they are not the scene's
+        const transient = threeDObjects.objects.filter(object => isTransient(object));
+        const shownObjects = threeDObjects.objects.filter(object => !isTransient(object));
+        if (sceneObjects && JSON.stringify(sceneObjects) !== JSON.stringify(shownObjects)) {
             this.instance.dispatch(emptyObjects());
-            structuredClone(sceneObjects).forEach(object => this.instance.dispatch(addObject(object)));
+            [...structuredClone(sceneObjects), ...transient].forEach(object => this.instance.dispatch(addObject(object)));
             // The selected shape (its handles) may not be in this scene
             const selected = generalStates.selectedThreeDObjectId;
             if (selected && !sceneObjects.some(object => object.uniqueId === selected)) this.instance.dispatch(setSelectedThreeDObject(null));

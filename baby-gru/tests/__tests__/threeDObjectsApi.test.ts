@@ -18,7 +18,7 @@
 import { readFileSync } from "fs";
 import { resolve } from "path";
 import { configureStore } from "@reduxjs/toolkit";
-import threeDObjectsReducer, { ThreeDObject } from "../../src/store/threeDObjectsSlice";
+import threeDObjectsReducer, { ThreeDObject, addObject } from "../../src/store/threeDObjectsSlice";
 import {
     OBJECT_FACTORIES,
     OBJECT_TYPES,
@@ -212,6 +212,14 @@ describe("moorhenInstance.object", () => {
         expect(first).not.toBe("pick-me");
         expect(first).not.toBe(second);
         expect(api.list()).toHaveLength(2);
+    });
+
+    test("list leaves out the UI's transient objects: an editor's draft, a panel's angle arc", () => {
+        const { api, store } = makeApi();
+        const kept = api.create({ type: "cube" });
+        store.dispatch(addObject({ ...OBJECT_FACTORIES.sphere(), uniqueId: "draft", tags: { source: "draft" } }));
+        store.dispatch(addObject({ ...OBJECT_FACTORIES.arc(), uniqueId: "arc", tags: { source: "vector-angle" } }));
+        expect(api.list().map((o: ThreeDObject) => o.uniqueId)).toEqual([kept]);
     });
 
     test("create rejects a shape that does not exist", () => {

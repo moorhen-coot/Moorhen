@@ -28,7 +28,7 @@ const SAME_PLACE = 1e-3;
 const ROUND = 1e-3;
 
 type SphereSource = Pick<DisplayBuffer, "bufferTypes" | "triangleInstanceOrigins" | "triangleInstanceSizes"> &
-    Partial<Pick<DisplayBuffer, "visible" | "isHoverBuffer">>;
+    Partial<Pick<DisplayBuffer, "visible" | "isHoverBuffer">> & { pick_info?: { instance_tag_kind?: string } };
 
 /**
  * The size of the ball for each atom at `origins` (x, y, z per atom), as instance sizes (three
@@ -51,6 +51,9 @@ export function hoverBallSizes(origins: ArrayLike<number>, displayBuffers: reado
 
     for (const buffer of displayBuffers) {
         if (!buffer || buffer.isHoverBuffer || buffer.visible === false) continue;
+        // A scene's shapes (3D objects, an angle arc) label their instances; atoms' spheres do not.
+        // An arc drawn at an atom is scaled evenly, so it would pass for a big sphere there.
+        if (buffer.pick_info?.instance_tag_kind) continue;
         buffer.bufferTypes?.forEach((type, j) => {
             if (type !== "PERFECT_SPHERES" && type !== "TRIANGLES") return;
             const centres = buffer.triangleInstanceOrigins?.[j];

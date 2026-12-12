@@ -1,4 +1,5 @@
-import { gemmiAtomPairsToCylindersInfo, getCube, getHexForCanvasColourName, hexToRGBA } from '../utils/utils'
+import { gemmiAtomPairsToCylindersInfo, getCube, getHexForCanvasColourName, guid, hexToRGBA } from '../utils/utils'
+import { arcLabelOffset } from '../utils/vectorAngles'
 import {
     ShapeMesh,
     getAnnulus,
@@ -247,10 +248,27 @@ const scenePathMeshCache = new Map<string, PathMeshEntry>()
  * A thin wrapper over {@link getBuffersForShapes}: all it decides is where the shapes come from.
  */
 export const getThreeDObjectsBuffers = async (store: Store<RootState>): Promise<any> =>
-    getBuffersForShapes(store.getState().threeDObjects.objects, {
+    getBuffersForShapes(store.getState().threeDObjects.objects.filter(obj => obj.visible !== false), {
         tagKind: MOORHEN_3D_OBJECT_TAG_KIND,
         pathCache: scenePathMeshCache
     })
+
+/**
+ * The labels of the scene's shown 3D objects, as label buffers like a vector's: plain text, at the
+ * object's origin plus its label offset.
+ */
+export const getThreeDObjectsLabelBuffers = (store: Store<RootState>): any[] => {
+    const fontPx = `${24 * (window.devicePixelRatio || 1)}px Arial`
+    return store.getState().threeDObjects.objects
+        .filter(obj => obj.visible !== false && obj.label)
+        .map(obj => {
+            // An arc's label sits mid-sweep, just outside it: wherever its size, sweep and turn put it.
+            const [dx, dy, dz] = obj.type === "arc" ? arcLabelOffset(obj.orientation, obj.major_radius, obj.sweep_angle) : (obj.labelOffset ?? [0, 0, 0])
+            // An arc's label stands on its point, centred: so it sits over the middle of the sweep.
+            const anchorX = obj.type === "arc" ? 0.5 : 0
+            return { label: { font: fontPx, text: obj.label, x: obj.origin[0] + dx, y: obj.origin[1] + dy, z: obj.origin[2] + dz, anchorX }, uuid: guid() }
+        })
+}
 
 /**
  * What a mesh part is drawn with besides its vertex colours: its base colour texture and its

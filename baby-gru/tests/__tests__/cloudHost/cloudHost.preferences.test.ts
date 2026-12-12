@@ -87,13 +87,17 @@ describe("PRF: preferences", () => {
         await cloud.instance.preferences.import(fixture);
         expect(valueOf(cloud, "defaultMapSamplingRate")).toBe(2.5);
         expect(valueOf(cloud, "General.backgroundColor")).toEqual([0.1, 0.1, 0.1, 1]);
-        // The imported shortcut set is kept as it is, with any shortcut added to the defaults since
-        // it was saved (add_water) appended
-        const imported = JSON.parse(fixture.entries.shortCuts.value as string);
-        const defaults = pref("shortCuts").defaultValue as Record<string, unknown>;
+        // The imported shortcut set keeps its keys, with any shortcut added to the defaults since it
+        // was saved (add_water) appended. Labels are the defaults' own: they describe what the
+        // action does now, which a shortcut saved before a rename would otherwise go on misnaming.
+        const imported = JSON.parse(fixture.entries.shortCuts.value as string) as Record<string, { label: string }>;
+        const defaults = pref("shortCuts").defaultValue as Record<string, { label: string }>;
         const newDefaults = Object.fromEntries(Object.entries(defaults).filter(([action]) => !(action in imported)));
         expect(Object.keys(newDefaults)).toContain("add_water");
-        expect(JSON.parse(valueOf(cloud, "shortCuts") as string)).toEqual({ ...imported, ...newDefaults });
+        const relabelled = Object.fromEntries(
+            Object.entries(imported).map(([action, shortcut]) => [action, action in defaults ? { ...shortcut, label: defaults[action].label } : shortcut])
+        );
+        expect(JSON.parse(valueOf(cloud, "shortCuts") as string)).toEqual({ ...relabelled, ...newDefaults });
         expect(JSON.parse(valueOf(cloud, "shortCuts") as string).show_shortcuts.keyPress).toBe("j");
     });
 
