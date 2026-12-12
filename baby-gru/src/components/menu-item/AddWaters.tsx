@@ -29,17 +29,15 @@ export const AddWaters = () => {
         const moleculeMolNo = parseInt(moleculeSelectRef.current.value);
         const mapMolNo = parseInt(mapSelectRef.current.value);
 
-        await moorhenInstance.cootCommand.set_add_waters_sigma_cutoff(sigmaMap);
-        const result = await moorhenInstance.cootCommand.add_water(moleculeMolNo, mapMolNo);
+        await moorhenInstance.workerCommand.set_add_waters_sigma_cutoff(sigmaMap);
+        const result = await moorhenInstance.workerCommand.add_water(moleculeMolNo, mapMolNo);
         const added = result.data.result.result;
         dispatch(enqueueSnackbar({ message: `Added ${added} water molecules`, variant: "success" }));
         document.body.click();
 
         const selectedMolecule = molecules.find(molecule => molecule.molNo === moleculeMolNo);
-        selectedMolecule.setAtomsDirty(true);
         await selectedMolecule.redraw();
         dispatch(triggerUpdate(moleculeMolNo));
-        moorhenInstance.triggerMoleculeChanged(selectedMolecule.uniqueId, "refine");
     };
 
     return (

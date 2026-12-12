@@ -28,6 +28,7 @@ import { MoorhenProvider } from "@/components/MoorhenProvider";
 import { MoorhenContainer as RealMoorhenContainer } from "@/components/container/MainContainer";
 import { MoorhenMainMenu } from "@/components/menu-system/MainMenu";
 import { MoorhenMenuSystem } from "@/components/menu-system/MenuSystem";
+import { versionedStyleUrl } from "@/utils/versionedUrl";
 import { MainMenu } from "@/components/menu-system/mainMenuConfig";
 import type { MainMenuEntryAction } from "@/components/menu-system/mainMenuConfig";
 import { createMoorhenStore } from "@/store/MoorhenReduxStore";
@@ -229,8 +230,8 @@ describe("WEB: web component and menu", () => {
         expect(props.disableFileUploads).toBe(true);
         expect(props.backupStorageInstance).toBe(host.backupStorage);
         expect(props.webComponentMode).toBe(true);
-        // the stylesheet is fetched from urlPrefix
-        expect(fetchMock.mock.calls.map(([url]) => url)).toContain(new URL("/cloud/MoorhenAssets/moorhen.css", window.location.href).href);
+        // the stylesheet is fetched from urlPrefix, with this build's style version so that a cached copy from another build is not used
+        expect(fetchMock.mock.calls.map(([url]) => url)).toContain(versionedStyleUrl(new URL("/cloud/MoorhenAssets/moorhen.css", window.location.href).href));
         expect(el.monomerLibraryPath).toBe("/cloud/monomers");
     });
 

@@ -1,6 +1,8 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useRef, useState } from "react";
-import { useCommandCentre } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
+import { CommandSquashedError, CootCommandError } from "../../InstanceManager/CommandCentre/CootCommandError";
+import type { WorkerCommandOptions } from "../../InstanceManager/CommandCentre/WorkerQueue";
 import { triggerUpdate } from "../../store/moleculeMapUpdateSlice";
 import { libcootApi } from "../../types/libcoot";
 import { moorhen } from "../../types/moorhen";
@@ -22,7 +24,7 @@ export const MoorhenWaterValidation = () => {
     const [maxDist, setMaxDist] = useState<number>(3.5);
     const [ignorePartOcc, setIgnorePartOcc] = useState<boolean>(false);
     const [ignoreZeroOcc, setIgnoreZeroOcc] = useState<boolean>(false);
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
 
     const dispatch = useDispatch();
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
@@ -63,15 +65,12 @@ export const MoorhenWaterValidation = () => {
     );
 
     const fetchCardData = useCallback(
-        async (selectedModel: number, selectedMap: number): Promise<libcootApi.AtomSpecJS[]> => {
+        async (selectedModel: number, selectedMap: number, options?: WorkerCommandOptions): Promise<libcootApi.AtomSpecJS[]> => {
             busyFetching.current = true;
             let badWaters = [];
 
-            const inputData: moorhen.cootCommandKwargs = {
-                message: "coot_command",
-                command: "find_water_baddies",
-                returnType: "atom_specs",
-                commandArgs: [
+            try {
+                const result = await moorhenInstance.workerCommand.find_water_baddies(
                     selectedModel,
                     selectedMap,
                     bFactorLim,
@@ -80,16 +79,17 @@ export const MoorhenWaterValidation = () => {
                     maxDist,
                     ignorePartOccRef.current.checked,
                     ignoreZeroOccRef.current.checked,
-                ],
-            };
-
-            let response = (await commandCentre.current.cootCommand(inputData, false)) as moorhen.WorkerResponse<libcootApi.AtomSpecJS[]>;
-            if (response.data.result.result) {
-                badWaters = response.data.result.result;
-            } else if (response.data.result.status === "Exception") {
-                console.warn(response.data.consoleMessage);
-            } else {
-                console.warn("Moorhen was unable to get water validation...");
+                    options
+                );
+                if (result) {
+                    badWaters = result;
+                } else {
+                    console.warn("Moorhen was unable to get water validation...");
+                }
+            } catch (err) {
+                // Squashed by a newer fetch: the list widget shows that one's result (busyFetching stays set for it)
+                if (err instanceof CommandSquashedError || !(err instanceof CootCommandError)) throw err;
+                console.warn(err.message);
             }
 
             busyFetching.current = false;

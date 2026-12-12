@@ -1,8 +1,9 @@
 import { batch, useDispatch, useSelector, useStore } from "react-redux";
 import { useRef } from "react";
 import { RootState } from "@/store";
-import { useCommandCentre, useMoorhenInstance } from "../../InstanceManager";
-import { hideMap, setContourLevel, setMapAlpha, setMapRadius, setMapStyle } from "../../store/mapContourSettingsSlice";
+import { useMoorhenInstance } from "../../InstanceManager";
+import { setMapVisible } from "../../store/mapRepresentationsSlice";
+import { displayToCopy } from "../../utils/Representation/mapRepresentationData";
 import { addMap } from "../../store/mapsSlice";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenMap } from "../../utils/MoorhenMap";
@@ -16,7 +17,6 @@ export const FlipMapHand = () => {
     const maps = useSelector((state: moorhen.State) => state.maps);
 
     const selectRef = useRef<HTMLSelectElement>(null);
-    const commandCentre = useCommandCentre();
     const moorhenInstance = useMoorhenInstance();
 
 
@@ -35,28 +35,19 @@ export const FlipMapHand = () => {
             return;
         }
 
-        const result = (await commandCentre.current.cootCommand(
-            {
-                returnType: "status",
-                command: "flip_hand",
-                commandArgs: [mapNo],
-            },
-            true
-        )) as moorhen.WorkerResponse<number>;
+        const result = await moorhenInstance.workerCommand.flip_hand(mapNo);
 
-        if (result.data.result.result !== -1) {
+        if (result !== -1) {
             selectedMap.copyMapParametersTo(newMap);
-            newMap.molNo = result.data.result.result;
+            newMap.molNo = result;
             newMap.name = `Flipped map ${mapNo}`;
             
             await newMap.initialise();
-            const { mapRadius, contourLevel, mapAlpha, mapStyle } = selectedMap.getMapContourParams();
+            // It shows what the map it was made from showed (an EM map keeps its own radius), which is hidden (display records, map-display.md)
+            newMap.initialDisplay = displayToCopy(selectedMap.primaryRepresentation);
+            if (newMap.isEM) delete newMap.initialDisplay.radius;
             batch(() => {
-                if (!newMap.isEM) { dispatch(setMapRadius({ molNo: newMap.molNo, radius: mapRadius })); }
-                dispatch(setContourLevel({ molNo: newMap.molNo, contourLevel: contourLevel }));
-                dispatch(setMapAlpha({ molNo: newMap.molNo, alpha: mapAlpha }));
-                dispatch(setMapStyle({ molNo: newMap.molNo, style: mapStyle }));
-                dispatch(hideMap(selectedMap));
+                dispatch(setMapVisible({ mapUid: selectedMap.uniqueId, visible: false }));
                 dispatch(addMap(newMap));
             });
         }

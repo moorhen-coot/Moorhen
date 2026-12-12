@@ -57,9 +57,14 @@ import type { CreateRepresentationParams, PublicRepresentationStyles } from "@/u
 import { guid } from "@/utils/utils";
 import { moorhen } from "../types/moorhen";
 import { CommandCentre } from "./CommandCentre";
-import { CootCommandWrapper } from "./CommandCentre/CootCommandWrapper";
+import { WorkerWrapper } from "./CommandCentre/WorkerWrapper";
+import { MoleculeRevisions } from "./MoleculeRevisions";
+import { StructureHistory } from "./StructureHistory";
 import { StoreExtension } from "./StoreExtension";
 import { startStoreSyncs } from "./StoreSync";
+import { MapDisplayDriver } from "./MapDisplayDriver";
+import { makeMapRepresentationApi } from "./mapRepresentationApi";
+import type { MapRepresentationApi } from "./mapRepresentationApi";
 import { MoorhenUserSceneManager } from "./UserSceneManager";
 import { type DefaultRepresentationStyle, setDefaultRepresentationStyle } from "../store/sceneSettingsSlice";
 import { initPreferencePersistence } from "./Preferences/PreferencePersistence";
@@ -67,6 +72,12 @@ import { makeWebGPUApi } from "@/WebGPUComponents/instanceApi";
 import type { WebGPUApi } from "@/WebGPUComponents/instanceApi";
 import type { AppDispatch, MoorhenReduxStoreType } from "@/store/MoorhenReduxStore";
 
+
+/**
+ * What `MoorhenInstance.files.save` writes: a molecule as `"mmcif"` or `"pdb"` text, a map as the bytes of a
+ * CCP4/MRC `"map"` file.
+ */
+export type SaveFormat = "mmcif" | "pdb" | "map";
 
 /**
  * Result of a file-loading operation: one entry per successfully loaded file,
@@ -84,6 +95,58 @@ export type LoadFilesResult = {
 }[];
 
 /**
+ * Facts about one file passed to `files.loadFiles`, set by the caller instead of taken from the file
+ * name. Anything left out is still taken from the file name.
+ *
+ * `name` and `uniqueId` apply to a file that makes one molecule or map: a structure, a map file, a
+ * single-orbital cube. For a file that makes several (an MTZ, ligand poses, a cube of several orbitals)
+ * the objects get new unique IDs and a warning says so; give MTZ maps their IDs with `maps` (see
+ * {@link LoadFileSource}) or `files.loadMtz`.
+ * @property visible - Show what the file makes once loaded (default true; false for a local-resolution
+ * map). Hidden, it is loaded and listed but not drawn, does not move the view, and can be shown from
+ * its card.
+ * @property isDifference - For a map file: whether it is a difference map.
+ * @property name - The name of the molecule or map in Moorhen.
+ * @property uniqueId - The unique ID of the molecule or map, e.g. to restore one saved earlier. If a
+ * molecule or map already has it, the file is not loaded and a warning is shown.
+ */
+export type LoadFileOptions = {
+    visible?: boolean;
+    isDifference?: boolean;
+    name?: string;
+    uniqueId?: string;
+};
+
+/** Where a {@link LoadFileSource} comes from: a URL to fetch, a `File`, or contents already in memory */
+export type LoadFileFrom =
+    | { url: string | URL; filename?: string }
+    | { file: File }
+    | { data: string | ArrayBuffer | ArrayBufferView; filename?: string };
+
+/**
+ * One file for `files.loadFiles`: where it comes from ({@link LoadFileFrom}), with either
+ * - its {@link LoadFileOptions}, or
+ * - for an MTZ file, `maps`: the maps to read from it, each with its own columns, name, unique ID,
+ *   visibility... ({@link MtzMapRequest}, as `files.loadMtz` takes them). The file-level options do not
+ *   apply then, and cannot be given.
+ *
+ * `filename` names the file when Moorhen has to make one. When the file name does not say what the file
+ * is (no or an unknown extension), Moorhen tells from its contents: an MTZ, a CCP4/MRC map (gzipped or
+ * not), or else coordinates.
+ */
+export type LoadFileSource = LoadFileFrom &
+    (
+        | (LoadFileOptions & { maps?: never })
+        | { maps: MtzMapRequest[]; visible?: never; isDifference?: never; name?: never; uniqueId?: never }
+    );
+
+/** What `files.loadFiles` passes on about one file it was given as a {@link LoadFileSource}: its options or its MTZ maps */
+export type LoadFileSettings = LoadFileOptions & { maps?: MtzMapRequest[] };
+
+/** One input accepted by `files.loadFiles`: a `File`, a URL (string or `URL`) or a {@link LoadFileSource}. */
+export type LoadFileInput = File | string | URL | LoadFileSource;
+
+/**
  * User preferences as exchanged with a host application: what Moorhen keeps in its preference storage,
  * i.e. only the preferences that differ from their default, each as `{ version, value }`.
  */
@@ -92,7 +155,6 @@ export type StoredPreferences = {
     entries: { [label: string]: { version: number; value: unknown } };
 };
 
-export type moleculeChangeAction = "new" | "add" | "delete" | "modify" | "refine";
 
 /**
  * MoorhenInstance is the key public API entry point for the whole application.
@@ -103,7 +165,7 @@ export type moleculeChangeAction = "new" | "add" | "delete" | "modify" | "refine
  *
  * High-level operations are grouped behind getters that each return an object of
  * related methods:
- * - `files` - loading molecules and maps (from files, URLs, strings or SMILES)
+ * - `files` - loading molecules and maps (from files, URLs, strings or SMILES), and saving them
  * - `session` - restoring data from a saved session
  * - `representation` - creating, editing, deleting and styling representations
  *
@@ -129,7 +191,21 @@ export class MoorhenInstance extends StoreExtension {
     private _preferencesChangeCallbacks = new Set<(stored: StoredPreferences) => void>();
     private moleculesRef: React.RefObject<MoorhenMolecule[] | null>;
     private mapsRef: React.RefObject<MoorhenMap[] | null>;
-    private _cootCommand: CootCommandWrapper;
+    private _workerCommand: WorkerWrapper;
+    /**
+     * The revision of each molecule's atoms, and which of its two copies (the worker's, the gemmi structure) is at
+     * it: see {@link MoleculeRevisions}. Every change to a molecule's atoms is recorded here: worker commands
+     * through the worker queue, edits on the main thread through `molecule.editStructureRecord`.
+     */
+    public readonly moleculeRevisions = new MoleculeRevisions<MoorhenMolecule>();
+    /**
+     * What undo and redo step through: the changes made to the atoms of the instance's molecules, in the order
+     * they were made, each kept as the residues it changed. See {@link StructureHistory}.
+     * @example
+     * await instance.structureHistory.undo();              // the last change, of whichever molecule
+     * await instance.structureHistory.redo(moleculeUid);   // the last change undone on one molecule
+     */
+    public readonly structureHistory = new StructureHistory(this);
     private _menuSystem: MoorhenMenuSystem;
     private _uiExtensions = new MoorhenUiExtensions();
     private ready: boolean = false;
@@ -137,6 +213,7 @@ export class MoorhenInstance extends StoreExtension {
     private readyCallbacks: Array<() => void | Promise<void>> = [];
     private preferencesUnsubscribe: (() => void) | null = null;
     private storeSyncsUnsubscribe: (() => void) | null = null;
+    private _mapDisplay: MapDisplayDriver | null = null;
     private _userScene: MoorhenUserSceneManager;
 
     /**
@@ -173,6 +250,74 @@ export class MoorhenInstance extends StoreExtension {
         this._menuSystem = menuSystem || null;
         this.containerRef = containerRef;
         this._userScene = new MoorhenUserSceneManager(this);
+        // The one place molecule-changed callbacks are fired from for a change of atoms: a molecule of this
+        // instance, once the change is resolved (its gemmi structure and the worker both have the atoms). Not a
+        // molecule made on the side (a fragment being refined, a copy not yet added), which nobody was shown
+        this.moleculeRevisions.onChangeResolved = molecule => {
+            if (this.getMolecule(molecule.uniqueId) === molecule) this.triggerMoleculeChanged(molecule.uniqueId);
+        };
+        // And the one place that sees to it that a change gets resolved, for the same molecules: see catchUp
+        this.moleculeRevisions.onChangeUnresolved = molecule => {
+            if (this.getMolecule(molecule.uniqueId) !== molecule) return;
+            this.moleculesToCatchUp.add(molecule);
+            if (!this.catchingUp) this.catchingUp = this.catchUp();
+        };
+    }
+
+    /** The instance's molecules with a change recorded that one of their two copies of the atoms does not have */
+    private readonly moleculesToCatchUp = new Set<MoorhenMolecule>();
+    private catchingUp: Promise<void> | null = null;
+
+    /**
+     * Resolves once every change made so far to the instance's molecules is resolved, or cannot be (the worker
+     * refused an edited structure): the molecule-changed callbacks for them have been called. At once when there
+     * is nothing to resolve.
+     */
+    public whenMoleculesResolved(): Promise<void> {
+        return this.catchingUp ?? Promise.resolve();
+    }
+
+    /**
+     * Brings the copy that is behind up to date, for each molecule a change left unresolved: the gemmi structure is
+     * read again from the worker after a worker command, the worker is sent the structure after an edit of it.
+     * Nothing else has to (a redraw, the next command), so a change is always resolved and those who listen for
+     * molecule changes always told.
+     *
+     * Not at once: when the worker queue has had nothing to do for a turn of the event loop. Whoever made the
+     * change goes on first, so commands awaited one after the other are caught up with once, after the last, and
+     * a caller that reads or draws the molecule itself has done the work by then.
+     */
+    private async catchUp(): Promise<void> {
+        const turn = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+        try {
+            while (this.moleculesToCatchUp.size > 0) {
+                await turn();
+                const queue = this._workerCommand;
+                if (queue && !queue.idle) {
+                    await queue.whenIdle();
+                    continue;
+                }
+                const molecules = [...this.moleculesToCatchUp];
+                // Each is tried once: a change made meanwhile puts its molecule back
+                this.moleculesToCatchUp.clear();
+                for (const molecule of molecules) {
+                    // Removed since, or not in the worker (any more)
+                    if (this.getMolecule(molecule.uniqueId) !== molecule || typeof molecule.molNo !== "number" || molecule.molNo < 0) continue;
+                    try {
+                        if (molecule.gemmiStructureStale) {
+                            await molecule.updateAtoms();
+                        } else if (molecule.workerCopyStale) {
+                            await molecule.sendGemmiStructureToWorker();
+                        }
+                    } catch (err) {
+                        console.error(`Molecule ${molecule.name}: could not bring its two copies of the atoms in step`, err);
+                    }
+                }
+            }
+        } finally {
+            // Here and not by whoever started it: a change recorded once the loop has ended must start another
+            this.catchingUp = null;
+        }
     }
 
     /**
@@ -229,13 +374,36 @@ export class MoorhenInstance extends StoreExtension {
     public setCommandCentre(commandCentre: CommandCentre): void {
         this._commandCentre = commandCentre;
         this.commandCentreRef.current = commandCentre;
-        this._cootCommand = new CootCommandWrapper(this.commandCentre.cootCommand.bind(this.commandCentre));
+        this._workerCommand = new WorkerWrapper(this.commandCentre);
+        this._workerCommand.onMoleculesChanged = (molNos, commands) => {
+            // Before the change is recorded: the history names the step it makes of it from these
+            this.structureHistory.noteCommands(commands);
+            this.moleculeRevisions.changedInWorker(molNos);
+        };
+        // A molecule whose gemmi structure was edited is sent to the worker ahead of the next command, whatever
+        // the command: the worker then never answers from atoms older than the molecule's
+        this._workerCommand.beforeCommand = () =>
+            this.moleculeRevisions.workerStale().forEach(molecule => void molecule.sendGemmiStructureToWorker());
     }
     /**
-     * The low-level wrapper used to send commands to the Coot worker.
+     * The typed API to send commands to the worker, queued and sent one at a time (see {@link WorkerWrapper}).
      */
-    public get cootCommand(): CootCommandWrapper {
-        return this._cootCommand;
+    public get workerCommand(): WorkerWrapper {
+        return this._workerCommand;
+    }
+
+    /**
+     * Draws the maps from their representation records (see {@link MapDisplayDriver}); null before `startInstance`.
+     */
+    public get mapDisplay(): MapDisplayDriver | null {
+        return this._mapDisplay;
+    }
+
+    /**
+     * @deprecated Renamed {@link MoorhenInstance.workerCommand}.
+     */
+    public get cootCommand(): WorkerWrapper {
+        return this._workerCommand;
     }
 
     /**
@@ -444,17 +612,17 @@ export class MoorhenInstance extends StoreExtension {
     // Files loading and saving methods
 
     /**
-     * File-loading API for this instance.
+     * File loading and saving API for this instance.
      *
-     * All methods return a {@link LoadFilesResult}: one entry per successfully
+     * The loading methods return a {@link LoadFilesResult}: one entry per successfully
      * loaded file. Loaded objects are automatically added to the store and drawn.
+     * `save` gives a loaded molecule or map back as a file.
      */
     public get files() {
         const moorhenInstance = this;
         const store = this.store;
-        const cootCommand = this.cootCommand;
+        const workerCommand = this.workerCommand;
         const dispatch = this.dispatch;
-        const commandCentreRef = this.commandCentreRef;
         const paths = this.paths;
         const timeCapsuleRef = this.timeCapsuleRef;
         const execWhenReady = this.execWhenReady.bind(this);
@@ -464,50 +632,52 @@ export class MoorhenInstance extends StoreExtension {
             /**
              * Load one or more structure/map files into Moorhen.
              *
-             * Files can be supplied in several forms:
-             * - a `File`, `File[]` or `FileList` (e.g. from an `<input type="file">`)
-             * - a `string`/`string[]` or `URL`/`URL[]` pointing at a file to fetch
+             * Files can be supplied in several forms, alone or in an array (which may mix them):
+             * - a `File` or a `FileList` (e.g. from an `<input type="file">`)
+             * - a `string` or `URL` pointing at a file to fetch
              *   (`http(s)://`, `blob:`, `file://` or, in a Node context, a local path)
-             * - an object `{ url, filename }` (or an array of them) to fetch a URL and
-             *   give the downloaded file a specific name
+             * - a {@link LoadFileSource}: `{ url }`, `{ file }` or `{ data }` (text or bytes already
+             *   in memory), with an optional `filename` and the {@link LoadFileOptions} `visible`,
+             *   `isDifference`, `name` and `uniqueId`; or, for an MTZ, `maps`: the maps to read, as
+             *   `loadMtz` takes them ({@link MtzMapRequest})
              *
-             * The kind of object created is detected from the file name extension:
+             * What is created is decided from the file name:
              * - `.pdb`, `.ent`, `.cif`, `.mmcif` are read as structures (a `.cif` that
              *   is not a structure is attempted as a ligand dictionary)
              * - `.mtz` reflection data are read into one or more maps
              * - `.mrc`, `.map`, `.ccp4` (optionally `.gz`) are read as maps; names
-             *   containing `_fofc.mrc`/`_diff.ccp4` are treated as difference maps and
+             *   containing `fofc`, `diff`, `delfwt` or `mfo-dfc` are treated as difference maps and
              *   `_locres.mrc` as local-resolution maps
              * - `.cube`, `.cub` are Gaussian Cubes, converted in memory and read as maps;
              *   a cube holding several orbitals becomes one map per orbital
+             * A file whose name has no or an unknown extension is recognised from its contents: an MTZ,
+             * a CCP4/MRC map (gzipped or not), or else text read as coordinates.
+             * Unless set in the options, the molecule or map is named after the file, without its
+             * extension, and difference maps are recognised from their file name.
              *
-             * @param files - The file(s), URL(s) or file-like object(s) to load. A
-             * single value and an array of the same value type are both accepted.
+             * @param files - The file(s), URL(s) or source(s) to load.
              * @param origin - Optional label describing where the load came from; it is
              * forwarded to subscribers registered via `newFilesLoadedCallback`.
              * @returns A promise resolving to a {@link LoadFilesResult}.
              * @example
              * await instance.files.loadFiles([
              *   "https://example.com/model.pdb",
-             *   { url: "https://example.com/emd.map", filename: "my-map.map" }
+             *   { url: "https://example.com/emd.map", filename: "my-map.map" },
+             *   { url: "https://example.com/job/42/diff", isDifference: true, name: "Fo-Fc" },
+             *   { data: coordinatesText, name: "refined", uniqueId: savedMoleculeId },
+             *   { url: mtzUrl, maps: [
+             *     { columns: { F: "FWT", PHI: "PHWT" }, uniqueId: "2fofc" },
+             *     { columns: { F: "DELFWT", PHI: "PHDELWT" }, isDifference: true, visible: false, uniqueId: "fofc" },
+             *   ] },
              * ]);
              */
             async loadFiles(
-                files:
-                    | File[]
-                    | File
-                    | FileList
-                    | string
-                    | string[]
-                    | URL
-                    | URL[]
-                    | { url: string | URL; filename: string }[]
-                    | { url: string | URL; filename: string },
+                files: LoadFileInput | LoadFileInput[] | FileList,
                 origin?: string
             ): Promise<LoadFilesResult> {
-                let filesArray: File[] = [];
                 const getFileFromURL = async (url: string | URL, filename?: string): Promise<File | null> => {
                     const urlString = url instanceof URL ? url.toString() : url;
+                    const finalFilename = filename || urlString.split(/[?#]/)[0].split("/").pop() || "downloaded_file";
 
                     // Handle Node.js file system paths or it bugs in testing
                     if (
@@ -522,7 +692,6 @@ export class MoorhenInstance extends StoreExtension {
                             const fsPromises = fs.promises;
                             const fileBuffer = await fsPromises.readFile(urlString);
                             const blob = new Blob([fileBuffer]);
-                            const finalFilename = filename || urlString.split("/").pop() || "downloaded_file";
                             return new File([blob], finalFilename, { type: blob.type });
                         } catch (err) {
                             // fs not available or file not found, fall back to fetch
@@ -530,7 +699,6 @@ export class MoorhenInstance extends StoreExtension {
                         }
                     }
                     const response = await fetch(urlString);
-                    const finalFilename = filename || urlString.split("/").pop() || "downloaded_file";
                     // Skip a failed download rather than passing an empty file to Coot
                     if (!response.ok) {
                         const message = `Could not fetch ${finalFilename} (${response.status} ${response.statusText})`;
@@ -541,49 +709,157 @@ export class MoorhenInstance extends StoreExtension {
                     const blob = await response.blob();
                     return new File([blob], finalFilename, { type: blob.type });
                 };
-                const defaultBondSmoothness = store.getState().sceneSettings.defaultBondSmoothness;
-                const backgroundColor = store.getState().sceneSettings.backgroundColor;
 
-                if (files instanceof File) {
-                    filesArray = [files];
-                } else if (typeof FileList !== "undefined" && files instanceof FileList) {
-                    filesArray = Array.from(files);
-                } else if (typeof files === "string") {
-                    filesArray = [await getFileFromURL(files)];
-                } else if (typeof files === "object" && "url" in files) {
-                    filesArray = [
-                        await getFileFromURL(
-                            (files as { url: string | URL; filename: string }).url,
-                            (files as { url: string | URL; filename: string }).filename
-                        ),
-                    ];
-                } else if (Array.isArray(files)) {
-                    if (typeof files[0] === "string" || files[0] instanceof URL) {
-                        filesArray = await Promise.all((files as (string | URL)[]).map(file => getFileFromURL(file)));
-                    } else if (files[0] instanceof File) {
-                        filesArray = files as File[];
-                    } else if (typeof files[0] === "object" && "url" in files[0]) {
-                        filesArray = await Promise.all(
-                            (files as { url: string | URL; filename: string }[]).map(file => getFileFromURL(file.url, file.filename))
-                        );
-                    } else {
-                        console.warn(
-                            "Unrecognized file input format, expected array of strings, URLs, Files, or objects with url and filename properties."
-                        );
+                // Each input as a File, with the options it came with
+                const toFile = async (input: LoadFileInput): Promise<{ file: File; options?: LoadFileSettings } | null> => {
+                    if (input instanceof File) {
+                        return { file: input };
                     }
-                }
+                    if (typeof input === "string" || input instanceof URL) {
+                        const file = await getFileFromURL(input);
+                        return file ? { file } : null;
+                    }
+                    if (input && typeof input === "object") {
+                        const { visible, isDifference, name, uniqueId, maps } = input;
+                        const options: LoadFileSettings = { visible, isDifference, name, uniqueId, maps };
+                        let file: File | null = null;
+                        if ("file" in input) {
+                            file = input.file;
+                        } else if ("url" in input) {
+                            file = await getFileFromURL(input.url, input.filename);
+                        } else if ("data" in input) {
+                            file = new File([input.data as BlobPart], input.filename || "data");
+                        }
+                        return file ? { file, options } : null;
+                    }
+                    console.warn("Unrecognized file input, expected a File, a string, a URL or a { url | file | data } object:", input);
+                    return null;
+                };
 
-                filesArray = filesArray.filter(Boolean);
+                const inputs: LoadFileInput[] =
+                    typeof FileList !== "undefined" && files instanceof FileList
+                        ? Array.from(files)
+                        : Array.isArray(files)
+                          ? files
+                          : [files as LoadFileInput];
+                const sources = (await Promise.all(inputs.map(toFile))).filter(Boolean);
+                const filesArray = sources.map(source => source.file);
+                const fileOptions = new Map<File, LoadFileSettings>();
+                for (const source of sources) {
+                    if (source.options) fileOptions.set(source.file, source.options);
+                }
                 console.log("Files to load: ", filesArray);
 
+                const defaultBondSmoothness = store.getState().sceneSettings.defaultBondSmoothness;
+                const backgroundColor = store.getState().sceneSettings.backgroundColor;
                 const createdObjects = await execWhenReady(() =>
-                    autoOpenFiles(filesArray, moorhenInstance, backgroundColor, defaultBondSmoothness)
+                    autoOpenFiles(filesArray, moorhenInstance, backgroundColor, defaultBondSmoothness, fileOptions)
                 );
 
                 for (const callbacks of Object.values(filesLoadedCallbacks)) {
                     callbacks.callback(createdObjects as LoadFilesResult, origin ?? "unknown");
                 }
                 return createdObjects as LoadFilesResult;
+            },
+
+            /**
+             * Replace the contents of a loaded molecule or map in place, keeping its unique ID,
+             * name, representations and display settings.
+             *
+             * - A molecule takes new coordinates (PDB or mmCIF), as text or bytes. The file is exchanged
+             *   whole: what the molecule had from its first file beside the atoms (cell, entities, header)
+             *   is replaced by what the new one says, and `save` then gives the new file.
+             * - A map read from an MTZ file takes new MTZ data, as bytes, and is recalculated
+             *   from the same columns. Its reflection data (for R-factors and updating maps) is
+             *   replaced too, if it had any.
+             *
+             * Maps read from a map file (CCP4/MRC) or a cube file cannot be replaced: remove them and
+             * load the new file instead.
+             *
+             * @param uniqueID - The unique ID of the molecule or map, as returned by `loadFiles`.
+             * @param data - The new file contents, never a URL: fetch the file first.
+             * @returns A promise that resolves once the new contents are drawn, and rejects if
+             * there is no such molecule or map, if it cannot be replaced, or if Coot cannot read the data.
+             * @example
+             * const response = await fetch(`${jobUrl}/refined.pdb`);
+             * await instance.files.replace(moleculeID, await response.text());
+             */
+            async replace(uniqueID: string, data: string | ArrayBuffer | ArrayBufferView | Blob): Promise<void> {
+                return execWhenReady(async () => {
+                    const molecule = moorhenInstance.getMolecule(uniqueID);
+                    if (molecule) {
+                        const coordData = typeof data === "string" ? data : await new Blob([data as BlobPart]).text();
+                        await molecule.replaceModelWithCoordData(coordData);
+                        return;
+                    }
+                    const map = moorhenInstance.getMap(uniqueID);
+                    if (map) {
+                        if (map.dataOrigin !== "mtz" || !map.selectedColumns?.F) {
+                            throw new Error(`Map ${map.name} was not read from an MTZ file and cannot be replaced`);
+                        }
+                        if (typeof data === "string") {
+                            throw new Error(`Map ${map.name} is replaced from MTZ data, which must be given as bytes`);
+                        }
+                        const mtzData = new Uint8Array(await new Blob([data as BlobPart]).arrayBuffer());
+                        await map.replaceMapWithMtzData(mtzData);
+                        return;
+                    }
+                    throw new Error(`No molecule or map with uniqueID ${uniqueID}`);
+                });
+            },
+
+            /**
+             * A loaded molecule or map as a file, in its current state: what a host stores, or sends back to
+             * where the data came from.
+             *
+             * A molecule is by default an mmCIF file, the one Moorhen writes everywhere (downloads, sessions,
+             * backups):
+             * - a molecule whose atoms have not changed is the file it was read from;
+             * - one whose atoms changed keeps what its file said that is true whatever the atoms (the entry,
+             *   cell, experiment, entities, sequences, citations...), is named as edited by Moorhen
+             *   (`_software`), and has no other table: not those that described the atoms as they were
+             *   (validation, refinement statistics, binding sites...), nor one Moorhen does not know;
+             * - the dictionaries of its ligands follow, from the instance's list, so the file can be read
+             *   anywhere with its ligands restrained.
+             *
+             * `format: "pdb"` gives a PDB file of the atoms instead, as Coot writes it: nothing of the above,
+             * and no dictionaries. Residue names longer than three characters do not fit that format.
+             *
+             * A map is a CCP4/MRC map file (`format: "map"`), whatever it was read from: the map as Coot
+             * holds it, not the reflection data of an MTZ.
+             *
+             * The format need not be given. Giving it says what is expected back, text or bytes, and the call
+             * rejects if the object is not of that kind.
+             *
+             * @param uniqueID - The unique ID of the molecule or map, as returned by `loadFiles`.
+             * @param options.format - `"mmcif"` (default for a molecule) or `"pdb"`; `"map"` for a map.
+             * @returns A promise that resolves to the contents of the file, text for a molecule and bytes for a
+             * map, and rejects if there is no such molecule or map, or if it cannot be saved in that format.
+             * @example
+             * const mmcif = await instance.files.save(moleculeID, { format: "mmcif" });
+             * await fetch(`${jobUrl}/model.mmcif`, { method: "PUT", body: mmcif });
+             * const map = await instance.files.save(mapID, { format: "map" });
+             */
+            save: (async (uniqueID: string, options: { format?: SaveFormat } = {}): Promise<string | Uint8Array> => {
+                return execWhenReady(async () => {
+                    const { format } = options;
+                    const molecule = moorhenInstance.getMolecule(uniqueID);
+                    if (molecule) {
+                        if (format === "pdb") return molecule.getAtoms("pdb");
+                        if (format === undefined || format === "mmcif") return molecule.writeStructure();
+                        throw new Error(`Molecule ${molecule.name} is saved as "mmcif" or "pdb", not as "${format}"`);
+                    }
+                    const map = moorhenInstance.getMap(uniqueID);
+                    if (map) {
+                        if (format === undefined || format === "map") return new Uint8Array(await workerCommand.get_map(map.molNo));
+                        throw new Error(`Map ${map.name} is saved as "map", not as "${format}"`);
+                    }
+                    throw new Error(`No molecule or map with uniqueID ${uniqueID}`);
+                });
+            }) as {
+                (uniqueID: string, options: { format: "mmcif" | "pdb" }): Promise<string>;
+                (uniqueID: string, options: { format: "map" }): Promise<Uint8Array>;
+                (uniqueID: string, options?: { format?: SaveFormat }): Promise<string | Uint8Array>;
             },
 
             /**
@@ -678,7 +954,7 @@ export class MoorhenInstance extends StoreExtension {
              * @returns A promise resolving to a {@link LoadFilesResult}.
              */
             async ligandFromSmiles(smiles: string, ligname: string): Promise<LoadFilesResult> {
-                const pdbString = await cootCommand.get_pdb_from_smiles(smiles, ligname ?? "LIG", 10, 100);
+                const pdbString = await workerCommand.get_pdb_from_smiles(smiles, ligname ?? "LIG", 10, 100);
                 return this.loadCifString(pdbString, ligname);
             },
 
@@ -1581,6 +1857,23 @@ export class MoorhenInstance extends StoreExtension {
     }
 
     /**
+     * Map representation API for this instance: get, create, edit and delete the representations of a map (a mesh,
+     * a surface, a 2D slice..., each at its own level, colour and opacity), and run the map wizard. The counterpart
+     * of {@link representation} for maps. See {@link MapRepresentationApi}.
+     *
+     * A map representation is a plain record ({@link MapRepresentationData}); a map gets its first one when it is
+     * loaded, and always has at least one.
+     * @example
+     * const [first] = instance.mapRepresentation.getList(mapUid);
+     * const repUid = await instance.mapRepresentation.create(mapUid, { style: "solid", contourLevel: 2 * first.contourLevel, alpha: 0.4 });
+     * await instance.mapRepresentation.edit(repUid, { colour: { r: 1, g: 0.5, b: 0 } });
+     * await instance.mapRepresentation.delete(repUid);
+     */
+    public get mapRepresentation(): MapRepresentationApi {
+        return makeMapRepresentationApi(this);
+    }
+
+    /**
      * Get the {@link MoorhenMap} whose unique ID matches `uid`.
      * @param uid - The unique ID of the map to look up.
      * @returns The matching map, or undefined if no loaded map has that ID.
@@ -1683,26 +1976,33 @@ export class MoorhenInstance extends StoreExtension {
 
     
 
-    private _moleculeChangedCallbacks: { [callbackUID: string]: { applyTo: string; callback: (moleculeUID: string, action?: moleculeChangeAction, cid?: string) => void } } = {};
+    private _moleculeChangedCallbacks: { [callbackUID: string]: { applyTo: string; callback: (moleculeUID: string) => void } } = {};
 
     /**
-     * Register a callback that fires whenever a molecule changes (new, added,
-     * deleted, modified or refined).
+     * Register a callback that fires whenever a molecule changes.
+     *
+     * It fires by itself each time the atoms of one of the instance's molecules have changed and the change
+     * is resolved: the molecule on the main thread (its sequences, ligands and atoms) and the one in the worker
+     * both hold the new atoms, so a callback may read either. That is shortly after the command that changes
+     * it returns, not when it does: the instance brings the two in step once the worker has nothing left to do
+     * (sooner if the molecule is read or drawn), and several changes before that are told as one;
+     * {@link whenMoleculesResolved} waits for it. Nothing that changes a molecule needs to call
+     * {@link triggerMoleculeChanged} for it.
+     *
+     * The callback is not told what changed: it reads the molecule.
      *
      * If `moleculeUID` is provided the callback only runs for that molecule;
      * otherwise it runs for any molecule change.
      *
-     * @param callback - Function invoked with the unique ID of the changed molecule,
-     * the change `action` ("new", "add", "delete", "modify" or "refine") and, when
-     * relevant, the CID of the modified region.
+     * @param callback - Function invoked with the unique ID of the changed molecule.
      * @param moleculeUID - Optional unique ID restricting the callback to a single molecule.
      * @returns A function that unsubscribes the callback.
      * @example
-     * const unsubscribe = instance.newMoleculeChangedCallback((uid, action, cid) => {
-     *     console.log(`Molecule ${uid} changed (${action})`);
+     * const unsubscribe = instance.newMoleculeChangedCallback(uid => {
+     *     console.log(`Molecule ${uid} changed`);
      * });
      */
-    public newMoleculeChangedCallback(callback: (moleculeUID: string, action?: moleculeChangeAction, cid?: string) => void, moleculeUID?: string): () => void {
+    public newMoleculeChangedCallback(callback: (moleculeUID: string) => void, moleculeUID?: string): () => void {
         const callbackUID = guid();
         this._moleculeChangedCallbacks[callbackUID] = { applyTo: moleculeUID ?? "any", callback: callback };
 
@@ -1712,18 +2012,20 @@ export class MoorhenInstance extends StoreExtension {
     }
 
     /**
-     * Notify all registered molecule-change callbacks that a molecule changed.
+     * Notify all registered molecule-change callbacks that a molecule changed. Not needed after a change to a
+     * molecule's atoms, which is told by itself (see {@link newMoleculeChangedCallback}): for what the atoms
+     * do not say, such as a molecule that was just added.
      *
      * `UIDorMolNo` can be either a molecule unique ID or a molecule number. When a
      * number is provided it is resolved to the current molecule unique ID before
      * invoking the matching callbacks.
      *
+     * A callback that throws is logged and does not stop the others.
+     *
      * @param UIDorMolNo - The unique ID (string) or molecule number (number) of the
      * molecule that changed.
-     * @param action - Optional change action ("new", "add", "delete", "modify", "refine").
-     * @param cid - Optional CID of the region that changed.
      */
-    public triggerMoleculeChanged(UIDorMolNo: string | number, action?: moleculeChangeAction, cid?: string): void {
+    public triggerMoleculeChanged(UIDorMolNo: string | number): void {
         const state = this.store.getState();
         const molecule =
             typeof UIDorMolNo === "number" ? state.molecules.moleculeList.filter(mol => mol.molNo === UIDorMolNo)[0] : undefined;
@@ -1731,7 +2033,13 @@ export class MoorhenInstance extends StoreExtension {
 
         Object.values(this._moleculeChangedCallbacks).forEach(callbackInfo => {
             if (callbackInfo.applyTo === "any" || callbackInfo.applyTo === resolvedMoleculeUID) {
-                callbackInfo.callback(resolvedMoleculeUID, action, cid);
+                // Called from where the molecule is updated: what a listener throws must stop neither that nor
+                // the other listeners
+                try {
+                    callbackInfo.callback(resolvedMoleculeUID);
+                } catch (err) {
+                    console.error(`A molecule-changed callback failed for molecule ${resolvedMoleculeUID}`, err);
+                }
             }
         });
     }
@@ -1912,9 +2220,6 @@ export class MoorhenInstance extends StoreExtension {
                 onCommandStart: () => {
                     if (!this.store.getState().generalStates.jobProgress) this.dispatch(toggleCootCommandStart());
                 },
-                // onMoleculeChanged: (cootMolNo: number) => {
-                //     this.triggerMoleculeChanged(cootMolNo);
-                // },
             });
             // Only when it changes: called twice per command, and each dispatch notifies every subscriber.
             // Kept on while a task shows its progress: its worker queue empties for a moment between
@@ -1931,9 +2236,12 @@ export class MoorhenInstance extends StoreExtension {
             await newCommandCentre.init();
         }
 
-        this.cootCommand.set_max_number_of_simple_mesh_vertices(10000000);
+        this.workerCommand.set_max_number_of_simple_mesh_vertices(10000000);
         this.storeSyncsUnsubscribe?.();
         this.storeSyncsUnsubscribe = startStoreSyncs(this);
+        this._mapDisplay?.stop();
+        this._mapDisplay = new MapDisplayDriver(this);
+        this._mapDisplay.start();
         this.dispatch(setGlobalInstanceReady(true));
         this.ready = true;
         await Promise.all(this.readyCallbacks.map(callback => callback()));
@@ -1955,6 +2263,10 @@ export class MoorhenInstance extends StoreExtension {
         }
         this.storeSyncsUnsubscribe?.();
         this.storeSyncsUnsubscribe = null;
+        this._mapDisplay?.stop();
+        this._mapDisplay = null;
+        // Its steps are kept in the wasm heap, which outlives the instance
+        this.structureHistory.clear();
         if (this._commandCentre) {
             this.commandCentre.close();
             this._commandCentre = undefined;

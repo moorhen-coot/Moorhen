@@ -31,7 +31,7 @@ export const drawDefaultRepresentation = async (
  * store, which instance.representation.create cannot find; its atoms are fetched first if needed.
  */
 export const drawLigandBonds = async (molecule: MoorhenMolecule): Promise<void> => {
-    if (molecule.atomsDirty) await molecule.updateAtoms();
+    if (molecule.gemmiStructureStale) await molecule.updateAtoms();
     const representation = await MoleculeRepresentation.create({ representationStyle: "CBs", molecule });
     if (representation) molecule.store.dispatch(addCustomRepresentation(representation));
 };

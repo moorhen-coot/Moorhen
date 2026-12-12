@@ -46,7 +46,7 @@ import { AnaglyphCombine, anaglyphUniforms } from './anaglyphCombine';
 import { type HoverHighlight, type HoverOverlay, NO_HIGHLIGHT, NO_HOVER, type SubBufferHighlight, hoverHighlight } from './hoverHighlight';
 import { HoverOverlayLayer } from './hoverOverlay';
 import {
-    ColourSource, FRAME_FLOATS, MeshChunk, PreviewCameraSource, PreviewDraw, PreviewPlan, PreviewView, effectSettings, frameUniforms, hoverSphereRadius, interactiveGlow, interactiveModel, planMeshChunks, planPreview, previewViews, symmetryCopyGrey, viewShows,
+    ColourSource, FRAME_FLOATS, MeshChunk, PreviewCameraSource, PreviewDraw, PreviewPlan, PreviewView, effectSettings, frameUniforms, hoverSphereRadius, interactiveGlow, interactiveModel, planMeshChunks, planFrame, previewViews, symmetryCopyGrey, viewShows,
 } from './previewScene';
 
 
@@ -492,16 +492,28 @@ export class WebGPUPreviewRenderer {
      * The canvas's width and height are the caller's business (device pixels); this only follows
      * them.
      */
-    render(displayBuffers: readonly DisplayBuffer[], camera: PreviewCameraSource, gpuDraws: readonly PreviewGpuDraw[] = []): PreviewFrameReport {
+    render(displayBuffers: readonly DisplayBuffer[], camera: PreviewCameraSource, gpuDraws: readonly PreviewGpuDraw[] = [],
+           options: { transparentBackground?: boolean } = {}): PreviewFrameReport {
         const canvas = this.context.canvas as HTMLCanvasElement;
         const width = Math.max(1, canvas.width);
         const height = Math.max(1, canvas.height);
         this.ensureTargets(width, height, !!camera.useOffScreenBuffers);
+        // See-through while 2D objects are drawn behind the scene: the frame is cleared to nothing
+        // and comes out premultiplied (as a transparent snapshot's does), and the canvas has to be
+        // composited as premultiplied rather than opaque. Reconfigured only when that changes.
+        const transparent = !!options.transparentBackground;
+        if (transparent !== this.canvasTransparent) {
+            this.canvasTransparent = transparent;
+            this.context.configure({ device: this.device, format: this.format, alphaMode: transparent ? "premultiplied" : "opaque" });
+        }
         return this.drawFrame(displayBuffers, camera, gpuDraws, {
             width, height, tile: null, colour: this.colourTarget, depth: this.depthTarget,
-            resolve: this.context.getCurrentTexture().createView(), timed: true,
+            resolve: this.context.getCurrentTexture().createView(), timed: true, transparentBackground: transparent,
         });
     }
+
+    /** Whether the canvas is configured premultiplied, for a see-through background (render). */
+    private canvasTransparent = false;
 
     /**
      * Draw one frame of `displayBuffers` as seen by `camera` into another canvas than the
@@ -640,7 +652,9 @@ export class WebGPUPreviewRenderer {
     private drawFrame(displayBuffers: readonly DisplayBuffer[], camera: PreviewCameraSource, gpuDraws: readonly PreviewGpuDraw[],
                       target: FrameTarget): PreviewFrameReport {
         const started = performance.now();
-        const plan = planPreview(displayBuffers);
+        // The whole scene goes to syncResources, so leaving the hover balls out of a picture's
+        // plan does not throw their GPU copies away.
+        const plan = planFrame(displayBuffers, camera.hoverSuppressed);
         const uploads = this.syncResources(displayBuffers, plan.draws);
         // What the hover lights: read by writeDrawBlocks and drawHoverOverlay, in every view.
         this.hover = hoverHighlight(camera, displayBuffers);

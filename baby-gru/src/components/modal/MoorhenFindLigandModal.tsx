@@ -168,10 +168,7 @@ export const MoorhenFindLigandModal = (props: ModalComponentProps) => {
                 conformerCount
             );
             if (templateMolNo !== null) {
-                await moorhenInstance.commandCentre.cootCommand(
-                    { returnType: "status", command: "close_molecule", commandArgs: [templateMolNo] },
-                    false
-                );
+                await moorhenInstance.workerCommand.close_molecule(templateMolNo, { journal: false });
                 // Named after the code (fitLigand names poses after a ligand molecule, which there is not)
                 newMolecules.forEach((pose, index) => {
                     pose.name = `${libraryChoice.code} fit. #${index + 1}`;

@@ -324,6 +324,9 @@ message Overlay2DSessionData {
   repeated MoorhenOverlay2DCircle circle2D = 6;
   repeated MoorhenOverlay2DPolygon polygon2D = 7;
   repeated MoorhenOverlay2DLine line2D = 8;
+  // Every object's uniqueId, bottom first, with "__scene__" where the 3D scene sits. Absent in
+  // sessions saved before there was a draw order: the order then comes from each object's zIndex.
+  repeated string drawOrder = 9;
 }
 
 // NOTE: field names here must match the Redux field names exactly. pbjs is invoked with

@@ -1,6 +1,7 @@
 import { useDispatch, useSelector } from "react-redux";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useCommandCentre, usePaths } from "../../InstanceManager";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useMoorhenInstance, usePaths } from "../../InstanceManager";
+import { LatestRun } from "../../InstanceManager/CommandCentre/LatestRun";
 import { setHoveredAtom } from "../../store/hoveringStatesSlice";
 import { libcootApi } from "../../types/libcoot";
 import { moorhen } from "../../types/moorhen";
@@ -16,13 +17,16 @@ export interface MoorhenRamachandranProps {
 }
 
 export const MoorhenRamachandran = (props: MoorhenRamachandranProps) => {
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
     const urlPrefix = usePaths().urlPrefix;
 
     const canvasRef = useRef<null | HTMLCanvasElement>(null);
     const ramaPlotDivRef = useRef<HTMLDivElement>(null);
     const moleculeSelectRef = useRef<HTMLSelectElement>(null);
     const chainSelectRef = useRef<HTMLSelectElement>(null);
+    // Only the latest Ramachandran fetch is wanted (fast molecule / chain changes): one LatestRun per plot
+    const instanceId = useId();
+    const [ramaRun] = useState(() => new LatestRun(`ramachandran-plot:${instanceId}`));
     const reqRef = useRef<number>(null);
     const hitRef = useRef<number>(-1);
     const imageRefAll = useRef<null | HTMLImageElement>(null);
@@ -459,15 +463,12 @@ export const MoorhenRamachandran = (props: MoorhenRamachandranProps) => {
             setRamaPlotData(null);
             return;
         }
-        const inputData = {
-            message: "coot_command",
-            command: "ramachandran_validation",
-            returnType: "ramachandran_data",
-            commandArgs: [parseInt(moleculeSelectRef.current.value)],
-            chainID: chainSelectRef.current.value,
-        };
-        const response = (await commandCentre.current.cootCommand(inputData, false)) as moorhen.WorkerResponse<libcootApi.RamaDataJS[]>;
-        setRamaPlotData(response.data.result.result);
+        const molNo = parseInt(moleculeSelectRef.current.value);
+        const chainId = chainSelectRef.current.value;
+        await ramaRun.run(async options => {
+            const ramaData = await moorhenInstance.workerCommand.ramachandran_validation(molNo, chainId, options);
+            setRamaPlotData(ramaData);
+        });
     }, []);
 
     useEffect(() => {

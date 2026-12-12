@@ -296,7 +296,9 @@ export const getBuffersForShapes = async (
     // Every instance is labelled with the object it came from, so that a click on one can be
     // traced back to the thing that was clicked. The label is opaque to the instancing code,
     // which is why the scheme has to be named here.
-    const meshes = createMeshInstances(tagKind)
+    // Picked exactly as well (instancePick.ts): a big object - a sphere round a molecule - is
+    // otherwise only found near one of its few sample points.
+    const meshes = createMeshInstances(tagKind, { exactPick: true })
     const addInstance = meshes.addInstance
 
     /**

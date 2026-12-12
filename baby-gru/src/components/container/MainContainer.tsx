@@ -31,6 +31,7 @@ import { moorhen } from "../../types/moorhen";
 import { allFontsSet } from "../../utils/enums";
 import { loadMathjax } from "../../utils/mathJaxLoader";
 import { getTooltipShortcutLabel, parseAtomInfoLabel } from "../../utils/utils";
+import { versionedStyleUrl } from "../../utils/versionedUrl";
 import { windowGemmiLoader } from "../../utils/windowCootCCP4Loader";
 import { MoorhenSpinner } from "../icons";
 import { MoorhenStack } from "../interface-base";
@@ -95,7 +96,7 @@ interface ContainerOptionalProps {
     webComponentMode?: boolean;
     size?: [number, number];
     /** The built-in scene Moorhen opens on: "General" (default) or "Model Building" */
-    startupScene?: string;
+    startupScene?: "General" | "Model Building";
 }
 
 export interface ContainerProps extends Partial<ContainerRefs>, Partial<ContainerOptionalProps> {}
@@ -139,7 +140,6 @@ export const MoorhenContainer = (props: ContainerProps) => {
 
     const defaultMapSamplingRate = useSelector((state: moorhen.State) => state.mapContourSettings.defaultMapSamplingRate);
 
-    const makeBackups = useSelector((state: moorhen.State) => state.backupSettings.makeBackups);
     const maxBackupCount = useSelector((state: moorhen.State) => state.backupSettings.maxBackupCount);
     const modificationCountBackupThreshold = useSelector((state: moorhen.State) => state.backupSettings.modificationCountBackupThreshold);
 
@@ -383,7 +383,7 @@ export const MoorhenContainer = (props: ContainerProps) => {
         }
         const head = document.head;
         const style: HTMLLinkElement = document.createElement("link");
-        style.href = `${urlPrefix}/moorhen.css`;
+        style.href = versionedStyleUrl(`${urlPrefix}/moorhen.css`);
         style.rel = "stylesheet";
         style.type = "text/css";
         head.appendChild(style);
@@ -398,14 +398,8 @@ export const MoorhenContainer = (props: ContainerProps) => {
     }, [backgroundColor]);
 
     useEffect(() => {
-        if (commandCentre.current && makeBackups !== null && cootInitialized) {
-            cootAPIHelpers.setMakeBackups(commandCentre, makeBackups);
-        }
-    }, [makeBackups]);
-
-    useEffect(() => {
         if (drawMissingLoops !== null && cootInitialized) {
-            cootAPIHelpers.setDrawMissingLoops(commandCentre, drawMissingLoops);
+            cootAPIHelpers.setDrawMissingLoops(moorhenInstance, drawMissingLoops);
         }
     }, [drawMissingLoops]);
 
@@ -455,8 +449,8 @@ export const MoorhenContainer = (props: ContainerProps) => {
                 moorhenInstance.setAceDRGInstance(aceDRGInstance);
             }
 
-            cootAPIHelpers.setSamplingRate(commandCentre, defaultMapSamplingRate);
-            cootAPIHelpers.setDrawMissingLoops(commandCentre, drawMissingLoops);
+            cootAPIHelpers.setSamplingRate(moorhenInstance, defaultMapSamplingRate);
+            cootAPIHelpers.setDrawMissingLoops(moorhenInstance, drawMissingLoops);
             const shortCuts = store.getState().shortcutSettings.shortCuts;
 
             const shortCut = JSON.parse(shortCuts as string).show_shortcuts;

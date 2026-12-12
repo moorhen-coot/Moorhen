@@ -11,6 +11,7 @@ import { MoorhenCarbohydrateValidationModal } from "../../modal/MoorhenCarbohydr
 import { MoorhenColourMapByOtherMapModal } from "../../modal/MoorhenColourMapByOtherMapModal";
 import { MoorhenFourierShellCorrelationModal } from "../../modal/MoorhenFourierShellCorrelationModal";
 import { MoorhenConKitModal } from "../../modal/MoorhenConKitModal";
+import { WorkerQueueModal } from "../../modal/WorkerQueueModal";
 import { MoorhenControlsModal } from "../../modal/MoorhenControlsModal";
 import { MoorhenCreateAcedrgLinkModal } from "../../modal/MoorhenCreateAcedrgLinkModal";
 import { MoorhenDiffMapPeaksModal } from "../../modal/MoorhenDiffMapPeaksModal";
@@ -77,8 +78,10 @@ export type BuiltInModalKey =
     | "fourier-shell-correlation"
     | "check-list-test"
     | "clash-analysis"
-    | "load-conformational-change";
+    | "load-conformational-change"
+    | "worker-queue";
 
+    
 /** A built-in modal, or the id of one added through `instance.uiExtensions`. */
 export type ModalKey = BuiltInModalKey | (string & {});
 
@@ -120,6 +123,7 @@ const modalsMap: Record<BuiltInModalKey, React.FC<ModalComponentProps>> = {
     "config-shortcuts": MoorhenShortcutConfigModal,
     NOE: MoorhenNOERestraints,
     "fourier-shell-correlation": MoorhenFourierShellCorrelationModal,
+    "worker-queue": WorkerQueueModal,
     "check-list-test": MoorhenCheckListTestModal,
     "clash-analysis": MoorhenClashAnalysisModal,
     "load-conformational-change": MoorhenLoadConformationalChangeModal,

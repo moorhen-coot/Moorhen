@@ -1,8 +1,9 @@
 import { useDispatch, useSelector, useStore } from "react-redux";
 import { useState } from "react";
 import { RootState } from "@/store";
-import { useCommandCentre, useMoorhenInstance } from "../../InstanceManager";
-import { hideMap, setContourLevel, setMapAlpha, setMapRadius, setMapStyle } from "../../store/mapContourSettingsSlice";
+import { useMoorhenInstance } from "../../InstanceManager";
+import { setMapVisible } from "../../store/mapRepresentationsSlice";
+import { displayToCopy } from "../../utils/Representation/mapRepresentationData";
 import { addMap } from "../../store/mapsSlice";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenMap } from "../../utils/MoorhenMap";
@@ -15,7 +16,6 @@ export const SharpenBlurMap = () => {
     const store = useStore<RootState>();
     const maps = useSelector((state: moorhen.State) => state.maps);
 
-    const commandCentre = useCommandCentre();
     const moorhenInstance = useMoorhenInstance();
 
     const [useResample, setUseResample] = useState<boolean>(false);
@@ -37,41 +37,24 @@ export const SharpenBlurMap = () => {
             return;
         }
 
-        let result: moorhen.WorkerResponse<number>;
+        let result: number;
         if (!useResample) {
-            result = (await commandCentre.current.cootCommand(
-                {
-                    returnType: "int",
-                    command: "sharpen_blur_map",
-                    commandArgs: [selectedMapNo, bFactor, false],
-                },
-                false
-            )) as moorhen.WorkerResponse<number>;
+            result = await moorhenInstance.workerCommand.sharpen_blur_map(selectedMapNo, bFactor, false);
         } else {
-            result = (await commandCentre.current.cootCommand(
-                {
-                    returnType: "int",
-                    command: "sharpen_blur_map_with_resample",
-                    commandArgs: [selectedMapNo, bFactor, resampleFactor, false],
-                },
-                false
-            )) as moorhen.WorkerResponse<number>;
+            result = await moorhenInstance.workerCommand.sharpen_blur_map_with_resample(selectedMapNo, bFactor, resampleFactor, false);
         }
 
-        if (result.data.result.result !== -1) {
-            newMap.molNo = result.data.result.result;
+        if (result !== -1) {
+            newMap.molNo = result;
             selectedMap.copyMapParametersTo(newMap);
             newMap.name = `Map ${selectedMapNo} ${bFactor < 0 ? "sharpened" : "blurred"} by ${bFactor}`;
             await newMap.initialise();
-            const { mapRadius, contourLevel, mapAlpha, mapStyle } = selectedMap.getMapContourParams();
-            dispatch(setMapRadius({ molNo: newMap.molNo, radius: mapRadius }));
-            dispatch(setContourLevel({ molNo: newMap.molNo, contourLevel: contourLevel }));
-            dispatch(setMapAlpha({ molNo: newMap.molNo, alpha: mapAlpha }));
-            dispatch(setMapStyle({ molNo: newMap.molNo, style: mapStyle }));
-            dispatch(hideMap(selectedMap));
+            // It shows what the map it was made from showed, which is hidden (display records, map-display.md)
+            newMap.initialDisplay = displayToCopy(selectedMap.primaryRepresentation);
+            dispatch(setMapVisible({ mapUid: selectedMap.uniqueId, visible: false }));
             dispatch(addMap(newMap));
         }
-        console.log(`Sharpen/blur map result: ${result.data.result.result}`);
+        console.log(`Sharpen/blur map result: ${result}`);
 
         return result;
     };

@@ -1,29 +1,17 @@
 import { useEffect, useState } from "react";
 import { useSelector } from "react-redux";
-import { useMoorhenInstance } from "@/hooks"; 
 import { getTooltipShortcutLabel } from "../../utils/utils";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenContextButtonBase, ContextButtonProps } from "./MoorhenContextButtonBase";
 
 export const MoorhenAddTerminalResidueButton = (props: ContextButtonProps) => {
     const [toolTip, setToolTip] = useState<string>("Add Residue");
-    const moorhenInstance = useMoorhenInstance();
     const shortCuts = useSelector((state: moorhen.State) => state.shortcutSettings.shortCuts);
 
     const { selectedMolecule, chosenAtom, urlPrefix } = { ...props };
 
-    const getCootCommandInput = (
-        selectedMolecule: moorhen.Molecule,
-        chosenAtom: moorhen.ResidueSpec,
-        localParameters?: string
-    ): moorhen.cootCommandKwargs => {
-        return {
-            message: "coot_command",
-            returnType: "status",
-            command: "add_terminal_residue_directly_using_cid",
-            commandArgs: [selectedMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}`],
-            changesMolecules: [selectedMolecule.molNo],
-        };
+    const editCommand = (selectedMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
+        return selectedMolecule.moorhenInstance.workerCommand.add_terminal_residue_directly_using_cid(selectedMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}`);
     };
 
     useEffect(() => {
@@ -44,8 +32,7 @@ export const MoorhenAddTerminalResidueButton = (props: ContextButtonProps) => {
             }
             needsMapData={true}
             toolTipLabel={toolTip}
-            cootCommandInput={getCootCommandInput(selectedMolecule, chosenAtom)}
-            onExit={() => moorhenInstance.triggerMoleculeChanged(selectedMolecule.uniqueId, "add")}
+            editCommand={editCommand}
     
             {...props}
         />
