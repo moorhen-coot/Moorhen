@@ -38,6 +38,8 @@
  */
 
 import * as quat4 from "gl-matrix/quat";
+// Type only: what a look is made of is the scenes' business, this module only carries it
+import type { SceneContent } from "../store/userSceneFormat";
 
 export type Vec3 = [number, number, number];
 
@@ -101,6 +103,20 @@ export interface Keyframe {
      * falls back to the numbers.
      */
     thumbnail?: string;
+    /**
+     * A whole look for this keyframe: a copy of what a snapshot shows (its representations, scene
+     * settings, maps, vectors, annotations), without its camera, which is in the fields above.
+     *
+     * A copy and not the snapshot's id, so deleting the snapshot does not take the keyframe's look
+     * with it. A keyframe without one keeps the look of the keyframe before it; a movie in which
+     * no keyframe has one plays over the scene shown, as movies always did.
+     *
+     * Nothing here reads it: movieCompile turns the looks into the opacities and quantities this
+     * module interpolates, and into what the player switches when a keyframe is reached.
+     */
+    look?: SceneContent;
+    /** The name of the snapshot the look was copied from, for the panel. */
+    lookName?: string;
 }
 
 /** A colour or a position, as the store holds them. */
@@ -182,6 +198,14 @@ export interface MovieSample {
     opacity: Record<string, number>;
     /** Only the scene quantities this movie animates; likewise. */
     scene: SceneKeyframe;
+    /**
+     * The keyframe whose discrete state is in force: the last one reached.
+     *
+     * What cannot be interpolated - a mode, a list of annotations - changes on arriving at a
+     * keyframe, not on the way to it. A move reports its destination only once it is there; a
+     * hold, a spin or a rock stays on the keyframe it started at, as its opacities do.
+     */
+    keyframe: number;
 }
 
 const SPIN_DEFAULTS = { turns: 1, axis: "y" as const };
@@ -446,7 +470,8 @@ const blendScene = (from: Keyframe, to: Keyframe, t: number): SceneKeyframe => {
     return blended;
 };
 
-const sampleOf = (keyframe: Keyframe, quat: quat4.quat): MovieSample => ({
+const sampleOf = (keyframe: Keyframe, quat: quat4.quat, index: number): MovieSample => ({
+    keyframe: index,
     quat,
     origin: [...keyframe.origin] as Vec3,
     zoom: keyframe.zoom,
@@ -470,7 +495,7 @@ export function sampleMovie(movie: Movie, seconds: number): MovieSample {
     // one-shot spin could not be made at all.
     if (movie.segments.length === 0) {
         const only = movie.keyframes[0];
-        return sampleOf(only, quat4.clone(only.quat));
+        return sampleOf(only, quat4.clone(only.quat), 0);
     }
 
     const { index, u } = locate(movie, seconds);
@@ -482,12 +507,12 @@ export function sampleMovie(movie: Movie, seconds: number): MovieSample {
         // The camera stays put in all three of these, so the opacities do too - a spin or a rock
         // is one pose held while the view turns, not a journey between two keyframes.
         case "hold":
-            return sampleOf(from, quat4.clone(from.quat));
+            return sampleOf(from, quat4.clone(from.quat), index);
 
         case "spin": {
             const { turns, axis } = { ...SPIN_DEFAULTS, ...segment.motion };
             // Eased, so a spin starts and stops smoothly rather than snapping into full speed.
-            return sampleOf(from, rotatedBy(from.quat, easeInOut(u) * 360 * turns, axis));
+            return sampleOf(from, rotatedBy(from.quat, easeInOut(u) * 360 * turns, axis), index);
         }
 
         case "rock": {
@@ -514,7 +539,7 @@ export function sampleMovie(movie: Movie, seconds: number): MovieSample {
             // about its neighbours - as the move segments already do through `runContaining`.
             const cycles = rockCycles(segment.motion, segment.seconds);
             const swing = degrees * Math.sin(2 * Math.PI * cycles * rampedClock(u));
-            return sampleOf(from, rotatedBy(from.quat, swing, axis));
+            return sampleOf(from, rotatedBy(from.quat, swing, axis), index);
         }
 
         case "move":
@@ -548,6 +573,8 @@ export function sampleMovie(movie: Movie, seconds: number): MovieSample {
                     eased);
 
             return {
+                // There, not nearly there: the cut belongs to the arrival
+                keyframe: u >= 1 && index + 1 < movie.keyframes.length ? index + 1 : index,
                 quat: orientation,
                 origin: [
                     spline(k => k.origin[0]),

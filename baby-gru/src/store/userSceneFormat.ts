@@ -79,6 +79,24 @@ export type UserSceneState = {
     snapshots: UserSceneFileEntry[];
 };
 
+/**
+ * Fields of a representation backup or colour rule that identify it or say how much of it is seen
+ * (shown or hidden, faded by a movie), rather than what it draws
+ */
+const NOT_DRAWN_FIELDS = ["uniqueId", "parentRepresentationUniqueId", "parentMoleculeMolNo", "visible", "interfaceVisible", "fade"];
+
+/** `value` as JSON without the fields that do not change what is drawn: equal strings draw the same */
+export const drawnJson = (value: unknown) => JSON.stringify(value, (key, item) => (NOT_DRAWN_FIELDS.includes(key) ? undefined : item));
+
+/**
+ * What a representation draws: two representations with the same key are identical except for
+ * their ids, visibility and fade, so one can stand in for the other without being rebuilt.
+ * @param defaultColourRules - The molecule's default colour rules, which a representation using
+ * them is drawn with.
+ */
+export const drawnKey = (moleculeUniqueId: string, params: RepresentationBackup, defaultColourRules: ColourRuleData[] | null): string =>
+    `${moleculeUniqueId} ${drawnJson(params)} ${params.useDefaultColours ? drawnJson(defaultColourRules) : ""}`;
+
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 const isNumberArray = (value: unknown, length: number): value is number[] =>

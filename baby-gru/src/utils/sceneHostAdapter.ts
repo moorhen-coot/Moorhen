@@ -22,7 +22,6 @@
  */
 
 import type { webGL } from "../types/mgWebGL";
-import type { moorhen } from "../types/moorhen";
 import { MOORHEN_3D_OBJECT_TAG_KIND } from "./enums";
 import type { FadeableObject, SceneHost, SceneQuantities } from "./sceneKeyframe";
 import type { SceneKeyframe, Vec4 } from "./cameraPath";
@@ -44,10 +43,22 @@ interface SceneSettingsForMovie {
     depthBlurDepth: number;
 }
 
+/**
+ * A molecule representation, as far as fading it goes. The fade is the representation's own
+ * (MoleculeRepresentation.setFade), not its buffers': it survives a redraw and is saved with it.
+ */
+export interface FadeableRepresentation {
+    uniqueId: string;
+    style: string;
+    buffers?: unknown[] | null;
+    fade: number;
+    setFade(fade: number, requestDraw?: boolean): void;
+}
+
 /** What the adapter needs from its surroundings, so the dependencies are visible in one place. */
 export interface SceneHostInputs {
     glRef: React.RefObject<webGL.MGWebGL>;
-    molecules: moorhen.Molecule[];
+    molecules: { name: string; representations?: FadeableRepresentation[] }[];
     /** The 3D objects slice's list. Only `mesh` entries are fadeable. */
     threeDObjects: { uniqueId: string; type: string; name?: string }[];
     /**
@@ -83,18 +94,16 @@ export function fadeableObjects(inputs: SceneHostInputs): NamedFadeable[] {
 
     inputs.molecules.forEach(molecule => {
         molecule.representations?.forEach(representation => {
-            const buffers = representation.buffers;
-            if (!buffers?.length) return;
+            if (!representation.buffers?.length) return;
             objects.push({
                 id: representation.uniqueId,
                 label: `${molecule.name} · ${representation.style}`,
                 kind: "representation",
-                // One buffer speaks for the representation: they are set together and never
-                // separately, so reading the first is reading all of them.
-                get opacity() { return buffers[0]?.alphaMultiplier ?? 1; },
+                get opacity() { return representation.fade ?? 1; },
                 setOpacity(value: number) {
-                    buffers.forEach((buffer: { setAlphaMultiplier?: (v: number) => void }) =>
-                        buffer.setAlphaMultiplier?.(value));
+                    // No request for a draw from the representation: that is a store dispatch, and
+                    // this is called from inside a frame. The host says how to redraw.
+                    representation.setFade(value, false);
                     inputs.redraw();
                 },
             });
@@ -153,3 +162,43 @@ export const sceneHostFrom = (inputs: SceneHostInputs): SceneHost => ({
     fadeable: () => fadeableObjects(inputs),
     scene: quantitiesFrom(inputs),
 });
+
+/** The renderer, as far as the quantities a movie animates go: where MGWebGL keeps them, which is where both renderers read them. */
+export interface QuantityRenderer {
+    background_colour: ArrayLike<number>;
+    blurDepth: number;
+    setLightPositionNoUpdate(x: number, y: number, z: number): void;
+    setAmbientLightNoUpdate(r: number, g: number, b: number): void;
+    setDiffuseLightNoUpdate(r: number, g: number, b: number): void;
+    setSpecularLightNoUpdate(r: number, g: number, b: number): void;
+    setSpecularPowerNoUpdate(power: number): void;
+}
+
+/**
+ * A sampled frame's scene quantities, put on the renderer and nowhere else.
+ *
+ * NOT THROUGH THE STORE, WHILE A MOVIE PLAYS
+ *
+ * The store is where these live, and writing them there sixty times a second is the wrong way to
+ * move them. The background colour is a dependency of the effects that rebuild the vectors', the
+ * annotations' and the 3D objects' buffers, so each write rebuilds all three; every write re-renders
+ * whatever shows a scene setting; and the effects that carry the values to the renderer run when
+ * React gets to them, which is not this frame. The camera has the same problem and the same answer:
+ * the movie drives the renderer, and the store is told where things ended up - by whoever plays the
+ * movie, when a keyframe is reached.
+ *
+ * Both renderers read these from the same place (the WebGPU one takes the MGWebGL object as its
+ * camera source), so this is the whole of it. Nothing here asks for a draw: the player draws.
+ */
+export function writeSceneToRenderer(gl: QuantityRenderer | null | undefined, scene: SceneKeyframe): void {
+    if (!gl) return;
+    const { backgroundColor, lightPosition, ambient, diffuse, specular } = scene;
+    // Not setBackground: it rebuilds the labels and draws
+    if (backgroundColor) gl.background_colour = [backgroundColor[0], backgroundColor[1], backgroundColor[2], backgroundColor[3]];
+    if (lightPosition) gl.setLightPositionNoUpdate(lightPosition[0], lightPosition[1], lightPosition[2]);
+    if (ambient) gl.setAmbientLightNoUpdate(ambient[0], ambient[1], ambient[2]);
+    if (diffuse) gl.setDiffuseLightNoUpdate(diffuse[0], diffuse[1], diffuse[2]);
+    if (specular) gl.setSpecularLightNoUpdate(specular[0], specular[1], specular[2]);
+    if (scene.specularPower !== undefined) gl.setSpecularPowerNoUpdate(scene.specularPower);
+    if (scene.blurDepth !== undefined) gl.blurDepth = scene.blurDepth;
+}

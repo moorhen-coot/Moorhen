@@ -20,6 +20,7 @@ import type { MeshFileType, WorkerWrapper } from "@/InstanceManager/CommandCentr
 import type { WorkerCommandOptions } from "@/InstanceManager/CommandCentre/WorkerQueue";
 import { LatestRun } from "@/InstanceManager/CommandCentre/LatestRun";
 import { CommandSquashedError } from "@/InstanceManager/CommandCentre/CootCommandError";
+import { clampFade } from "../../WebGLgComponents/objectFade";
 import { wholeMeshPickInfo } from "../../WebGLgComponents/wholeMeshPick";
 import { type OwnerNumbering, newOwnerNumbering, ownedMeshPickInfo } from "../../WebGLgComponents/ownedMeshPick";
 import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwners";
@@ -240,6 +241,8 @@ export class MoleculeRepresentation {
     styleIsCootBondRepresentation: boolean;
     styleIsCombinedRepresentation: boolean;
     visible: boolean;
+    /** How solid the whole representation is drawn, 0 to 1, on top of its own opacity. See setFade. */
+    fade: number;
     private _colourRules: moorhen.ColourRule[];
     private _useDefaultColourRules: boolean;
     isCustom: boolean;
@@ -300,6 +303,7 @@ export class MoleculeRepresentation {
         this.parentMolecule = null;
         this.buffers = null;
         this.visible = false;
+        this.fade = 1;
         this._colourRules = [];
         this.isCustom = false;
         this._useDefaultColourRules = true;
@@ -441,19 +445,35 @@ export class MoleculeRepresentation {
     }
 
     /**
-     * Undo a movie fade (DisplayBuffer.setAlphaMultiplier): back to the representation's own
-     * opacity. A rebuilt representation starts unfaded; a kept one (scene switch) must too.
+     * Fade the whole representation, on top of its own opacity: 0 is not drawn at all, 1 (the
+     * default) is as it is. One number per buffer and no geometry touched, so a movie can change it
+     * every frame. It belongs to the representation, not to its buffers: a redraw keeps it, and it
+     * is saved with the representation (backup()) when it is not 1.
+     * @param fade - 0 to 1.
+     * @param requestDraw - Ask for the scene to be redrawn (default). Pass false from inside a
+     * frame, where the caller draws: the request is a store dispatch.
      */
+    setFade(fade: number, requestDraw: boolean = true) {
+        this.fade = clampFade(fade);
+        if (this.applyFade() && requestDraw) this.parentMolecule.store.dispatch(setRequestDrawScene(true));
+    }
+
+    /** Back to the representation's own opacity. */
     resetFade() {
-        let wasFaded = false;
+        this.setFade(1);
+    }
+
+    /** Give the buffers the representation's fade. True if any of them changed. */
+    private applyFade(): boolean {
+        let changed = false;
         this.buffers?.forEach(buffer => {
-            if (buffer.alphaMultiplier === undefined || buffer.alphaMultiplier === 1) return;
-            wasFaded = true;
-            buffer.setAlphaMultiplier?.(1);
+            if (!buffer.setAlphaMultiplier || (buffer.alphaMultiplier ?? 1) === this.fade) return;
+            changed = true;
+            buffer.setAlphaMultiplier(this.fade);
             // setAlphaMultiplier only knows custom colours: a see-through representation stays see-through
             if (this.nonCustomOpacity < 0.99) buffer.transparent = true;
         });
-        if (wasFaded) this.parentMolecule.store.dispatch(setRequestDrawScene(true));
+        return changed;
     }
 
     /**
@@ -801,6 +821,8 @@ export class MoleculeRepresentation {
                 buf.multiViewGroup = this.parentMolecule.molNo;
                 buf.statsLabel = this.style;
             });
+            // New buffers start solid: a faded representation stays faded through a redraw
+            if (this.fade !== 1) this.applyFade();
             this.parentMolecule.store.dispatch(setDisplayBuffers([...displayBuffers, ...newBuffers]));
         } else {
             this.buffers = [];

@@ -4,6 +4,7 @@ import type { MoorhenMolecule } from "../MoorhenMolecule";
 import { getMultiColourRuleArgs } from "../utils";
 import { MoleculeRepresentation, RepresentationStyles, gaussianSurfSettings, m2tParameters, residueEnvironmentOptions } from "./MoorhenMoleculeRepresentation";
 import type { wormOptions } from "./wormRadii";
+import { clampFade } from "../../WebGLgComponents/objectFade";
 
 /** The atom properties a selection can be filtered on (see buildPropertyRangeCid). */
 export type AtomProperty = "tempFactor" | "occupancy";
@@ -457,6 +458,11 @@ export interface CreateRepresentationParams {
     visible?: boolean;
     /** The visibility toggle shown in the UI, which can differ from `visible` when the whole molecule is hidden (default true). */
     interfaceVisible?: boolean;
+    /**
+     * How solid the whole representation is drawn, 0 to 1, on top of its own opacity (default 1;
+     * in edit mode, unchanged when omitted). A movie's fade: see MoleculeRepresentation.setFade.
+     */
+    fade?: number;
 
     /**
      * Narrow the selection to the atoms whose `propertyName` (from atomInfo) is within, or
@@ -509,6 +515,8 @@ export interface RepresentationBackup {
     isCustom: boolean;
     visible: boolean;
     interfaceVisible: boolean;
+    /** Only when the representation is faded (not 1): absent means solid, as in every backup written before it existed */
+    fade?: number;
     propertyFilter: boolean;
     propertyRange: [number, number];
     propertyName: AtomProperty;
@@ -611,6 +619,7 @@ export function extractRepresentationParams(representation: MoleculeRepresentati
         isCustom: representation.isCustom,
         visible: representation.visible,
         interfaceVisible: representation.interfaceOption.visible ?? representation.visible,
+        ...(representation.fade !== undefined && representation.fade !== 1 && { fade: representation.fade }),
         propertyFilter: snapshot.propertyFilter ?? false,
         propertyRange: copy(snapshot.propertyRange ?? [0, 100]),
         propertyName: representation.buildParams?.propertyName ?? "tempFactor",
@@ -804,6 +813,8 @@ export async function createRepresentation(params: CreateRepresentationParams): 
     representation.setViewDependentTransparency(!!viewDependentTransparency);
     representation.interfaceOption.selectionType = ruleType !== "neighbourhood" ? ruleType : "molecule";
     representation.interfaceOption.visible = params.interfaceVisible ?? true;
+    // Before it is drawn: its buffers are then built faded, and a faded-out one never shows
+    if (params.fade !== undefined || !isEdit) representation.fade = clampFade(params.fade ?? 1);
     // Snapshot the params that would be lossy to reconstruct later, so edit mode
     // can reuse the exact original values (see extractRepresentationParams).
     representation.buildParams = {

@@ -23,6 +23,7 @@ import {
     setUserSceneState,
     setZoom,
 } from "../store";
+import { setRequestDrawScene } from "../store/glRefSlice";
 import { setMoleculesVisible } from "../store/moleculesSlice";
 import { replaceMapRepresentationsOfMaps } from "../store/mapRepresentationsSlice";
 import type { RootState } from "../store";
@@ -39,6 +40,8 @@ import {
     type SceneSections,
     USER_SCENE_FORMAT_VERSION,
     type UserSceneState,
+    drawnJson,
+    drawnKey,
     emptyContent,
     readSceneList,
     toFileEntry,
@@ -105,20 +108,6 @@ const replaceContent = (
         ...(representations?.maps && { maps: representations.maps.records }),
     },
 });
-
-/** Fields of a representation backup or colour rule that identify it or say whether it is shown, rather than what it draws */
-const NOT_DRAWN_FIELDS = ["uniqueId", "parentRepresentationUniqueId", "parentMoleculeMolNo", "visible", "interfaceVisible"];
-
-const drawnJson = (value: unknown) => JSON.stringify(value, (key, item) => (NOT_DRAWN_FIELDS.includes(key) ? undefined : item));
-
-/**
- * What a representation draws: two representations with the same key are identical except for
- * their ids and visibility, so one can stand in for the other without being rebuilt.
- * @param defaultColourRules - The molecule's default colour rules, which a representation using
- * them is drawn with.
- */
-const drawnKey = (moleculeUniqueId: string, params: RepresentationBackup, defaultColourRules: ColourRuleData[] | null): string =>
-    `${moleculeUniqueId} ${drawnJson(params)} ${params.useDefaultColours ? drawnJson(defaultColourRules) : ""}`;
 
 const colourRulesData = (molecule: MoorhenMolecule): ColourRuleData[] | null =>
     molecule.defaultColourRules?.map(rule => rule.objectify()) ?? null;
@@ -420,6 +409,104 @@ export class MoorhenUserSceneManager {
     public async createMovieScene(name: string): Promise<string | null> {
         if (!this.find(MOVIE_SCENE_ID)) return this.addAndSelect(MOVIE_SCENE_ID, name);
         return this.selected === MOVIE_SCENE_ID || (await this.select(MOVIE_SCENE_ID)) ? MOVIE_SCENE_ID : null;
+    }
+
+    /**
+     * Show the stage a movie with looks plays on (utils/movieCompile.ts): the movie scene, given
+     * this content. Created if the session has none. What is drawn already is kept, as on any
+     * switch, so only what the stage lacks is built - the first time everything a look shows that
+     * the screen does not, after an edit only what the edit changed.
+     *
+     * **Internal use only.** Called by the movie panel before it shows a keyframe, plays or exports.
+     * @private
+     * @param content - The stage, as it is at the keyframe to show (`stageAt`).
+     * @param name - Display name of the movie scene, if it has to be created.
+     * @returns False if it could not be shown (a switch running or a movie playing).
+     */
+    public async showMovieStage(content: SceneContent, name: string): Promise<boolean> {
+        if (!this.canChange) return false;
+        if (!this.find(MOVIE_SCENE_ID)) {
+            this.instance.dispatch(addUserScene({ id: MOVIE_SCENE_ID, name: uniqueName(this.allScenes, name), content }));
+            if (await this.select(MOVIE_SCENE_ID)) return true;
+            this.instance.dispatch(removeUserScene(MOVIE_SCENE_ID));
+            return false;
+        }
+        if (this.selected === MOVIE_SCENE_ID) {
+            await this.replaceScene(MOVIE_SCENE_ID, content, true);
+            return true;
+        }
+        this.setContent(MOVIE_SCENE_ID, content);
+        return this.select(MOVIE_SCENE_ID);
+    }
+
+    /**
+     * What the movie scene shows (as on screen now if it is the scene shown), or undefined if the
+     * session has none.
+     *
+     * **Internal use only.** A movie made in the movie scene takes it as the look of its first
+     * keyframe when it gets a keyframe from a snapshot.
+     * @private
+     */
+    public movieSceneContent(): SceneContent | undefined {
+        return this.find(MOVIE_SCENE_ID) ? this.workingContent(MOVIE_SCENE_ID) : undefined;
+    }
+
+    /**
+     * Whether what is shown is this stage: the movie scene, with every one of the stage's
+     * representations drawn as the stage has it (apart from how faded). False after the user
+     * changed or removed one, or left the scene: the stage is then shown again.
+     *
+     * **Internal use only.**
+     * @private
+     */
+    public isMovieStageShown(stage: SceneContent): boolean {
+        if (this.selected !== MOVIE_SCENE_ID || this.isChanging) return false;
+        const rules = new Map<string, ColourRuleData[] | null>();
+        const shown = new Map<string, string>();
+        for (const molecule of this.instance.getMoleculeList()) {
+            const shownRules = colourRulesData(molecule);
+            // Coot's own colours, or a molecule the stage does not mention: whatever the molecule has
+            const stageRules = stage.sections.moleculeDefaults?.[molecule.uniqueId]?.colourRules ?? shownRules;
+            // Default colours other than the stage's: what uses them is drawn in the wrong ones
+            if (drawnJson(stageRules) !== drawnJson(shownRules)) return false;
+            rules.set(molecule.uniqueId, stageRules);
+            for (const representation of this.instance.representation.getList(molecule.uniqueId)) {
+                shown.set(representation.uniqueId, drawnKey(molecule.uniqueId, representation.backup(), stageRules));
+            }
+        }
+        return stage.sections.representations
+            .filter(({ moleculeUniqueId }) => rules.has(moleculeUniqueId))
+            .every(({ moleculeUniqueId, params }) => shown.get(params.uniqueId) === drawnKey(moleculeUniqueId, params, rules.get(moleculeUniqueId)));
+    }
+
+    /**
+     * Put a movie keyframe's look on the stage that is shown: how faded each representation is,
+     * and what a movie cannot interpolate - the look's modes and settings, its maps, vectors,
+     * annotations and 3D objects. Nothing is built, so this is immediate; what is already as the
+     * look has it is left alone.
+     *
+     * Not refused while a movie plays: it is how the player cuts to a keyframe's look when the
+     * keyframe is reached. It does not change which scene is selected.
+     *
+     * **Internal use only.**
+     * @private
+     * @param look - The look in force at the keyframe, or null to leave settings and lists as they are.
+     * @param fades - How solid each representation is, by id. One not mentioned is left as it is.
+     */
+    public applyMovieLook(look: SceneContent | null, fades: Record<string, number> = {}): void {
+        for (const molecule of this.instance.getMoleculeList()) {
+            for (const representation of this.instance.representation.getList(molecule.uniqueId)) {
+                const fade = fades[representation.uniqueId];
+                // One request for a draw below, not one per representation
+                if (fade !== undefined) representation.setFade(fade, false);
+            }
+        }
+        if (look) {
+            this.applySceneSettings(look);
+            this.showAnnotations(look);
+            this.showMaps(look);
+        }
+        this.instance.dispatch(setRequestDrawScene(true));
     }
 
     /**
@@ -743,9 +830,9 @@ export class MoorhenUserSceneManager {
         this.showMaps(content);
         for (const { moleculeUniqueId, params, kept } of wanted) {
             if (kept) {
-                // As a rebuilt one: unfaded (a movie fade is not part of the scene), shown or hidden
-                // as create() does (both default to shown)
-                kept.resetFade();
+                // As a rebuilt one: faded as the scene has it (solid unless it says otherwise), shown or
+                // hidden as create() does (both default to shown)
+                kept.setFade(params.fade ?? 1);
                 const visible = params.visible ?? true;
                 kept.interfaceOption.visible = params.interfaceVisible ?? true;
                 if (visible && !kept.visible) await kept.show();

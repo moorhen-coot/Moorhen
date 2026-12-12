@@ -16,6 +16,14 @@
  * The movie's modes - shadows, SSAO, edge detection, depth blur - are those of the movie's scene,
  * edited in the scene settings panel while that scene is shown ("Go to scene"). Only the things
  * that vary *within* a movie are edited here.
+ *
+ * KEYFRAMES FROM SNAPSHOTS
+ *
+ * A keyframe can instead hold a whole look, copied from a snapshot: its representations, settings,
+ * maps and annotations. A movie with such keyframes plays on a stage built from all of them
+ * (utils/movieCompile.ts), which is built - or brought up to date - whenever a keyframe is shown,
+ * the movie is played or exported. Its look is then the snapshots' business: the fades and the
+ * scene's quantities are worked out from them, and the controls for setting those by hand go.
  */
 
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -33,15 +41,19 @@ import {
 import { useMoorhenInstance } from "@/InstanceManager";
 import { documentDuration, documentFrameCount, movieProblems } from "@/utils/movieDocument";
 import { animatedObjects } from "@/utils/movieEditing";
+import { type CompiledMovie, compileMovie, keyframeFromSnapshot, lookNamesInForce, stageAt, withLook } from "@/utils/movieCompile";
 import { applySample, captureKeyframe } from "@/utils/sceneKeyframe";
 import { drawThenCapture } from "@/utils/keyframeThumbnail";
-import { fadeableObjects, sceneHostFrom, type NamedFadeable, type SceneHostInputs } from "@/utils/sceneHostAdapter";
+import {
+    fadeableObjects, sceneHostFrom, writeSceneToRenderer, type NamedFadeable, type QuantityRenderer, type SceneHostInputs,
+} from "@/utils/sceneHostAdapter";
 import { downloadMovie, previewMovie, recordMovieToMp4, type PreviewHandle } from "@/utils/moviePlayer";
 import { MOVIE_EXTENSION, packMovie } from "@/utils/movieContainer";
 import { openMovieFile } from "@/utils/openMovieFile";
 import { moorhensession } from "@/protobuf/MoorhenSession";
 import { doDownload } from "@/utils/utils";
-import type { Motion, MovieSample } from "@/utils/cameraPath";
+import type { Keyframe, Motion, MovieSample } from "@/utils/cameraPath";
+import type { MovieDocument } from "@/utils/movieDocument";
 import { DEFAULT_QUALITY } from "@/utils/videoBitrate";
 import type { VideoQuality } from "@/utils/videoBitrate";
 import { SidePanelContainer } from "../utils/SidePanelContainer";
@@ -62,6 +74,8 @@ export const MoviePanel = () => {
     const movieScene = useSelector((state: RootState) =>
         state.userScenes.scenes.find(scene => scene.id === MOVIE_SCENE_ID));
     const selectedScene = useSelector((state: RootState) => state.userScenes.selectedScene);
+    // What a keyframe can take its look from
+    const snapshots = useSelector((state: RootState) => state.userScenes.snapshots);
     const molecules = useSelector((state: RootState) => state.molecules.moleculeList);
     const threeDObjects = useSelector((state: RootState) => state.threeDObjects.objects);
     const displayBuffers = useSelector((state: RootState) => state.glRef.displayBuffers);
@@ -94,7 +108,7 @@ export const MoviePanel = () => {
         get sceneSettings() { return store.getState().sceneSettings; },
         writeScene: () => { /* applying a sample is #163's business; capture does not write. */ },
         redraw: () => glRef.current?.drawScene(),
-    } as SceneHostInputs : null, [glRef, molecules, threeDObjects, displayBuffers, store]);
+    } as unknown as SceneHostInputs : null, [glRef, molecules, threeDObjects, displayBuffers, store]);
 
     const fadeable: NamedFadeable[] = useMemo(
         () => hostInputs ? fadeableObjects(hostInputs) : [], [hostInputs]);
@@ -105,6 +119,40 @@ export const MoviePanel = () => {
     const segments = document.path.segments;
     const problems = movieProblems(document);
     const movieObjects = animatedObjects(document);
+
+    /**
+     * The movie compiled: its stage, its fades, and the path the player samples.
+     *
+     * For a document, not for a render: everything below that shows a keyframe or plays the movie
+     * runs across awaits, during which the document it started with may have been replaced. They
+     * ask for the store's document as it is then; the last answer is kept, so asking is free
+     * until the document changes.
+     */
+    const compiledCache = useRef<{ document: MovieDocument; compiled: CompiledMovie } | null>(null);
+    const compiledFor = useCallback((movie: MovieDocument): CompiledMovie => {
+        if (compiledCache.current?.document !== movie) {
+            compiledCache.current = { document: movie, compiled: compileMovie(movie) };
+        }
+        return compiledCache.current.compiled;
+    }, []);
+    const compiledNow = useCallback(() => compiledFor(store.getState().movie.document), [compiledFor, store]);
+    /** Some keyframe has a look of its own, so the movie plays on a stage built from the looks. */
+    const hasLooks = useMemo(() => compiledFor(document).stage !== null, [compiledFor, document]);
+    const lookNames = useMemo(() => lookNamesInForce(keyframes), [keyframes]);
+    /** The scene as the store has it now, not as of the last render: see compiledFor. */
+    const hostInputsNow = useCallback((): SceneHostInputs | null => {
+        if (!glRef) return null;
+        const state = store.getState();
+        return {
+            glRef,
+            molecules: state.molecules.moleculeList,
+            threeDObjects: state.threeDObjects.objects,
+            displayBuffers: state.glRef.displayBuffers,
+            get sceneSettings() { return store.getState().sceneSettings; },
+            writeScene: () => { /* only a movie with looks animates the scene's quantities */ },
+            redraw: () => glRef.current?.drawScene(),
+        } as unknown as SceneHostInputs;
+    }, [glRef, store]);
 
     /**
      * What to do with each frame of a playing movie, beyond the camera.
@@ -118,8 +166,10 @@ export const MoviePanel = () => {
      * sixty times a second, which is the sort of thing this renderer is careful not to do - and the
      * set of objects cannot change while a movie is playing anyway.
      */
-    const playbackApplier = useCallback(() => {
-        if (!hostInputs) return undefined;
+    const playbackApplier = (withQuantities: boolean) => {
+        // The scene as it is now: the stage may have been built since the last render
+        const inputs = hostInputsNow();
+        if (!inputs) return undefined;
 
         // No redraw from inside a fade, which is not an optimisation but a correctness fix.
         //
@@ -133,12 +183,23 @@ export const MoviePanel = () => {
         // looked like the fade-in being skipped with the odd frame of it flashing past.
         //
         // The player draws every frame itself, so there is nothing to ask for.
-        const quiet: SceneHostInputs = { ...hostInputs, redraw: () => { /* the player draws */ } };
+        const quiet: SceneHostInputs = {
+            ...inputs,
+            redraw: () => { /* the player draws */ },
+            // The quantities go to the renderer, not the store (see writeSceneToRenderer), and only
+            // for a movie with looks, whose keyframes take them from their snapshots. In a movie
+            // made in the movie scene they are that scene's, as they always were: its keyframes'
+            // captured copies stay unapplied, or changing the scene's background would stop
+            // changing the movie's.
+            writeScene: withQuantities
+                ? scene => writeSceneToRenderer(glRef?.current as unknown as QuantityRenderer, scene)
+                : inputs.writeScene,
+        };
         const host = sceneHostFrom(quiet);
         const objects = fadeableObjects(quiet);
         const frozen = { ...host, fadeable: () => objects };
         return (sample: MovieSample) => applySample(frozen, sample);
-    }, [hostInputs]);
+    };
 
     /**
      * The scene as a keyframe, picture and all.
@@ -191,9 +252,77 @@ export const MoviePanel = () => {
         return true;
     };
 
+    /**
+     * Put a keyframe's look on the stage that is shown: its fades, and what does not interpolate
+     * (modes, maps, vectors, annotations). Immediate - nothing is built.
+     *
+     * The quantities go to the renderer as well as to the store: a movie that was stopped between
+     * two keyframes left the renderer between their values, and the store, which still holds the
+     * values of the keyframe last reached, would see nothing to send.
+     */
+    const landOn = (index: number) => {
+        const compiled = compiledNow();
+        if (!compiled.stage) return;
+        const at = Math.max(0, Math.min(index, compiled.looks.length - 1));
+        moorhenInstance.userScene.applyMovieLook(compiled.looks[at], compiled.fades[at]);
+        const quantities = compiled.movie.keyframes[at]?.scene;
+        if (quantities) writeSceneToRenderer(glRef?.current as unknown as QuantityRenderer, quantities);
+    };
+
+    /**
+     * Show the scene the movie plays in, as it is at a keyframe.
+     *
+     * For a movie with looks that is its stage, built here if what is shown is not it: the first
+     * time everything the looks show that the screen does not, later only what changed. For any
+     * other movie it is the movie scene, as it stands.
+     * @returns False if it could not be shown (a scene switch already running).
+     */
+    const showKeyframeLook = async (index: number): Promise<boolean> => {
+        const compiled = compiledNow();
+        if (!compiled.stage) return goToMovieScene();
+        const scenes = moorhenInstance.userScene;
+        if (scenes.isBusy) return false;
+        if (!scenes.isMovieStageShown(compiled.stage)) {
+            const arriving = store.getState().userScenes.selectedScene !== MOVIE_SCENE_ID;
+            setStatus("Preparing the movie's scene...");
+            const name = `Movie: ${store.getState().movie.document.name}`;
+            if (!(await scenes.showMovieStage(stageAt(compiled, index), name))) return false;
+            setStatus("");
+            if (arriving) {
+                dispatch(enqueueSnackbar({
+                    message: "Switched to the movie scene, built from the movie's keyframes.\n"
+                        + "Your other scenes and your snapshots are not affected.",
+                    variant: "info",
+                    autoHideDuration: 5000,
+                }));
+            }
+        }
+        landOn(index);
+        return true;
+    };
+
+    /** The view as a keyframe that only moves the camera: its look is the one of the keyframe before. */
+    const captureCamera = (): Keyframe | null => {
+        const inputs = hostInputsNow();
+        if (!inputs) return null;
+        // Neither the fades nor the quantities of what happens to be shown: in a movie with looks
+        // both come from the looks. Nor a picture of it: the keyframe's look may not be the one on
+        // screen, and showing the keyframe takes its picture.
+        const { opacity: _opacity, scene: _scene, ...camera } = captureKeyframe(sceneHostFrom(inputs));
+        return camera;
+    };
+
     const addFromView = async () => {
         if (!hostInputs) {
             setStatus("No 3D view yet");
+            return;
+        }
+        if (hasLooks) {
+            const keyframe = captureCamera();
+            if (!keyframe) return;
+            dispatch(appendKeyframe(keyframe));
+            setStatus(`Keyframe ${keyframes.length + 1} captured`);
+            await goTo(keyframes.length);
             return;
         }
         if (!(await ensureMovieScene())) {
@@ -209,7 +338,48 @@ export const MoviePanel = () => {
         setStatus(`Keyframe ${keyframes.length + 1} captured`);
     };
 
+    /**
+     * A keyframe that is a snapshot: its camera, and a copy of all it shows as the keyframe's look.
+     *
+     * The snapshot is copied, so it can be renamed or deleted afterwards. Nothing is switched to
+     * make the keyframe - the copy is data - but it is then shown, which builds the stage: adding
+     * a keyframe and not seeing it would be a strange way to find out it worked.
+     */
+    const addFromSnapshot = async (snapshotId: string) => {
+        const snapshot = snapshots.find(scene => scene.id === snapshotId);
+        const keyframe = snapshot?.content ? keyframeFromSnapshot(snapshot.content, snapshot.name) : null;
+        if (!keyframe) {
+            setStatus("That snapshot has no view to make a keyframe from");
+            return;
+        }
+        // A movie made in the movie scene keeps it: the scene becomes the look of its first
+        // keyframe, which the keyframes after it keep until this new one. Without this they
+        // would all take the snapshot's look, and the scene they were made in would be replaced
+        // by the stage.
+        if (!hasLooks && keyframes.length > 0) {
+            const movieLook = moorhenInstance.userScene.movieSceneContent();
+            if (movieLook) dispatch(updateKeyframe({ index: 0, keyframe: withLook(keyframes[0], movieLook, movieScene?.name) }));
+        }
+        dispatch(appendKeyframe(keyframe));
+        setStatus(`Keyframe ${keyframes.length + 1} added from "${snapshot.name}"`);
+        await goTo(keyframes.length);
+    };
+
     const updateFromView = async (index: number) => {
+        if (hasLooks) {
+            // The view only: the keyframe keeps its look, or the lack of one
+            const camera = captureCamera();
+            const current = store.getState().movie.document.path.keyframes[index];
+            if (!camera || !current) return;
+            const { look, lookName, opacity } = current;
+            dispatch(updateKeyframe({
+                index,
+                keyframe: { ...camera, ...(look && { look }), ...(lookName !== undefined && { lookName }), ...(opacity && { opacity }) },
+            }));
+            setStatus(`Keyframe ${index + 1} updated to this view`);
+            await goTo(index);
+            return;
+        }
         if (!(await ensureMovieScene())) {
             setStatus("Could not switch to the movie's scene, try again");
             return;
@@ -228,11 +398,23 @@ export const MoviePanel = () => {
      * keyframe and stay there - and the hold is released immediately, which leaves the view where
      * it was put and hands the camera back to whatever wants it next.
      */
-    const goTo = (index: number) => {
-        const keyframe = keyframes[index];
+    const goTo = async (index: number) => {
+        // From the store, not from this render: a keyframe added a moment ago is shown at once
+        const keyframe = store.getState().movie.document.path.keyframes[index];
         const gl = glRef?.current;
         if (!keyframe || !gl) return;
         dispatch(selectKeyframe(index));
+
+        // Its look first: the stage, built if need be, as it is at this keyframe. Not while the
+        // movie plays - the player is putting looks on the stage itself.
+        const withLooks = compiledNow().stage !== null;
+        if (withLooks) {
+            if (previewRef.current) return;
+            if (!(await showKeyframeLook(index))) {
+                setStatus("Could not show the movie's scene, try again");
+                return;
+            }
+        }
 
         // Through moveCameraTo rather than a movie hold, which is what this used to do and was
         // wrong twice over.
@@ -274,11 +456,23 @@ export const MoviePanel = () => {
         //
         // Only what this keyframe names, which is the rule playback follows too: an object the
         // movie says nothing about is the scene's business, not the movie's.
-        const fades = keyframe.opacity ?? {};
-        fadeable.forEach(object => {
-            const wanted = fades[object.id];
-            if (wanted !== undefined && object.opacity !== wanted) object.setOpacity(wanted);
-        });
+        if (!withLooks) {
+            const fades = keyframe.opacity ?? {};
+            fadeable.forEach(object => {
+                const wanted = fades[object.id];
+                if (wanted !== undefined && object.opacity !== wanted) object.setOpacity(wanted);
+            });
+            return;
+        }
+
+        // A keyframe made from a snapshot has no picture until it has been shown: this is the
+        // first time. Once what the look switched has reached the renderer, and only if the
+        // keyframe is still the one that was asked for.
+        if (keyframe.thumbnail) return;
+        for (let turn = 0; turn < 2; turn++) await new Promise<void>(resolve => setTimeout(resolve, 0));
+        if (store.getState().movie.document.path.keyframes[index] !== keyframe) return;
+        const thumbnail = drawThenCapture(gl);
+        if (thumbnail) dispatch(updateKeyframe({ index, keyframe: { ...keyframe, thumbnail } }));
     };
 
     const play = async () => {
@@ -296,13 +490,20 @@ export const MoviePanel = () => {
             setStatus("Nothing to play yet. Add a keyframe to move to, or a motion to end on.");
             return;
         }
-        if (!(await goToMovieScene())) {
+        // From its first keyframe's look, on its stage if it has looks
+        if (!(await showKeyframeLook(0))) {
             setStatus("Could not switch to the movie's scene, try again");
             return;
         }
+        const compiled = compiledNow();
+        const withLooks = compiled.stage !== null;
         try {
-            const handle = previewMovie(glRef, document.path, {
-                onSample: playbackApplier(),
+            const handle = previewMovie(glRef, compiled.movie, {
+                onSample: playbackApplier(withLooks),
+                // What does not interpolate changes on reaching a keyframe
+                onStep: withLooks
+                    ? index => moorhenInstance.userScene.applyMovieLook(compiled.looks[index])
+                    : undefined,
                 // Stay where the movie ends. previewMovie restores the view by
                 // default, which is right for "show me this once"; here the playing is the work,
                 // and snapping back to wherever Play was pressed reads as the movie undoing
@@ -314,7 +515,9 @@ export const MoviePanel = () => {
             previewRef.current = handle;
             setPlaying(true);
             dispatch(setMoviePlaying(true));
-            await handle.finished;
+            const { keyframe } = await handle.finished;
+            // Exactly on the keyframe it ended on (or was stopped on), store and renderer agreeing
+            if (withLooks) landOn(keyframe);
             setStatus("Played");
         } finally {
             previewRef.current = null;
@@ -398,15 +601,20 @@ export const MoviePanel = () => {
             setStatus("No 3D view yet");
             return;
         }
-        if (!(await goToMovieScene())) {
+        if (!(await showKeyframeLook(0))) {
             setStatus("Could not switch to the movie's scene, try again");
             return;
         }
+        const compiled = compiledNow();
+        const withLooks = compiled.stage !== null;
         setBusy(true);
         dispatch(setMoviePlaying(true));
         try {
-            const result = await recordMovieToMp4(glRef, document.path, {
-                onSample: playbackApplier(),
+            const result = await recordMovieToMp4(glRef, compiled.movie, {
+                onSample: playbackApplier(withLooks),
+                onStep: withLooks
+                    ? index => moorhenInstance.userScene.applyMovieLook(compiled.looks[index])
+                    : undefined,
                 mapDisplay: moorhenInstance.mapDisplay,
                 width: document.output.width,
                 height: document.output.height,
@@ -451,9 +659,14 @@ export const MoviePanel = () => {
             setStatus(`Could not export: ${err instanceof Error ? err.message : String(err)}`);
         } finally {
             dispatch(setMoviePlaying(false));
+            // The view is put back by the export; the look goes back to the selected keyframe's
+            if (withLooks) landOn(store.getState().movie.selected ?? 0);
             setBusy(false);
         }
     };
+
+    /** The snapshots a keyframe can be made from: those with a view (all of them, unless a file was edited by hand). */
+    const snapshotsWithView = snapshots.filter(snapshot => snapshot.content?.camera);
 
     const keyframeCard = (index: number) => {
         const keyframe = keyframes[index];
@@ -470,7 +683,7 @@ export const MoviePanel = () => {
                 // The whole card opens the frame. A "Go to" button beside "Update" and "Delete"
                 // read as a third thing you might do to the keyframe, when it is really the one
                 // thing you do with it; clicking the card is what people try first anyway.
-                onClick={() => goTo(index)}
+                onClick={() => void goTo(index)}
                 style={{
                     border: isSelected ? "2px solid var(--moorhen-primary, #3f51b5)" : "1px solid #ccc",
                     borderRadius: "6px", padding: "0.5rem", marginBottom: "0.25rem",
@@ -520,12 +733,25 @@ export const MoviePanel = () => {
                     </div>
                 )}
 
+                {/* Which look the keyframe shows: its own, from a snapshot, or the one it keeps
+                    from the keyframe before - a keyframe that only moves the camera. */}
+                {hasLooks && (
+                    <div style={{ fontSize: "0.8rem", opacity: 0.8, marginTop: "0.25rem" }}>
+                        Look: {lookNames[index] ?? "from a snapshot"}
+                        {!keyframe.look && " (kept, camera only)"}
+                    </div>
+                )}
+
                 {isSelected && (
                     <MoorhenStack>
                         <div style={{ display: "flex", gap: "0.25rem", alignItems: "center" }}>
-                            <MoorhenButton onClick={event => { event.stopPropagation(); dispatch(spreadSceneFromKeyframe(index)); }}>
-                                Scene to all
-                            </MoorhenButton>
+                            {/* One keyframe's quantities given to the others: in a movie with
+                                looks they are the snapshots', and there is nothing to spread. */}
+                            {!hasLooks && (
+                                <MoorhenButton onClick={event => { event.stopPropagation(); dispatch(spreadSceneFromKeyframe(index)); }}>
+                                    Scene to all
+                                </MoorhenButton>
+                            )}
                             <span style={{ flex: 1 }} />
                             <MoorhenButton
                                 type="icon-only"
@@ -541,7 +767,9 @@ export const MoviePanel = () => {
                             />
                         </div>
 
-                        {faded.map(id => (
+                        {/* Fades set by hand, for a movie made in the movie scene. In a movie
+                            with looks, what is seen at a keyframe is what its snapshot shows. */}
+                        {!hasLooks && faded.map(id => (
                             <div key={id} style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}
                                  onClick={event => event.stopPropagation()}>
                                 <MoorhenSlider
@@ -588,6 +816,7 @@ export const MoviePanel = () => {
 
                         {/* Wrapped rather than given its own handler: MoorhenSelect takes no
                             onClick, and a select inside a clickable card must not re-open it. */}
+                        {!hasLooks && (
                         <div onClick={event => event.stopPropagation()}>
                         {/* An empty picker is indistinguishable from a broken one, so say which.
                             There are two ways to have nothing to offer and they want different
@@ -629,6 +858,7 @@ export const MoviePanel = () => {
                         </MoorhenSelect>
                         )}
                         </div>
+                        )}
                     </MoorhenStack>
                 )}
             </div>
@@ -789,19 +1019,31 @@ export const MoviePanel = () => {
                     detection and depth blur, and the representations it fades */}
                 <MoorhenStack direction="row" align="center" gap="0.25rem" flex={0}>
                     <div style={{ flex: 1, fontSize: "0.95rem" }}>
-                        {movieScene
-                            ? `Scene: ${movieScene.name}`
-                            : document.path.keyframes.length > 0
-                              ? "Scene: not in this session, plays over the current scene"
-                              : "Scene: created with the first keyframe"}
+                        {hasLooks
+                            ? `Scene: ${movieScene?.name ?? "the movie's"}, built from the keyframes' snapshots`
+                            : movieScene
+                              ? `Scene: ${movieScene.name}`
+                              : document.path.keyframes.length > 0
+                                ? "Scene: not in this session, plays over the current scene"
+                                : "Scene: created with the first keyframe"}
                     </div>
-                    <MoorhenButton
-                        onClick={() => goToMovieScene(false)}
-                        disabled={!movieScene || selectedScene === movieScene.id || busy || playing}
-                        tooltip="Show the movie's scene, to change how the movie looks"
-                    >
-                        Go to scene
-                    </MoorhenButton>
+                    {hasLooks ? (
+                        <MoorhenButton
+                            onClick={() => void goTo(selected ?? 0)}
+                            disabled={(!!movieScene && selectedScene === movieScene.id) || busy || playing}
+                            tooltip="Show the movie's scene, at the selected keyframe"
+                        >
+                            Go to scene
+                        </MoorhenButton>
+                    ) : (
+                        <MoorhenButton
+                            onClick={() => goToMovieScene(false)}
+                            disabled={!movieScene || selectedScene === movieScene.id || busy || playing}
+                            tooltip="Show the movie's scene, to change how the movie looks"
+                        >
+                            Go to scene
+                        </MoorhenButton>
+                    )}
                 </MoorhenStack>
 
                 {problems.length > 0 && (
@@ -818,9 +1060,39 @@ export const MoviePanel = () => {
                     "Add keyframe from this view" said where the shot comes from, which is the one
                     thing the button cannot help being - there is nowhere else it could come from.
                     The tooltip keeps the explanation for anyone who wants it. */}
-                <MoorhenButton onClick={addFromView} tooltip="Capture the current view as a new keyframe">
+                <MoorhenButton
+                    onClick={addFromView}
+                    tooltip={hasLooks
+                        ? "Capture the current view as a new keyframe: the camera only, it keeps the look of the keyframe before"
+                        : "Capture the current view as a new keyframe"}
+                >
                     Add keyframe
                 </MoorhenButton>
+
+                {/* A keyframe with a look of its own: everything a snapshot shows, and its view.
+                    Listed even with nothing to list, saying where snapshots come from - an absent
+                    control teaches nobody that it exists. */}
+                {snapshotsWithView.length > 0 ? (
+                    <MoorhenSelect
+                        label="Add keyframe from snapshot"
+                        value=""
+                        disabled={busy || playing}
+                        onChange={event => {
+                            const id = event.target.value;
+                            if (id) void addFromSnapshot(id);
+                        }}
+                    >
+                        <option value="">Choose...</option>
+                        {snapshotsWithView.map(snapshot => (
+                            <option key={snapshot.id} value={snapshot.id}>{snapshot.name}</option>
+                        ))}
+                    </MoorhenSelect>
+                ) : (
+                    <span style={{ fontSize: "0.8rem", opacity: 0.8 }}>
+                        Take a snapshot (scene selector) to add a keyframe with a look of its own:
+                        other representations, settings, maps or annotations.
+                    </span>
+                )}
 
                 <MoorhenStack direction="row" align="center" gap="0.25rem" flex={0}>
                     <MoorhenButton onClick={play}>{playing ? "Stop" : "Play"}</MoorhenButton>
