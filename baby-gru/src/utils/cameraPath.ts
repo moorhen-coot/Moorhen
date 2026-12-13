@@ -16,6 +16,14 @@
  * endpoint keyframes are the same. That is what lets them compose with moves instead of being a
  * special case inside them.
  *
+ * PAUSING ON A KEYFRAME
+ *
+ * A keyframe can say how long the movie stays on it once it is there (`pause`). That is the
+ * keyframe's, not a segment's: "go there, stay two seconds, go on" is one keyframe with a pause,
+ * where a `hold` segment needs the keyframe twice - a hold stays on the keyframe it leaves and the
+ * movie is at the next one when it ends. The pause comes before whatever leads away from the
+ * keyframe, so the first keyframe can open the movie on a still and the last can close it on one.
+ *
  * TURNING THE CORNER
  *
  * Interpolating A->B and B->C as separate eased segments makes the camera stop dead at B, which
@@ -28,8 +36,9 @@
  *   - everything else by centripetal Catmull-Rom. The uniform variety overshoots when the direction
  *     changes sharply, swinging the camera wide of a keyframe it was supposed to pass through.
  *
- * Easing is applied at the ends of a run, not at every keyframe. A spin or a hold breaks the run,
- * because there the camera really has stopped and should ease into and out of it.
+ * Easing is applied at the ends of a run, not at every keyframe. A spin, a hold or a keyframe's
+ * pause breaks the run, because there the camera really has stopped and should ease into and out
+ * of it.
  *
  * A caveat worth knowing: time maps linearly to the curve parameter within a segment, and equal
  * steps in parameter are not quite equal steps in distance on a curve. With keyframes spaced
@@ -117,6 +126,14 @@ export interface Keyframe {
     look?: SceneContent;
     /** The name of the snapshot the look was copied from, for the panel. */
     lookName?: string;
+    /**
+     * Seconds the movie stays on this keyframe once it is there, before the segment that leads
+     * away from it (or before the movie ends, on the last). Absent or zero: it does not stay.
+     *
+     * The camera arrives at rest and leaves from rest, as it does around a hold. Read through
+     * keyframePause, which is what makes a value that is not a positive number mean no pause.
+     */
+    pause?: number;
 }
 
 /** A colour or a position, as the store holds them. */
@@ -203,7 +220,8 @@ export interface MovieSample {
      *
      * What cannot be interpolated - a mode, a list of annotations - changes on arriving at a
      * keyframe, not on the way to it. A move reports its destination only once it is there; a
-     * hold, a spin or a rock stays on the keyframe it started at, as its opacities do.
+     * hold, a spin or a rock stays on the keyframe it started at, as its opacities do; a pause is
+     * on its own keyframe.
      */
     keyframe: number;
 }
@@ -273,8 +291,23 @@ export const rampedClock = (u: number, ramp = ROCK_RAMP): number => {
 /** Catmull-Rom's exponent: 0 uniform, 0.5 centripetal, 1 chordal. */
 const CENTRIPETAL = 0.5;
 
+/** How long a keyframe is paused on, in seconds: its `pause` if that is a positive number, else 0. */
+export const keyframePause = (keyframe: Pick<Keyframe, "pause"> | undefined): number => {
+    const pause = keyframe?.pause;
+    return typeof pause === "number" && Number.isFinite(pause) && pause > 0 ? pause : 0;
+};
+
+/** A keyframe paused on for so long: the field is left out for no pause, so documents stay as they were. */
+export const withPause = (keyframe: Keyframe, seconds: number): Keyframe => {
+    const { pause: _pause, ...rest } = keyframe;
+    const wanted = keyframePause({ pause: seconds });
+    return wanted > 0 ? { ...rest, pause: wanted } : rest;
+};
+
+/** The movie's length: its segments, and the pauses on its keyframes. */
 export const movieDuration = (movie: Movie): number =>
-    movie.segments.reduce((total, segment) => total + Math.max(0, segment.seconds), 0);
+    movie.segments.reduce((total, segment) => total + Math.max(0, segment.seconds), 0)
+    + movie.keyframes.reduce((total, keyframe) => total + keyframePause(keyframe), 0);
 
 /**
  * Smooth start and stop.
@@ -391,25 +424,41 @@ const extrapolateQuat = (from: quat4.quat, to: quat4.quat): quat4.quat => {
  * and so where easing belongs.
  */
 const runContaining = (movie: Movie, segmentIndex: number): { first: number; last: number } => {
+    // Segment i leaves keyframe i: the keyframe between segments i - 1 and i is keyframe i, and a
+    // pause on it ends the run there as a hold would
+    const passedThrough = (keyframeIndex: number) => keyframePause(movie.keyframes[keyframeIndex]) === 0;
     let first = segmentIndex;
-    while (first > 0 && movie.segments[first - 1]?.motion.kind === "move") first--;
+    while (first > 0 && movie.segments[first - 1]?.motion.kind === "move" && passedThrough(first)) first--;
     let last = segmentIndex;
-    while (last + 1 < movie.segments.length && movie.segments[last + 1]?.motion.kind === "move") last++;
+    while (last + 1 < movie.segments.length && movie.segments[last + 1]?.motion.kind === "move" && passedThrough(last + 1)) last++;
     return { first, last: last + 1 };
 };
 
-/** The segment covering a time, and how far through it we are. */
-const locate = (movie: Movie, seconds: number): { index: number; u: number } => {
-    if (movie.segments.length === 0) return { index: -1, u: 0 };
+/**
+ * What covers a time: a keyframe's pause (`pausedOn`), or a segment and how far through it we are.
+ *
+ * The movie runs pause 0, segment 0, pause 1, segment 1 and so on: each keyframe's pause comes
+ * before the segment that leaves it. A time past the end is the end: the last keyframe's pause if
+ * it has one and no motion follows it, otherwise the end of the last segment.
+ */
+const locate = (movie: Movie, seconds: number): { index: number; u: number; pausedOn: number | null } => {
+    if (movie.segments.length === 0) return { index: -1, u: 0, pausedOn: null };
     let remaining = Math.max(0, seconds);
-    for (let index = 0; index < movie.segments.length; index++) {
-        const length = Math.max(0, movie.segments[index].seconds);
-        if (remaining <= length || index === movie.segments.length - 1) {
-            return { index, u: length > 0 ? Math.min(1, remaining / length) : 1 };
+    for (let index = 0; index < movie.keyframes.length; index++) {
+        const pause = keyframePause(movie.keyframes[index]);
+        const segment = movie.segments[index];
+        if (pause > 0 && (remaining < pause || !segment)) return { index, u: 0, pausedOn: index };
+        remaining -= pause;
+        if (!segment) break;
+        const length = Math.max(0, segment.seconds);
+        // Nothing after this segment: no further segment, and no pause on the keyframe it arrives at
+        const isLast = index === movie.segments.length - 1 && keyframePause(movie.keyframes[index + 1]) === 0;
+        if (remaining <= length || isLast) {
+            return { index, u: length > 0 ? Math.min(1, remaining / length) : 1, pausedOn: null };
         }
         remaining -= length;
     }
-    return { index: movie.segments.length - 1, u: 1 };
+    return { index: movie.segments.length - 1, u: 1, pausedOn: null };
 };
 
 /**
@@ -498,7 +547,12 @@ export function sampleMovie(movie: Movie, seconds: number): MovieSample {
         return sampleOf(only, quat4.clone(only.quat), 0);
     }
 
-    const { index, u } = locate(movie, seconds);
+    const { index, u, pausedOn } = locate(movie, seconds);
+    // Paused on a keyframe: all of it as the keyframe has it, and its discrete state in force
+    if (pausedOn !== null) {
+        const paused = movie.keyframes[pausedOn];
+        return sampleOf(paused, quat4.clone(paused.quat), pausedOn);
+    }
     const segment = movie.segments[index];
     const from = movie.keyframes[index];
     const to = movie.keyframes[Math.min(index + 1, movie.keyframes.length - 1)];

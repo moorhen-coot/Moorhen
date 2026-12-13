@@ -76,6 +76,13 @@ export type MapRepresentationData = {
      * Shown when its map was hidden as a whole (`setMapVisible`): shown again when the map is. Absent otherwise.
      */
     hiddenWithMap?: boolean;
+    /**
+     * How solid a movie has it, 0-1, on top of its opacity; absent: as solid as its opacity makes it. What a movie
+     * keyframe fades (movieCompile.ts): a uniform on the buffers, so nothing is contoured or painted again. A
+     * representation at 0 is contoured and not seen, ready to fade in. The record holds what a scene was left with;
+     * while a movie plays the fade is on the `MapRepresentation` only (`setFade`), the store is not written per frame.
+     */
+    fade?: number;
 };
 
 /** Fields that can be changed; `radius` and `alpha` can be given for some draw modes / styles only */
@@ -125,6 +132,28 @@ export const originLockFor = (
     const [x, y, z] = ownCentre ?? sceneOrigin;
     return { centre: [-x, -y, -z] };
 };
+/**
+ * What a record draws, as a string: two records with the same one draw the same thing, whatever their ids, whether
+ * they are shown and how faded. Only the radius and opacity in use count, not those kept for the other draw mode and
+ * styles. How a movie finds that two keyframes show the same map representation (movieCompile.ts).
+ */
+export const mapDrawnKey = (data: MapRepresentationData): string =>
+    JSON.stringify([
+        data.mapUid,
+        data.style,
+        data.contourLevel,
+        currentRadius(data),
+        currentAlpha(data),
+        data.colour,
+        data.positiveColour,
+        data.negativeColour,
+        data.colourShift ?? null,
+        data.colourByMap ?? null,
+        data.originLock ?? null,
+        data.style === "slice" ? data.slice : null,
+        data.viewDependentTransparency ?? false,
+    ]);
+
 export const currentRadius = (data: MapRepresentationData): number => data.radius[drawModeOf(data)];
 export const currentAlpha = (data: MapRepresentationData): number => data.alpha[data.style] ?? 1;
 

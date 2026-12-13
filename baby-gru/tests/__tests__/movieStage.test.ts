@@ -6,7 +6,7 @@
 import type { SceneContent } from "@/store/userSceneFormat";
 import { MOVIE_SCENE_ID } from "@/store/userScenesSlice";
 import type { MoleculeRepresentation } from "@/utils/Representation/MoorhenMoleculeRepresentation";
-import { compileMovie, keyframeFromSnapshot, stageAt } from "@/utils/movieCompile";
+import { compileMovie, keyframeFromScreen, keyframeFromSnapshot, lookAt, lookFades, stageAt } from "@/utils/movieCompile";
 import { emptyMovie } from "@/utils/movieDocument";
 import { addKeyframe } from "@/utils/movieEditing";
 import { type CloudInstance, createCloudInstance, jobUrl, loadCootModules } from "./cloudHost/cloudHostHarness";
@@ -124,6 +124,145 @@ describe("showing the stage", () => {
         userScene.applyMovieLook(compiled.looks[1], compiled.fades[1]);
         expect(shown().find(representation => representation.style === "VdwSpheres").fade).toBe(1);
         cloud.store.dispatch(setMoviePlaying(false));
+    });
+});
+
+describe("a keyframe shown alone", () => {
+    /** The same two looks, as a movie document */
+    const twoKeyframes = () => {
+        const userScene = cloud.instance.userScene;
+        const plain = userScene.takeSnapshot("Plain");
+        return cloud.instance.representation.create(moleculeUid, { representationStyle: "VdwSpheres", cid: "//A/10" }).then(() => {
+            const spheres = userScene.takeSnapshot("Spheres");
+            return [plain, spheres].reduce(
+                (movie, id) => addKeyframe(movie, keyframeFromSnapshot(snapshotContent(id), id)),
+                emptyMovie("Test")
+            );
+        });
+    };
+
+    test("shows only what the keyframe shows, keeping what is drawn, and the stage is built from it and taken down", async () => {
+        const userScene = cloud.instance.userScene;
+        const document = await twoKeyframes();
+        const { keyframes } = document.path;
+        const compiled = compileMovie(document);
+        const withSpheres = shown();
+        const spheres = withSpheres.find(representation => representation.style === "VdwSpheres");
+
+        // The first keyframe: the screen without the spheres, the rest untouched
+        const first = lookAt(keyframes, 0);
+        expect(userScene.isMovieStageShown(first, true)).toBe(false);
+        expect(await userScene.showMovieStage(first, "Movie: test")).toBe(true);
+        expect(userScene.isMovieStageShown(first, true)).toBe(true);
+        expect(shown().some(representation => representation.style === "VdwSpheres")).toBe(false);
+        expect(new Set(shown())).toEqual(new Set(withSpheres.filter(representation => representation !== spheres)));
+        const kept = shown();
+
+        // Not the second one, which has more; and not the stage
+        expect(userScene.isMovieStageShown(lookAt(keyframes, 1), true)).toBe(false);
+        expect(userScene.isMovieStageShown(compiled.stage)).toBe(false);
+
+        // The stage, to play: what the keyframe has is kept, the spheres are built, not seen
+        await userScene.showMovieStage(stageAt(compiled, 0), "Movie: test");
+        expect(userScene.isMovieStageShown(compiled.stage)).toBe(true);
+        expect(shown().filter(representation => representation.style !== "VdwSpheres")).toEqual(expect.arrayContaining(kept));
+        expect(shown().find(representation => representation.style === "VdwSpheres").fade).toBe(0);
+        // With the stage shown the first keyframe is not shown alone: the spheres are there
+        expect(userScene.isMovieStageShown(first, true)).toBe(false);
+
+        // The movie ended on the second keyframe: the stage's representations are that keyframe's
+        const second = lookAt(keyframes, 1);
+        const onStage = shown();
+        await userScene.showMovieStage(second, "Movie: test");
+        expect(userScene.isMovieStageShown(second, true)).toBe(true);
+        expect(new Set(shown())).toEqual(new Set(onStage));
+        expect(shown().every(representation => representation.fade === 1)).toBe(true);
+    });
+
+    test("is not shown any more once the screen was changed, and showing it again puts it back", async () => {
+        const userScene = cloud.instance.userScene;
+        const { keyframes } = (await twoKeyframes()).path;
+        const second = lookAt(keyframes, 1);
+        await userScene.showMovieStage(second, "Movie: test");
+
+        // Something added, something hidden: either way the screen is no longer the keyframe
+        const added = await cloud.instance.representation.create(moleculeUid, { representationStyle: "CBs", cid: "//A/20" });
+        expect(userScene.isMovieStageShown(second, true)).toBe(false);
+        await cloud.instance.representation.delete(added);
+        expect(userScene.isMovieStageShown(second, true)).toBe(true);
+        shown()
+            .find(representation => representation.style === "VdwSpheres")
+            .hide();
+        expect(userScene.isMovieStageShown(second, true)).toBe(false);
+
+        await userScene.showMovieStage(second, "Movie: test");
+        expect(userScene.isMovieStageShown(second, true)).toBe(true);
+        expect(shown().find(representation => representation.style === "VdwSpheres").visible).toBe(true);
+    });
+
+    test("a keyframe taken from the screen is what is shown, and shows it again from another scene", async () => {
+        const userScene = cloud.instance.userScene;
+        await cloud.instance.representation.create(moleculeUid, { representationStyle: "VdwSpheres", cid: "//A/10" });
+        const styles = () =>
+            shown()
+                .map(representation => representation.style)
+                .sort();
+        const taken = styles();
+        const camera = { quat: [0, 0, 0, 1], origin: [0, 0, 0], zoom: 1, clipFront: 10, clipBack: 20, fogFront: 8, fogBack: 21 };
+        const keyframe = keyframeFromScreen(camera as Parameters<typeof keyframeFromScreen>[0], userScene.shownContent());
+        expect(keyframe.look.sections.representations).toHaveLength(taken.length);
+        expect(Object.values(lookFades(keyframe.look)).every(fade => fade === 1)).toBe(true);
+        // Nothing was switched to take it
+        expect(userScene.selected).not.toBe(MOVIE_SCENE_ID);
+
+        await userScene.select("Model Building");
+        expect(await userScene.showMovieStage(keyframe.look, "Movie: test")).toBe(true);
+        expect(userScene.selected).toBe(MOVIE_SCENE_ID);
+        expect(styles()).toEqual(taken);
+        expect(userScene.isMovieStageShown(keyframe.look, true)).toBe(true);
+    });
+});
+
+describe("the same representation at another opacity", () => {
+    test("is one representation on the stage, and is kept - its opacity set - from keyframe to stage to keyframe", async () => {
+        const userScene = cloud.instance.userScene;
+        const camera = { quat: [0, 0, 0, 1], origin: [0, 0, 0], zoom: 1, clipFront: 10, clipBack: 20, fogFront: 8, fogBack: 21 };
+        const keyframeNow = () => keyframeFromScreen(camera as Parameters<typeof keyframeFromScreen>[0], userScene.shownContent());
+        const uid = await cloud.instance.representation.create(moleculeUid, { representationStyle: "VdwSpheres", cid: "//A/10" });
+        const spheres = shown().find(representation => representation.uniqueId === uid);
+        const solid = keyframeNow();
+        spheres.setNonCustomOpacity(0.8);
+        const seeThrough = keyframeNow();
+        const document = [solid, seeThrough].reduce((movie, keyframe) => addKeyframe(movie, keyframe), emptyMovie("Test"));
+        const compiled = compileMovie(document);
+        const all = shown();
+
+        // One of them on the stage, solid, at 80% at the second keyframe
+        const onStage = compiled.stage.sections.representations.filter(({ params }) => params.representationStyle === "VdwSpheres");
+        expect(onStage).toHaveLength(1);
+        expect(onStage[0].params.nonCustomOpacity).toBe(1);
+        expect(compiled.fades.map(fades => fades[onStage[0].params.uniqueId])).toEqual([1, 0.8]);
+
+        // The first keyframe alone: the spheres on screen are kept, solid again - nothing is built
+        await userScene.showMovieStage(lookAt(document.path.keyframes, 0), "Movie: test");
+        expect(new Set(shown())).toEqual(new Set(all));
+        expect([spheres.nonCustomOpacity, spheres.fade]).toEqual([1, 1]);
+        expect(spheres.buffers.every(buffer => !buffer.transparent)).toBe(true);
+
+        // The stage, as it is when the movie ends: the same spheres, solid and faded to 80%
+        await userScene.showMovieStage(stageAt(compiled, 1), "Movie: test");
+        expect(userScene.isMovieStageShown(compiled.stage)).toBe(true);
+        expect(new Set(shown())).toEqual(new Set(all));
+        expect([spheres.nonCustomOpacity, spheres.fade]).toEqual([1, 0.8]);
+        expect(spheres.buffers.every(buffer => buffer.transparent && buffer.alphaMultiplier === 0.8)).toBe(true);
+
+        // The second keyframe alone: still the same spheres, at 80% of their own and not faded
+        const second = lookAt(document.path.keyframes, 1);
+        await userScene.showMovieStage(second, "Movie: test");
+        expect(userScene.isMovieStageShown(second, true)).toBe(true);
+        expect(new Set(shown())).toEqual(new Set(all));
+        expect([spheres.nonCustomOpacity, spheres.fade]).toEqual([0.8, 1]);
+        expect(spheres.buffers.every(buffer => buffer.transparent && (buffer.alphaMultiplier ?? 1) === 1)).toBe(true);
     });
 });
 

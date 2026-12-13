@@ -14,6 +14,12 @@ jest.mock("../../src/WebGLgComponents/buildBuffers", () => {
         this.transparent = false;
         this.setCustomColour = () => {};
         this.clearBuffers = () => {};
+        // As DisplayBuffer.setAlphaMultiplier: a faded buffer is drawn as transparent
+        this.alphaMultiplier = 1;
+        this.setAlphaMultiplier = (value: number) => {
+            this.alphaMultiplier = value;
+            if (value < 0.99) this.transparent = true;
+        };
     }
     return {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -111,8 +117,76 @@ const setUp = () => {
     };
     const settle = () => new Promise(resolve => setTimeout(resolve, 0));
     const drawnLevel = () => (representation.displayBuffers[0] as unknown as { level: number } | undefined)?.level;
-    return { representation, requests, change, settle, drawnLevel };
+    const drawnFade = () => (representation.displayBuffers[0] as unknown as { alphaMultiplier: number } | undefined)?.alphaMultiplier;
+    const drawnTransparent = () => (representation.displayBuffers[0] as unknown as { transparent: boolean } | undefined)?.transparent;
+    return { representation, requests, change, settle, drawnLevel, drawnFade, drawnTransparent };
 };
+
+describe("a map representation's fade", () => {
+    it("is put on its buffers without asking for a contour", async () => {
+        const { representation, requests, settle, drawnFade, drawnTransparent } = setUp();
+        representation.update();
+        requests[0].finish();
+        await settle();
+        expect(drawnFade()).toBe(1);
+        expect(drawnTransparent()).toBe(false);
+
+        representation.setFade(0.4);
+        expect(representation.fade).toBe(0.4);
+        expect(drawnFade()).toBe(0.4);
+        expect(drawnTransparent()).toBe(true);
+        representation.setFade(1);
+        expect(drawnTransparent()).toBe(false);
+        expect(requests.length).toBe(1);
+    });
+
+    it("is kept by the contours made while it is faded: a map followed by the view does not flash solid", async () => {
+        const { representation, requests, change, settle, drawnLevel, drawnFade } = setUp();
+        representation.update();
+        requests[0].finish();
+        await settle();
+        representation.setFade(0.25);
+        change({ contourLevel: 2 });
+        requests[1].finish();
+        await settle();
+        expect(drawnLevel()).toBe(2);
+        expect(drawnFade()).toBe(0.25);
+        // Nor does a change of anything but the record's fade take it away
+        expect(representation.fade).toBe(0.25);
+    });
+
+    it("follows the record's fade when that changes, and is built with it from the start", async () => {
+        const { representation, requests, change, settle, drawnFade } = setUp();
+        change({ fade: 0 });
+        requests[0].finish();
+        await settle();
+        expect(drawnFade()).toBe(0);
+        change({ fade: 0.5 });
+        expect(drawnFade()).toBe(0.5);
+        expect(requests.length).toBe(1);
+    });
+
+    it("goes back to the record's when asked, whatever a movie left it at", async () => {
+        const { representation, requests, settle, drawnFade } = setUp();
+        representation.update();
+        requests[0].finish();
+        await settle();
+        representation.setFade(0);
+        representation.fadeFromRecord();
+        expect(drawnFade()).toBe(1);
+    });
+
+    it("leaves a map that is see-through by its own opacity see-through when it is solid again", async () => {
+        const { representation, requests, change, settle, drawnTransparent } = setUp();
+        change({ alpha: { lines: 0.5, "lit-lines": 1, solid: 1, slice: 1 } });
+        requests[0].finish();
+        await settle();
+        expect(drawnTransparent()).toBe(true);
+        representation.setFade(0.3);
+        representation.setFade(1);
+        expect(drawnTransparent()).toBe(true);
+    });
+});
 
 describe("a map representation's contour", () => {
     it("is asked for again when a change is undone while its contour runs: the late one is not left drawn", async () => {

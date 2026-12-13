@@ -181,10 +181,29 @@ describe("the fade uniform's wiring", () => {
         const byHand = [...drawCore.matchAll(/uniform1[fi]\(\s*\w+\.(alphaMultiplier|ShadowMap)/g)]
             .filter(match => {
                 const context = drawCore.slice(Math.max(0, match.index - 600), match.index);
-                return !context.includes("function setTriangleFragmentUniforms");
+                // The two helpers: the triangle programs', and the lines programs' (below)
+                return !context.includes("function setTriangleFragmentUniforms") && !context.includes("function setLinesFade");
             });
 
         expect(byHand.map(match => match[0])).toEqual([]);
+    });
+
+    it("fades what the lines programs draw too (a map's mesh), and leaves them solid for everything else", () => {
+        // The lines fragment shader is shared with the axes, the crosshairs and the overlays, which
+        // know nothing of a fade - and a uniform stays as it was last written. So: declared in the
+        // WebGL 2 shader, started at 1.0 on both programs built from it, and every faded write in
+        // the draw loop paired with a write of 1.0.
+        const linesShader = read("WebGLgComponents/webgl-2/lines-fragment-shader.js");
+        expect(linesShader).toMatch(/uniform float alphaMultiplier;/);
+        expect(linesShader).toMatch(/fragColor\.a \*= alphaMultiplier;/);
+
+        const helper = shaders.slice(shaders.indexOf("const locateLinesFade"));
+        expect(helper.slice(0, 400)).toMatch(/uniform1f\([^,]*alphaMultiplier,\s*1\.0\)/);
+        for (const program of ["shaderProgramThickLines", "shaderProgramLines"]) {
+            expect(shaders).toMatch(new RegExp(`locateLinesFade\\(${program}, gl\\)`));
+            expect(drawCore).toMatch(new RegExp(`setLinesFade\\(self, self\\.${program}, bufferFade\\)`));
+            expect(drawCore).toMatch(new RegExp(`setLinesFade\\(self, self\\.${program}, 1\\.0\\)`));
+        }
     });
 
     it("notices if a program built from the triangle fragment shader stops being covered", () => {

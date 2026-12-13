@@ -1,13 +1,15 @@
 import { type Page, expect, test } from "@playwright/test";
 import { startAndGetInstance } from "./helpers";
+import { surfaceOpacityMovie } from "./movieOpacityCase";
 
 /**
  * A movie whose keyframes are snapshots (src/.roadmaps/movie-snapshots.md).
  *
  * Two snapshots of one scene: as loaded on a black background, then with spheres on a residue on a
- * white one. Made into two keyframes from the movie panel, the movie is played: the spheres, which
- * the first snapshot does not have, are on the movie's stage from the start and fade in, the
- * background goes from one colour to the other, and the movie ends as the second snapshot.
+ * white one. Made into two keyframes from the movie panel. A keyframe is shown alone: the first
+ * without the spheres, which are not in the scene then. Played, the movie builds its stage - the
+ * spheres, not seen - fades them in, takes the background from one colour to the other, and ends
+ * as the second keyframe, alone again.
  */
 
 type MovieState = {
@@ -20,8 +22,14 @@ type MovieState = {
     storeBackground: number[];
     rendererBackground: number[];
     shadows: boolean;
+    /** The representations of the first molecule in the scene shown */
     stageSize: number;
     playing: boolean;
+    selectedKeyframe: number | null;
+    /** The representations each keyframe's look has, null for a keyframe without one */
+    lookSizes: (number | null)[];
+    scenes: string[];
+    snapshots: number;
 };
 
 const movieState = (page: Page, elementId: string): Promise<MovieState> =>
@@ -44,11 +52,17 @@ const movieState = (page: Page, elementId: string): Promise<MovieState> =>
             shadows: state.sceneSettings.doShadow,
             stageSize: instance.representation.getList(molecule.uniqueId).length,
             playing: state.movie.isPlaying,
+            selectedKeyframe: state.movie.selected,
+            lookSizes: state.movie.document.path.keyframes.map((keyframe: any) => keyframe.look?.sections.representations.length ?? null),
+            scenes: state.userScenes.scenes.map((scene: any) => scene.id),
+            snapshots: state.userScenes.snapshots.length,
         };
     }, elementId);
 
 test.describe("a movie with keyframes from snapshots", () => {
-    test("builds its stage, fades in what the second snapshot adds, and ends as the second snapshot", async ({ page }) => {
+    test("shows a keyframe alone, builds its stage to play, fades in what the second adds, and ends as the second alone", async ({
+        page,
+    }) => {
         test.setTimeout(240_000);
 
         const moorhen = await startAndGetInstance(page);
@@ -72,34 +86,37 @@ test.describe("a movie with keyframes from snapshots", () => {
         const fromSnapshot = page.getByLabel("Add keyframe from snapshot");
         await expect(fromSnapshot).toBeVisible();
 
-        // The first keyframe: the stage is built and shown as the first snapshot
+        // The first keyframe: the movie scene shows it, as the first snapshot
         await fromSnapshot.selectOption({ label: "Plain" });
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).selectedScene).toBe("movie");
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual([true]);
         let state = await movieState(page, moorhen.elementId);
         expect(state.hasLooks).toEqual([true]);
-        expect(state.spheresCount, "the first snapshot has no spheres, and nothing else is on the stage yet").toBe(0);
+        expect(state.spheresCount, "the first snapshot has no spheres").toBe(0);
         expect(state.storeBackground.slice(0, 3)).toEqual([0, 0, 0]);
+        const plainSize = state.stageSize;
 
-        // The second: the spheres join the stage, and the screen is the second snapshot
+        // The second: the screen is the second snapshot
         await fromSnapshot.selectOption({ label: "Spheres" });
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual([true, true]);
         state = await movieState(page, moorhen.elementId);
         expect(state.spheresCount).toBe(1);
         expect(state.spheresFade).toBe(1);
+        expect(state.stageSize).toBe(plainSize + 1);
         expect(state.storeBackground.slice(0, 3)).toEqual([1, 1, 1]);
 
-        // Back to the first keyframe: the spheres stay on the stage, unseen
+        // Back to the first keyframe: it is shown alone, the spheres are not there
         await page.getByText("Keyframe 1", { exact: true }).click();
-        await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresFade).toBe(0);
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresCount).toBe(0);
         state = await movieState(page, moorhen.elementId);
-        expect(state.spheresCount).toBe(1);
+        expect(state.stageSize, "only what the first keyframe shows is in the scene").toBe(plainSize);
         expect(state.storeBackground.slice(0, 3)).toEqual([0, 0, 0]);
         expect(state.shadows, "the first keyframe's look has no shadows").toBe(false);
+        expect(state.selectedScene).toBe("movie");
 
-        // Play: three seconds from the first to the second
+        // Play: three seconds from the first to the second. The stage is built first: the spheres, not seen.
         await page.getByRole("button", { name: "Play", exact: true }).click();
-        await expect.poll(async () => (await movieState(page, moorhen.elementId)).playing).toBe(true);
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).playing, { timeout: 30_000 }).toBe(true);
 
         // On the way: the spheres part faded in, the renderer's background between the two, and the
         // store's still the first keyframe's - it is told on arriving
@@ -125,11 +142,11 @@ test.describe("a movie with keyframes from snapshots", () => {
             "shadows stay off on the way: they are cut to on arriving"
         ).toBe(true);
         expect(
-            onTheWay.every(sample => sample.spheresCount === 1),
+            onTheWay.every(sample => sample.spheresCount === 1 && sample.stageSize === plainSize + 1),
             "nothing is built while the movie plays"
         ).toBe(true);
 
-        // At the end: the second snapshot, store and renderer agreeing
+        // At the end: the second keyframe, alone and selected, store and renderer agreeing
         await expect(page.getByText("Played", { exact: true })).toBeVisible({ timeout: 20_000 });
         state = await movieState(page, moorhen.elementId);
         expect(state.playing).toBe(false);
@@ -138,15 +155,127 @@ test.describe("a movie with keyframes from snapshots", () => {
         expect(state.rendererBackground.slice(0, 3)).toEqual([1, 1, 1]);
         expect(state.shadows, "the second keyframe's shadows are on once it is reached").toBe(true);
         expect(state.selectedScene).toBe("movie");
+        expect(state.selectedKeyframe).toBe(1);
+        expect(state.stageSize).toBe(plainSize + 1);
 
-        // A keyframe that only moves the camera keeps the look of the keyframe before it
-        await page.getByRole("button", { name: "Add keyframe", exact: true }).click();
-        await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(3);
-        await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual([true, true, true]);
+        // A change made on screen is the screen's: showing the keyframe again puts the keyframe back
+        const removeSpheres = () =>
+            page.evaluate(async targetId => {
+                const host = document.getElementById(targetId) as any;
+                const instance = await host.getMoorhenInstance();
+                const molecule = instance.getMoleculeList()[0];
+                const spheres = instance.representation.getList(molecule.uniqueId).find((rep: any) => rep.style === "VdwSpheres");
+                await instance.representation.delete(spheres.uniqueId);
+            }, moorhen.elementId);
+        await removeSpheres();
+        expect((await movieState(page, moorhen.elementId)).spheresCount).toBe(0);
+        await page.getByText("Keyframe 2", { exact: true }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresCount).toBe(1);
+
+        // "Update" puts what is shown in the keyframe: the second loses its spheres, and is no longer the snapshot
+        await expect(page.getByText("From snapshot: Spheres")).toBeVisible();
+        await removeSpheres();
+        await page.getByRole("button", { name: "Update", exact: true }).nth(1).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).lookSizes).toEqual([plainSize, plainSize]);
+        await expect(page.getByText("From snapshot: Spheres")).toHaveCount(0);
+        await expect(page.getByText("From snapshot: Plain")).toBeVisible();
+        await page.getByText("Keyframe 1", { exact: true }).click();
+        await page.getByText("Keyframe 2", { exact: true }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).selectedKeyframe).toBe(1);
         state = await movieState(page, moorhen.elementId);
-        expect(state.hasLooks).toEqual([true, true, false]);
-        expect(state.spheresFade).toBe(1);
-        await expect(page.getByText("Look: Spheres (kept, camera only)")).toBeVisible();
+        expect(state.spheresCount, "the updated keyframe has no spheres").toBe(0);
+        expect(state.shadows, "and still its shadows").toBe(true);
+    });
+
+    test("keyframes added from the screen hold all that is shown, from any scene, and are shown alone", async ({ page }) => {
+        test.setTimeout(240_000);
+
+        const moorhen = await startAndGetInstance(page);
+        await moorhen.loadFiles([{ url: "/tests/test_data/5a3h.pdb", filename: "5a3h.pdb" }]);
+        await page.evaluate(async targetId => {
+            const host = document.getElementById(targetId) as any;
+            const instance = await host.getMoorhenInstance();
+            instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
+        }, moorhen.elementId);
+        const addSpheres = () =>
+            page.evaluate(async targetId => {
+                const host = document.getElementById(targetId) as any;
+                const instance = await host.getMoorhenInstance();
+                const molecule = instance.getMoleculeList()[0];
+                await instance.representation.create(molecule.uniqueId, { representationStyle: "VdwSpheres", cid: "//A/10-20" });
+            }, moorhen.elementId);
+
+        // Two keyframes taken where the user is: nothing is switched to, each holds what was shown
+        let state = await movieState(page, moorhen.elementId);
+        const scene = state.selectedScene;
+        const plainSize = state.stageSize;
+        expect(scene).not.toBe("movie");
+        const addKeyframe = page.getByRole("button", { name: "Add keyframe", exact: true });
+        await addKeyframe.click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(1);
+        await addSpheres();
+        await addKeyframe.click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(2);
+        state = await movieState(page, moorhen.elementId);
+        expect(state.selectedScene, "adding a keyframe does not change scene").toBe(scene);
+        expect(state.lookSizes).toEqual([plainSize, plainSize + 1]);
+        expect(state.thumbnails).toEqual([true, true]);
+        expect(state.scenes, "there is no movie scene until a keyframe is shown").not.toContain("movie");
+
+        // Showing the first: the movie scene, with that keyframe and nothing of the second
+        await page.getByText("Keyframe 1", { exact: true }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).selectedScene).toBe("movie");
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresCount).toBe(0);
+        expect((await movieState(page, moorhen.elementId)).stageSize).toBe(plainSize);
+        expect((await movieState(page, moorhen.elementId)).snapshots, "a keyframe is not in the snapshot list").toBe(0);
+
+        // Play: the spheres fade in, and the movie ends as the second keyframe, alone
+        await page.getByRole("button", { name: "Play", exact: true }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).playing, { timeout: 30_000 }).toBe(true);
+        const fades: number[] = [];
+        for (let i = 0; i < 40; i++) {
+            const sample = await movieState(page, moorhen.elementId);
+            if (!sample.playing) break;
+            fades.push(sample.spheresFade ?? -1);
+            await page.waitForTimeout(100);
+        }
+        expect(
+            fades.some(fade => fade > 0.05 && fade < 0.95),
+            "the spheres were seen part faded"
+        ).toBe(true);
+        await expect(page.getByText("Played", { exact: true })).toBeVisible({ timeout: 20_000 });
+        state = await movieState(page, moorhen.elementId);
+        expect([state.spheresCount, state.spheresFade, state.selectedKeyframe, state.stageSize]).toEqual([1, 1, 1, plainSize + 1]);
+
+        // "Look to all": the first keyframe shows what the second does, from its own view; its picture is taken again
+        await page.getByRole("button", { name: "Look to all" }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).lookSizes).toEqual([plainSize + 1, plainSize + 1]);
+        expect((await movieState(page, moorhen.elementId)).thumbnails).toEqual([false, true]);
+        await page.getByText("Keyframe 1", { exact: true }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual([true, true]);
+        state = await movieState(page, moorhen.elementId);
+        expect([state.spheresCount, state.spheresFade, state.selectedKeyframe]).toEqual([1, 1, 0]);
+
+        // The scene the keyframes were taken in is as it was left
+        await page.evaluate(
+            async ([targetId, scene]) => {
+                const host = document.getElementById(targetId) as any;
+                await (await host.getMoorhenInstance()).userScene.select(scene);
+            },
+            [moorhen.elementId, scene] as const
+        );
+        state = await movieState(page, moorhen.elementId);
+        expect([state.selectedScene, state.spheresCount, state.stageSize]).toEqual([scene, 1, plainSize + 1]);
+    });
+
+    test("takes a surface from solid to 80% opacity as one surface, never through nothing", async ({ page }) => {
+        test.setTimeout(300_000);
+        await surfaceOpacityMovie(page);
+    });
+
+    test("takes a surface from solid to 80% opacity and denser at the edge, as that surface", async ({ page }) => {
+        test.setTimeout(300_000);
+        await surfaceOpacityMovie(page, true);
     });
 
     test("exports with the cut to the second keyframe's modes inside the movie", async ({ page }) => {
@@ -221,35 +350,642 @@ test.describe("a movie with keyframes from snapshots", () => {
         expect(state.spheresFade).toBe(1);
     });
 
-    test("a movie made in the movie scene plays as before, and keeps that scene when it gets a snapshot keyframe", async ({ page }) => {
+    test("cuts to a keyframe's vectors, annotations and 3D objects on arriving, and leaves a draft alone", async ({ page }) => {
         test.setTimeout(240_000);
 
         const moorhen = await startAndGetInstance(page);
         await moorhen.loadFiles([{ url: "/tests/test_data/5a3h.pdb", filename: "5a3h.pdb" }]);
+
+        type Objects = {
+            vectors: number;
+            hiddenVectors: number;
+            annotations: number;
+            objects: number;
+            drafts: number;
+            drawnObjects: number;
+            drawnVectors: number;
+            playing: boolean;
+        };
+        const objectsNow = (): Promise<Objects> =>
+            page.evaluate(async targetId => {
+                const host = document.getElementById(targetId) as any;
+                const instance = await host.getMoorhenInstance();
+                const state = instance.store.getState();
+                const isDraft = (item: any) => item.tags?.source === "draft";
+                const drawn = (window as any).__drawnOf(state);
+                return {
+                    vectors: state.vectors.vectorsList.length,
+                    hiddenVectors: state.vectors.vectorsList.filter((vector: any) => vector.visible === false).length,
+                    annotations: state.annotations.annotationsList.length,
+                    objects: state.threeDObjects.objects.filter((object: any) => !isDraft(object)).length,
+                    drafts: state.threeDObjects.objects.filter(isDraft).length,
+                    drawnObjects: drawn("3D objects"),
+                    drawnVectors: drawn("vectors"),
+                    playing: state.movie.isPlaying,
+                };
+            }, moorhen.elementId);
+
+        // Three snapshots: nothing; a vector, an annotation and a sphere; the same with the vector hidden
+        await page.evaluate(async targetId => {
+            const host = document.getElementById(targetId) as any;
+            const instance = await host.getMoorhenInstance();
+            // How many shapes the renderer has to draw of what a panel made ("vectors", "3D objects"):
+            // the vectors keep their buffers when there is none, empty
+            (window as any).__drawnOf = (state: any) => (label: string) =>
+                (state.glRef.displayBuffers as any[])
+                    .filter(buffer => buffer.statsLabel === label && buffer.visible !== false)
+                    .reduce((count, buffer) => {
+                        const instances = buffer.triangleInstanceOrigins ?? [];
+                        const sizes = (instances.length > 0 ? instances : (buffer.triangleVertices ?? [])).map(
+                            (data: any) => data?.length ?? 0
+                        );
+                        return count + sizes.reduce((sum: number, size: number) => sum + size, 0);
+                    }, 0);
+            instance.userScene.takeSnapshot("Plain");
+            const vector = instance.vectors.create({
+                coordsMode: "points",
+                xTo: 10,
+                yTo: 5,
+                zTo: 0,
+                labelText: "here",
+                labelMode: "middle",
+            });
+            instance.annotations.create({ text: "Active site", x: 5, y: 5, z: 5 });
+            instance.object.create({ type: "sphere", origin: [10, 0, 0], radius: 3 });
+            instance.userScene.takeSnapshot("Objects");
+            instance.dispatch({ type: "vectors/setVectorVisible", payload: { uniqueId: vector, visible: false } });
+            instance.userScene.takeSnapshot("Vector hidden");
+            instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
+        }, moorhen.elementId);
+
+        const fromSnapshot = page.getByLabel("Add keyframe from snapshot");
+        await fromSnapshot.selectOption({ label: "Plain" });
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual([true]);
+        let objects = await objectsNow();
+        expect([objects.vectors, objects.annotations, objects.objects], "the first keyframe has no objects").toEqual([0, 0, 0]);
+        expect([objects.drawnObjects, objects.drawnVectors], "and the renderer draws none").toEqual([0, 0]);
+
+        await fromSnapshot.selectOption({ label: "Objects" });
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual([true, true]);
+        objects = await objectsNow();
+        expect([objects.vectors, objects.annotations, objects.objects]).toEqual([1, 1, 1]);
+        expect(objects.hiddenVectors).toBe(0);
+        await expect.poll(async () => (await objectsNow()).drawnObjects, "the sphere is drawn").toBeGreaterThan(0);
+        await expect.poll(async () => (await objectsNow()).drawnVectors, "the vector is drawn").toBeGreaterThan(0);
+
+        await fromSnapshot.selectOption({ label: "Vector hidden" });
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual([true, true, true]);
+        objects = await objectsNow();
+        expect([objects.vectors, objects.hiddenVectors], "the third keyframe keeps the vector, hidden").toEqual([1, 1]);
+        await expect.poll(async () => (await objectsNow()).drawnVectors, "a hidden vector is not drawn").toBe(0);
+
+        // A draft, as an editor makes while a new object is being set up: no keyframe has it, none takes it away
+        await page.evaluate(async targetId => {
+            const host = document.getElementById(targetId) as any;
+            const instance = await host.getMoorhenInstance();
+            instance.object.create({ type: "sphere", origin: [0, 10, 0], radius: 1, tags: { source: "draft" } });
+            instance.dispatch({ type: "movie/updateSegment", payload: { index: 0, change: { seconds: 2 } } });
+            instance.dispatch({ type: "movie/updateSegment", payload: { index: 1, change: { seconds: 2 } } });
+        }, moorhen.elementId);
+
+        // Back to the first keyframe: its objects go, the draft stays
+        await page.getByText("Keyframe 1", { exact: true }).click();
+        await expect.poll(async () => (await objectsNow()).vectors).toBe(0);
+        objects = await objectsNow();
+        expect([objects.annotations, objects.objects, objects.drafts]).toEqual([0, 0, 1]);
+
+        // Play: nothing until the second keyframe is reached, then its objects, then the vector hidden
+        await page.getByRole("button", { name: "Play", exact: true }).click();
+        await expect.poll(async () => (await objectsNow()).playing).toBe(true);
+        const seen: Objects[] = [];
+        for (let i = 0; i < 80; i++) {
+            const sample = await objectsNow();
+            if (!sample.playing) break;
+            seen.push(sample);
+            await page.waitForTimeout(50);
+        }
+        const stages = seen.map(sample => `${sample.vectors}${sample.annotations}${sample.objects}${sample.hiddenVectors}`);
+        const order = stages.filter((stage, index) => index === 0 || stage !== stages[index - 1]);
+        expect(order[0], "the movie starts with no objects").toBe("0000");
+        expect(order, "the second keyframe's objects were seen while the movie played").toContain("1110");
+        expect(
+            order.every(stage => ["0000", "1110", "1111"].includes(stage)),
+            `the objects of a keyframe arrive together (${order.join(" ")})`
+        ).toBe(true);
+        expect(
+            seen.every(sample => sample.drafts === 1),
+            "the draft is left alone"
+        ).toBe(true);
+
+        await expect(page.getByText("Played", { exact: true })).toBeVisible({ timeout: 20_000 });
+        objects = await objectsNow();
+        expect([objects.vectors, objects.annotations, objects.objects, objects.hiddenVectors, objects.drafts]).toEqual([1, 1, 1, 1, 1]);
+        await expect.poll(async () => (await objectsNow()).drawnVectors, "the movie ends with the vector hidden").toBe(0);
+        expect((await objectsNow()).drawnObjects, "and the sphere drawn").toBeGreaterThan(0);
+
+        // Export: every frame is drawn with the objects of the keyframe in force, none a frame late
+        const canEncode = await page.evaluate(async () => {
+            const encoder = (window as any).VideoEncoder;
+            if (!encoder) return false;
+            try {
+                return (
+                    (await encoder.isConfigSupported({ codec: "avc1.640028", width: 320, height: 240, bitrate: 1e6, framerate: 10 }))
+                        .supported === true
+                );
+            } catch {
+                return false;
+            }
+        });
+        if (canEncode) {
+            await page.evaluate(async targetId => {
+                const host = document.getElementById(targetId) as any;
+                const instance = await host.getMoorhenInstance();
+                instance.dispatch({ type: "movie/updateMovieOutput", payload: { width: 320, height: 240, fps: 10 } });
+                // The third keyframe held for a second, so that it is reached inside the movie
+                instance.dispatch({ type: "movie/updateMotion", payload: { index: 2, motion: { kind: "hold" } } });
+                instance.dispatch({ type: "movie/updateSegment", payload: { index: 2, change: { seconds: 1 } } });
+                // What is drawn when each frame of the file is taken off the canvas
+                const frames: { vectors: number; hidden: number; objects: number; drawnVectors: boolean; drawnObjects: number }[] = [];
+                (window as any).__frames = frames;
+                const VideoFrameClass = (window as any).VideoFrame;
+                (window as any).VideoFrame = new Proxy(VideoFrameClass, {
+                    construct(target, args) {
+                        const state = instance.store.getState();
+                        const drawn = (window as any).__drawnOf(state);
+                        frames.push({
+                            vectors: state.vectors.vectorsList.length,
+                            hidden: state.vectors.vectorsList.filter((vector: any) => vector.visible === false).length,
+                            objects: state.threeDObjects.objects.length,
+                            drawnVectors: drawn("vectors") > 0,
+                            drawnObjects: drawn("3D objects"),
+                        });
+                        return new target(...args);
+                    },
+                });
+            }, moorhen.elementId);
+
+            await page.getByRole("button", { name: "Export MP4…" }).click();
+            await expect(page.getByText(/50 frames, 320x240.*rendered in/)).toBeVisible({ timeout: 120_000 });
+
+            const frames: { vectors: number; hidden: number; objects: number; drawnVectors: boolean; drawnObjects: number }[] =
+                await page.evaluate(() => (window as any).__frames);
+            // The encoder may make more than one VideoFrame of a picture: a whole number of them per frame
+            expect(frames.length).toBeGreaterThanOrEqual(50);
+            expect(frames.length % 50, "the same number of pictures taken for every frame of the file").toBe(0);
+            const late = frames.filter(frame => frame.drawnVectors !== frame.vectors - frame.hidden > 0);
+            expect(late, "no frame is drawn with the vector of another keyframe").toEqual([]);
+            // The draft alone, then the draft and the keyframe's sphere: more to draw, and at the same frame as the store
+            const draftOnly = frames.filter(frame => frame.objects === 1).map(frame => frame.drawnObjects);
+            const withSphere = frames.filter(frame => frame.objects === 2).map(frame => frame.drawnObjects);
+            expect(draftOnly.length, "the first keyframe's frames").toBeGreaterThan(0);
+            expect(withSphere.length, "the later keyframes' frames").toBeGreaterThan(0);
+            expect(new Set(draftOnly).size, "the same shapes on every frame of the first keyframe").toBe(1);
+            expect(new Set(withSphere).size, "the same shapes on every frame after it").toBe(1);
+            expect(withSphere[0]).toBeGreaterThan(draftOnly[0]);
+            const cuts = frames
+                .map(frame => `${frame.vectors}${frame.hidden}`)
+                .filter((stage, index, all) => index === 0 || stage !== all[index - 1]);
+            expect(cuts, "the file has both cuts: the vector arriving, then hidden").toEqual(["00", "10", "11"]);
+        }
+
+        // The keyframes kept no draft
+        const draftsInLooks = await page.evaluate(async targetId => {
+            const host = document.getElementById(targetId) as any;
+            const instance = await host.getMoorhenInstance();
+            return instance.store
+                .getState()
+                .movie.document.path.keyframes.flatMap((keyframe: any) => keyframe.look?.sections?.threeDObjects ?? [])
+                .filter((object: any) => object.tags?.source === "draft").length;
+        }, moorhen.elementId);
+        expect(draftsInLooks).toBe(0);
+    });
+
+    test("pauses on a keyframe: arrives, stays with the keyframe's look, and goes on", async ({ page }) => {
+        test.setTimeout(240_000);
+
+        const moorhen = await startAndGetInstance(page);
+        await moorhen.loadFiles([{ url: "/tests/test_data/5a3h.pdb", filename: "5a3h.pdb" }]);
+
+        const canEncode = await page.evaluate(async targetId => {
+            const host = document.getElementById(targetId) as any;
+            const instance = await host.getMoorhenInstance();
+            const molecule = instance.getMoleculeList()[0];
+            instance.userScene.takeSnapshot("Plain");
+            await instance.representation.create(molecule.uniqueId, { representationStyle: "VdwSpheres", cid: "//A/10-20" });
+            instance.dispatch({ type: "sceneSettings/setDoShadow", payload: true });
+            instance.dispatch({ type: "sceneSettings/setZoom", payload: instance.store.getState().sceneSettings.zoom * 0.5 });
+            instance.userScene.takeSnapshot("Spheres");
+            instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
+            instance.dispatch({ type: "movie/updateMovieOutput", payload: { width: 320, height: 240, fps: 10 } });
+            const encoder = (window as any).VideoEncoder;
+            if (!encoder) return false;
+            try {
+                return (
+                    (await encoder.isConfigSupported({ codec: "avc1.640028", width: 320, height: 240, bitrate: 1e6, framerate: 10 }))
+                        .supported === true
+                );
+            } catch {
+                return false;
+            }
+        }, moorhen.elementId);
+
+        // Plain, Spheres (closer), Plain: one second each way
+        const fromSnapshot = page.getByLabel("Add keyframe from snapshot");
+        for (const [count, label] of [
+            [1, "Plain"],
+            [2, "Spheres"],
+            [3, "Plain"],
+        ] as const) {
+            await fromSnapshot.selectOption({ label });
+            await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual(Array(count).fill(true));
+        }
+        await page.evaluate(async targetId => {
+            const host = document.getElementById(targetId) as any;
+            const instance = await host.getMoorhenInstance();
+            instance.dispatch({ type: "movie/updateSegment", payload: { index: 0, change: { seconds: 1 } } });
+            instance.dispatch({ type: "movie/updateSegment", payload: { index: 1, change: { seconds: 1 } } });
+        }, moorhen.elementId);
+        await expect(page.getByText(/3 keyframes · 2\.0s · 20 frames/)).toBeVisible();
+
+        // A second on the middle keyframe, from its row: the movie is that much longer
+        const pauses = page.getByLabel("Pause", { exact: true });
+        await expect(pauses).toHaveCount(3);
+        await pauses.nth(1).fill("1");
+        await pauses.nth(1).press("Enter");
+        await expect(page.getByText(/3 keyframes · 3\.0s · 30 frames/)).toBeVisible();
+        const document = await page.evaluate(async targetId => {
+            const host = document.getElementById(targetId) as any;
+            const instance = await host.getMoorhenInstance();
+            const path = instance.store.getState().movie.document.path;
+            return { pauses: path.keyframes.map((keyframe: any) => keyframe.pause ?? 0), keyframes: path.keyframes.length };
+        }, moorhen.elementId);
+        expect(document, "no keyframe was added to pause").toEqual({ pauses: [0, 1, 0], keyframes: 3 });
+        if (process.env.MOORHEN_E2E_SHOT) await page.screenshot({ path: process.env.MOORHEN_E2E_SHOT });
+
+        // "to all", offered beside the one pause there is, puts it on every keyframe; zero takes one away
+        await expect(page.getByRole("button", { name: "to all", exact: true })).toHaveCount(1);
+        await page.getByRole("button", { name: "to all", exact: true }).click();
+        await expect(page.getByRole("button", { name: "to all", exact: true })).toHaveCount(0);
+        await expect(page.getByText(/3 keyframes · 5\.0s · 50 frames/)).toBeVisible();
+        await pauses.nth(0).fill("0");
+        await pauses.nth(0).press("Enter");
+        await pauses.nth(2).fill("0");
+        await pauses.nth(2).press("Enter");
+        await expect(page.getByText(/3 keyframes · 3\.0s · 30 frames/)).toBeVisible();
+
+        test.skip(!canEncode, "this browser has no H.264 encoder (WebCodecs)");
+
+        // Export, and what each frame of the file is taken with
+        await page.evaluate(async targetId => {
+            const host = document.getElementById(targetId) as any;
+            const instance = await host.getMoorhenInstance();
+            const molecule = instance.getMoleculeList()[0];
+            const gl = instance.getVideoRecorderRef().current.glRef.current;
+            const frames: { zoom: number; shadows: boolean; fade: number }[] = [];
+            (window as any).__frames = frames;
+            const VideoFrameClass = (window as any).VideoFrame;
+            let last = "";
+            (window as any).VideoFrame = new Proxy(VideoFrameClass, {
+                construct(target, args) {
+                    const spheres = instance.representation.getList(molecule.uniqueId).find((rep: any) => rep.style === "VdwSpheres");
+                    const frame = {
+                        zoom: gl.cameraController.state.zoom,
+                        shadows: instance.store.getState().sceneSettings.doShadow,
+                        fade: spheres?.fade ?? -1,
+                    };
+                    // The encoder may make more than one VideoFrame of a picture
+                    const timestamp = String(args[1]?.timestamp);
+                    if (timestamp !== last) frames.push(frame);
+                    last = timestamp;
+                    return new target(...args);
+                },
+            });
+        }, moorhen.elementId);
+
+        await page.getByRole("button", { name: "Export MP4…" }).click();
+        await expect(page.getByText(/30 frames, 320x240.*rendered in/)).toBeVisible({ timeout: 120_000 });
+
+        const frames: { zoom: number; shadows: boolean; fade: number }[] = await page.evaluate(() => (window as any).__frames);
+        expect(frames.length).toBe(30);
+        const [going, paused, leaving] = [frames.slice(0, 10), frames.slice(10, 20), frames.slice(20, 30)];
+        // On the way: zooming in, the spheres fading in, the shadows not yet cut to
+        expect(going.every(frame => !frame.shadows)).toBe(true);
+        expect(going[9].fade).toBeGreaterThan(going[1].fade);
+        expect(going[9].fade).toBeLessThan(1);
+        // Paused: ten frames that are the keyframe - still, the spheres solid, its shadows on
+        expect(new Set(paused.map(frame => frame.zoom)).size, "the camera does not move during the pause").toBe(1);
+        expect(paused.every(frame => frame.shadows && frame.fade === 1)).toBe(true);
+        expect(paused[0].zoom).toBeLessThan(going[0].zoom);
+        // And on: leaving from the first frame after the pause
+        expect(leaving[1].zoom).toBeGreaterThan(paused[9].zoom);
+        expect(leaving[9].fade).toBeLessThan(1);
+        expect(leaving[9].zoom).toBeGreaterThan(leaving[1].zoom);
+    });
+
+    test("fades a map's representations between keyframes: a mesh into a surface, then out", async ({ page }) => {
+        test.setTimeout(300_000);
+
+        const moorhen = await startAndGetInstance(page);
+        await moorhen.loadFiles([{ url: "/tests/test_data/session/map-display.pb", filename: "map-display.pb" }]);
+
+        type MapState = {
+            /** The representations of the map, in the store's order: style, shown, its record's fade, the fade drawn, buffers */
+            representations: {
+                id: string;
+                style: string;
+                visible: boolean;
+                recordFade: number;
+                fade: number;
+                buffers: number;
+                bufferFades: number[];
+            }[];
+            playing: boolean;
+        };
+        const mapState = (): Promise<MapState> =>
+            page.evaluate(async targetId => {
+                const host = document.getElementById(targetId) as any;
+                const instance = await host.getMoorhenInstance();
+                const state = instance.store.getState();
+                const map = state.maps.find((item: any) => item.name === "map-1 ");
+                const records = Object.values(state.mapRepresentations.representations).filter(
+                    (record: any) => record.mapUid === map?.uniqueId
+                );
+                return {
+                    representations: records.map((record: any) => {
+                        const drawn = instance.mapDisplay.getRepresentation(record.id);
+                        return {
+                            id: record.id,
+                            style: record.style,
+                            visible: record.visible,
+                            recordFade: record.fade ?? 1,
+                            fade: drawn?.fade ?? -1,
+                            buffers: drawn?.displayBuffers.length ?? 0,
+                            bufferFades: (drawn?.displayBuffers ?? []).map((buffer: any) => buffer.alphaMultiplier ?? 1),
+                        };
+                    }),
+                    playing: state.movie.isPlaying,
+                };
+            }, moorhen.elementId);
+        const byStyle = (state: MapState, style: string) => state.representations.find(representation => representation.style === style);
+
+        await expect.poll(async () => (await mapState()).representations.length, { timeout: 120_000 }).toBe(1);
+
+        // Three snapshots of one map: a mesh, a surface at twice the level, and no map. Nothing else drawn, on black,
+        // so that how much of the picture is lit says how much of the map is seen.
+        const level = await page.evaluate(async targetId => {
+            const host = document.getElementById(targetId) as any;
+            const instance = await host.getMoorhenInstance();
+            const { setMapRepresentation } = await import("/src/store/mapRepresentationsSlice.ts");
+            const state = instance.store.getState();
+            const map = state.maps.find((item: any) => item.name === "map-1 ");
+            let mine: any = null;
+            for (const record of Object.values(state.mapRepresentations.representations) as any[]) {
+                if (record.mapUid === map.uniqueId && !mine) mine = record;
+                else instance.dispatch(setMapRepresentation({ id: record.id, changes: { visible: false } }));
+            }
+            for (const molecule of instance.getMoleculeList()) {
+                for (const representation of instance.representation.getList(molecule.uniqueId)) representation.hide();
+            }
+            instance.dispatch({ type: "sceneSettings/setBackgroundColor", payload: [0, 0, 0, 1] });
+            (window as any).__mapRecord = mine.id;
+            instance.dispatch(
+                setMapRepresentation({ id: mine.id, changes: { visible: true, style: "lines", alpha: { lines: 1, solid: 1 } } })
+            );
+            return mine.contourLevel as number;
+        }, moorhen.elementId);
+        await expect.poll(async () => (await mapState()).representations[0].buffers, { timeout: 60_000 }).toBeGreaterThan(0);
+        const snapshotAs = (name: string, changes: Record<string, unknown> | null) =>
+            page.evaluate(
+                async ([targetId, name, changes]) => {
+                    const host = document.getElementById(targetId as string) as any;
+                    const instance = await host.getMoorhenInstance();
+                    const { setMapRepresentation } = await import("/src/store/mapRepresentationsSlice.ts");
+                    if (changes) instance.dispatch(setMapRepresentation({ id: (window as any).__mapRecord, changes }));
+                    instance.userScene.takeSnapshot(name);
+                },
+                [moorhen.elementId, name, changes] as const
+            );
+        await snapshotAs("Mesh", null);
+        await snapshotAs("Surface", { style: "solid", contourLevel: level * 2 });
+        await snapshotAs("No map", { visible: false });
         await page.evaluate(async targetId => {
             const host = document.getElementById(targetId) as any;
             const instance = await host.getMoorhenInstance();
             instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
+            instance.dispatch({ type: "movie/updateMovieOutput", payload: { width: 320, height: 240, fps: 10 } });
         }, moorhen.elementId);
 
-        // Two keyframes captured from the view: the movie scene is a copy of the scene shown
-        const addKeyframe = page.getByRole("button", { name: "Add keyframe", exact: true });
-        await addKeyframe.click();
-        await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(1);
-        await addKeyframe.click();
+        const fromSnapshot = page.getByLabel("Add keyframe from snapshot");
+        for (const [count, label] of [
+            [1, "Mesh"],
+            [2, "Surface"],
+            [3, "No map"],
+        ] as const) {
+            await fromSnapshot.selectOption({ label });
+            await expect
+                .poll(async () => (await movieState(page, moorhen.elementId)).thumbnails, { timeout: 60_000 })
+                .toEqual(Array(count).fill(true));
+        }
+
+        // The last keyframe is shown, alone: the map's one representation, as that snapshot has it - hidden
+        await expect
+            .poll(async () => (await mapState()).representations.map(representation => [representation.style, representation.visible]), {
+                timeout: 60_000,
+            })
+            .toEqual([["solid", false]]);
+
+        // How much of the picture is lit, drawn now
+        const lit = () =>
+            page.evaluate(async targetId => {
+                const host = document.getElementById(targetId) as any;
+                const instance = await host.getMoorhenInstance();
+                const gl = instance.getVideoRecorderRef().current.glRef.current;
+                gl.drawScene();
+                const source = gl.gl.canvas as HTMLCanvasElement;
+                const copy = document.createElement("canvas");
+                copy.width = source.width;
+                copy.height = source.height;
+                const context = copy.getContext("2d")!;
+                context.drawImage(source, 0, 0);
+                const pixels = context.getImageData(0, 0, copy.width, copy.height).data;
+                let sum = 0;
+                for (let i = 0; i < pixels.length; i += 4) sum += pixels[i] + pixels[i + 1] + pixels[i + 2];
+                return sum / (copy.width * copy.height);
+            }, moorhen.elementId);
+        /** Fade the one representation shown, as a movie does */
+        const setFade = (fade: number) =>
+            page.evaluate(
+                async ([targetId, fade]) => {
+                    const host = document.getElementById(targetId as string) as any;
+                    const instance = await host.getMoorhenInstance();
+                    const state = instance.store.getState();
+                    const map = state.maps.find((item: any) => item.name === "map-1 ");
+                    const record: any = Object.values(state.mapRepresentations.representations).find(
+                        (item: any) => item.mapUid === map.uniqueId
+                    );
+                    instance.mapDisplay.getRepresentation(record.id).setFade(fade);
+                },
+                [moorhen.elementId, fade] as const
+            );
+        const nothing = await lit();
+
+        // Each keyframe shown alone has the one representation it shows, and nothing of the others. Its fade is
+        // seen, for the mesh (drawn as lines) as for the surface: the more faded, the less is lit. Not in
+        // proportion - what is see-through shows what is behind it - but each step by a clear margin.
+        for (const [keyframe, style, name] of [
+            [2, "solid", "surface"],
+            [1, "lines", "mesh"],
+        ] as const) {
+            await page.getByText(`Keyframe ${keyframe}`, { exact: true }).click();
+            await expect
+                .poll(async () =>
+                    (await mapState()).representations.map(representation => [
+                        representation.style,
+                        representation.visible,
+                        representation.fade,
+                        representation.buffers > 0,
+                    ])
+                )
+                .toEqual([[style, true, 1, true]]);
+            // Once the keyframe's contour is the one drawn: the picture has stopped changing
+            let last = -1;
+            await expect
+                .poll(
+                    async () => {
+                        const now = await lit();
+                        const steady = now === last && now - nothing > 0.5;
+                        last = now;
+                        return steady;
+                    },
+                    { timeout: 60_000 }
+                )
+                .toBe(true);
+            const seenAt: number[] = [];
+            for (const fade of [1, 0.5, 0.2]) {
+                await setFade(fade);
+                seenAt.push((await lit()) - nothing);
+            }
+            const [solid, half, faint] = seenAt;
+            expect(solid, `the ${name} is seen`).toBeGreaterThan(0.5);
+            expect(half, `the ${name} half faded is fainter`).toBeLessThan(solid * 0.95);
+            expect(faint, `the ${name} at a fifth is fainter still`).toBeLessThan(half * 0.9);
+            expect(faint, `and still seen`).toBeGreaterThan(solid * 0.05);
+        }
+
+        // A fade left on the screen is the scene's, as any change made there: kept over leaving the movie scene
+        // and coming back. Showing the keyframe again puts the keyframe back, solid.
+        const kept = await page.evaluate(async targetId => {
+            const host = document.getElementById(targetId) as any;
+            const instance = await host.getMoorhenInstance();
+            const other =
+                instance.store.getState().userScenes.scenes.find((scene: any) => scene.id !== "movie" && !scene.snapshot)?.id ?? "default";
+            const left = await instance.userScene.select(other);
+            const back = await instance.userScene.select("movie");
+            return { left, back };
+        }, moorhen.elementId);
+        expect(kept).toEqual({ left: true, back: true });
+        await expect
+            .poll(async () => (await mapState()).representations.map(representation => [representation.style, representation.fade]))
+            .toEqual([["lines", 0.2]]);
+        await page.getByText("Keyframe 1", { exact: true }).click();
+        await expect.poll(async () => (await mapState()).representations.map(representation => representation.fade)).toEqual([1]);
+        let state = await mapState();
+        expect(state.representations.map(representation => representation.recordFade)).toEqual([1]);
+
+        // Play, a second and a half each way: the mesh fades into the surface, the surface out. On the stage,
+        // built for it, the map has both representations, contoured all along.
+        await page.evaluate(async targetId => {
+            const host = document.getElementById(targetId) as any;
+            const instance = await host.getMoorhenInstance();
+            instance.dispatch({ type: "movie/updateSegment", payload: { index: 0, change: { seconds: 1.5 } } });
+            instance.dispatch({ type: "movie/updateSegment", payload: { index: 1, change: { seconds: 1.5 } } });
+        }, moorhen.elementId);
+        await page.getByRole("button", { name: "Play", exact: true }).click();
+        await expect.poll(async () => (await mapState()).playing, { timeout: 30_000 }).toBe(true);
+        const seen: MapState[] = [];
+        for (let i = 0; i < 80; i++) {
+            const sample = await mapState();
+            if (!sample.playing) break;
+            seen.push(sample);
+            await page.waitForTimeout(50);
+        }
+        expect(
+            seen.every(sample => sample.representations.map(representation => representation.style).join() === "lines,solid"),
+            "the stage has the mesh and the surface all along"
+        ).toBe(true);
+        expect(
+            seen.every(sample => sample.representations.every(representation => representation.id.startsWith("movie-stage-map-"))),
+            "as its own representations"
+        ).toBe(true);
+        expect(new Set(seen.map(sample => sample.representations.map(representation => representation.id).join())).size).toBe(1);
+        const fadesSeen = seen.map(sample => sample.representations.map(representation => representation.fade));
+        const crossFading = fadesSeen.filter(([mesh, surface]) => mesh > 0.05 && mesh < 0.95 && surface > 0.05 && surface < 0.95);
+        expect(crossFading.length, "the mesh and the surface were both part faded at once").toBeGreaterThan(0);
+        expect(
+            fadesSeen.some(([mesh, surface]) => mesh === 0 && surface > 0.05 && surface < 0.95),
+            "then the surface faded out alone"
+        ).toBe(true);
+        expect(
+            seen.every(sample =>
+                sample.representations.every(representation => representation.bufferFades.every(fade => fade === representation.fade))
+            ),
+            "the buffers drawn are as faded as their representation"
+        ).toBe(true);
+
+        // The movie ended on its last keyframe, which is shown alone again: the map's one representation, hidden
+        await expect(page.getByText("Played", { exact: true })).toBeVisible({ timeout: 20_000 });
+        state = await mapState();
+        expect(state.representations.map(representation => [representation.style, representation.visible])).toEqual([["solid", false]]);
+        expect(state.representations[0].id.startsWith("movie-stage-map-")).toBe(false);
+        expect((await lit()) - nothing).toBeLessThan(0.01);
+    });
+
+    test("a movie made before keyframes held looks plays as before, and keeps its scene when it gets a snapshot keyframe", async ({
+        page,
+    }) => {
+        test.setTimeout(240_000);
+
+        const moorhen = await startAndGetInstance(page);
+        await moorhen.loadFiles([{ url: "/tests/test_data/5a3h.pdb", filename: "5a3h.pdb" }]);
+
+        // As an older session has it: a movie scene, and two keyframes that are views only
+        await page.evaluate(async targetId => {
+            const host = document.getElementById(targetId) as any;
+            const instance = await host.getMoorhenInstance();
+            instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
+            await instance.userScene.createMovieScene("Movie: test");
+            const camera = instance.getVideoRecorderRef().current.glRef.current.cameraController.state;
+            const view = (zoom: number) => ({
+                quat: [...camera.quat],
+                origin: [...camera.origin],
+                zoom,
+                clipFront: camera.clipFront,
+                clipBack: camera.clipBack,
+                fogFront: camera.fogFront,
+                fogBack: camera.fogBack,
+            });
+            instance.dispatch({ type: "movie/appendKeyframe", payload: view(camera.zoom) });
+            instance.dispatch({ type: "movie/appendKeyframe", payload: view(camera.zoom * 0.8) });
+            instance.dispatch({ type: "movie/updateSegment", payload: { index: 0, change: { seconds: 1 } } });
+        }, moorhen.elementId);
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(2);
         let state = await movieState(page, moorhen.elementId);
         expect(state.selectedScene).toBe("movie");
         expect(state.hasLooks).toEqual([false, false]);
         const sceneSize = state.stageSize;
 
+        // A keyframe added to it is a view too: the movie stays as it was made
+        await page.getByRole("button", { name: "Add keyframe", exact: true }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(3);
+        expect((await movieState(page, moorhen.elementId)).hasLooks).toEqual([false, false, false]);
+
         await page.getByRole("button", { name: "Play", exact: true }).click();
-        await expect(page.getByText("Played", { exact: true })).toBeVisible({ timeout: 20_000 });
+        await expect(page.getByText("Played", { exact: true })).toBeVisible({ timeout: 30_000 });
         state = await movieState(page, moorhen.elementId);
         expect(state.playing).toBe(false);
         expect(state.stageSize, "playing a movie without looks builds nothing").toBe(sceneSize);
 
-        // A snapshot with spheres, from another scene, added as a third keyframe
+        // A snapshot with spheres, from another scene, added as a fourth keyframe
         await page.evaluate(async targetId => {
             const host = document.getElementById(targetId) as any;
             const instance = await host.getMoorhenInstance();
@@ -259,16 +995,17 @@ test.describe("a movie with keyframes from snapshots", () => {
             instance.userScene.takeSnapshot("Spheres");
         }, moorhen.elementId);
         await page.getByLabel("Add keyframe from snapshot").selectOption({ label: "Spheres" });
-        await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(3);
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(4);
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresFade).toBe(1);
 
-        // The movie scene became the look of the first keyframe: the first two keyframes still
-        // show it, without the spheres
+        // The movie scene became the look of the first keyframe: the keyframes after it still show it, without
+        // the spheres
         state = await movieState(page, moorhen.elementId);
-        expect(state.hasLooks).toEqual([true, false, true]);
+        expect(state.hasLooks).toEqual([true, false, false, true]);
+        await expect(page.getByText("Shows what the keyframe before shows")).toHaveCount(2);
         await page.getByText("Keyframe 2", { exact: true }).click();
-        await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresFade).toBe(0);
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresCount).toBe(0);
         state = await movieState(page, moorhen.elementId);
-        expect(state.stageSize, "the stage is the movie scene plus the spheres").toBe(sceneSize + 1);
+        expect(state.stageSize, "the keyframe shows the movie scene as it was, alone").toBe(sceneSize);
     });
 });

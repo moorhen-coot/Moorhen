@@ -73,6 +73,14 @@ describe("a movie saved with its session", () => {
         expect(container.movie.path.keyframes[0].lookName).toBe("Close-up");
     });
 
+    it("keeps a keyframe's pause", async () => {
+        const movie = aMovie();
+        movie.path.keyframes[1] = { ...movie.path.keyframes[1], pause: 1.5 };
+        const container = await unpackMovie(await packed(movie, bytes(1)));
+        expect(container.movie.path.keyframes[1].pause).toBe(1.5);
+        expect("pause" in container.movie.path.keyframes[0]).toBe(false);
+    });
+
     it("writes the movie as readable text beside the session", async () => {
         // Half the reason the format is a zip: `unzip -p movie.mhm moorhen-movie.json` is a
         // debugging tool nobody has to write.

@@ -5,11 +5,11 @@ import {
     addUserScene,
     addUserSnapshot,
     addVectors,
+    applySceneSettingsSnapshot,
+    closeSnackbarByTag,
     emptyAnnotations,
     emptyObjects,
     emptyVectors,
-    applySceneSettingsSnapshot,
-    closeSnackbarByTag,
     enqueueSnackbar,
     removeCustomRepresentation,
     removeUserScene,
@@ -23,10 +23,10 @@ import {
     setUserSceneState,
     setZoom,
 } from "../store";
-import { setRequestDrawScene } from "../store/glRefSlice";
-import { setMoleculesVisible } from "../store/moleculesSlice";
-import { replaceMapRepresentationsOfMaps } from "../store/mapRepresentationsSlice";
 import type { RootState } from "../store";
+import { setRequestDrawScene } from "../store/glRefSlice";
+import { replaceMapRepresentationsOfMaps } from "../store/mapRepresentationsSlice";
+import { setMoleculesVisible } from "../store/moleculesSlice";
 import {
     type SceneSettingsSnapshot,
     getPerSceneSettings,
@@ -42,15 +42,17 @@ import {
     type UserSceneState,
     drawnJson,
     drawnKey,
+    drawnShapeKey,
     emptyContent,
+    ownOpacity,
     readSceneList,
     toFileEntry,
 } from "../store/userSceneFormat";
 import {
     BUILT_IN_SCENE_IDS,
     type BuiltInSceneId,
-    type UserScene,
     MOVIE_SCENE_ID,
+    type UserScene,
     builtInSceneDefaults,
     isBuiltInScene,
     sceneShown,
@@ -59,8 +61,9 @@ import {
 import { ColourRule, type ColourRuleData } from "../utils/MoorhenColourRule";
 import type { MoorhenMolecule } from "../utils/MoorhenMolecule";
 import type { MoleculeRepresentation } from "../utils/Representation/MoorhenMoleculeRepresentation";
-import { drawDefaultRepresentation } from "../utils/Representation/defaultRepresentation";
 import type { RepresentationBackup } from "../utils/Representation/RepresentationBuilder";
+import { drawDefaultRepresentation } from "../utils/Representation/defaultRepresentation";
+import { mapDrawnKey } from "../utils/Representation/mapRepresentationData";
 import { isTransient } from "../utils/tags";
 // Type only: MoorhenInstance imports this module, a value import would be undefined while it loads
 import type { MoorhenInstance } from "./MoorhenInstance";
@@ -274,7 +277,10 @@ export class MoorhenUserSceneManager {
         const inputs = [state.userScenes.selectedScene === sceneId ? state.sceneSettings : findScene(state, sceneId)?.content, saved];
         const cached = this.unsavedChangesCache.get(sceneId);
         if (cached && cached.inputs.every((input, i) => input === inputs[i])) return cached.result;
-        const result = !isSamePerSceneSettings(getPerSceneSettings(this.sceneSettingsOf(sceneId, state), builtInSceneDefaults(sceneId)), saved);
+        const result = !isSamePerSceneSettings(
+            getPerSceneSettings(this.sceneSettingsOf(sceneId, state), builtInSceneDefaults(sceneId)),
+            saved
+        );
         this.unsavedChangesCache.set(sceneId, { inputs, result });
         return result;
     }
@@ -413,14 +419,14 @@ export class MoorhenUserSceneManager {
     }
 
     /**
-     * Show the stage a movie with looks plays on (utils/movieCompile.ts): the movie scene, given
-     * this content. Created if the session has none. What is drawn already is kept, as on any
-     * switch, so only what the stage lacks is built - the first time everything a look shows that
-     * the screen does not, after an edit only what the edit changed.
+     * Show the movie scene with this content: one keyframe's look, alone, when a keyframe is shown, or the stage
+     * the movie plays on (utils/movieCompile.ts) when it is played or exported. Created if the session has none.
+     * What is drawn already is kept, as on any switch, so only what the content lacks is built and what it does
+     * not have is removed.
      *
-     * **Internal use only.** Called by the movie panel before it shows a keyframe, plays or exports.
+     * **Internal use only.** Called by the movie panel to show a keyframe, and before it plays or exports.
      * @private
-     * @param content - The stage, as it is at the keyframe to show (`stageAt`).
+     * @param content - A keyframe's look (`lookAt`), or the stage as it is at a keyframe (`stageAt`).
      * @param name - Display name of the movie scene, if it has to be created.
      * @returns False if it could not be shown (a switch running or a movie playing).
      */
@@ -453,17 +459,31 @@ export class MoorhenUserSceneManager {
     }
 
     /**
+     * What is shown now, as a scene's content, without a camera: what a movie keyframe keeps as its look.
+     *
+     * **Internal use only.** Called by the movie panel when a keyframe is added or updated from the screen.
+     * @private
+     */
+    public shownContent(): SceneContent {
+        return this.capture();
+    }
+
+    /**
      * Whether what is shown is this stage: the movie scene, with every one of the stage's
      * representations drawn as the stage has it (apart from how faded). False after the user
      * changed or removed one, or left the scene: the stage is then shown again.
      *
      * **Internal use only.**
      * @private
+     * @param exactly - And nothing else: no other representation of a molecule or of a map, and each shown or
+     *     hidden as the content has it. For a keyframe's look, which is shown alone; the stage of a movie may
+     *     have more on screen than it asks for.
      */
-    public isMovieStageShown(stage: SceneContent): boolean {
+    public isMovieStageShown(stage: SceneContent, exactly: boolean = false): boolean {
         if (this.selected !== MOVIE_SCENE_ID || this.isChanging) return false;
         const rules = new Map<string, ColourRuleData[] | null>();
         const shown = new Map<string, string>();
+        const visible = new Map<string, boolean>();
         for (const molecule of this.instance.getMoleculeList()) {
             const shownRules = colourRulesData(molecule);
             // Coot's own colours, or a molecule the stage does not mention: whatever the molecule has
@@ -473,11 +493,37 @@ export class MoorhenUserSceneManager {
             rules.set(molecule.uniqueId, stageRules);
             for (const representation of this.instance.representation.getList(molecule.uniqueId)) {
                 shown.set(representation.uniqueId, drawnKey(molecule.uniqueId, representation.backup(), stageRules));
+                visible.set(representation.uniqueId, representation.visible);
             }
         }
-        return stage.sections.representations
-            .filter(({ moleculeUniqueId }) => rules.has(moleculeUniqueId))
-            .every(({ moleculeUniqueId, params }) => shown.get(params.uniqueId) === drawnKey(moleculeUniqueId, params, rules.get(moleculeUniqueId)));
+        const wanted = stage.sections.representations.filter(({ moleculeUniqueId }) => rules.has(moleculeUniqueId));
+        const representationsShown = wanted.every(
+            ({ moleculeUniqueId, params }) => shown.get(params.uniqueId) === drawnKey(moleculeUniqueId, params, rules.get(moleculeUniqueId))
+        );
+        if (!representationsShown) return false;
+        if (
+            exactly &&
+            (shown.size !== wanted.length || wanted.some(({ params }) => visible.get(params.uniqueId) !== (params.visible ?? true)))
+        ) {
+            return false;
+        }
+        // The stage's map representations, of the maps loaded: drawing what the stage has them draw. Whether a 2D
+        // slice is shown changes from keyframe to keyframe, and how faded the others are: neither is the stage's.
+        const mapRecords = this.instance.store.getState().mapRepresentations.representations;
+        const loadedMaps = new Set(this.instance.getMapList().map(map => map.uniqueId));
+        const wantedMaps = (stage.sections.maps ?? []).filter(record => loadedMaps.has(record.mapUid));
+        // A look saved before maps were in scenes says nothing about them: whatever is drawn is its maps
+        if (
+            exactly &&
+            stage.sections.maps &&
+            Object.values(mapRecords).filter(record => loadedMaps.has(record.mapUid)).length !== wantedMaps.length
+        ) {
+            return false;
+        }
+        return wantedMaps.every(record => {
+            const drawn = mapRecords[record.id];
+            return !!drawn && mapDrawnKey(drawn) === mapDrawnKey(record) && (record.style === "slice" || drawn.visible === record.visible);
+        });
     }
 
     /**
@@ -491,8 +537,9 @@ export class MoorhenUserSceneManager {
      *
      * **Internal use only.**
      * @private
-     * @param look - The look in force at the keyframe, or null to leave settings and lists as they are.
-     * @param fades - How solid each representation is, by id. One not mentioned is left as it is.
+     * @param look - The look in force at the keyframe, as the movie's compile gives it (the stage's map
+     *     representations as faded as the keyframe has them), or null to leave settings and lists as they are.
+     * @param fades - How solid each molecule representation is, by id. One not mentioned is left as it is.
      */
     public applyMovieLook(look: SceneContent | null, fades: Record<string, number> = {}): void {
         for (const molecule of this.instance.getMoleculeList()) {
@@ -587,7 +634,8 @@ export class MoorhenUserSceneManager {
         if (!this.canChange || isSnapshot(sceneId) || !this.find(sceneId)) return false;
         let sceneSettings: SceneSettingsSnapshot = {};
         if (isBuiltInScene(sceneId)) {
-            sceneSettings = to === "saved" ? this.instance.store.getState().userScenes.savedSceneSettings[sceneId] : builtInSceneDefaults(sceneId);
+            sceneSettings =
+                to === "saved" ? this.instance.store.getState().userScenes.savedSceneSettings[sceneId] : builtInSceneDefaults(sceneId);
         } else if (to === "saved") {
             return false;
         }
@@ -757,10 +805,12 @@ export class MoorhenUserSceneManager {
         // The map representation records (map-display.md), of the maps loaded now
         const maps = this.instance.getMapList();
         content.objects.maps = Object.fromEntries(maps.map(map => [map.uniqueId, map.name]));
+        // As faded as they are drawn: a movie fades the representation and not its record (MapRepresentation.setFade)
+        const mapDisplay = this.instance.mapDisplay;
         content.sections.maps = structuredClone(
-            Object.values(this.instance.store.getState().mapRepresentations.representations).filter(record =>
-                Object.hasOwn(content.objects.maps, record.mapUid)
-            )
+            Object.values(this.instance.store.getState().mapRepresentations.representations)
+                .filter(record => Object.hasOwn(content.objects.maps, record.mapUid))
+                .map(record => mapDisplay?.withLiveFade(record) ?? record)
         );
         content.sections.moleculeDefaults = {};
         for (const molecule of this.instance.getMoleculeList()) {
@@ -805,6 +855,23 @@ export class MoorhenUserSceneManager {
                 params,
                 kept: shown.get(drawnKey(moleculeUniqueId, params, sceneRules(moleculeUniqueId)))?.shift(),
             }));
+        // The same thing at another opacity is kept too, and given the scene's opacity below: setting it builds
+        // nothing (a movie's stage draws a representation as solid as its most solid keyframe has it, and showing
+        // one of the others must not rebuild it)
+        const leftByShape = new Map<string, MoleculeRepresentation[]>();
+        for (const molecule of this.instance.getMoleculeList()) {
+            const left = new Set([...shown.values()].flat());
+            for (const representation of this.instance.representation.getList(molecule.uniqueId)) {
+                if (!left.has(representation)) continue;
+                const shape = drawnShapeKey(molecule.uniqueId, representation.backup(), shownRules.get(molecule.uniqueId));
+                leftByShape.set(shape, [...(leftByShape.get(shape) ?? []), representation]);
+            }
+        }
+        for (const item of wanted) {
+            if (item.kept) continue;
+            item.kept = leftByShape.get(drawnShapeKey(item.moleculeUniqueId, item.params, sceneRules(item.moleculeUniqueId)))?.shift();
+            if (item.kept) shown.forEach(same => same.includes(item.kept) && same.splice(same.indexOf(item.kept), 1));
+        }
         // Deleted by id: before the kept ones take theirs, which a deleted one may still hold
         for (const representation of [...shown.values()].flat()) {
             await this.instance.representation.delete(representation.uniqueId);
@@ -832,8 +899,13 @@ export class MoorhenUserSceneManager {
         this.showMaps(content);
         for (const { moleculeUniqueId, params, kept } of wanted) {
             if (kept) {
-                // As a rebuilt one: faded as the scene has it (solid unless it says otherwise), shown or
-                // hidden as create() does (both default to shown)
+                // As a rebuilt one: with the scene's opacity (one kept for its shape may have another), faded as
+                // the scene has it (solid unless it says otherwise), shown or hidden as create() does (both
+                // default to shown)
+                if (kept.nonCustomOpacity !== ownOpacity(params)) kept.setNonCustomOpacity(ownOpacity(params));
+                if (kept.viewDependentTransparency !== !!params.viewDependentTransparency) {
+                    kept.setViewDependentTransparency(!!params.viewDependentTransparency);
+                }
                 kept.setFade(params.fade ?? 1);
                 const visible = params.visible ?? true;
                 kept.interfaceOption.visible = params.interfaceVisible ?? true;
@@ -910,7 +982,8 @@ export class MoorhenUserSceneManager {
             [...structuredClone(sceneObjects), ...transient].forEach(object => this.instance.dispatch(addObject(object)));
             // The selected shape (its handles) may not be in this scene
             const selected = generalStates.selectedThreeDObjectId;
-            if (selected && !sceneObjects.some(object => object.uniqueId === selected)) this.instance.dispatch(setSelectedThreeDObject(null));
+            if (selected && !sceneObjects.some(object => object.uniqueId === selected))
+                this.instance.dispatch(setSelectedThreeDObject(null));
         }
     }
 
@@ -932,9 +1005,12 @@ export class MoorhenUserSceneManager {
             mapUids.includes(record.mapUid)
         );
         const wanted = sceneRecords.filter(record => mapUids.includes(record.mapUid));
-        if (JSON.stringify(shown) === JSON.stringify(wanted)) return;
-        // Copies: the scene's are frozen in the store, the shown ones change
-        this.instance.dispatch(replaceMapRepresentationsOfMaps({ mapUids, records: structuredClone(wanted) }));
+        if (JSON.stringify(shown) !== JSON.stringify(wanted)) {
+            // Copies: the scene's are frozen in the store, the shown ones change
+            this.instance.dispatch(replaceMapRepresentationsOfMaps({ mapUids, records: structuredClone(wanted) }));
+        }
+        // As faded as the scene has them, whatever a movie left the drawn ones at
+        this.instance.mapDisplay?.fadesFromRecords();
     }
 
     /**

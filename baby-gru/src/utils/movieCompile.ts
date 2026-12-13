@@ -8,8 +8,9 @@
  *
  * So the looks are compiled, before the movie plays, into the three things a player can deal with:
  *
- *  - a STAGE: one scene holding every representation any look shows, each built once. A
- *    representation two looks draw identically is one representation on the stage;
+ *  - a STAGE: one scene holding every representation any look shows, of a molecule or of a map,
+ *    each built once. A representation two looks draw identically is one representation on the
+ *    stage;
  *  - FADES: for each keyframe, how solid each of the stage's representations is - as its look has
  *    it, or not at all if its look does not have it. Between two keyframes these are interpolated
  *    like any opacity, which is what makes an object appear instead of pop;
@@ -27,10 +28,11 @@ import { INVISIBLE_BELOW, clampFade } from "../WebGLgComponents/objectFade";
 import { slabForZoom } from "../WebGLgComponents/slab";
 import { initialState as defaultSceneSettings } from "../store/sceneSettingsSlice";
 import type { SceneSettingsSnapshot } from "../store/sceneSettingsSlice";
-import { drawnJson, drawnKey } from "../store/userSceneFormat";
+import { drawnJson, drawnShapeKey, edgeOnThickening, ownOpacity } from "../store/userSceneFormat";
 import type { MoleculeDefaults, SceneContent, SceneSections } from "../store/userSceneFormat";
 import type { ColourRuleData } from "./MoorhenColourRule";
 import type { RepresentationBackup } from "./Representation/RepresentationBuilder";
+import { type MapRepresentationData, mapDrawnKey } from "./Representation/mapRepresentationData";
 import type { Keyframe, Movie, SceneKeyframe, Vec3, Vec4 } from "./cameraPath";
 import type { MovieDocument } from "./movieDocument";
 
@@ -47,7 +49,10 @@ export interface CompiledMovie {
     stage: SceneContent | null;
     /** What the player samples: the document's path, with each keyframe's fades and quantities filled in from its look. */
     movie: Movie;
-    /** The look in force at each keyframe: its own, or the one of the keyframe before. All null without a stage. */
+    /**
+     * The look in force at each keyframe: its own, or the one of the keyframe before, with the stage's map
+     * representations as that keyframe has them in place of the look's own. All null without a stage.
+     */
     looks: (SceneContent | null)[];
     /** How solid each of the stage's representations is at each keyframe, by its id on the stage. */
     fades: Record<string, number>[];
@@ -146,6 +151,77 @@ export function keyframeFromSnapshot(content: SceneContent, name?: string): Keyf
 /** How solid a look draws one of its representations: not at all when hidden, else as faded as it was saved */
 const shownOpacity = (params: RepresentationBackup): number => ((params.visible ?? true) ? clampFade(params.fade ?? 1) : 0);
 
+/** The ids the stage gives its representations, of molecules and of maps (the latter start with the former) */
+const STAGE_ID = "movie-stage-";
+const STAGE_MAP_ID = "movie-stage-map-";
+
+/**
+ * What is on screen as a keyframe's look: a copy, without its camera.
+ *
+ * Taken while the stage is shown (a movie that could not be put back on a keyframe after playing), the screen
+ * also has what the other keyframes show, faded right out. That is the stage's, not this look's: those
+ * representations are left out, and those map representations kept hidden - a map with none at all would be
+ * given a default one.
+ * @param content - What is shown (`UserSceneManager.shownContent`), or a snapshot's content.
+ */
+export function lookOfScreen(content: SceneContent): SceneContent {
+    const { camera: _camera, ...shown } = content;
+    const look = structuredClone(shown) as SceneContent;
+    look.sections.representations = look.sections.representations.filter(
+        ({ params }) => !(params.uniqueId.startsWith(STAGE_ID) && (params.visible ?? true) && clampFade(params.fade ?? 1) < INVISIBLE_BELOW)
+    );
+    if (look.sections.maps) {
+        look.sections.maps = look.sections.maps.map(record => {
+            if (!record.id.startsWith(STAGE_MAP_ID) || !record.visible || clampFade(record.fade ?? 1) >= INVISIBLE_BELOW) return record;
+            const { fade: _fade, ...hidden } = record;
+            return { ...hidden, visible: false };
+        });
+    }
+    return look;
+}
+
+/**
+ * What a keyframe shows, to show it alone: the look in force there (`looksInForce`), with the fades set by hand
+ * on that keyframe (the sliders of a movie that had no looks) on the representations they name. Null in a movie
+ * without looks, which shows the movie scene as it stands.
+ */
+export function lookAt(keyframes: Keyframe[], index: number): SceneContent | null {
+    const at = Math.max(0, Math.min(index, keyframes.length - 1));
+    const look = looksInForce(keyframes)[at] ?? null;
+    const byHand = keyframes[at]?.opacity;
+    if (!look || !byHand || Object.keys(byHand).length === 0) return look;
+    return {
+        ...look,
+        sections: {
+            ...look.sections,
+            representations: look.sections.representations.map(representation => {
+                const fade = byHand[representation.params.uniqueId];
+                return fade === undefined
+                    ? representation
+                    : { ...representation, params: { ...representation.params, fade: clampFade(fade) } };
+            }),
+            ...(look.sections.maps && {
+                maps: look.sections.maps.map(record =>
+                    byHand[record.id] === undefined ? record : { ...record, fade: clampFade(byHand[record.id]) }
+                ),
+            }),
+        },
+    };
+}
+
+/** How solid a look has each of its molecule representations, by the id the look knows it under */
+export const lookFades = (look: SceneContent): Record<string, number> =>
+    Object.fromEntries(look.sections.representations.map(({ params }) => [params.uniqueId, clampFade(params.fade ?? 1)]));
+
+/**
+ * A keyframe that is what is on screen: the camera of `camera` (as captured from the view), and a copy of all
+ * that is shown as its look. Neither fades nor quantities of its own: both are read from the look.
+ */
+export function keyframeFromScreen(camera: Keyframe, content: SceneContent): Keyframe {
+    const { opacity: _opacity, scene: _scene, look: _look, lookName: _lookName, ...view } = camera;
+    return { ...view, look: lookOfScreen(content) };
+}
+
 /**
  * The default colour rules the stage gives each molecule: the looks' own where they agree.
  *
@@ -183,9 +259,10 @@ const staged = (
 /**
  * Compile a movie: its stage, its fades, and the path the player samples.
  *
- * Representations are matched between looks by what they draw (drawnKey), not by id: two
+ * Representations are matched between looks by what they draw (drawnShapeKey), not by id: two
  * snapshots of one scene do not reliably share ids, and a representation changed between two
- * snapshots keeps its id while drawing something else. A look that draws the same thing twice
+ * snapshots keeps its id while drawing something else. Its opacity is not part of what it draws: the
+ * same thing more see-through in the next look is the same representation, fading to that opacity. A look that draws the same thing twice
  * gets two representations on the stage.
  */
 export function compileMovie(document: MovieDocument): CompiledMovie {
@@ -200,15 +277,28 @@ export function compileMovie(document: MovieDocument): CompiledMovie {
     const representations: StageRepresentation[] = [];
     const byKey = new Map<string, StageRepresentation[]>();
     const fadesOfLook = new Map<SceneContent, Record<string, number>>();
-    // Where each look's representations went, by the id the look knows them under
-    const stageIdsOfLook = new Map<SceneContent, Map<string, string>>();
+    // Where each look's representations went, by the id the look knows them under, and how solid the look's is
+    // against the stage's (its own opacity over the stage one's): what a fade set on it by hand is multiplied by
+    const stageIdsOfLook = new Map<SceneContent, Map<string, { id: string; ratio: number }>>();
     // The fades authored by hand, keyframe by keyframe (the sliders of a movie that had no looks)
     const authored = new Set(keyframes.flatMap(keyframe => Object.keys(keyframe.opacity ?? {})));
 
+    // What each look shows, as the stage is to draw it. The same thing at another opacity is the same
+    // representation of the stage, more or less faded: two see-through copies in the same place do not
+    // cross-fade (the renderer draws one of them), and one representation whose opacity changes is what is meant.
+    type Shown = { representation: StageRepresentation; params: RepresentationBackup; opacity: number; key: string };
+    const shownIn = new Map<SceneContent, Shown[]>();
+    // Of the see-through ones of a shape, whether they thicken edge-on: a solid one, on which that does nothing,
+    // goes with them
+    const thickeningOfShape = new Map<string, boolean>();
+    const shaped: {
+        look: SceneContent;
+        representation: StageRepresentation;
+        params: RepresentationBackup;
+        opacity: number;
+        shape: string;
+    }[] = [];
     for (const look of distinct) {
-        const fades: Record<string, number> = {};
-        const stageIds = new Map<string, string>();
-        const seen = new Map<string, number>();
         for (const representation of look.sections.representations) {
             const opacity = shownOpacity(representation.params);
             // Not seen in this look: it asks nothing of the stage - unless a keyframe fades it by
@@ -216,22 +306,56 @@ export function compileMovie(document: MovieDocument): CompiledMovie {
             const fadedByHand = authored.has(representation.params.uniqueId) && (representation.params.visible ?? true);
             if (opacity < INVISIBLE_BELOW && !fadedByHand) continue;
             const params = staged(look, representation, stageRules);
+            const shape = drawnShapeKey(representation.moleculeUniqueId, params, stageRules.get(representation.moleculeUniqueId) ?? null);
+            const thickening = edgeOnThickening(params);
+            if (thickening !== null && !thickeningOfShape.has(shape)) thickeningOfShape.set(shape, thickening);
+            shaped.push({ look, representation, params, opacity, shape });
+        }
+    }
+    // How the stage draws each: as solid as the most solid any look has it - the others are that one faded - and
+    // thickening edge-on as its see-through ones do. `said` is what the looks say about its opacity, as they say
+    // it: where they all say the same the stage says so too, and a representation on screen that draws it is kept.
+    const onStage = new Map<string, { opacity: number; thickening: boolean; said: Set<string> }>();
+    for (const { look, representation, params, opacity, shape } of shaped) {
+        const thickening = edgeOnThickening(params) ?? thickeningOfShape.get(shape) ?? false;
+        const key = `${shape} ${thickening}`;
+        const drawn = onStage.get(key) ?? { opacity: 0, thickening, said: new Set<string>() };
+        drawn.opacity = Math.max(drawn.opacity, ownOpacity(params));
+        drawn.said.add(JSON.stringify([params.nonCustomOpacity, params.viewDependentTransparency]));
+        onStage.set(key, drawn);
+        shownIn.set(look, [...(shownIn.get(look) ?? []), { representation, params, opacity, key }]);
+    }
+
+    for (const look of distinct) {
+        const fades: Record<string, number> = {};
+        const stageIds = new Map<string, { id: string; ratio: number }>();
+        const seen = new Map<string, number>();
+        for (const { representation, params, opacity, key } of shownIn.get(look) ?? []) {
             const { moleculeUniqueId } = representation;
-            const key = drawnKey(moleculeUniqueId, params, stageRules.get(moleculeUniqueId) ?? null);
             const nth = seen.get(key) ?? 0;
             seen.set(key, nth + 1);
             const same = byKey.get(key) ?? [];
+            const stageDraws = onStage.get(key);
+            const solid = stageDraws.opacity;
             if (!same[nth]) {
                 const { fade: _fade, ...drawn } = params;
                 same[nth] = {
                     moleculeUniqueId,
-                    params: { ...drawn, uniqueId: `movie-stage-${representations.length + 1}`, visible: true, interfaceVisible: true },
+                    params: {
+                        ...drawn,
+                        ...(stageDraws.said.size > 1 && { nonCustomOpacity: solid, viewDependentTransparency: stageDraws.thickening }),
+                        uniqueId: `movie-stage-${representations.length + 1}`,
+                        visible: true,
+                        interfaceVisible: true,
+                    },
                 };
                 byKey.set(key, same);
                 representations.push(same[nth]);
             }
-            fades[same[nth].params.uniqueId] = opacity;
-            stageIds.set(representation.params.uniqueId, same[nth].params.uniqueId);
+            // As solid as the look has it: its own opacity, as a share of the stage one's
+            const ratio = solid > 0 ? ownOpacity(params) / solid : 1;
+            fades[same[nth].params.uniqueId] = opacity * ratio;
+            stageIds.set(representation.params.uniqueId, { id: same[nth].params.uniqueId, ratio });
         }
         fadesOfLook.set(look, fades);
         stageIdsOfLook.set(look, stageIds);
@@ -247,13 +371,14 @@ export function compileMovie(document: MovieDocument): CompiledMovie {
         [...stageRules].map(([uniqueId, colourRules]) => [uniqueId, { colourRules }])
     );
     const maps = distinct.some(look => look.objects.maps) ? Object.assign({}, ...distinct.map(look => look.objects.maps ?? {})) : undefined;
+    const mapStage = stageMaps(looks as SceneContent[], keyframes);
     const stage: SceneContent = {
         objects: {
             // Every molecule any look knows: one the stage did not know would be drawn in the default style on top
             molecules: Object.assign({}, ...distinct.map(look => look.objects.molecules)),
             ...(maps && { maps }),
         },
-        sections: { ...first.sections, representations, moleculeDefaults },
+        sections: { ...first.sections, representations, moleculeDefaults, ...(mapStage && { maps: mapStage.records }) },
     };
 
     // A fade authored by hand on one of the look's representations says how solid it is at that
@@ -263,19 +388,106 @@ export function compileMovie(document: MovieDocument): CompiledMovie {
         const stageIds = stageIdsOfLook.get(look);
         const ofKeyframe = { ...fadesOfLook.get(look) };
         for (const [id, value] of Object.entries(keyframes[index].opacity ?? {})) {
-            const stageId = stageIds.get(id);
-            if (stageId !== undefined) ofKeyframe[stageId] = clampFade(value);
+            const onStage = stageIds.get(id);
+            if (onStage !== undefined) ofKeyframe[onStage.id] = clampFade(value) * onStage.ratio;
         }
-        return ofKeyframe;
+        // And the map representations, which fade like the molecules' (stageMaps)
+        return { ...ofKeyframe, ...mapStage?.fades[index] };
     });
+    // The looks as the stage plays them: the stage's map representations in place of their own
+    const played = !mapStage
+        ? looks
+        : (looks as SceneContent[]).map((look, index) => ({
+              ...look,
+              objects: { ...look.objects, ...(maps && { maps }) },
+              sections: { ...look.sections, maps: mapStage.at[index] },
+          }));
     const compiled: Keyframe[] = keyframes.map((keyframe, index) => {
         // Neither the look nor the picture: the sampler reads neither, and they are the bulk of a keyframe
         const { look: _look, lookName: _lookName, thumbnail: _thumbnail, ...camera } = keyframe;
         return { ...camera, opacity: { ...(keyframe.opacity ?? {}), ...fades[index] }, scene: quantitiesOfLook(looks[index]) };
     });
 
-    return { stage, movie: { keyframes: compiled, segments }, looks, fades };
+    return { stage, movie: { keyframes: compiled, segments }, looks: played, fades };
 }
+
+/**
+ * The map representations of the stage: every one any look has, each once, and how each is at every keyframe.
+ *
+ * Matched between looks by what they draw (mapDrawnKey), as the molecules' are: the same map at another level,
+ * in another style or colour, is another representation of the stage, and the two cross-fade. One shown in a
+ * look is solid there (as faded as the look saved it) and at 0 in the looks that do not show it - contoured
+ * all along, so that it can fade in. One no look shows stays on the stage hidden, as the looks have it: a map
+ * left with no representation at all would be given a default one.
+ *
+ * A map's 2D slice cannot fade - the map draws it, with one set of buffers - so a slice is shown or hidden on
+ * arriving at a keyframe, as a mode is.
+ *
+ * A look saved before maps were in scenes says nothing about them: its keyframe keeps the maps of the nearest
+ * keyframe before it that does (or after it, at the start). Null when no look says anything.
+ */
+const stageMaps = (
+    looks: SceneContent[],
+    keyframes: Keyframe[]
+): { records: MapRepresentationData[]; fades: Record<string, number>[]; at: MapRepresentationData[][] } | null => {
+    if (!looks.some(look => look.sections.maps)) return null;
+    const records: MapRepresentationData[] = [];
+    const byKey = new Map<string, MapRepresentationData[]>();
+    type OfLook = { fades: Record<string, number>; slices: Set<string>; stageIds: Map<string, string> };
+    const ofLook = new Map<SceneContent, OfLook>();
+    for (const look of new Set(looks)) {
+        if (!look.sections.maps) continue;
+        const state: OfLook = { fades: {}, slices: new Set(), stageIds: new Map() };
+        const seen = new Map<string, number>();
+        for (const record of look.sections.maps) {
+            const key = mapDrawnKey(record);
+            const nth = seen.get(key) ?? 0;
+            seen.set(key, nth + 1);
+            const same = byKey.get(key) ?? [];
+            if (!same[nth]) {
+                const { fade: _fade, ...drawn } = record;
+                same[nth] = { ...structuredClone(drawn), id: `movie-stage-map-${records.length + 1}`, visible: false };
+                byKey.set(key, same);
+                records.push(same[nth]);
+            }
+            const onStage = same[nth];
+            state.stageIds.set(record.id, onStage.id);
+            if (!record.visible) continue;
+            if (record.style === "slice") {
+                state.slices.add(onStage.id);
+            } else {
+                // Contoured throughout the movie: what a keyframe does not show is faded out, not hidden
+                onStage.visible = true;
+                delete onStage.hiddenWithMap;
+                state.fades[onStage.id] = clampFade(record.fade ?? 1);
+            }
+        }
+        ofLook.set(look, state);
+    }
+    const fading = records.filter(record => record.visible);
+    // The look whose maps a keyframe has: its own, else the nearest before, else the first there is
+    const firstWithMaps = looks.find(look => ofLook.has(look));
+    let current = ofLook.get(firstWithMaps);
+    const states = looks.map(look => (current = ofLook.get(look) ?? current));
+    const fades = states.map((state, index) => {
+        const ofKeyframe: Record<string, number> = Object.fromEntries(fading.map(record => [record.id, state.fades[record.id] ?? 0]));
+        // A fade set by hand on a keyframe (the sliders of a movie that had no looks), by the id the look knows
+        for (const [id, value] of Object.entries(keyframes[index].opacity ?? {})) {
+            const stageId = state.stageIds.get(id);
+            if (stageId !== undefined && stageId in ofKeyframe) ofKeyframe[stageId] = clampFade(value);
+        }
+        return ofKeyframe;
+    });
+    const at = states.map((state, index) =>
+        records.map(record => {
+            if (record.style === "slice")
+                return state.slices.has(record.id) === record.visible ? record : { ...record, visible: state.slices.has(record.id) };
+            const fade = fades[index][record.id];
+            return fade === undefined || fade === 1 ? record : { ...record, fade };
+        })
+    );
+    return { records, fades, at };
+};
 
 /**
  * The stage as it is at one keyframe: each representation as faded as the keyframe has it, and

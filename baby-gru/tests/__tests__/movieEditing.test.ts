@@ -291,6 +291,14 @@ describe("cloning a keyframe", () => {
         expect(zooms(document)).toEqual([0, 0, 1]);
     });
 
+    it("does not copy its pause: the two would be paused on one after the other", () => {
+        const movie = movieOf(2);
+        movie.path.keyframes[0] = { ...movie.path.keyframes[0], pause: 2 };
+        const document = cloneKeyframe(movie, 0);
+        expect(document.path.keyframes[0].pause).toBe(2);
+        expect("pause" in document.path.keyframes[1]).toBe(false);
+    });
+
     it("copies the arrays rather than sharing them", () => {
         // Both keyframes are in Redux, which freezes them; a shared origin array would make
         // editing one edit the other, or throw.

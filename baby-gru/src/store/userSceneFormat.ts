@@ -1,11 +1,11 @@
 import type { ColourRuleData } from "../utils/MoorhenColourRule";
-import type { MapRepresentationData } from "../utils/Representation/mapRepresentationData";
 import type { RepresentationBackup } from "../utils/Representation/RepresentationBuilder";
+import type { MapRepresentationData } from "../utils/Representation/mapRepresentationData";
+import type { MoorhenAnnotation } from "./annotationsSlice";
 import type { SceneSettingsSnapshot } from "./sceneSettingsSlice";
 import type { ThreeDObject } from "./threeDObjectsSlice";
 import type { UserScene } from "./userScenesSlice";
 import type { MoorhenVector } from "./vectorsSlice";
-import type { MoorhenAnnotation } from "./annotationsSlice";
 
 /** Version of the scene data format saved in session files ({@link UserSceneState}) */
 export const USER_SCENE_FORMAT_VERSION = 1;
@@ -97,6 +97,42 @@ export const drawnJson = (value: unknown) => JSON.stringify(value, (key, item) =
 export const drawnKey = (moleculeUniqueId: string, params: RepresentationBackup, defaultColourRules: ColourRuleData[] | null): string =>
     `${moleculeUniqueId} ${drawnJson(params)} ${params.useDefaultColours ? drawnJson(defaultColourRules) : ""}`;
 
+/**
+ * How see-through a representation is, apart from a movie's fade: its own opacity and whether it thickens edge-on.
+ * Neither needs anything built to change (`setNonCustomOpacity`, `setViewDependentTransparency`).
+ */
+const OPACITY_FIELDS = ["nonCustomOpacity", "viewDependentTransparency"];
+
+/**
+ * What a representation draws, whatever its opacity: two representations with the same key are the same geometry
+ * in the same colours, and one becomes the other by setting its opacity - nothing is rebuilt. `drawnKey` without
+ * the opacity.
+ */
+export const drawnShapeKey = (
+    moleculeUniqueId: string,
+    params: RepresentationBackup,
+    defaultColourRules: ColourRuleData[] | null
+): string => {
+    const shape = JSON.stringify(params, (key, item) =>
+        NOT_DRAWN_FIELDS.includes(key) || OPACITY_FIELDS.includes(key) ? undefined : item
+    );
+    return `${moleculeUniqueId} ${shape} ${params.useDefaultColours ? drawnJson(defaultColourRules) : ""}`;
+};
+
+/** Below this a representation is see-through (as MoleculeRepresentation.setNonCustomOpacity has it) */
+const SEE_THROUGH_BELOW = 0.99;
+
+/** A representation's own opacity, 0-1: solid when it says nothing */
+export const ownOpacity = (params: Pick<RepresentationBackup, "nonCustomOpacity">): number =>
+    typeof params.nonCustomOpacity === "number" ? Math.max(0, Math.min(1, params.nonCustomOpacity)) : 1;
+
+/**
+ * Whether a representation thickens edge-on, where that shows: null for a solid one, on which the setting does
+ * nothing.
+ */
+export const edgeOnThickening = (params: Pick<RepresentationBackup, "nonCustomOpacity" | "viewDependentTransparency">): boolean | null =>
+    ownOpacity(params) < SEE_THROUGH_BELOW ? !!params.viewDependentTransparency : null;
+
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 const isNumberArray = (value: unknown, length: number): value is number[] =>
@@ -166,16 +202,15 @@ const readMapRecords = (value: unknown): MapRepresentationData[] =>
               .map(({ unlockedCentre, ...item }) => ({
                   ...(item as unknown as MapRepresentationData),
                   // Only while unlocked, and only a point
-                  ...(!isObject(item.originLock) && isNumberArray(unlockedCentre, 3) && { unlockedCentre: unlockedCentre as [number, number, number] }),
+                  ...(!isObject(item.originLock) &&
+                      isNumberArray(unlockedCentre, 3) && { unlockedCentre: unlockedCentre as [number, number, number] }),
                   visible: item.visible !== false,
                   alpha: { lines: 1, "lit-lines": 1, solid: 1, slice: 1, ...(item.alpha as Record<string, number>) },
                   colour: isColour(item.colour) ? (item.colour as MapRepresentationData["colour"]) : null,
                   positiveColour: isColour(item.positiveColour) ? (item.positiveColour as MapRepresentationData["colour"]) : null,
                   negativeColour: isColour(item.negativeColour) ? (item.negativeColour as MapRepresentationData["colour"]) : null,
                   colourShift:
-                      isObject(item.colourShift) &&
-                      typeof item.colourShift.lighter === "number" &&
-                      typeof item.colourShift.hue === "number"
+                      isObject(item.colourShift) && typeof item.colourShift.lighter === "number" && typeof item.colourShift.hue === "number"
                           ? { lighter: item.colourShift.lighter, hue: item.colourShift.hue }
                           : null,
                   colourByMap:
@@ -199,7 +234,9 @@ const readMapRecords = (value: unknown): MapRepresentationData[] =>
         : [];
 
 const readNames = (value: unknown): { [uniqueId: string]: string } =>
-    isObject(value) ? Object.fromEntries(Object.entries(value).filter(([, name]) => typeof name === "string")) as { [uniqueId: string]: string } : {};
+    isObject(value)
+        ? (Object.fromEntries(Object.entries(value).filter(([, name]) => typeof name === "string")) as { [uniqueId: string]: string })
+        : {};
 
 /** Read a saved entry, dropping anything malformed. Its content is undefined when it has none saved */
 export const fromFileEntry = (entry: UserSceneFileEntry): UserScene => {

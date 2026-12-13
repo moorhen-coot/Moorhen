@@ -14,6 +14,7 @@ import { MoorhenContextMenu } from "../context-menu/MoorhenContextMenu"
 import type { ActionButtonSettings } from '../context-menu/MoorhenContextMenu';
 import { useCommandCentre, useMoorhenInstance } from '../../InstanceManager';
 import { cidToSpec } from '../../utils/utils';
+import { trackRebuild } from '../../utils/bufferRebuilds';
 import { moorhen } from "../../types/moorhen";
 import { webGL } from "../../types/mgWebGL";
 import { moorhenKeyPress } from '../../utils/MoorhenKeyboardPress';
@@ -264,7 +265,8 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
             publishLabelBuffers(new Set(retiredLabels.map(buffer => buffer.uuid)))
         }
 
-        rebuildVectors()
+        // Counted while it runs: a movie export waits for it before drawing a frame (bufferRebuilds)
+        trackRebuild(store, rebuildVectors())
         return () => { superseded = true }
     }, [vectorsList, backgroundColor, glRef, store, buildDisplayBuffers, publishDisplayBuffers, publishLabelBuffers])
 
@@ -294,7 +296,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
             }
         }
 
-        rebuildThreeDObjects()
+        trackRebuild(store, rebuildThreeDObjects())
         return () => { superseded = true }
     }, [threeDObjects, glRef, store, buildDisplayBuffers, publishDisplayBuffers, publishLabelBuffers])
 
@@ -794,7 +796,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
             fill(gl.annotationsOnTopTextCanvasTexture, onTop)
             gl.drawScene()
         }
-        rebuildAnnotations()
+        trackRebuild(store, rebuildAnnotations())
         return () => { superseded = true }
     }, [annotationsList, molecules, backgroundColor, glRef, store])
 

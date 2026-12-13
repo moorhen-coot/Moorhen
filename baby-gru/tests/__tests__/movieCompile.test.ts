@@ -10,12 +10,17 @@ import { describe, expect, it } from "@jest/globals";
 import type { SceneContent } from "../../src/store/userSceneFormat";
 import type { ColourRuleData } from "../../src/utils/MoorhenColourRule";
 import type { RepresentationBackup } from "../../src/utils/Representation/RepresentationBuilder";
+import type { MapRepresentationData } from "../../src/utils/Representation/mapRepresentationData";
 import { sampleMovie } from "../../src/utils/cameraPath";
 import type { Keyframe } from "../../src/utils/cameraPath";
 import {
     compileMovie,
+    keyframeFromScreen,
     keyframeFromSnapshot,
+    lookAt,
+    lookFades,
     lookNamesInForce,
+    lookOfScreen,
     looksInForce,
     movieHasLooks,
     quantitiesOfLook,
@@ -322,6 +327,119 @@ describe("the compiled movie", () => {
     });
 });
 
+describe("map representations in looks", () => {
+    const mapRecord = (id: string, changes: Partial<MapRepresentationData> = {}): MapRepresentationData => ({
+        id,
+        mapUid: "map-1",
+        visible: true,
+        contourLevel: 1,
+        radius: { local: 15, full: 60 },
+        style: "lines",
+        alpha: { lines: 1, "lit-lines": 1, solid: 1, slice: 1 },
+        colour: { r: 0.3, g: 0.3, b: 0.7 },
+        positiveColour: null,
+        negativeColour: null,
+        colourShift: null,
+        colourByMap: null,
+        originLock: null,
+        slice: null,
+        viewDependentTransparency: false,
+        ...changes,
+    });
+    const withMaps = (...maps: MapRepresentationData[]): SceneContent => {
+        const content = snapshot(look([representation("ribbons", "CRs")], { maps }));
+        return { ...content, objects: { ...content.objects, maps: { "map-1": "density.mtz" } } };
+    };
+    const compileOf = (...contents: SceneContent[]) => compileMovie(movieOf(...contents.map(content => keyframeFromSnapshot(content))));
+    /** The stage's map representations at a keyframe, as level: [visible, fade] */
+    const mapsAt = (compiled: ReturnType<typeof compileMovie>, index: number) =>
+        Object.fromEntries(stageAt(compiled, index).sections.maps.map(record => [record.contourLevel, [record.visible, record.fade ?? 1]]));
+
+    it("puts a map shown in one look only on the stage throughout, faded out where it is not shown", () => {
+        const compiled = compileOf(withMaps(mapRecord("a", { visible: false })), withMaps(mapRecord("a")));
+        expect(compiled.stage.sections.maps.length).toBe(1);
+        const [staged] = compiled.stage.sections.maps;
+        expect(staged.visible).toBe(true);
+        expect(staged.id).not.toBe("a");
+        expect(compiled.fades.map(fades => fades[staged.id])).toEqual([0, 1]);
+        expect(mapsAt(compiled, 0)).toEqual({ 1: [true, 0] });
+        expect(mapsAt(compiled, 1)).toEqual({ 1: [true, 1] });
+        // And the player interpolates it like any other opacity
+        expect(sampleMovie(compiled.movie, 1.5).opacity[staged.id]).toBeCloseTo(0.5);
+    });
+
+    it("gives a map at another level a second representation: the two cross-fade", () => {
+        const compiled = compileOf(withMaps(mapRecord("a")), withMaps(mapRecord("a", { contourLevel: 2 })));
+        expect(compiled.stage.sections.maps.map(record => record.contourLevel)).toEqual([1, 2]);
+        expect(mapsAt(compiled, 0)).toEqual({ 1: [true, 1], 2: [true, 0] });
+        expect(mapsAt(compiled, 1)).toEqual({ 1: [true, 0], 2: [true, 1] });
+    });
+
+    it("keeps one representation for what two looks draw the same, whatever their ids and unused settings", () => {
+        const compiled = compileOf(
+            withMaps(mapRecord("a")),
+            // Another id, and another opacity for a style it is not drawn in
+            withMaps(mapRecord("b", { alpha: { lines: 1, "lit-lines": 1, solid: 0.4, slice: 1 } }))
+        );
+        expect(compiled.stage.sections.maps.length).toBe(1);
+        expect(mapsAt(compiled, 0)).toEqual(mapsAt(compiled, 1));
+    });
+
+    it("leaves a map no look shows hidden, and not animated", () => {
+        const compiled = compileOf(
+            withMaps(mapRecord("a", { visible: false, hiddenWithMap: true })),
+            withMaps(mapRecord("a", { visible: false }))
+        );
+        const [staged] = compiled.stage.sections.maps;
+        expect(staged.visible).toBe(false);
+        expect(staged.hiddenWithMap).toBe(true);
+        expect(compiled.fades.every(fades => !(staged.id in fades))).toBe(true);
+    });
+
+    it("cuts a 2D slice on arriving: the map draws it, so it cannot fade", () => {
+        const slice = { nodalLines: false, contourSpacing: "linear" } as MapRepresentationData["slice"];
+        const compiled = compileOf(withMaps(mapRecord("a")), withMaps(mapRecord("a", { style: "slice", slice })));
+        const sliceRecord = compiled.stage.sections.maps.find(record => record.style === "slice");
+        const at = (index: number) => stageAt(compiled, index).sections.maps.find(record => record.id === sliceRecord.id);
+        expect(at(0).visible).toBe(false);
+        expect(at(1).visible).toBe(true);
+        expect(compiled.fades.every(fades => !(sliceRecord.id in fades))).toBe(true);
+        // The mesh it replaces fades out
+        const mesh = compiled.stage.sections.maps.find(record => record.style === "lines");
+        expect(compiled.fades.map(fades => fades[mesh.id])).toEqual([1, 0]);
+    });
+
+    it("gives the player each keyframe's look with the stage's maps, so arriving changes no representation", () => {
+        const compiled = compileOf(withMaps(mapRecord("a")), withMaps(mapRecord("a", { contourLevel: 2 })));
+        const ids = (index: number) => compiled.looks[index].sections.maps.map(record => record.id);
+        expect(ids(0)).toEqual(compiled.stage.sections.maps.map(record => record.id));
+        expect(ids(1)).toEqual(ids(0));
+        expect(compiled.looks[1].sections.maps.map(record => record.fade ?? 1)).toEqual([0, 1]);
+        expect(compiled.looks[0].objects.maps).toEqual({ "map-1": "density.mtz" });
+    });
+
+    it("keeps the maps of the keyframe before in a look that says nothing about maps", () => {
+        const silent = snapshot(look([representation("ribbons", "CRs")]));
+        const compiled = compileOf(withMaps(mapRecord("a")), silent);
+        expect(mapsAt(compiled, 1)).toEqual({ 1: [true, 1] });
+    });
+
+    it("leaves the looks alone when none has maps", () => {
+        const plain = snapshot(look([representation("ribbons", "CRs")]));
+        const keyframe = keyframeFromSnapshot(plain);
+        const compiled = compileMovie(movieOf(keyframe));
+        expect(compiled.looks[0]).toBe(keyframe.look);
+        expect(compiled.stage.sections.maps).toBeUndefined();
+    });
+
+    it("keeps the fade a look was saved with", () => {
+        const compiled = compileOf(withMaps(mapRecord("a", { fade: 0.5 })), withMaps(mapRecord("a")));
+        expect(compiled.stage.sections.maps.length).toBe(1);
+        expect(compiled.stage.sections.maps[0].fade).toBeUndefined();
+        expect(mapsAt(compiled, 0)).toEqual({ 1: [true, 0.5] });
+    });
+});
+
 describe("the stage at a keyframe", () => {
     const ribbons = snapshot(look([representation("ribbons", "CRs")], { sceneSettings: { doShadow: false } }));
     const surface = snapshot(look([representation("surface", "MolecularSurface")], { sceneSettings: { doShadow: true } }));
@@ -344,5 +462,172 @@ describe("the stage at a keyframe", () => {
     it("draws the same thing at every keyframe", () => {
         const drawn = (index: number) => stageAt(compiled, index).sections.representations.map(({ params }) => params.uniqueId);
         expect(drawn(1)).toEqual(drawn(0));
+    });
+});
+
+describe("a keyframe made from the screen", () => {
+    const shown = snapshot(look([representation("ribbons", "CRs"), representation("surface", "MolecularSurface", { fade: 0.5 })]));
+
+    it("is the view it was captured with and a copy of all that is shown, without the camera", () => {
+        const keyframe = keyframeFromScreen(
+            { ...cameraOnly(2), opacity: { ribbons: 0.3 }, scene: { backgroundColor: [1, 1, 1, 1] } as Keyframe["scene"] },
+            shown
+        );
+        expect(keyframe.zoom).toBe(2);
+        expect(keyframe.look.sections.representations.map(({ params }) => params.uniqueId)).toEqual(["ribbons", "surface"]);
+        expect(keyframe.look).not.toHaveProperty("camera");
+        expect(keyframe.look.sections.representations[0]).not.toBe(shown.sections.representations[0]);
+        // Neither fades nor quantities of its own: the compile reads both from the look
+        expect(keyframe).not.toHaveProperty("opacity");
+        expect(keyframe).not.toHaveProperty("scene");
+        expect(keyframe).not.toHaveProperty("lookName");
+    });
+
+    it("compiles like a keyframe from a snapshot of the same thing", () => {
+        const fromScreen = compileMovie(movieOf(keyframeFromScreen(cameraOnly(1), shown)));
+        expect(fromScreen.stage.sections.representations).toHaveLength(2);
+        expect(Object.values(fromScreen.fades[0]).sort()).toEqual([0.5, 1]);
+    });
+
+    it("leaves out what the stage has for the other keyframes, when taken with the stage shown", () => {
+        const onStage = look(
+            [
+                representation("movie-stage-1", "CRs"),
+                representation("movie-stage-2", "MolecularSurface", { fade: 0 }),
+                // Not the stage's: the user's own, whatever it is faded to
+                representation("mine", "VdwSpheres", { fade: 0 }),
+                // Hidden by the look, not faded out by the stage
+                representation("movie-stage-3", "CBs", { visible: false }),
+            ],
+            {
+                maps: [
+                    { id: "movie-stage-map-1", mapUid: "map-1", visible: true, style: "lines" },
+                    { id: "movie-stage-map-2", mapUid: "map-1", visible: true, style: "solid", fade: 0 },
+                ] as unknown as MapRepresentationData[],
+            }
+        );
+        const taken = lookOfScreen(onStage);
+        expect(taken.sections.representations.map(({ params }) => params.uniqueId)).toEqual(["movie-stage-1", "mine", "movie-stage-3"]);
+        // A map keeps its representation, hidden: one left with none would be given a default one
+        expect(taken.sections.maps.map(record => [record.id, record.visible, record.fade])).toEqual([
+            ["movie-stage-map-1", true, undefined],
+            ["movie-stage-map-2", false, undefined],
+        ]);
+    });
+});
+
+describe("what a keyframe shows, alone", () => {
+    const ribbons = keyframeFromSnapshot(snapshot(look([representation("ribbons", "CRs")])));
+    const surface = keyframeFromSnapshot(snapshot(look([representation("surface", "MolecularSurface", { fade: 0.5 })])));
+
+    it("is its own look, and nothing of the other keyframes'", () => {
+        const { keyframes } = movieOf(ribbons, surface).path;
+        expect(lookAt(keyframes, 0)).toBe(keyframes[0].look);
+        expect(lookAt(keyframes, 1)).toBe(keyframes[1].look);
+        expect(lookAt(keyframes, 1).sections.representations.map(({ params }) => params.uniqueId)).toEqual(["surface"]);
+    });
+
+    it("is the look of the keyframe before for one that only moves the camera (an older movie)", () => {
+        const { keyframes } = movieOf(ribbons, cameraOnly(2), surface).path;
+        expect(lookAt(keyframes, 1)).toBe(keyframes[0].look);
+    });
+
+    it("is nothing in a movie without looks: the movie scene is shown as it stands", () => {
+        expect(lookAt(movieOf(cameraOnly(1), cameraOnly(2)).path.keyframes, 1)).toBeNull();
+    });
+
+    it("has the fades set by hand on that keyframe", () => {
+        const { keyframes } = movieOf(ribbons, { ...cameraOnly(2), opacity: { ribbons: 0.25, other: 0.5 } }).path;
+        expect(lookFades(lookAt(keyframes, 0))).toEqual({ ribbons: 1 });
+        expect(lookFades(lookAt(keyframes, 1))).toEqual({ ribbons: 0.25 });
+        // The look itself is not changed
+        expect(keyframes[0].look.sections.representations[0].params.fade).toBeUndefined();
+    });
+
+    it("gives how solid each of its representations is", () => {
+        expect(lookFades(surface.look)).toEqual({ surface: 0.5 });
+    });
+});
+
+describe("the same thing at another opacity", () => {
+    const surface = (id: string, overrides: Partial<RepresentationBackup> = {}) => representation(id, "MolecularSurface", overrides);
+    const compiledOf = (...looks: SceneContent[]) =>
+        compileMovie(movieOf(...looks.map(content => keyframeFromSnapshot(snapshot(content)))));
+    const fadesOf = (compiled: ReturnType<typeof compileMovie>) => compiled.fades.map(fades => Object.values(fades));
+
+    it("is one representation of the stage, as solid as the most solid look has it, fading to the other's opacity", () => {
+        const compiled = compiledOf(look([surface("a", { nonCustomOpacity: 1 })]), look([surface("b", { nonCustomOpacity: 0.8 })]));
+        expect(compiled.stage.sections.representations).toHaveLength(1);
+        expect(compiled.stage.sections.representations[0].params.nonCustomOpacity).toBe(1);
+        expect(fadesOf(compiled)).toEqual([[1], [0.8]]);
+        // The player goes from one to the other: never through nothing
+        expect(compiled.movie.keyframes.map(keyframe => Object.values(keyframe.opacity))).toEqual([[1], [0.8]]);
+    });
+
+    it("whichever look comes first, and whatever the most solid is", () => {
+        const compiled = compiledOf(
+            look([surface("a", { nonCustomOpacity: 0.4 })]),
+            look([surface("b", { nonCustomOpacity: 0.8 })]),
+            look([surface("c", { nonCustomOpacity: 0.2, fade: 0.5 })])
+        );
+        expect(compiled.stage.sections.representations).toHaveLength(1);
+        expect(compiled.stage.sections.representations[0].params.nonCustomOpacity).toBe(0.8);
+        const [[first], [second], [third]] = fadesOf(compiled);
+        expect([first, second]).toEqual([0.5, 1]);
+        // Its own opacity as a share of the stage's, times the fade the look saved it with
+        expect(third).toBeCloseTo(0.125);
+    });
+
+    it("leaves a representation the looks agree on as they have it: what is on screen is kept", () => {
+        const compiled = compiledOf(look([surface("a", { nonCustomOpacity: 0.8 })]), look([surface("b", { nonCustomOpacity: 0.8 })]));
+        const [{ params }] = compiled.stage.sections.representations;
+        expect(params.nonCustomOpacity).toBe(0.8);
+        expect(fadesOf(compiled)).toEqual([[1], [1]]);
+        // Nothing said about opacity stays unsaid
+        const unsaid = compiledOf(look([surface("a")]), look([surface("b")]));
+        expect(unsaid.stage.sections.representations[0].params).not.toHaveProperty("nonCustomOpacity");
+    });
+
+    it("takes the edge-on thickening of the see-through one: it does nothing to the solid one", () => {
+        const compiled = compiledOf(
+            look([surface("a", { nonCustomOpacity: 1, viewDependentTransparency: false })]),
+            look([surface("b", { nonCustomOpacity: 0.5, viewDependentTransparency: true })])
+        );
+        expect(compiled.stage.sections.representations).toHaveLength(1);
+        expect(compiled.stage.sections.representations[0].params).toMatchObject({ nonCustomOpacity: 1, viewDependentTransparency: true });
+        expect(fadesOf(compiled)).toEqual([[1], [0.5]]);
+    });
+
+    it("keeps apart two see-through ones that differ in edge-on thickening: they do not look the same", () => {
+        const compiled = compiledOf(
+            look([surface("a", { nonCustomOpacity: 0.5, viewDependentTransparency: false })]),
+            look([surface("b", { nonCustomOpacity: 0.5, viewDependentTransparency: true })])
+        );
+        expect(compiled.stage.sections.representations).toHaveLength(2);
+    });
+
+    it("keeps apart what differs in anything else: another colour is another representation", () => {
+        const compiled = compiledOf(
+            look([surface("a", { nonCustomOpacity: 1 })]),
+            look([
+                surface("b", {
+                    nonCustomOpacity: 0.8,
+                    useDefaultColours: false,
+                    colourRules: [rule("#ff0000")] as RepresentationBackup["colourRules"],
+                }),
+            ])
+        );
+        expect(compiled.stage.sections.representations).toHaveLength(2);
+        expect(fadesOf(compiled).map(fades => [...fades].sort())).toEqual([
+            [0, 1],
+            [0, 1],
+        ]);
+    });
+
+    it("scales a fade set by hand on a keyframe the same way", () => {
+        const solid = keyframeFromSnapshot(snapshot(look([surface("a", { nonCustomOpacity: 1 })])));
+        const seeThrough = keyframeFromSnapshot(snapshot(look([surface("b", { nonCustomOpacity: 0.5 })])));
+        const compiled = compileMovie(movieOf(solid, { ...seeThrough, opacity: { b: 0.5 } }));
+        expect(fadesOf(compiled)).toEqual([[1], [0.25]]);
     });
 });

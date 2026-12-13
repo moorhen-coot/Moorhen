@@ -1343,6 +1343,24 @@ export function initThickLineNormalShaders(vertexShader, fragmentShader, gl) {
 
 }
 
+/**
+ * Locate the object fade on a program built from the lines fragment shader, and start it solid.
+ *
+ * The same trap as locateAlphaMultiplier: a float uniform nobody has written is 0.0, and these
+ * programs draw the axes, the crosshairs, the scale bar and the overlays as well as display
+ * buffers - none of which know about a fade. Started at 1.0 here, and put back to 1.0 by the one
+ * place that writes anything else (drawCore, around a faded display buffer).
+ *
+ * Null on WebGL1, whose lines shader declares no such uniform.
+ */
+const locateLinesFade = (program, gl) => {
+    program.alphaMultiplier = gl.getUniformLocation(program, "alphaMultiplier");
+    if (program.alphaMultiplier != null) {
+        gl.useProgram(program);
+        gl.uniform1f(program.alphaMultiplier, 1.0);
+    }
+};
+
 export function initThickLineShaders(vertexShader, fragmentShader, gl) {
 
     const shaderProgramThickLines = gl.createProgram();
@@ -1395,6 +1413,7 @@ export function initThickLineShaders(vertexShader, fragmentShader, gl) {
     shaderProgramThickLines.haveOpaqueDepth = gl.getUniformLocation(shaderProgramThickLines, "haveOpaqueDepth");
     shaderProgramThickLines.xSSAOScaling = gl.getUniformLocation(shaderProgramThickLines, "xSSAOScaling");
     shaderProgramThickLines.ySSAOScaling = gl.getUniformLocation(shaderProgramThickLines, "ySSAOScaling");
+    locateLinesFade(shaderProgramThickLines, gl);
     return shaderProgramThickLines
 
 }
@@ -1449,6 +1468,7 @@ export function initLineShaders(vertexShader, fragmentShader, gl) {
     shaderProgramLines.haveOpaqueDepth = gl.getUniformLocation(shaderProgramLines, "haveOpaqueDepth");
     shaderProgramLines.xSSAOScaling = gl.getUniformLocation(shaderProgramLines, "xSSAOScaling");
     shaderProgramLines.ySSAOScaling = gl.getUniformLocation(shaderProgramLines, "ySSAOScaling");
+    locateLinesFade(shaderProgramLines, gl);
     return shaderProgramLines
 
 }

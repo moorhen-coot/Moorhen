@@ -9,7 +9,7 @@
 import { describe, expect, it } from "@jest/globals";
 import * as quat4 from "gl-matrix/quat";
 import {
-    Keyframe, Movie, Vec3, easeInOut, movieDuration, rampedClock, sampleMovie,
+    Keyframe, Movie, Vec3, easeInOut, keyframePause, movieDuration, rampedClock, sampleMovie, withPause,
 } from "../../src/utils/cameraPath";
 
 const keyframe = (
@@ -151,6 +151,109 @@ describe("turning the corner", () => {
         let highest = -Infinity;
         for (let t = 0; t <= 4; t += 0.01) highest = Math.max(highest, sampleMovie(bend, t).origin[1]);
         expect(highest).toBeLessThan(10.5);
+    });
+});
+
+describe("pausing on a keyframe", () => {
+    /** A->B->C with a bend at B, two seconds each way, and B paused on for one. */
+    const paused: Movie = {
+        keyframes: [keyframe([0, 0, 0]), withPause(keyframe([10, 10, 0], 2), 1), keyframe([20, 0, 0])],
+        segments: [{ seconds: 2, motion: { kind: "move" } }, { seconds: 2, motion: { kind: "move" } }],
+    };
+
+    it("makes the movie that much longer", () => {
+        expect(movieDuration(paused)).toBe(5);
+    });
+
+    it("stays on the keyframe for the pause, all of it as the keyframe has it", () => {
+        for (const seconds of [2, 2.01, 2.5, 2.99]) {
+            const sample = sampleMovie(paused, seconds);
+            expect(sample.origin).toEqual([10, 10, 0]);
+            expect(sample.zoom).toBe(2);
+            expect(sample.keyframe).toBe(1);
+        }
+    });
+
+    it("goes on afterwards from where it paused, the whole segment still ahead", () => {
+        expect(sampleMovie(paused, 3).origin).toEqual([10, 10, 0]);
+        // Half way through the second move, which now runs from 3s to 5s
+        const half = sampleMovie(paused, 4);
+        expect(half.origin[0]).toBeGreaterThan(10);
+        expect(half.origin[0]).toBeLessThan(20);
+        // On the way, the keyframe it left is still the one in force
+        expect(half.keyframe).toBe(1);
+        expect(sampleMovie(paused, 5).origin[0]).toBeCloseTo(20);
+        expect(sampleMovie(paused, 5).keyframe).toBe(2);
+    });
+
+    it("arrives at rest and leaves from rest, where an unpaused keyframe is passed at speed", () => {
+        expect(speedAt(paused, 1.98)).toBeLessThan(0.5 * speedAt(paused, 1));
+        expect(speedAt(paused, 3.02)).toBeLessThan(0.5 * speedAt(paused, 4));
+    });
+
+    it("is the same movie as the keyframe twice with a hold between, without the second keyframe", () => {
+        const [a, b, c] = paused.keyframes.map(each => withPause(each, 0));
+        const copied: Movie = {
+            keyframes: [a, b, b, c],
+            segments: [
+                { seconds: 2, motion: { kind: "move" } },
+                { seconds: 1, motion: { kind: "hold" } },
+                { seconds: 2, motion: { kind: "move" } },
+            ],
+        };
+        for (const seconds of [0, 0.7, 1.5, 2, 2.5, 3.3, 4.1, 5]) {
+            const one = sampleMovie(paused, seconds);
+            const other = sampleMovie(copied, seconds);
+            one.origin.forEach((value, axis) => expect(value).toBeCloseTo(other.origin[axis], 9));
+            expect(one.zoom).toBeCloseTo(other.zoom, 9);
+        }
+    });
+
+    it("can open the movie on a still and close it on one", () => {
+        const bookended: Movie = {
+            keyframes: [withPause(keyframe([0, 0, 0]), 1), withPause(keyframe([10, 0, 0]), 2)],
+            segments: [{ seconds: 2, motion: { kind: "move" } }],
+        };
+        expect(movieDuration(bookended)).toBe(5);
+        expect(sampleMovie(bookended, 0.5).origin).toEqual([0, 0, 0]);
+        expect(sampleMovie(bookended, 0.5).keyframe).toBe(0);
+        expect(sampleMovie(bookended, 2).origin[0]).toBeCloseTo(5);
+        // The last keyframe is reached inside the movie, a second before it ends
+        expect(sampleMovie(bookended, 3.5).origin).toEqual([10, 0, 0]);
+        expect(sampleMovie(bookended, 3.5).keyframe).toBe(1);
+        expect(sampleMovie(bookended, 99).origin).toEqual([10, 0, 0]);
+    });
+
+    it("comes before a motion on the spot, and before the one at the end", () => {
+        const spinning: Movie = {
+            keyframes: [withPause(keyframe([0, 0, 0]), 1)],
+            segments: [{ seconds: 2, motion: { kind: "spin" } }],
+        };
+        expect(movieDuration(spinning)).toBe(3);
+        expect(turnRateAt(spinning, 0.5)).toBeCloseTo(0);
+        expect(turnRateAt(spinning, 2)).toBeGreaterThan(10);
+    });
+
+    it("pauses a movie of one keyframe: a still that lasts", () => {
+        const still: Movie = { keyframes: [withPause(keyframe([1, 2, 3]), 4)], segments: [] };
+        expect(movieDuration(still)).toBe(4);
+        expect(sampleMovie(still, 2).origin).toEqual([1, 2, 3]);
+    });
+
+    it("takes anything that is not a positive number as no pause, and leaves no field for it", () => {
+        expect(keyframePause(undefined)).toBe(0);
+        expect(keyframePause({ pause: -1 })).toBe(0);
+        expect(keyframePause({ pause: Number.NaN })).toBe(0);
+        expect(keyframePause({ pause: "2" as unknown as number })).toBe(0);
+        expect("pause" in withPause(withPause(keyframe([0, 0, 0]), 2), 0)).toBe(false);
+        expect(withPause(keyframe([0, 0, 0]), 2).pause).toBe(2);
+    });
+
+    it("leaves a movie without pauses exactly as it was", () => {
+        const bend: Movie = { ...paused, keyframes: paused.keyframes.map(each => withPause(each, 0)) };
+        expect(movieDuration(bend)).toBe(4);
+        // Passed at speed, as "turning the corner" has it
+        expect(speedAt(bend, 2)).toBeGreaterThan(0.5 * speedAt(bend, 1));
     });
 });
 

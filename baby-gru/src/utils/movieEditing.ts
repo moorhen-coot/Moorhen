@@ -201,8 +201,10 @@ export function setSegment(
 export function cloneKeyframe(document: MovieDocument, index: number): MovieDocument {
     const original = document.path.keyframes[index];
     if (!original) return document;
+    // Not its pause: the two would be paused on one after the other, which nobody asked for
+    const { pause: _pause, ...copied } = original;
     return addKeyframe(document, {
-        ...original,
+        ...copied,
         origin: [...original.origin] as Keyframe["origin"],
         quat: [...original.quat] as Keyframe["quat"],
         ...(original.opacity ? { opacity: { ...original.opacity } } : {}),

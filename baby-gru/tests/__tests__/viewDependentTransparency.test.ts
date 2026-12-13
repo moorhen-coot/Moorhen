@@ -18,7 +18,7 @@ import { describe, expect, it } from "@jest/globals";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import {
-    BULK_FALLOFF, MINIMUM_FACING, viewDependentAlpha,
+    BULK_FALLOFF, MINIMUM_FACING, fadedAlpha, viewDependentAlpha,
 } from "../../src/WebGLgComponents/viewDependentTransparency";
 
 describe("leaving things alone", () => {
@@ -97,6 +97,41 @@ describe("the shell", () => {
     });
 });
 
+describe("a faded surface", () => {
+    it("is the surface at that opacity: denser at the edge like it", () => {
+        // What a movie relies on: it plays a surface that is solid in one keyframe and at 80% in
+        // the next as one solid surface fading to 0.8
+        for (const facing of [1, 0.7, 0.4, 0.2, 0.05]) {
+            expect(fadedAlpha(1, 0.8, facing, true)).toBe(viewDependentAlpha(0.8, facing));
+            expect(fadedAlpha(0.8, 0.625, facing, true)).toBeCloseTo(viewDependentAlpha(0.5, facing), 12);
+        }
+        // Not a flat 80%, which is what the fade applied after the shell made of a solid surface
+        expect(fadedAlpha(1, 0.8, 1, true)).toBeLessThan(0.4);
+        expect(fadedAlpha(1, 0.8, 0.05, true)).toBeGreaterThan(0.99);
+    });
+
+    it("is solid when not faded and nothing when faded out, at any angle", () => {
+        for (const facing of [1, 0.4, MINIMUM_FACING, 0]) {
+            expect(fadedAlpha(1, 1, facing, true)).toBe(1);
+            expect(fadedAlpha(1, 0, facing, true)).toBe(0);
+            expect(fadedAlpha(0.5, 0, facing, true)).toBe(0);
+        }
+    });
+
+    it("gets thinner all the way down, with no jump", () => {
+        for (const facing of [1, 0.4, 0.05]) {
+            const alphas = Array.from({ length: 101 }, (_, i) => fadedAlpha(0.8, i / 100, facing, true));
+            for (let i = 1; i < alphas.length; i++) expect(alphas[i]).toBeGreaterThanOrEqual(alphas[i - 1]);
+            expect(alphas[1]).toBeLessThan(0.05);
+        }
+    });
+
+    it("is the opacity times the fade when the surface does not thicken", () => {
+        expect(fadedAlpha(0.8, 0.5, 0.3, false)).toBe(0.4);
+        expect(fadedAlpha(1, 0.8, 0.05, false)).toBe(0.8);
+    });
+});
+
 describe("the shader and this module", () => {
     const shaderSource = readFileSync(
         join(__dirname, "../../src/WebGLgComponents/webgl-2/triangle-fragment-shader.js"), "utf8");
@@ -109,13 +144,13 @@ describe("the shader and this module", () => {
         expect(shaderSource).toContain("if(!viewDependentTransparency) return base;");
     });
 
-    it("applies it to the vertex alpha, ahead of the fade", () => {
-        // Order matters: a movie fading a surface out must still reach nothing however edge-on it
-        // is, so the fade has to be the last word.
-        const applied = shaderSource.indexOf("fragColor.a = viewDependentAlpha(");
-        const faded = shaderSource.indexOf("fragColor.a *= alphaMultiplier;");
-        expect(applied).toBeGreaterThan(-1);
-        expect(faded).toBeGreaterThan(applied);
+    it("applies it to the faded vertex alpha, and the fade nowhere else", () => {
+        // Order matters: the fade is part of the opacity the shell is worked out from (fadedAlpha),
+        // so a surface faded to 80% is drawn as one whose own opacity is 80%. Multiplied in again
+        // afterwards it would count twice.
+        expect(shaderSource).toContain("fragColor.a = viewDependentAlpha(vColor.a * alphaMultiplier, norm, E);");
+        // The uniform and that one use: the rest are comments
+        expect(shaderSource.match(/alphaMultiplier/g)).toHaveLength(shaderSource.match(/\/\/.*alphaMultiplier/g).length + 2);
     });
 
     it("clamps the facing term to the same limit", () => {
@@ -165,13 +200,24 @@ describe("the WebGPU shader", () => {
         // In WebGL the reach of the effect is decided by which programs share the triangle
         // fragment shader: meshes, textured meshes and lit lines do; plain lines and the perfect
         // spheres have their own. WebGPU has to draw that same line by hand.
-        const applications = wgsl.match(/viewDependentAlpha\(in\.colour\.a, /g) ?? [];
+        const applications = wgsl.match(/viewDependentAlpha\(faded\(in\.colour\.a\), /g) ?? [];
         expect(applications).toHaveLength(3);
+        expect(wgsl.match(/viewDependentAlpha\(/g)).toHaveLength(4);
         // The textured path takes the mapped normal, as the WebGL one does: it applies this to
         // `norm` after mappedNormal has had it, so a bumped surface thickens along its bumps.
-        expect(wgsl).toContain("viewDependentAlpha(in.colour.a, n)");
-        // fs_line and fs_line_peel pass the alpha straight through, as WebGL's lines shader does.
-        expect(wgsl).toContain("fn fs_line(in: VOut) -> @location(0) vec4f {\n    return fogged(in.colour, in.colour.a, in.eyeDistance);");
+        expect(wgsl).toContain("viewDependentAlpha(faded(in.colour.a), n)");
+        // fs_line and fs_line_peel pass the (faded) alpha straight through, as WebGL's lines shader does.
+        expect(wgsl).toContain("fn fs_line(in: VOut) -> @location(0) vec4f {\n    return fogged(in.colour, faded(in.colour.a), in.eyeDistance);");
+    });
+
+    it("fades the alpha before the shell, once, as WebGL does", () => {
+        // The object fade is draw.params.x, and faded() the one place it meets an alpha: fogged()
+        // takes what it is given. Every alpha that reaches fogged() has been through it.
+        expect(wgsl).toContain("fn faded(alpha: f32) -> f32 {\n    return alpha * draw.params.x;\n}");
+        expect(wgsl.match(/draw\.params\.x/g)).toHaveLength(1);
+        const calls = wgsl.match(/(?<!fn )fogged\((?!\))[\s\S]*?eyeDistance\)/g) ?? [];
+        expect(calls).toHaveLength(7);
+        for (const call of calls) expect(call).toContain("faded(");
     });
 });
 

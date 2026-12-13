@@ -60,7 +60,8 @@ export class DisplayBuffer {
      * Distinct from alphaMultiplier, which fades the whole object: this changes how a transparent
      * surface reads, and does nothing at all to an opaque one. False - the default - is the
      * identity, so a buffer that never sets it draws as it always did. Coot's curve; see
-     * viewDependentTransparency.ts.
+     * viewDependentTransparency.ts. A faded surface is a transparent one: the fade goes into the
+     * opacity the curve is worked out from (fadedAlpha).
      *
      * Ignored on a WebGL1 context, like the fade, whose shaders declare no such uniform.
      */

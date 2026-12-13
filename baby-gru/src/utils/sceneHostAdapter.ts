@@ -29,7 +29,7 @@ import type { SceneKeyframe, Vec4 } from "./cameraPath";
 /** A fadeable object, with the label a picker needs. Not part of SceneHost; the panel's business. */
 export interface NamedFadeable extends FadeableObject {
     label: string;
-    kind: "representation" | "mesh";
+    kind: "representation" | "mesh" | "map";
 }
 
 /** Just enough of the store's scene settings for the quantities a keyframe animates. */
@@ -55,10 +55,24 @@ export interface FadeableRepresentation {
     setFade(fade: number, requestDraw?: boolean): void;
 }
 
+/**
+ * A map representation, as far as fading it goes: one that is contoured into buffers (not a 2D
+ * slice, which the map draws). The fade is the drawn representation's (MapRepresentation.setFade);
+ * its record takes it when the scene is recorded.
+ */
+export interface FadeableMapRepresentation {
+    id: string;
+    label: string;
+    fade: number;
+    setFade(fade: number): void;
+}
+
 /** What the adapter needs from its surroundings, so the dependencies are visible in one place. */
 export interface SceneHostInputs {
     glRef: React.RefObject<webGL.MGWebGL>;
     molecules: { name: string; representations?: FadeableRepresentation[] }[];
+    /** The map representations that can be faded. Absent where there are no maps to speak of (tests). */
+    mapRepresentations?: FadeableMapRepresentation[];
     /** The 3D objects slice's list. Only `mesh` entries are fadeable. */
     threeDObjects: { uniqueId: string; type: string; name?: string }[];
     /**
@@ -107,6 +121,19 @@ export function fadeableObjects(inputs: SceneHostInputs): NamedFadeable[] {
                     inputs.redraw();
                 },
             });
+        });
+    });
+
+    inputs.mapRepresentations?.forEach(representation => {
+        objects.push({
+            id: representation.id,
+            label: representation.label,
+            kind: "map",
+            get opacity() { return representation.fade ?? 1; },
+            setOpacity(value: number) {
+                representation.setFade(value);
+                inputs.redraw();
+            },
         });
     });
 
