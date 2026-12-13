@@ -93,6 +93,9 @@ const across = (a: Point, axis: Point): Point => {
 };
 /** An arc frame starting on x and sweeping towards `to`, in the plane of the two. */
 const arcFrame = (x: Point, to: Point): number[] | null => {
+    // No frame from an arm of no length (a vector along the axis of a dihedral has no part across it):
+    // the test below is 0 < 0 for one, and its unit vector is not a number
+    if (length(x) < SAME_POINT || length(to) < SAME_POINT) return null;
     const normal = cross(x, to);
     if (length(normal) < 1e-6 * length(x) * length(to)) return null;
     const ux = unit(x);

@@ -20,7 +20,7 @@ import type { MeshFileType, WorkerWrapper } from "@/InstanceManager/CommandCentr
 import type { WorkerCommandOptions } from "@/InstanceManager/CommandCentre/WorkerQueue";
 import { LatestRun } from "@/InstanceManager/CommandCentre/LatestRun";
 import { CommandSquashedError } from "@/InstanceManager/CommandCentre/CootCommandError";
-import { clampFade } from "../../WebGLgComponents/objectFade";
+import { clampFade, isFaded } from "../../WebGLgComponents/objectFade";
 import { wholeMeshPickInfo } from "../../WebGLgComponents/wholeMeshPick";
 import { type OwnerNumbering, newOwnerNumbering, ownedMeshPickInfo } from "../../WebGLgComponents/ownedMeshPick";
 import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwners";
@@ -484,11 +484,9 @@ export class MoleculeRepresentation {
         this.nonCustomOpacity = nonCustomOpacity;
         if (this.buffers) {
             this.buffers.forEach(buffer => {
-                if (nonCustomOpacity < 0.99) {
-                    buffer.transparent = true;
-                } else {
-                    buffer.transparent = false;
-                }
+                // A faded buffer stays see-through whatever its own opacity: the fade is not reapplied
+                // when it has not changed, and a solid buffer would be drawn in the opaque pass
+                buffer.transparent = nonCustomOpacity < 0.99 || isFaded(buffer.alphaMultiplier ?? 1);
                 buffer.triangleColours.forEach(colbuffer => {
                     for (let idx = 0; idx < colbuffer.length; idx += 4) {
                         colbuffer[idx + 3] = nonCustomOpacity;

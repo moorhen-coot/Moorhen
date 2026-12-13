@@ -75,8 +75,13 @@ export const MoorhenVectors = (props: ObjectEditorProps = {}) => {
     };
 
     const handleApply = () => {
-        // In place when it is already there, so it keeps its place in the list (and its visibility).
-        dispatch(selectedOption === "new" ? addVector(theVector) : updateVector(theVector));
+        // In place when it is already there, so it keeps its place in the list - and its visibility, which is
+        // the list's to set (its eye) and not this editor's: the copy edited here has it as it was when loaded.
+        if (selectedOption === "new") dispatch(addVector(theVector));
+        else {
+            const { visible: _visible, ...edited } = theVector;
+            dispatch(updateVector(stored?.visible === undefined ? edited : { ...edited, visible: stored.visible }));
+        }
         setSelectedOption(theVector.uniqueId);
     };
 

@@ -12,7 +12,12 @@ const inFlight = new WeakMap<object, { count: number; waiting: (() => void)[] }>
 
 const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
-/** Count a rebuild as running until it settles, however it ends. */
+/**
+ * Count a rebuild as running until it settles, however it ends.
+ *
+ * Counting a rebuild handles its failure: one that nobody else reports is no longer an unhandled rejection, and
+ * would fail without a word. Its caller reports it (reportRebuildFailure).
+ */
 export const trackRebuild = (owner: object, rebuild: Promise<unknown>): void => {
     const state = inFlight.get(owner) ?? { count: 0, waiting: [] };
     inFlight.set(owner, state);
@@ -23,6 +28,13 @@ export const trackRebuild = (owner: object, rebuild: Promise<unknown>): void => 
     };
     rebuild.then(done, done);
 };
+
+/** What a rebuild that is counted does with its failure: says so, and of what (`trackRebuild(owner, rebuild().catch(...))`). */
+export const reportRebuildFailure =
+    (what: string) =>
+    (error: unknown): void => {
+        console.error(`The ${what} could not be rebuilt`, error);
+    };
 
 /**
  * Resolves once what was dispatched before the call has been rebuilt into buffers.

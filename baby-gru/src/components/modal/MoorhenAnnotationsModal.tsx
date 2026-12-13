@@ -145,7 +145,9 @@ export const MoorhenAnnotations = (props: ObjectEditorProps = {}) => {
 
     const handleApply = () => {
         if (isExisting) {
-            const { uniqueId, ...edited } = theAnnotation;
+            // Not its visibility, which is the list's to set (its eye) and not this editor's: the copy edited
+            // here has it as it was when loaded, and would undo a change made since.
+            const { uniqueId, visible: _visible, ...edited } = theAnnotation;
             // An atom label edited here is the user's own from then on: "Clear labels, measures, arrows and angles" leaves it.
             const { [TAG_SOURCE]: source, ...otherTags } = edited.tags ?? {};
             const changes = source === SOURCE_ATOM_LABEL ? { ...edited, tags: otherTags } : edited;

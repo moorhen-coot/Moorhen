@@ -1,4 +1,4 @@
-import { rebuildsSettled, trackRebuild } from "../../src/utils/bufferRebuilds";
+import { rebuildsSettled, reportRebuildFailure, trackRebuild } from "../../src/utils/bufferRebuilds";
 
 const later = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -51,5 +51,25 @@ describe("rebuildsSettled", () => {
         await rebuildsSettled({});
         expect(otherDone).toBe(false);
         await rebuildsSettled(other);
+    });
+});
+
+describe("reportRebuildFailure", () => {
+    test("says what could not be rebuilt, and the rebuild still counts as ended", async () => {
+        const said = jest.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            const owner = {};
+            const failure = new Error("no such mesh");
+            trackRebuild(
+                owner,
+                later(10)
+                    .then(() => Promise.reject(failure))
+                    .catch(reportRebuildFailure("3D objects"))
+            );
+            await rebuildsSettled(owner);
+            expect(said).toHaveBeenCalledWith("The 3D objects could not be rebuilt", failure);
+        } finally {
+            said.mockRestore();
+        }
     });
 });

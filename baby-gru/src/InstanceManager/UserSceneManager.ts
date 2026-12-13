@@ -980,10 +980,10 @@ export class MoorhenUserSceneManager {
         if (sceneObjects && JSON.stringify(sceneObjects) !== JSON.stringify(shownObjects)) {
             this.instance.dispatch(emptyObjects());
             [...structuredClone(sceneObjects), ...transient].forEach(object => this.instance.dispatch(addObject(object)));
-            // The selected shape (its handles) may not be in this scene
+            // The selected shape (its handles) may not be in this scene - unless it is one that stays (a draft)
             const selected = generalStates.selectedThreeDObjectId;
-            if (selected && !sceneObjects.some(object => object.uniqueId === selected))
-                this.instance.dispatch(setSelectedThreeDObject(null));
+            const stays = [...sceneObjects, ...transient].some(object => object.uniqueId === selected);
+            if (selected && !stays) this.instance.dispatch(setSelectedThreeDObject(null));
         }
     }
 

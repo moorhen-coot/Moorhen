@@ -487,6 +487,7 @@ export const MoviePanel = () => {
         const keyframe = store.getState().movie.document.path.keyframes[index];
         const gl = glRef?.current;
         if (!keyframe || !gl) return;
+        const selectedBefore = store.getState().movie.selected;
         dispatch(selectKeyframe(index));
 
         // Its look first: the keyframe alone, as a snapshot is shown. Not while the movie plays -
@@ -495,6 +496,9 @@ export const MoviePanel = () => {
         if (withLooks) {
             if (previewRef.current) return;
             if (!(await showKeyframeLook(index))) {
+                // Not shown (another keyframe is still being built): the selected keyframe stays the
+                // one on screen, rather than one that is not
+                if (store.getState().movie.selected === index) dispatch(selectKeyframe(selectedBefore));
                 setStatus("Could not show the movie's scene, try again");
                 return;
             }
@@ -552,10 +556,12 @@ export const MoviePanel = () => {
         // A keyframe made from a snapshot, or given another keyframe's look, has no picture until
         // it has been shown: this is the first time. Once what the look switched has reached the renderer (its vectors,
         // annotations and 3D objects rebuilt), and only if the keyframe is still the one that
-        // was asked for.
+        // was asked for - and still the one on screen: another clicked meanwhile is selected, and
+        // may be half built.
         if (keyframe.thumbnail) return;
         await rebuildsSettled(store);
         if (store.getState().movie.document.path.keyframes[index] !== keyframe) return;
+        if (store.getState().movie.selected !== index || moorhenInstance.userScene.isBusy || previewRef.current) return;
         const thumbnail = drawThenCapture(gl);
         if (thumbnail) dispatch(updateKeyframe({ index, keyframe: { ...keyframe, thumbnail } }));
     };

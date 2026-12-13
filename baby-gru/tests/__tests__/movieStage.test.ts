@@ -282,6 +282,21 @@ describe("a fade", () => {
         expect(representation.buffers.every(buffer => buffer.alphaMultiplier === 1)).toBe(true);
     });
 
+    test("keeps a representation see-through when its own opacity becomes solid, until the fade ends", async () => {
+        // Its fade unchanged is not given to the buffers again: the opacity must not mark them solid, or WebGL
+        // draws a half-faded object in the opaque pass, hiding what is behind it
+        const representation = shown()[0];
+        representation.setNonCustomOpacity(0.5);
+        representation.setFade(0.5);
+        representation.setNonCustomOpacity(1);
+        representation.setFade(0.5);
+        expect(representation.buffers.length).toBeGreaterThan(0);
+        expect(representation.buffers.every(buffer => buffer.transparent && buffer.alphaMultiplier === 0.5)).toBe(true);
+
+        representation.resetFade();
+        expect(representation.buffers.every(buffer => !buffer.transparent)).toBe(true);
+    });
+
     test("is part of a scene: leaving and coming back shows it as it was left", async () => {
         const userScene = cloud.instance.userScene;
         const uniqueId = shown()[0].uniqueId;
