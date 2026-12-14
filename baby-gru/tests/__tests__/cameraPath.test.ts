@@ -10,7 +10,7 @@ import { describe, expect, it } from "@jest/globals";
 import * as quat4 from "gl-matrix/quat";
 import { slabForZoom } from "../../src/WebGLgComponents/slab";
 import {
-    Keyframe, Movie, Vec3, easeInOut, keyframePause, movieDuration, rampedClock, sampleMovie, withPause,
+    Keyframe, Movie, Vec3, easeInOut, followingMove, keyframePause, movieDuration, rampedClock, sampleMovie, withPause,
 } from "../../src/utils/cameraPath";
 
 const keyframe = (
@@ -691,5 +691,65 @@ describe("the clip planes and the fog", () => {
         }
         // Round the corner at the middle keyframe: over 30 just after it, where a straight line would not be
         expect(sampleMovie(plain, 2.2).clipFront).toBeGreaterThan(29.5);
+    });
+});
+
+describe("a spin or a rock with a move after it", () => {
+    const here = keyframe([0, 0, 0], 1, 0, { ligand: 0 });
+    const there = keyframe([10, 0, 0], 2, 0, { ligand: 1 });
+    const spin = { seconds: 2, motion: { kind: "spin" } } as const;
+    const folded: Movie = { keyframes: [here, there], segments: [{ ...spin, thenMove: 3 }] };
+    // As it had to be authored: the keyframe twice, a spin between the two and a move from the copy
+    const byHand: Movie = { keyframes: [here, here, there], segments: [spin, { seconds: 3, motion: { kind: "move" } }] };
+
+    it("lasts the spin and the move", () => {
+        expect(movieDuration(folded)).toBe(5);
+        expect(movieDuration({ ...folded, segments: [spin] })).toBe(2);
+    });
+
+    it("plays as the keyframe twice would, a spin between the two and a move from the copy", () => {
+        for (const seconds of [0, 0.5, 1, 1.99, 2, 2.5, 3.5, 4.5, 5, 9]) {
+            const sample = sampleMovie(folded, seconds);
+            const wanted = sampleMovie(byHand, seconds);
+            expect(Array.from(sample.quat)).toEqual(Array.from(wanted.quat));
+            expect([sample.origin, sample.zoom, sample.opacity]).toEqual([wanted.origin, wanted.zoom, wanted.opacity]);
+        }
+        // It spins where it is, then goes: not at the next keyframe when the spin is done
+        expect(sampleMovie(folded, 2).origin[0]).toBeCloseTo(0, 9);
+        expect(sampleMovie(folded, 3.5).origin[0]).toBeCloseTo(5, 6);
+        expect(sampleMovie(folded, 5).origin[0]).toBeCloseTo(10, 9);
+    });
+
+    it("says where it is in the movie's own keyframes: on the first until it arrives, and towards the second while it moves", () => {
+        const steps = [1, 2, 3.5, 5].map(seconds => sampleMovie(folded, seconds)).map(({ keyframe: at, towards }) => [at, towards]);
+        expect(steps).toEqual([[0, undefined], [0, undefined], [0, 1], [1, undefined]]);
+    });
+
+    it("cuts to the next keyframe without one, as it did", () => {
+        const cut: Movie = { keyframes: [here, withPause(there, 1)], segments: [spin] };
+        expect(sampleMovie(cut, 1.99).origin[0]).toBeCloseTo(0, 9);
+        expect(sampleMovie(cut, 2.01).origin[0]).toBeCloseTo(10, 9);
+    });
+
+    it("joins the moves that come after it in one run, and pauses where the keyframe says, before the spin", () => {
+        const onwards = keyframe([20, 0, 0], 3);
+        const move = { seconds: 2, motion: { kind: "move" } } as const;
+        const movie: Movie = { keyframes: [withPause(here, 1), there, onwards], segments: [{ ...spin, thenMove: 2 }, move] };
+        expect(movieDuration(movie)).toBe(7);
+        // Paused, spun, and only then away
+        expect(sampleMovie(movie, 3).origin[0]).toBeCloseTo(0, 9);
+        // Through the second keyframe without stopping
+        expect(speedAt(movie, 5)).toBeGreaterThan(1);
+        expect(sampleMovie(movie, 5).keyframe).toBe(1);
+        expect(sampleMovie(movie, 7).origin[0]).toBeCloseTo(20, 9);
+    });
+
+    it("means nothing after a move or a hold, or under the last keyframe", () => {
+        expect(followingMove(folded, 0)).toBe(3);
+        const moving: Movie = { ...folded, segments: [{ seconds: 2, motion: { kind: "move" }, thenMove: 3 }] };
+        const trailing: Movie = { keyframes: [here], segments: [{ ...spin, thenMove: 3 }] };
+        expect([followingMove(moving, 0), followingMove(trailing, 0)]).toEqual([0, 0]);
+        expect([movieDuration(moving), movieDuration(trailing)]).toEqual([2, 2]);
+        expect(sampleMovie(trailing, 9).origin[0]).toBeCloseTo(0, 9);
     });
 });

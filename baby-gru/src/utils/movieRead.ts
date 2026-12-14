@@ -89,7 +89,9 @@ const readKeyframe = (value: unknown): Keyframe | null => {
 const readSegment = (value: unknown): Segment | null => {
     if (!isObject(value) || !isNumber(value.seconds)) return null;
     if (!isObject(value.motion) || typeof value.motion.kind !== "string" || !MOTION_KINDS.includes(value.motion.kind)) return null;
-    return value as unknown as Segment;
+    // The move after a spin or a rock: a number of seconds, or not there
+    const { thenMove, ...segment } = value;
+    return { ...segment, ...(isNumber(thenMove) && thenMove > 0 && { thenMove }) } as unknown as Segment;
 };
 
 /** The output settings, each of the three numbers at its default where the file's is not a number */

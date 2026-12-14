@@ -1,6 +1,4 @@
 import { type Page, expect, test } from "@playwright/test";
-import { readFileSync } from "fs";
-import JSZip from "jszip";
 import { startAndGetInstance } from "./helpers";
 import { surfaceOpacityMovie } from "./movieOpacityCase";
 
@@ -834,9 +832,15 @@ test.describe("a movie with keyframes from snapshots", () => {
 
         // And there on the last keyframe, as its snapshot has them
         const last = log.at(-1);
-        expect(last.zoom).toBeCloseTo(zoom * 1.5, 6);
-        expect(last.clipFront).toBeCloseTo(zoom * 1.5 * 8, 6);
-        expect(last.clipBack).toBeCloseTo(zoom * 1.5 * 21, 6);
+        // The zoom its snapshot was taken at: the view may not have quite eased to the one asked for
+        const lastZoom: number = await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            return instance.store.getState().movie.document.path.keyframes[2].zoom;
+        }, moorhen.elementId);
+        expect(lastZoom).toBeCloseTo(zoom * 1.5, 3);
+        expect(last.zoom).toBeCloseTo(lastZoom, 6);
+        expect(last.clipFront).toBeCloseTo(lastZoom * 8, 6);
+        expect(last.clipBack).toBeCloseTo(lastZoom * 21, 6);
         expect(last.clipPlane).toBeLessThan(1e4);
     });
 
@@ -1287,6 +1291,92 @@ test.describe("a movie with keyframes from snapshots", () => {
         expect(state.stageSize, "the keyframe shows the movie scene as it was, alone").toBe(sceneSize);
     });
 
+    test("a spin can be followed by a move to the next keyframe, with no keyframe added for it; the last keyframe's row says end", async ({
+        page,
+    }) => {
+        test.setTimeout(240_000);
+
+        const moorhen = await startAndGetInstance(page);
+        await moorhen.loadFiles([{ url: "/tests/test_data/5a3h.pdb", filename: "5a3h.pdb" }]);
+        await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
+        }, moorhen.elementId);
+        const addKeyframe = page.getByRole("button", { name: "Keyframe from current view", exact: true });
+        await addKeyframe.click();
+        await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            const { origin } = instance.store.getState().sceneSettings;
+            instance.dispatch({ type: "sceneSettings/setOrigin", payload: [origin[0] + 10, origin[1], origin[2]] });
+            await new Promise(resolve => setTimeout(resolve, 500));
+        }, moorhen.elementId);
+        await addKeyframe.click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(2);
+        await expect(page.getByText(/2 keyframes · 3\.0s/)).toBeVisible();
+
+        // A move: nothing to follow it with. A spin: cut to the next keyframe, or move to it
+        const motions = page.locator("select").filter({ has: page.locator('option[value="rock"]') });
+        await expect(motions).toHaveCount(2);
+        const and = page.getByLabel("and", { exact: true });
+        await expect(and).toHaveCount(0);
+        await motions.first().selectOption("spin");
+        await expect(and).toHaveValue("");
+        await expect(page.getByText(/2 keyframes · 3\.0s/)).toBeVisible();
+        await and.selectOption("move");
+        await expect(page.getByText(/2 keyframes · 6\.0s/), "the spin, and the move after it").toBeVisible();
+        const segment = () =>
+            page.evaluate(async targetId => {
+                const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+                const { path } = instance.store.getState().movie.document;
+                return { keyframes: path.keyframes.length, segments: path.segments };
+            }, moorhen.elementId);
+        expect(await segment()).toEqual({ keyframes: 2, segments: [{ seconds: 3, motion: { kind: "spin" }, thenMove: 3 }] });
+
+        // The last keyframe: "end", and after a motion of its own, "and end" - never a move
+        await expect(motions.last().locator("option").first()).toHaveText("end");
+        await motions.last().selectOption("rock");
+        await expect(page.getByText("and end", { exact: true })).toBeVisible();
+        await expect(and, "only the spin that has somewhere to go").toHaveCount(1);
+        await motions.last().selectOption("");
+        if (process.env.MOORHEN_E2E_SHOT) {
+            await page.locator(".moorhen__movie-keyframes").evaluate(element => (element.scrollTop = 200));
+            await page.screenshot({ path: process.env.MOORHEN_E2E_SHOT });
+        }
+
+        // Played: it turns where it is, and only then goes
+        await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            instance.dispatch({ type: "movie/updateSegment", payload: { index: 0, change: { seconds: 1, thenMove: 1 } } });
+            const gl = instance.getVideoRecorderRef().current.glRef.current;
+            const log: { at: number; x: number; playing: boolean }[] = [];
+            (window as any).__spinLog = log;
+            const frame = () => {
+                log.push({ at: performance.now(), x: gl.cameraController.liveState.origin[0], playing: instance.store.getState().movie.isPlaying });
+                requestAnimationFrame(frame);
+            };
+            requestAnimationFrame(frame);
+        }, moorhen.elementId);
+        await page.getByRole("button", { name: "Play", exact: true }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).playing).toBe(true);
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).playing, { timeout: 30_000 }).toBe(false);
+        const log: { at: number; x: number; playing: boolean }[] = await page.evaluate(() => (window as any).__spinLog);
+        const playing = log.filter(frame => frame.playing);
+        const at = (from: number, to: number) => playing.filter(frame => frame.at - playing[0].at > from * 1000 && frame.at - playing[0].at < to * 1000);
+        // Where the first keyframe looks: the view was on the second when Play was pressed
+        const start: number = await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            return instance.store.getState().movie.document.path.keyframes[0].origin[0];
+        }, moorhen.elementId);
+        for (const frame of at(0.1, 0.8)) expect(Math.abs(frame.x - start), "it does not leave while it spins").toBeLessThan(1e-6);
+        const moving = at(1.3, 1.7);
+        expect(moving.length).toBeGreaterThan(3);
+        for (const frame of moving) {
+            expect(Math.abs(frame.x - start), "then it is on its way").toBeGreaterThan(0.5);
+            expect(Math.abs(frame.x - start)).toBeLessThan(9.5);
+        }
+        expect(Math.abs(log.at(-1).x - start), "and arrives").toBeCloseTo(10, 3);
+    });
+
     test("several movies in a session: chosen at the top of the panel, keyframes from ticked snapshots, a list that scrolls, and a clone that halves nothing", async ({
         page,
     }) => {
@@ -1396,7 +1486,7 @@ test.describe("a movie with keyframes from snapshots", () => {
         await expect.poll(async () => (await movies()).list).toEqual(["Untitled movie:1*"]);
     });
 
-    test("a session holds the movie: loaded into a new page its keyframes are shown alone and it plays, and a movie file's session holds no copy", async ({
+    test("a session holds the movie: loaded into a new page its keyframes are shown alone and it plays", async ({
         page,
     }) => {
         test.setTimeout(300_000);
@@ -1437,16 +1527,6 @@ test.describe("a movie with keyframes from snapshots", () => {
             return { session: btoa(binary), movie: JSON.stringify(instance.store.getState().movie.document) };
         }, moorhen.elementId);
         expect(Buffer.from(saved.session, "base64").includes('"movies":['), "the session file holds the movie").toBe(true);
-
-        // A movie file holds the movie beside its session, which is written without its own copy
-        const download = page.waitForEvent("download", { timeout: 60_000 });
-        await page.getByRole("button", { name: "Save…", exact: true }).click();
-        const zip = await JSZip.loadAsync(readFileSync(await (await download).path()));
-        const manifest = JSON.parse(await zip.file("moorhen-movie.json").async("string"));
-        expect(JSON.stringify(manifest.movie)).toBe(saved.movie);
-        const embedded = Buffer.from(await zip.file("session.pb").async("uint8array"));
-        expect(embedded.includes('"snapshots":['), "the embedded session has its scenes").toBe(true);
-        expect(embedded.includes('"movies":['), "and no second copy of the movie").toBe(false);
 
         // A new page, with nothing: the session brings the molecule, the scenes and the movie
         moorhen = await startAndGetInstance(page);

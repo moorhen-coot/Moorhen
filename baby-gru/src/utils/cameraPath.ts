@@ -219,6 +219,17 @@ export type Motion =
 export interface Segment {
     seconds: number;
     motion: Motion;
+    /**
+     * After a spin or a rock: seconds of a move from there to the next keyframe. Absent or zero,
+     * the movie cuts to the next keyframe when the spin is done, as it always did.
+     *
+     * "Spin here, and then go there" used to take the keyframe twice - once to spin on, and a copy
+     * to move from. This is that copy, made by the sampler instead of by the author (`unfolded`):
+     * what the movie does is the same, and there is one keyframe fewer to keep in step. Read
+     * through `followingMove`, which is what makes it mean nothing on any other motion, or under
+     * the last keyframe, where there is nowhere to move to.
+     */
+    thenMove?: number;
 }
 
 export interface Movie {
@@ -350,9 +361,65 @@ export const withPause = (keyframe: Keyframe, seconds: number): Keyframe => {
     return wanted > 0 ? { ...rest, pause: wanted } : rest;
 };
 
-/** The movie's length: its segments, and the pauses on its keyframes. */
+/** Whether a motion turns the view about where it is held, and ends where it began: what a move can follow */
+export const turnsOnTheSpot = (motion: Motion): boolean => motion.kind === "spin" || motion.kind === "rock";
+
+/**
+ * The seconds of the move that follows a segment's spin or rock (`Segment.thenMove`), or 0 for none.
+ * @param movie - The movie the segment is in.
+ * @param index - The segment, which leaves the keyframe of the same index.
+ */
+export const followingMove = (movie: Movie, index: number): number => {
+    const segment = movie.segments[index];
+    if (!segment || !turnsOnTheSpot(segment.motion) || index + 1 >= movie.keyframes.length) return 0;
+    return typeof segment.thenMove === "number" && segment.thenMove > 0 ? segment.thenMove : 0;
+};
+
+/** A movie with its following moves written out, and for each of its keyframes the one of the movie it stands for */
+type Unfolded = { movie: Movie; original: number[] };
+
+const unfoldedMovies = new WeakMap<Movie, Unfolded | null>();
+
+/**
+ * The movie with each spin or rock that a move follows written out as it would be authored by
+ * hand: the spin, a copy of its keyframe, and a move from the copy to the next keyframe. Null for a
+ * movie that has none, which is sampled as it is.
+ *
+ * The copy has no pause (the keyframe's was before the spin), and is a keyframe like any other to
+ * the sampler: the move from it joins the moves after it in one run, eases away from rest, and
+ * blends the opacities and the quantities on the way. Kept per movie - a movie is not written to,
+ * and is sampled once a frame.
+ */
+const unfolded = (movie: Movie): Unfolded | null => {
+    if (unfoldedMovies.has(movie)) return unfoldedMovies.get(movie);
+    let result: Unfolded | null = null;
+    if (movie.segments.some((_, index) => followingMove(movie, index) > 0)) {
+        const keyframes: Keyframe[] = [];
+        const segments: Segment[] = [];
+        const original: number[] = [];
+        movie.keyframes.forEach((keyframe, index) => {
+            keyframes.push(keyframe);
+            original.push(index);
+            const segment = movie.segments[index];
+            if (!segment) return;
+            const { thenMove: _thenMove, ...turning } = segment;
+            segments.push(turning);
+            const seconds = followingMove(movie, index);
+            if (seconds === 0) return;
+            const { pause: _pause, ...copy } = keyframe;
+            keyframes.push(copy);
+            original.push(index);
+            segments.push({ seconds, motion: { kind: "move" } });
+        });
+        result = { movie: { keyframes, segments }, original };
+    }
+    unfoldedMovies.set(movie, result);
+    return result;
+};
+
+/** The movie's length: its segments, the moves that follow their spins and rocks, and the pauses on its keyframes. */
 export const movieDuration = (movie: Movie): number =>
-    movie.segments.reduce((total, segment) => total + Math.max(0, segment.seconds), 0)
+    movie.segments.reduce((total, segment, index) => total + Math.max(0, segment.seconds) + followingMove(movie, index), 0)
     + movie.keyframes.reduce((total, keyframe) => total + keyframePause(keyframe), 0);
 
 /**
@@ -591,6 +658,16 @@ export function sampleMovie(movie: Movie, seconds: number): MovieSample {
     if (movie.segments.length === 0) {
         const only = movie.keyframes[0];
         return sampleOf(only, quat4.clone(only.quat), 0);
+    }
+    // A spin or a rock with a move after it: sampled written out, and said in the movie's own keyframes
+    const written = unfolded(movie);
+    if (written) {
+        const { towards, ...sample } = sampleMovie(written.movie, seconds);
+        return {
+            ...sample,
+            keyframe: written.original[sample.keyframe],
+            ...(towards !== undefined && { towards: written.original[towards] }),
+        };
     }
 
     const { index, u, pausedOn } = locate(movie, seconds);

@@ -42,12 +42,12 @@
  * A VIEW, NOT THE OWNER
  *
  * Everything that touches the scene or the renderer - taking a keyframe, showing one, playing,
- * exporting, saving - is `moorhenInstance.movie` (InstanceManager/MovieManager.ts), which also says
+ * exporting - is `moorhenInstance.movie` (InstanceManager/MovieManager.ts), which also says
  * what happened (`movie.status`) and whether it is busy. A panel is unmounted when it is closed,
  * and a movie has to go on playing, and be playable, without one.
  */
 
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useDispatch, useSelector, useStore } from "react-redux";
 import { MoorhenStack } from "@/components/interface-base";
 import { MoorhenButton, MoorhenCheckList, MoorhenPopoverButton, MoorhenSelect, MoorhenTextInput } from "@/components/inputs";
@@ -60,8 +60,8 @@ import {
 } from "@/store";
 import { useMoorhenInstance } from "@/InstanceManager";
 import { documentDuration, documentFrameCount, movieProblems } from "@/utils/movieDocument";
-import { MOVIE_EXTENSION } from "@/utils/movieContainer";
-import { keyframePause, withPause } from "@/utils/cameraPath";
+import { followingMove, keyframePause, turnsOnTheSpot, withPause } from "@/utils/cameraPath";
+import { DEFAULT_SEGMENT_SECONDS } from "@/utils/movieEditing";
 import type { Motion } from "@/utils/cameraPath";
 import { DEFAULT_QUALITY } from "@/utils/videoBitrate";
 import type { VideoQuality } from "@/utils/videoBitrate";
@@ -77,9 +77,6 @@ export const MoviePanel = () => {
 
     const document = useSelector((state: RootState) => state.movie.document);
     const selected = useSelector((state: RootState) => state.movie.selected);
-    // The file this movie was last saved to or opened from. Shown rather than merely recorded:
-    // once a movie can be saved and reopened, "which one am I editing" is a real question.
-    const fileName = useSelector((state: RootState) => state.movie.fileName);
     // What the movie manager last did, and whether it is exporting, saving or opening
     const status = useSelector((state: RootState) => state.movie.status);
     const busy = useSelector((state: RootState) => state.movie.busy);
@@ -104,7 +101,6 @@ export const MoviePanel = () => {
     // Whether "Delete movie" is asking to be confirmed
     const [deleteShown, setDeleteShown] = useState(false);
 
-    const openInputRef = useRef<HTMLInputElement | null>(null);
     const glRef = moorhenInstance.getVideoRecorderRef().current?.glRef;
 
     const keyframes = document.path.keyframes;
@@ -233,12 +229,13 @@ export const MoviePanel = () => {
         const isTrailing = index === keyframes.length - 1;
         if (!segment && !isTrailing) return null;
         const pause = keyframePause(keyframes[index]);
+        const following = followingMove(document.path, index);
 
         return (
             <div
                 key={`segment-${index}`}
                 style={{
-                    display: "flex", alignItems: "center", gap: "0.25rem",
+                    display: "flex", alignItems: "center", gap: "0.25rem", flexWrap: "wrap",
                     padding: "0.25rem 1rem", marginBottom: "0.25rem",
                     borderLeft: "3px solid #bbb",
                 }}
@@ -254,16 +251,23 @@ export const MoviePanel = () => {
                     value={pause}
                     setValue={value => setPause(index, value)}
                 />
+                {/* Every time in the row says what it is in, after the number: a unit before one
+                    read as a label for it */}
+                <span style={{ fontSize: "0.85rem", opacity: 0.8 }}>s</span>
                 {segment && (
-                    <MoorhenNumberInput
-                        label={pause > 0 ? "then" : "s"}
-                        width="4rem"
-                        decimalDigits={1}
-                        value={segment.seconds}
-                        setValue={value => {
-                            dispatch(updateSegment({ index, change: { seconds: value } }));
-                        }}
-                    />
+                    <>
+                        <MoorhenNumberInput
+                            label="then"
+                            width="3.2rem"
+                            decimalDigits={1}
+                            tooltip="Seconds the motion that leads away from this keyframe takes"
+                            value={segment.seconds}
+                            setValue={value => {
+                                dispatch(updateSegment({ index, change: { seconds: value } }));
+                            }}
+                        />
+                        <span style={{ fontSize: "0.85rem", opacity: 0.8 }}>s</span>
+                    </>
                 )}
                 <MoorhenSelect
                     inline
@@ -277,7 +281,7 @@ export const MoviePanel = () => {
                         else dispatch(updateMotion({ index, motion: { kind } as Motion }));
                     }}
                 >
-                    {isTrailing && <option value="">ends here</option>}
+                    {isTrailing && <option value="">end</option>}
                     {MOTIONS.map(kind => (
                         <option
                             key={kind}
@@ -290,8 +294,39 @@ export const MoviePanel = () => {
                         </option>
                     ))}
                 </MoorhenSelect>
+                {/* What a spin or a rock is followed by. It ends where it began, so the movie can go
+                    on from there to the next keyframe without a second keyframe to go on from; or
+                    cut to it, as it always did. Under the last keyframe there is only the end. */}
+                {segment && turnsOnTheSpot(segment.motion) && !isTrailing && (
+                    <>
+                        <MoorhenSelect
+                            inline
+                            label="and"
+                            value={following > 0 ? "move" : ""}
+                            onChange={event =>
+                                dispatch(updateSegment({
+                                    index,
+                                    change: { thenMove: event.target.value === "move" ? DEFAULT_SEGMENT_SECONDS : undefined },
+                                }))}
+                        >
+                            <option value="">cut</option>
+                            <option value="move">move</option>
+                        </MoorhenSelect>
+                        {following > 0 && (
+                            <MoorhenNumberInput
+                                width="3.2rem"
+                                decimalDigits={1}
+                                allowNegativeValues={false}
+                                tooltip="Seconds the move to the next keyframe takes, once the spin or the rock is done"
+                                value={following}
+                                setValue={value => { dispatch(updateSegment({ index, change: { thenMove: value > 0 ? value : undefined } })); }}
+                            />
+                        )}
+                        {following > 0 && <span style={{ fontSize: "0.85rem", opacity: 0.8 }}>s</span>}
+                    </>
+                )}
                 {isTrailing && segment && (
-                    <span style={{ fontSize: "0.75rem", opacity: 0.7 }}>then ends</span>
+                    <span style={{ fontSize: "0.75rem", opacity: 0.7 }}>and end</span>
                 )}
             </div>
         );
@@ -419,18 +454,11 @@ export const MoviePanel = () => {
                     />
                 </MoorhenStack>
 
-                {/* Two lines rather than one long one: what the movie is, then where it lives.
-                    Run together they were a single run of small print that nobody reads. */}
-                <MoorhenStack gap="0.15rem" flex={0}>
-                    <div style={{ fontSize: "0.95rem" }}>
-                        {keyframes.length} keyframes · {documentDuration(document).toFixed(1)}s ·{" "}
-                        {documentFrameCount(document)} frames at {document.output.fps}fps
-                    </div>
-                    <div style={{ fontSize: "0.95rem", opacity: 0.7, textAlign: "right" }}
-                         title={fileName ? "The file this movie was last saved to or opened from" : undefined}>
-                        {fileName ?? "Not saved yet"}
-                    </div>
-                </MoorhenStack>
+                {/* What the movie is. Where it lives needs no line: it is kept with the session. */}
+                <div style={{ fontSize: "0.95rem" }}>
+                    {keyframes.length} keyframes · {documentDuration(document).toFixed(1)}s ·{" "}
+                    {documentFrameCount(document)} frames at {document.output.fps}fps
+                </div>
 
                 {/* Where the movie plays: its own scene, which shows a keyframe alone when one is
                     shown and everything the keyframes show while the movie plays */}
@@ -518,28 +546,7 @@ export const MoviePanel = () => {
                     <MoorhenButton onClick={() => void movie.exportMp4()} disabled={busy || playing || problems.length > 0}>
                         Export MP4…
                     </MoorhenButton>
-                    <span style={{ flex: 1 }} />
-                    <MoorhenButton onClick={() => openInputRef.current?.click()} disabled={busy}>
-                        Open…
-                    </MoorhenButton>
-                    <MoorhenButton onClick={() => void movie.save()} disabled={busy || playing}>Save…</MoorhenButton>
                 </MoorhenStack>
-
-                <input
-                    ref={openInputRef}
-                    type="file"
-                    accept={MOVIE_EXTENSION}
-                    style={{ display: "none" }}
-                    onChange={event => {
-                        const file = event.target.files?.[0];
-                        // Cleared so that choosing the same file twice still fires a change, which
-                        // is exactly what reopening a movie you have just saved wants to do.
-                        event.target.value = "";
-                        if (file) void movie.open(file);
-                    }}
-                />
-
-
 
                 {!glRef?.current?.supportsObjectFading && (
                     <div style={{ fontSize: "0.8rem", color: "var(--moorhen-warning, #b26a00)" }}>

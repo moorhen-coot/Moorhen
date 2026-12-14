@@ -7,7 +7,6 @@ import {
     selectKeyframe,
     selectMovie,
     setMovieBusy,
-    setMovieFileName,
     setMoviePlaying,
     setMovieStatus,
     updateKeyframe,
@@ -15,7 +14,6 @@ import {
 import type { RootState } from "../store";
 import { centreOfObject, extentOfObject } from "../store/threeDObjectsSlice";
 import { MOVIE_SCENE_ID } from "../store/userScenesSlice";
-import { moorhensession } from "../protobuf/MoorhenSession";
 import { rebuildsSettled } from "../utils/bufferRebuilds";
 import { SNAPSHOT_KEYFRAME_PAUSE, keyframePause, withPause } from "../utils/cameraPath";
 import type { Keyframe, Movie, MovieSample, Vec3 } from "../utils/cameraPath";
@@ -34,10 +32,8 @@ import {
     withLook,
     withOpenSlab,
 } from "../utils/movieCompile";
-import { MOVIE_EXTENSION, packMovie } from "../utils/movieContainer";
 import { type MovieDocument, movieProblems } from "../utils/movieDocument";
 import { type MovieRenderResult, type PreviewHandle, downloadMovie, previewMovie, recordMovieToMp4 } from "../utils/moviePlayer";
-import { type OpenedMovie, openMovieFile } from "../utils/openMovieFile";
 import {
     type FadeableMapRepresentation,
     type QuantityRenderer,
@@ -49,7 +45,6 @@ import {
 import { applySample, captureKeyframe } from "../utils/sceneKeyframe";
 import { EMPTY_SCENE_SPAN, type Sphere, boundsOfPoints, reachFrom, sphereOfPoints } from "../utils/sceneExtent";
 import { currentRadius } from "../utils/Representation/mapRepresentationData";
-import { doDownload } from "../utils/utils";
 import { DEFAULT_QUALITY } from "../utils/videoBitrate";
 // Type only: MoorhenInstance imports this module, a value import would be undefined while it loads
 import type { MoorhenInstance } from "./MoorhenInstance";
@@ -684,24 +679,6 @@ export class MovieManager {
         return (this.document.name || "moorhen_movie").replace(/[^\w.-]+/g, "_");
     }
 
-    /**
-     * The movie and the session it was made in, as one file, handed to the user.
-     *
-     * The session goes in. A movie without one is a few kilobytes of camera path that needs the
-     * right scene already open to mean anything; with one it opens anywhere.
-     */
-    private async writeMovieFile(name: string): Promise<number> {
-        this.say("Fetching the session...");
-        // Without the session's own copy of the movie: the file holds the movie beside the session
-        const { movieData: _movieData, ...sessionData } = await this.instance.getTimeCapsuleRef().current.fetchSession(true);
-        const sessionBytes = moorhensession.Session.encode(moorhensession.Session.fromObject(sessionData)).finish();
-        this.say("Packing...");
-        const blob = (await packMovie({ movie: this.document, session: sessionBytes }, { type: "blob", writtenBy: "Moorhen" })) as Blob;
-        doDownload([blob], `${name}${MOVIE_EXTENSION}`);
-        this.instance.dispatch(setMovieFileName(`${name}${MOVIE_EXTENSION}`));
-        return blob.size;
-    }
-
     /** Run something long during which the movie is busy, however it ends */
     private async whileBusy<T>(task: () => Promise<T>): Promise<T> {
         this.instance.dispatch(setMovieBusy(true));
@@ -713,42 +690,8 @@ export class MovieManager {
     }
 
     /**
-     * Save the movie with its session as a movie file (`.mhm`), downloaded under the movie's name.
-     * @returns False if it could not be saved (said in the status), or while it plays or is busy.
-     */
-    public async save(): Promise<boolean> {
-        if (!this.canEdit) return false;
-        return this.whileBusy(async () => {
-            try {
-                const size = await this.writeMovieFile(this.baseName());
-                this.say(`Saved ${(size / 1e6).toFixed(2)} MB`);
-                return true;
-            } catch (err) {
-                console.error(err);
-                this.say(`Could not save: ${err instanceof Error ? err.message : String(err)}`);
-                return false;
-            }
-        });
-    }
-
-    /**
-     * Open a movie file: restore its session, load its movie, and show the movie panel
-     * (utils/openMovieFile.ts, which File > Open and a file dropped on the window share).
-     * @returns What happened, in words, also said in the status.
-     */
-    public async open(file: File): Promise<OpenedMovie> {
-        if (this.isBusy) return { ok: false, restoredScene: false, message: `${file.name} not opened: the movie is busy` };
-        return this.whileBusy(async () => {
-            const opened = await openMovieFile(file, this.instance, message => this.say(message));
-            this.say(opened.message);
-            return opened;
-        });
-    }
-
-    /**
-     * Render the movie out as an MP4, downloaded under the movie's name, with the movie file beside
-     * it: an MP4 cannot be edited back into the movie that made it. The selected keyframe is shown
-     * again when it is done.
+     * Render the movie out as an MP4, downloaded under the movie's name. The selected keyframe is
+     * shown again when it is done. The movie itself is kept by saving the session.
      *
      * Refused outright when the movie has problems (`movieProblems`), rather than started and failed
      * somewhere in the middle: an odd output width is rejected by some encoders and silently cropped
@@ -800,28 +743,12 @@ export class MovieManager {
                     },
                 });
                 this.instance.dispatch(setMoviePlaying(false));
-                const name = this.baseName();
-                downloadMovie(result.blob, `${name}.mp4`);
-
-                // And the movie file beside it, unasked. Rendering is exactly the moment someone
-                // discovers a shot they want two seconds longer - so the version that produced this
-                // MP4, scene and all, is worth having without having had the foresight to save first.
-                let saved = "";
-                try {
-                    this.say("Saving the movie beside it...");
-                    const size = await this.writeMovieFile(name);
-                    saved = `, saved as ${name}${MOVIE_EXTENSION} (${(size / 1e6).toFixed(1)} MB)`;
-                } catch (err) {
-                    // The MP4 is already written and downloaded. Failing to also save the editable
-                    // version is worth saying, and not worth reporting as a failed export.
-                    console.error(err);
-                    saved = `. The movie file could not be saved alongside it: ${err instanceof Error ? err.message : String(err)}`;
-                }
+                downloadMovie(result.blob, `${this.baseName()}.mp4`);
 
                 this.say(
                     `${result.frames} frames, ${result.width}x${result.height}, ` +
                         `${(result.blob.size / 1e6).toFixed(1)} MB, rendered in ` +
-                        `${result.elapsedSeconds.toFixed(1)}s${saved}`
+                        `${result.elapsedSeconds.toFixed(1)}s`
                 );
                 return result;
             } catch (err) {

@@ -155,3 +155,18 @@ describe("what a movie cannot do without", () => {
         expect(read.output).toEqual({ fps: 30, width: 1920, height: 1080, quality: "high" });
     });
 });
+
+describe("the move after a spin or a rock", () => {
+    const withSegment = (segment: Record<string, unknown>) => {
+        const json = fromFile();
+        json.path.segments[0] = segment;
+        return readMovieDocument(json).path.segments[0];
+    };
+
+    it("is read where it is a number of seconds, and dropped where it is not", () => {
+        expect(withSegment({ seconds: 2, motion: { kind: "spin" }, thenMove: 1.5 })).toEqual({ seconds: 2, motion: { kind: "spin" }, thenMove: 1.5 });
+        for (const thenMove of ["1.5", -1, 0, null]) {
+            expect(withSegment({ seconds: 2, motion: { kind: "spin" }, thenMove })).toEqual({ seconds: 2, motion: { kind: "spin" } });
+        }
+    });
+});
