@@ -66,6 +66,7 @@ import { MapDisplayDriver } from "./MapDisplayDriver";
 import { makeMapRepresentationApi } from "./mapRepresentationApi";
 import type { MapRepresentationApi } from "./mapRepresentationApi";
 import { MoorhenUserSceneManager } from "./UserSceneManager";
+import { MovieManager } from "./MovieManager";
 import { type DefaultRepresentationStyle, setDefaultRepresentationStyle } from "../store/sceneSettingsSlice";
 import { initPreferencePersistence } from "./Preferences/PreferencePersistence";
 import { makeWebGPUApi } from "@/WebGPUComponents/instanceApi";
@@ -215,6 +216,7 @@ export class MoorhenInstance extends StoreExtension {
     private storeSyncsUnsubscribe: (() => void) | null = null;
     private _mapDisplay: MapDisplayDriver | null = null;
     private _userScene: MoorhenUserSceneManager;
+    private _movie: MovieManager;
 
     /**
      * Create a new Moorhen instance.
@@ -250,6 +252,7 @@ export class MoorhenInstance extends StoreExtension {
         this._menuSystem = menuSystem || null;
         this.containerRef = containerRef;
         this._userScene = new MoorhenUserSceneManager(this);
+        this._movie = new MovieManager(this);
         // The one place molecule-changed callbacks are fired from for a change of atoms: a molecule of this
         // instance, once the change is resolved (its gemmi structure and the worker both have the atoms). Not a
         // molecule made on the side (a fragment being refined, a copy not yet added), which nobody was shown
@@ -1127,6 +1130,19 @@ export class MoorhenInstance extends StoreExtension {
      */
     public get userScene(): MoorhenUserSceneManager {
         return this._userScene;
+    }
+
+    /**
+     * Movie API for this instance: make keyframes from what is shown or from snapshots, show them,
+     * play the movie and export it (see {@link MovieManager}). The movie itself is in the `movie`
+     * store slice.
+     * @example
+     * const id = instance.userScene.takeSnapshot("Active site");
+     * await instance.movie.addKeyframeFromSnapshot(id);
+     * await instance.movie.play();
+     */
+    public get movie(): MovieManager {
+        return this._movie;
     }
 
     /**

@@ -102,6 +102,35 @@ describe("deleting keyframes", () => {
     });
 });
 
+describe("deleting a keyframe whose look the next ones keep", () => {
+    // A keyframe without a look keeps the look of the keyframe before it (movieCompile.looksInForce)
+    const aLook = { objects: { molecules: {} }, sections: { representations: [], sceneSettings: {} } };
+
+    it("hands its look to the next keyframe, which had none: what the movie shows does not change", () => {
+        const first = { ...movieOf(3).path.keyframes[0], look: aLook, lookName: "Close-up" };
+        const after = deleteKeyframe(replaceKeyframe(movieOf(3), 0, first), 0);
+        expect(after.path.keyframes).toHaveLength(2);
+        expect(after.path.keyframes[0].look).toBe(aLook);
+        expect(after.path.keyframes[0].lookName).toBe("Close-up");
+        expect(after.path.keyframes[0].zoom).toBe(movieOf(3).path.keyframes[1].zoom);
+        expect(after.path.keyframes[1].look).toBeUndefined();
+    });
+
+    it("leaves the next keyframe its own look when it has one", () => {
+        const other = { ...aLook, objects: { molecules: { m: "other" } } };
+        let document = replaceKeyframe(movieOf(3), 0, { ...movieOf(3).path.keyframes[0], look: aLook });
+        document = replaceKeyframe(document, 1, { ...document.path.keyframes[1], look: other });
+        expect(deleteKeyframe(document, 0).path.keyframes[0].look).toBe(other);
+    });
+
+    it("takes its look with it when it was the last keyframe", () => {
+        const last = { ...movieOf(2).path.keyframes[1], look: aLook };
+        const after = deleteKeyframe(replaceKeyframe(movieOf(2), 1, last), 1);
+        expect(after.path.keyframes).toHaveLength(1);
+        expect(after.path.keyframes[0].look).toBeUndefined();
+    });
+});
+
 describe("rearranging and replacing", () => {
     it("updates one keyframe to a new view", () => {
         const document = replaceKeyframe(movieOf(3), 1, frameAt(42));

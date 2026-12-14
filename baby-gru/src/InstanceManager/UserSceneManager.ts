@@ -408,7 +408,9 @@ export class MoorhenUserSceneManager {
      * the current one. There is only one (id "movie"): if it already exists it is shown, unchanged. It
      * cannot be deleted while the movie has keyframes.
      *
-     * **Internal use only.** Called by the movie panel when the first keyframe is captured.
+     * **Internal use only.** Not called by Moorhen now: the movie manager creates the movie scene with the first
+     * keyframe it shows (`showMovieStage`). It is how a session saved before keyframes held looks came by its
+     * movie scene.
      * @private
      * @param name - Display name, numbered "Name (2)"... if already used.
      * @returns The id of the new scene, or null if it could not be shown (the scene is then not added).
@@ -424,7 +426,7 @@ export class MoorhenUserSceneManager {
      * What is drawn already is kept, as on any switch, so only what the content lacks is built and what it does
      * not have is removed.
      *
-     * **Internal use only.** Called by the movie panel to show a keyframe, and before it plays or exports.
+     * **Internal use only.** Called by the movie manager (`moorhenInstance.movie`) to show a keyframe, and before the movie plays or is exported.
      * @private
      * @param content - A keyframe's look (`lookAt`), or the stage as it is at a keyframe (`stageAt`).
      * @param name - Display name of the movie scene, if it has to be created.
@@ -450,8 +452,8 @@ export class MoorhenUserSceneManager {
      * What the movie scene shows (as on screen now if it is the scene shown), or undefined if the
      * session has none.
      *
-     * **Internal use only.** A movie made in the movie scene takes it as the look of its first
-     * keyframe when it gets a keyframe from a snapshot.
+     * **Internal use only.** A movie whose keyframes are views only takes it as the look of its first
+     * keyframe (`MovieManager.adoptSceneAsLook`).
      * @private
      */
     public movieSceneContent(): SceneContent | undefined {
@@ -461,7 +463,7 @@ export class MoorhenUserSceneManager {
     /**
      * What is shown now, as a scene's content, without a camera: what a movie keyframe keeps as its look.
      *
-     * **Internal use only.** Called by the movie panel when a keyframe is added or updated from the screen.
+     * **Internal use only.** Called by the movie manager when a keyframe is added or updated from the screen.
      * @private
      */
     public shownContent(): SceneContent {

@@ -27,6 +27,7 @@ import {
     slabOfLook,
     stageAt,
     withLook,
+    lookLeaving,
 } from "../../src/utils/movieCompile";
 import { emptyMovie } from "../../src/utils/movieDocument";
 import type { MovieDocument } from "../../src/utils/movieDocument";
@@ -629,5 +630,66 @@ describe("the same thing at another opacity", () => {
         const seeThrough = keyframeFromSnapshot(snapshot(look([surface("b", { nonCustomOpacity: 0.5 })])));
         const compiled = compileMovie(movieOf(solid, { ...seeThrough, opacity: { b: 0.5 } }));
         expect(fadesOf(compiled)).toEqual([[1], [0.25]]);
+    });
+});
+
+describe("a look once a move has left its keyframe for the next", () => {
+    const item = (uniqueId: string, more: Record<string, unknown> = {}) => ({ uniqueId, ...more });
+    const withLists = (vectors: unknown[], annotations: unknown[], threeDObjects: unknown[], settings = {}) =>
+        look([representation("a", "CRs")], {
+            vectors,
+            annotations,
+            threeDObjects,
+            sceneSettings: settings,
+        } as unknown as Partial<SceneContent["sections"]>);
+
+    it("has lost the vectors, annotations and 3D objects the next keyframe does not have", () => {
+        const here = withLists([item("arrow"), item("distance")], [item("label")], [item("sphere"), item("cube")]);
+        const next = withLists([item("distance")], [], [item("cube"), item("cone")]);
+        const leaving = lookLeaving(here, next);
+        expect(leaving.sections.vectors).toEqual([item("distance")]);
+        expect(leaving.sections.annotations).toEqual([]);
+        // What the next keyframe adds is not here yet: it comes on arriving
+        expect(leaving.sections.threeDObjects).toEqual([item("cube")]);
+    });
+
+    it("keeps what both have as this keyframe has it: one the next has changed changes on arriving", () => {
+        const here = withLists([item("arrow", { visible: true, labelText: "here" })], [], []);
+        const next = withLists([item("arrow", { visible: false, labelText: "there" })], [], []);
+        expect(lookLeaving(here, next).sections.vectors).toEqual([item("arrow", { visible: true, labelText: "here" })]);
+    });
+
+    it("keeps its modes, its representations and its maps: they are the next keyframe's on arriving", () => {
+        const here = withLists([item("arrow")], [], [], { doShadow: false });
+        const next = withLists([], [], [], { doShadow: true });
+        const leaving = lookLeaving(here, next);
+        expect(leaving.sections.sceneSettings).toBe(here.sections.sceneSettings);
+        expect(leaving.sections.representations).toBe(here.sections.representations);
+        expect(leaving.objects).toBe(here.objects);
+    });
+
+    it("keeps the very lists where nothing goes, so that showing it again rebuilds nothing", () => {
+        const here = withLists([item("arrow")], [item("label")], [item("sphere")]);
+        const next = withLists([item("arrow"), item("other")], [item("label")], [item("sphere")]);
+        const leaving = lookLeaving(here, next);
+        expect(leaving.sections.vectors).toBe(here.sections.vectors);
+        expect(leaving.sections.annotations).toBe(here.sections.annotations);
+        expect(leaving.sections.threeDObjects).toBe(here.sections.threeDObjects);
+    });
+
+    it("keeps a list whole when the next look says nothing about it, as showing that look would", () => {
+        const here = withLists([item("arrow")], [item("label")], [item("sphere")]);
+        // Saved before vectors, annotations and 3D objects were in scenes
+        const older = look([representation("a", "CRs")]);
+        expect(lookLeaving(here, older).sections).toEqual(here.sections);
+        expect(lookLeaving(older, here).sections.vectors).toBeUndefined();
+    });
+
+    it("changes neither look", () => {
+        const here = withLists([item("arrow")], [], []);
+        const next = withLists([], [], []);
+        const before = JSON.stringify([here, next]);
+        lookLeaving(here, next);
+        expect(JSON.stringify([here, next])).toBe(before);
     });
 });

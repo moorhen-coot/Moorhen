@@ -224,6 +224,16 @@ export interface MovieSample {
      * on its own keyframe.
      */
     keyframe: number;
+    /**
+     * The keyframe a move is under way to, while it is under way: absent on a keyframe (paused on
+     * it, at the very start of the move that leaves it, or arrived), and through a hold, a spin or
+     * a rock, which stay on the keyframe they started at.
+     *
+     * What `keyframe` has and this one does not goes on leaving, rather than staying to the end of
+     * a move towards a keyframe that does not show it (movieCompile.lookLeaving); what this one adds
+     * comes on arriving, as `keyframe` says.
+     */
+    towards?: number;
 }
 
 const SPIN_DEFAULTS = { turns: 1, axis: "y" as const };
@@ -290,6 +300,17 @@ export const rampedClock = (u: number, ramp = ROCK_RAMP): number => {
 
 /** Catmull-Rom's exponent: 0 uniform, 0.5 centripetal, 1 chordal. */
 const CENTRIPETAL = 0.5;
+
+/**
+ * How long the movie stays on a keyframe made from a snapshot, in seconds, until it is told
+ * otherwise.
+ *
+ * A snapshot is a picture someone composed, to be looked at: the movie stops on it. And what only
+ * one keyframe shows - a label, an arrow - comes on arriving at it and goes on leaving it, so a
+ * keyframe passed through without stopping never shows it. A keyframe taken from the screen has no
+ * pause until it is given one: it is as likely a point on the way as a place to stop.
+ */
+export const SNAPSHOT_KEYFRAME_PAUSE = 2;
 
 /** How long a keyframe is paused on, in seconds: its `pause` if that is a positive number, else 0. */
 export const keyframePause = (keyframe: Pick<Keyframe, "pause"> | undefined): number => {
@@ -629,6 +650,8 @@ export function sampleMovie(movie: Movie, seconds: number): MovieSample {
             return {
                 // There, not nearly there: the cut belongs to the arrival
                 keyframe: u >= 1 && index + 1 < movie.keyframes.length ? index + 1 : index,
+                // Under way: it has left the one and is not at the other
+                ...(u > 0 && u < 1 && index + 1 < movie.keyframes.length && { towards: index + 1 }),
                 quat: orientation,
                 origin: [
                     spline(k => k.origin[0]),

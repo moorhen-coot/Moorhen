@@ -49,6 +49,14 @@ export interface MovieState {
      * deletes the representations it fades, and a snapshot moves the camera it holds.
      */
     isPlaying: boolean;
+    /**
+     * The movie is being exported, saved or opened: long enough that none of them, nor Play, may be
+     * started meanwhile. In the store with `status` because whoever does the work is not the panel
+     * (MovieManager): closing the panel must not lose either.
+     */
+    busy: boolean;
+    /** The last thing that happened to the movie, in words for the panel. Empty for nothing to say. */
+    status: string;
 }
 
 const initialState: MovieState = {
@@ -56,6 +64,8 @@ const initialState: MovieState = {
     selected: null,
     fileName: null,
     isPlaying: false,
+    busy: false,
+    status: "",
 };
 
 /** Keep the selection pointing at something, after the list it indexes has changed length. */
@@ -88,6 +98,13 @@ export const movieSlice = createSlice({
 
         setMoviePlaying: (state, action: PayloadAction<boolean>) => {
             state.isPlaying = action.payload;
+        },
+
+        setMovieBusy: (state, action: PayloadAction<boolean>) => {
+            state.busy = action.payload;
+        },
+        setMovieStatus: (state, action: PayloadAction<string>) => {
+            state.status = action.payload;
         },
 
         selectKeyframe: (state, action: PayloadAction<number | null>) => {
@@ -158,7 +175,7 @@ export const movieSlice = createSlice({
 
 export const {
     setMovieDocument, setMovieName, setMovieFileName, newMovie,
-    setMoviePlaying, selectKeyframe,
+    setMoviePlaying, setMovieBusy, setMovieStatus, selectKeyframe,
     appendKeyframe, insertKeyframe, updateKeyframe, removeKeyframe, reorderKeyframe,
     duplicateKeyframe,
     updateSegment, updateMotion, clearTrailingMotion,

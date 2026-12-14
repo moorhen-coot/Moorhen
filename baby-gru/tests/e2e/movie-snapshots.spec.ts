@@ -61,6 +61,20 @@ const movieState = (page: Page, elementId: string): Promise<MovieState> =>
         };
     }, elementId);
 
+/**
+ * Take away the pause a keyframe made from a snapshot is given (SNAPSHOT_KEYFRAME_PAUSE), for a test that counts
+ * the frames or the seconds of what happens between keyframes.
+ */
+const clearPauses = (page: Page, elementId: string): Promise<void> =>
+    page.evaluate(async targetId => {
+        const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+        instance.store.getState().movie.document.path.keyframes.forEach((keyframe: any, index: number) => {
+            if (keyframe.pause === undefined) return;
+            const { pause: _pause, ...rest } = keyframe;
+            instance.dispatch({ type: "movie/updateKeyframe", payload: { index, keyframe: rest } });
+        });
+    }, elementId);
+
 test.describe("a movie with keyframes from snapshots", () => {
     test("shows a keyframe alone, builds its stage to play, fades in what the second adds, and ends as the second alone", async ({
         page,
@@ -315,6 +329,7 @@ test.describe("a movie with keyframes from snapshots", () => {
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual([true]);
         await fromSnapshot.selectOption({ label: "Spheres" });
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual([true, true]);
+        await clearPauses(page, moorhen.elementId);
 
         // One second to the second keyframe, then a second held on it: the keyframe is reached
         // inside the movie, so its cut is in the file. Then record every change of shadows.
@@ -441,6 +456,7 @@ test.describe("a movie with keyframes from snapshots", () => {
         expect([objects.vectors, objects.hiddenVectors], "the third keyframe keeps the vector, hidden").toEqual([1, 1]);
         await expect.poll(async () => (await objectsNow()).drawnVectors, "a hidden vector is not drawn").toBe(0);
 
+        await clearPauses(page, moorhen.elementId);
         // A draft, as an editor makes while a new object is being set up: no keyframe has it, none takes it away
         await page.evaluate(async targetId => {
             const host = document.getElementById(targetId) as any;
@@ -562,6 +578,101 @@ test.describe("a movie with keyframes from snapshots", () => {
         expect(draftsInLooks).toBe(0);
     });
 
+    test("stops two seconds on a keyframe from a snapshot, whose own objects come on arriving and go on leaving", async ({ page }) => {
+        test.setTimeout(240_000);
+
+        const moorhen = await startAndGetInstance(page);
+        await moorhen.loadFiles([{ url: "/tests/test_data/5a3h.pdb", filename: "5a3h.pdb" }]);
+
+        // Two snapshots: as loaded, then with a vector, a label and a sphere
+        await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            instance.userScene.takeSnapshot("Plain");
+            instance.vectors.create({ coordsMode: "points", xTo: 10, yTo: 5, zTo: 0, labelText: "here", labelMode: "middle" });
+            instance.annotations.create({ text: "Active site", x: 5, y: 5, z: 5 });
+            instance.object.create({ type: "sphere", origin: [10, 0, 0], radius: 3 });
+            instance.userScene.takeSnapshot("Objects");
+            instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
+        }, moorhen.elementId);
+
+        // Plain, Objects, Plain
+        const fromSnapshot = page.getByLabel("Add keyframe from snapshot");
+        for (const [count, label] of [
+            [1, "Plain"],
+            [2, "Objects"],
+            [3, "Plain"],
+        ] as const) {
+            await fromSnapshot.selectOption({ label });
+            await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual(Array(count).fill(true));
+        }
+        const pauses = () =>
+            page.evaluate(async targetId => {
+                const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+                return instance.store.getState().movie.document.path.keyframes.map((keyframe: any) => keyframe.pause ?? 0);
+            }, moorhen.elementId);
+        expect(await pauses(), "a keyframe from a snapshot is stopped on for two seconds").toEqual([2, 2, 2]);
+
+        // One taken from the screen is not stopped on: it is as likely a point on the way
+        await page.getByRole("button", { name: "Add keyframe", exact: true }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(4);
+        expect(await pauses()).toEqual([2, 2, 2, 0]);
+
+        // The three snapshots, a second each way, stopping on the middle one only: 1s, 2s, 1s. And every change
+        // of the objects shown from now on, with when.
+        await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            instance.dispatch({ type: "movie/removeKeyframe", payload: 3 });
+            const { keyframes } = instance.store.getState().movie.document.path;
+            for (const index of [0, 2]) {
+                const { pause: _pause, ...rest } = keyframes[index];
+                instance.dispatch({ type: "movie/updateKeyframe", payload: { index, keyframe: rest } });
+            }
+            instance.dispatch({ type: "movie/updateSegment", payload: { index: 0, change: { seconds: 1 } } });
+            instance.dispatch({ type: "movie/updateSegment", payload: { index: 1, change: { seconds: 1 } } });
+            const log: { stage: string; at: number; playing: boolean }[] = [];
+            (window as any).__objectLog = log;
+            const stageOf = (state: any) =>
+                `${state.vectors.vectorsList.length}${state.annotations.annotationsList.length}${state.threeDObjects.objects.length}`;
+            let last = "";
+            instance.store.subscribe(() => {
+                const state = instance.store.getState();
+                const stage = stageOf(state);
+                if (stage === last) return;
+                last = stage;
+                log.push({ stage, at: performance.now(), playing: state.movie.isPlaying });
+            });
+        }, moorhen.elementId);
+        await expect(page.getByText(/3 keyframes · 4\.0s/)).toBeVisible();
+
+        // From the first keyframe, which has none of them
+        await page.getByText("Keyframe 1", { exact: true }).click();
+        await expect
+            .poll(() => page.evaluate(() => (window as any).__objectLog.at(-1)?.stage ?? "000"), { message: "the first keyframe has no objects" })
+            .toBe("000");
+        await page.evaluate(() => ((window as any).__objectLog.length = 0));
+
+        await page.getByRole("button", { name: "Play", exact: true }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).playing).toBe(true);
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).playing, { timeout: 30_000 }).toBe(false);
+
+        const log: { stage: string; at: number; playing: boolean }[] = await page.evaluate(() => (window as any).__objectLog);
+        // The three lists are set one after the other, in one step of the movie: the changes come in two bursts,
+        // all three there after the first and none after the second
+        const whilePlaying = log.filter(entry => entry.playing);
+        const stages = whilePlaying.map(entry => entry.stage);
+        expect(stages.filter(stage => stage === "111"), `all three are shown, once (${stages.join(" ")})`).toHaveLength(1);
+        expect(stages.at(-1), "and none when the movie ends").toBe("000");
+        const all = stages.indexOf("111");
+        const burst = (entries: typeof whilePlaying) => (entries.at(-1).at - entries[0].at) / 1000;
+        expect(burst(whilePlaying.slice(0, all + 1)), "they come together, on arriving at their keyframe").toBeLessThan(0.2);
+        expect(burst(whilePlaying.slice(all + 1)), "and go together, on leaving it").toBeLessThan(0.2);
+        // There for the two seconds the movie is stopped on their keyframe - not for the second it then takes
+        // to reach the next one, through which they would have stayed had they gone on arriving there
+        const shownFor = (whilePlaying[all + 1].at - whilePlaying[all].at) / 1000;
+        expect(shownFor, `shown for the pause (${shownFor.toFixed(2)}s)`).toBeGreaterThan(1.7);
+        expect(shownFor, `and gone on leaving (${shownFor.toFixed(2)}s)`).toBeLessThan(2.6);
+    });
+
     test("pauses on a keyframe: arrives, stays with the keyframe's look, and goes on", async ({ page }) => {
         test.setTimeout(240_000);
 
@@ -601,6 +712,7 @@ test.describe("a movie with keyframes from snapshots", () => {
             await fromSnapshot.selectOption({ label });
             await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual(Array(count).fill(true));
         }
+        await clearPauses(page, moorhen.elementId);
         await page.evaluate(async targetId => {
             const host = document.getElementById(targetId) as any;
             const instance = await host.getMoorhenInstance();
@@ -942,7 +1054,7 @@ test.describe("a movie with keyframes from snapshots", () => {
         expect((await lit()) - nothing).toBeLessThan(0.01);
     });
 
-    test("a movie made before keyframes held looks plays as before, and keeps its scene when it gets a snapshot keyframe", async ({
+    test("a movie made before keyframes held looks takes its scene as the look of its first keyframe, and is then a movie like any other", async ({
         page,
     }) => {
         test.setTimeout(240_000);
@@ -976,16 +1088,21 @@ test.describe("a movie with keyframes from snapshots", () => {
         expect(state.hasLooks).toEqual([false, false]);
         const sceneSize = state.stageSize;
 
-        // A keyframe added to it is a view too: the movie stays as it was made
+        // The first thing done with it gives it the movie scene as the look of its first keyframe, which the
+        // second keeps. The keyframe added holds what is shown, as in any movie.
         await page.getByRole("button", { name: "Add keyframe", exact: true }).click();
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(3);
-        expect((await movieState(page, moorhen.elementId)).hasLooks).toEqual([false, false, false]);
+        state = await movieState(page, moorhen.elementId);
+        expect(state.hasLooks).toEqual([true, false, true]);
+        expect(state.lookSizes).toEqual([sceneSize, null, sceneSize]);
+        await expect(page.getByText("Shows what the keyframe before shows")).toHaveCount(1);
 
         await page.getByRole("button", { name: "Play", exact: true }).click();
         await expect(page.getByText("Played", { exact: true })).toBeVisible({ timeout: 30_000 });
         state = await movieState(page, moorhen.elementId);
         expect(state.playing).toBe(false);
-        expect(state.stageSize, "playing a movie without looks builds nothing").toBe(sceneSize);
+        expect(state.stageSize, "its keyframes all show the scene it was made in: its stage is that scene").toBe(sceneSize);
+        expect(state.selectedScene).toBe("movie");
 
         // A snapshot with spheres, from another scene, added as a fourth keyframe
         await page.evaluate(async targetId => {
@@ -1000,11 +1117,10 @@ test.describe("a movie with keyframes from snapshots", () => {
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(4);
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresFade).toBe(1);
 
-        // The movie scene became the look of the first keyframe: the keyframes after it still show it, without
-        // the spheres
+        // The keyframes made in the movie scene still show it, without the spheres
         state = await movieState(page, moorhen.elementId);
-        expect(state.hasLooks).toEqual([true, false, false, true]);
-        await expect(page.getByText("Shows what the keyframe before shows")).toHaveCount(2);
+        expect(state.hasLooks).toEqual([true, false, true, true]);
+        await expect(page.getByText("Shows what the keyframe before shows")).toHaveCount(1);
         await page.getByText("Keyframe 2", { exact: true }).click();
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresCount).toBe(0);
         state = await movieState(page, moorhen.elementId);

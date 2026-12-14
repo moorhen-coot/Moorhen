@@ -186,6 +186,35 @@ describe("pausing on a keyframe", () => {
         expect(sampleMovie(paused, 5).keyframe).toBe(2);
     });
 
+    it("says where a move is under way to, from leaving a keyframe until arriving at the next", () => {
+        // On the first keyframe, at the very start of the move that leaves it
+        expect(sampleMovie(paused, 0).towards).toBeUndefined();
+        // Under way to the second
+        for (const seconds of [0.01, 1, 1.99]) {
+            const sample = sampleMovie(paused, seconds);
+            expect([sample.keyframe, sample.towards]).toEqual([0, 1]);
+        }
+        // Arrived, and paused there
+        for (const seconds of [2, 2.5, 3]) {
+            const sample = sampleMovie(paused, seconds);
+            expect([sample.keyframe, sample.towards]).toEqual([1, undefined]);
+        }
+        // Left for the third
+        expect([sampleMovie(paused, 3.01).keyframe, sampleMovie(paused, 3.01).towards]).toEqual([1, 2]);
+        expect([sampleMovie(paused, 5).keyframe, sampleMovie(paused, 5).towards]).toEqual([2, undefined]);
+    });
+
+    it("is under way to nowhere through a hold, a spin or a rock: they stay on the keyframe they started at", () => {
+        for (const kind of ["hold", "spin", "rock"] as const) {
+            const onTheSpot: Movie = {
+                keyframes: [keyframe([0, 0, 0]), keyframe([10, 0, 0])],
+                segments: [{ seconds: 2, motion: { kind } }],
+            };
+            const sample = sampleMovie(onTheSpot, 1);
+            expect([sample.keyframe, sample.towards]).toEqual([0, undefined]);
+        }
+    });
+
     it("arrives at rest and leaves from rest, where an unpaused keyframe is passed at speed", () => {
         expect(speedAt(paused, 1.98)).toBeLessThan(0.5 * speedAt(paused, 1));
         expect(speedAt(paused, 3.02)).toBeLessThan(0.5 * speedAt(paused, 4));

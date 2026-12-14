@@ -18,6 +18,7 @@
  * zip. The session it embeds is written without this, since the file already holds the movie.
  */
 import type { MovieDocument } from "./movieDocument";
+import { readMovieDocument } from "./movieRead";
 
 /**
  * The format's version. Incremented only for a change an older Moorhen cannot safely ignore: it then
@@ -48,18 +49,6 @@ export const exportMovieState = ({ document, selected }: MovieToSave): MovieSess
     return { formatVersion: MOVIE_DATA_FORMAT_VERSION, movies: [document], selectedKeyframe: selected };
 };
 
-const isMovieDocument = (value: unknown): value is MovieDocument => {
-    const document = value as MovieDocument;
-    return (
-        !!document &&
-        typeof document === "object" &&
-        Array.isArray(document.path?.keyframes) &&
-        Array.isArray(document.path?.segments) &&
-        !!document.output &&
-        typeof document.output === "object"
-    );
-};
-
 export type ReadMovieData = {
     /** Written by a more recent Moorhen, in a format this one does not know: the session is not to be loaded. */
     newer: boolean;
@@ -82,12 +71,13 @@ export const readMovieData = (movieData: string | null | undefined): ReadMovieDa
     }
     if (state?.formatVersion > MOVIE_DATA_FORMAT_VERSION) return { newer: true, movie: null };
     const movies = Array.isArray(state?.movies) ? state.movies : [];
-    if (movies.length === 0 || !isMovieDocument(movies[0])) {
-        console.warn("Ignoring movie data in session: it holds no movie");
+    // Read as a movie file's is: a keyframe's malformed look is dropped, a movie without usable views is not loaded
+    const document = movies.length > 0 ? readMovieDocument(movies[0]) : null;
+    if (!document) {
+        console.warn("Ignoring movie data in session: it holds no movie that can be read");
         return { newer: false, movie: null };
     }
     if (movies.length > 1) console.warn(`The session holds ${movies.length} movies: only the first is loaded`);
-    const document = movies[0];
     const selected = state.selectedKeyframe;
     const isKeyframe = Number.isInteger(selected) && selected >= 0 && selected < document.path.keyframes.length;
     return { newer: false, movie: { document, ...((isKeyframe || selected === null) && { selected }) } };

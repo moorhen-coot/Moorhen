@@ -80,6 +80,9 @@ export async function openMovieFile(
             await userScene.waitUntilIdle();
             showsMovieScene = userScene.selected === MOVIE_SCENE_ID || (await userScene.select(MOVIE_SCENE_ID));
         }
+        // A movie of views only takes the scene it plays in as its look (MovieManager): its own scene
+        // if the file brought one, otherwise the one that is open
+        moorhenInstance.movie.adoptSceneAsLook();
         // Show the panel. Opening a movie with nothing visibly happening is the most likely way
         // to conclude that nothing did - and the panel is where every next thing is done.
         dispatch(setShownSidePanel("movie"));

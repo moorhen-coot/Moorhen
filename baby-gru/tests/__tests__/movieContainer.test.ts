@@ -69,7 +69,8 @@ describe("a movie saved with its session", () => {
         };
         movie.path.keyframes[0] = { ...movie.path.keyframes[0], look, lookName: "Close-up" } as MovieDocument["path"]["keyframes"][number];
         const container = await unpackMovie(await packed(movie, bytes(1)));
-        expect(container.movie.path.keyframes[0].look).toEqual(look);
+        // As it went in, with the fields a representation has gained since filled in (movieRead.ts)
+        expect(container.movie.path.keyframes[0].look).toMatchObject(look);
         expect(container.movie.path.keyframes[0].lookName).toBe("Close-up");
     });
 

@@ -49,12 +49,15 @@ const movieFile = async (name: string, session?: Uint8Array): Promise<File> => {
 const anInstance = (sceneIds: string[] = ["General", "Model Building"], isPlaying = false) => {
     const dispatched: { type: string; payload?: unknown }[] = [];
     const select = jest.fn(async (_sceneId: string) => true);
+    const adoptSceneAsLook = jest.fn(() => false);
     return {
         dispatched,
         select,
+        adoptSceneAsLook,
         instance: {
             store: { dispatch: (action: any) => dispatched.push(action), getState: () => ({ movie: { isPlaying } }) },
             userScene: { list: sceneIds.map(id => ({ id, name: id })), selected: "General", select, waitUntilIdle: async () => {} },
+            movie: { adoptSceneAsLook },
         } as any,
     };
 };

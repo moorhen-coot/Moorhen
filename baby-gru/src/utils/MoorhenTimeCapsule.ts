@@ -966,7 +966,7 @@ export class MoorhenTimeCapsule {
         }
         // Loading deletes every molecule: no scene switch may run meanwhile (a running one finishes first)
         return moorhenInstance.userScene.whileLocked(async () => {
-            // Checked once no switch runs: Play waits for the scenes too (see the movie panel)
+            // Checked once no switch runs: Play waits for the scenes too (see MovieManager.play)
             if (store.getState().movie.isPlaying) {
                 console.warn(MoorhenTimeCapsule.MOVIE_PLAYING_MESSAGE);
                 return MoorhenTimeCapsule.MOVIE_PLAYING_STATUS;
@@ -984,6 +984,9 @@ export class MoorhenTimeCapsule {
                     store.dispatch(setMovieDocument(sessionMovie.document));
                     // Otherwise the first, as for any movie that arrives
                     if (sessionMovie.selected !== undefined) store.dispatch(selectKeyframe(sessionMovie.selected));
+                    // A movie of views only (a session saved before keyframes held looks) takes the scene
+                    // it was made in as its look now, while that scene is the one the session restored
+                    moorhenInstance.movie.adoptSceneAsLook();
                 }
             } catch (error) {
                 // Molecules may already be deleted: drop the old scenes, which refer to them

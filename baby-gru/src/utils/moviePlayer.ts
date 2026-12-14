@@ -65,12 +65,13 @@ export interface MovieRenderOptions {
      */
     onSample?: (sample: MovieSample) => void;
     /**
-     * Called when a keyframe is reached (and for the one the movie starts on), with its index: the
-     * moment for what cannot be interpolated - a mode, a list - to change. Called between frames,
+     * Called when a keyframe is reached (and for the one the movie starts on), with its index, and
+     * when a move leaves it, with the keyframe it is under way to as well (MovieSample.towards): the
+     * moments for what cannot be interpolated - a mode, a list - to change. Called between frames,
      * never from inside one, and awaited: the frame is drawn once it resolves and what it set off
      * has had the chance to reach the renderer.
      */
-    onStep?: (keyframe: number) => void | Promise<void>;
+    onStep?: (keyframe: number, towards?: number) => void | Promise<void>;
     /** Frames per second of the finished file. */
     fps?: number;
     /** How many frames to render. The default is one degree per frame, so a full turn. */
@@ -239,9 +240,11 @@ export async function recordMovieToMp4(
     // The keyframe in force is the sampler's to say (MovieSample.keyframe) and the loop's to act on:
     // the sampler runs inside a frame, where nothing may dispatch.
     let sampledKeyframe = -1;
-    let keyframeInForce = -1;
+    let sampledTowards: number | undefined;
+    let stepInForce = "";
     hold.play(movie, sample => {
         sampledKeyframe = sample.keyframe;
+        sampledTowards = sample.towards;
         options.onSample?.(sample);
     });
     const scene = sceneFollowingOrigin(gl, options.mapDisplay);
@@ -267,10 +270,10 @@ export async function recordMovieToMp4(
             // lands in the same place: the clock is fixed for the frame, so the second tick
             // samples the same moment as the first.
             gl.cameraController.tick(gl.cameraTime);
-            if (sampledKeyframe !== keyframeInForce) {
-                keyframeInForce = sampledKeyframe;
+            if (stepOf(sampledKeyframe, sampledTowards) !== stepInForce) {
+                stepInForce = stepOf(sampledKeyframe, sampledTowards);
                 if (options.onStep) {
-                    await options.onStep(keyframeInForce);
+                    await options.onStep(sampledKeyframe, sampledTowards);
                     await effectsFlushed();
                 }
             }
@@ -305,6 +308,9 @@ export async function recordMovieToMp4(
         if (!finalised) await output.cancel().catch(() => { /* already failing; do not mask it */ });
     }
 }
+
+/** Where a movie is, as far as its steps go: on a keyframe, or having left it for another */
+const stepOf = (keyframe: number, towards: number | undefined): string => `${keyframe}>${towards ?? ""}`;
 
 /**
  * Give what a step dispatched the time to reach the renderer.
@@ -421,11 +427,12 @@ export function previewMovie(
         onSample?: (sample: MovieSample) => void;
         /**
          * Called when a keyframe is reached (and for the one the movie starts on), with its
-         * index, for what cannot be interpolated. Between frames, never from inside one. Not
-         * waited for: a preview keeps the clock, so what it sets off lands a frame or two later,
-         * the same deal as everything else here.
+         * index, and when a move leaves it, with the keyframe it is under way to as well: for what
+         * cannot be interpolated. Between frames, never from inside one. Not waited for: a preview
+         * keeps the clock, so what it sets off lands a frame or two later, the same deal as
+         * everything else here.
          */
-        onStep?: (keyframe: number) => void | Promise<void>;
+        onStep?: (keyframe: number, towards?: number) => void | Promise<void>;
     } = {},
 ): PreviewHandle {
 
@@ -452,9 +459,11 @@ export function previewMovie(
     const hold = holdCameraForMovie(
         gl, options.restoreView ?? true, { distance: echoDistanceFor(gl) });
     let sampledKeyframe = -1;
-    let keyframeInForce = -1;
+    let sampledTowards: number | undefined;
+    let stepInForce = "";
     hold.play(movie, sample => {
         sampledKeyframe = sample.keyframe;
+        sampledTowards = sample.towards;
         options.onSample?.(sample);
     });
 
@@ -485,9 +494,9 @@ export function previewMovie(
         gl.drawScene();
         drawnFrames++;
         // After the frame that sampled it, outside the draw
-        if (sampledKeyframe !== keyframeInForce) {
-            keyframeInForce = sampledKeyframe;
-            void options.onStep?.(keyframeInForce);
+        if (stepOf(sampledKeyframe, sampledTowards) !== stepInForce) {
+            stepInForce = stepOf(sampledKeyframe, sampledTowards);
+            void options.onStep?.(sampledKeyframe, sampledTowards);
         }
 
         const elapsed = (performance.now() - startedAt) / 1000;

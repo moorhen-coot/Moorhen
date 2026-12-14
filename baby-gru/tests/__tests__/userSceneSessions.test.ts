@@ -162,6 +162,32 @@ describe("loading a session", () => {
         expect(state().movie.document.path.keyframes).toEqual([]);
     });
 
+    test("gives a movie saved before keyframes held looks its scene as the look of its first keyframe", async () => {
+        const { userScene } = cloud.instance;
+        const moleculeUid = cloud.instance.getMoleculeList()[0].uniqueId;
+        // As an older session has it: a movie scene, with spheres the other scenes do not have, and two
+        // keyframes that are views only. Saved from another scene.
+        await userScene.createMovieScene("Movie: test");
+        await cloud.instance.representation.create(moleculeUid, { representationStyle: "VdwSpheres", cid: "//A/10" });
+        const inMovieScene = cloud.instance.representation.getList(moleculeUid).length;
+        await userScene.select("General");
+        cloud.store.dispatch(appendKeyframe(keyframe));
+        cloud.store.dispatch(appendKeyframe({ ...keyframe, zoom: 2 }));
+        expect(state().movie.document.path.keyframes.map(each => !!each.look)).toEqual([false, false]);
+        const json = await saveSession();
+
+        cloud.store.dispatch(newMovie());
+        expect(await loadSession(json)).toBe(0);
+
+        // The movie scene, though it is not the one shown: the session knows what it holds
+        expect(userScene.selected).toBe("General");
+        const { keyframes } = state().movie.document.path;
+        expect(keyframes.map(each => !!each.look)).toEqual([true, false]);
+        expect(keyframes.map(each => each.zoom)).toEqual([1, 2]);
+        expect(keyframes[0].look.sections.representations).toHaveLength(inMovieScene);
+        expect(keyframes[0].look.sections.representations.some(({ params }) => params.representationStyle === "VdwSpheres")).toBe(true);
+    });
+
     test("restores its movie: the keyframes with all they show and the one selected, shown over what the session restored", async () => {
         const { userScene } = cloud.instance;
         const moleculeUid = cloud.instance.getMoleculeList()[0].uniqueId;

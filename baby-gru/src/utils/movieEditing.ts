@@ -107,7 +107,14 @@ export function deleteKeyframe(document: MovieDocument, index: number): MovieDoc
     if (index < 0 || index >= keyframes.length) return document;
 
     const wasTrailing = hasTrailingSegment(document);
-    keyframes.splice(index, 1);
+    const [removed] = keyframes.splice(index, 1);
+    // Its look was also that of the keyframes after it that have none of their own (they keep the
+    // look of the keyframe before): the next one takes it, so that what they show does not change
+    // with a keyframe that was only where it happened to be written.
+    const next = keyframes[index];
+    if (removed.look && next && !next.look) {
+        keyframes[index] = { ...next, look: removed.look, ...(removed.lookName !== undefined && { lookName: removed.lookName }) };
+    }
 
     if (keyframes.length === 0) {
         return withPath(document, keyframes, []);

@@ -78,6 +78,14 @@ export const lookNamesInForce = (keyframes: Keyframe[]): (string | undefined)[] 
 export const movieHasLooks = (document: MovieDocument): boolean => document.path.keyframes.some(keyframe => keyframe.look);
 
 /**
+ * Whether the movie has keyframes and none of them a look: one made before keyframes held looks, or
+ * written by hand, or generated (a tour). It is given the scene it plays in as the look of its first
+ * keyframe (MovieManager.adoptSceneAsLook, with `withLook`), so that every movie with keyframes plays
+ * on a stage built from its looks and there is one kind of movie.
+ */
+export const movieNeedsLook = (document: MovieDocument): boolean => document.path.keyframes.length > 0 && !movieHasLooks(document);
+
+/**
  * The look in force at each keyframe: its own, otherwise the look of the nearest keyframe before
  * that has one. Keyframes before the first look take that first look - there is nothing before
  * them to keep, and a movie that starts on one stage and jumps to another at its first look
@@ -488,6 +496,36 @@ const stageMaps = (
     );
     return { records, fades, at };
 };
+
+/** The lists of a look that are shown or not, with nothing in between: what a movie cuts to */
+const CUT_LISTS = ["vectors", "annotations", "threeDObjects"] as const;
+
+/**
+ * A look as it is once a move has left its keyframe for the next: without the vectors, the
+ * annotations and the 3D objects the next keyframe does not have.
+ *
+ * What only one keyframe shows comes on arriving at it and goes on leaving it. Staying until the
+ * next keyframe is reached, a label would sit through the whole move over representations that are
+ * fading out from under it. What both keyframes have stays, as this look has it - one the next
+ * keyframe has changed (moved, hidden, reworded) changes on arriving there, with what is new.
+ * Matched by id, which a vector or an object keeps from one snapshot of a scene to the next.
+ *
+ * The modes and the maps are this look's until the next keyframe is reached. A list the next look
+ * says nothing about (saved before the list was in scenes) is kept whole, as showing that look would.
+ */
+export function lookLeaving(look: SceneContent, next: SceneContent): SceneContent {
+    const sections: SceneSections = { ...look.sections };
+    for (const list of CUT_LISTS) {
+        const shown = look.sections[list] as { uniqueId: string }[] | undefined;
+        const kept = next.sections[list] as { uniqueId: string }[] | undefined;
+        if (!shown || !kept) continue;
+        const ids = new Set(kept.map(item => item.uniqueId));
+        const staying = shown.filter(item => ids.has(item.uniqueId));
+        // The list itself where nothing goes: what shows it sees no change, and rebuilds nothing
+        if (staying.length !== shown.length) (sections as Record<string, unknown>)[list] = staying;
+    }
+    return { ...look, sections };
+}
 
 /**
  * The stage as it is at one keyframe: each representation as faded as the keyframe has it, and
