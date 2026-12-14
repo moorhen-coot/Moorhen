@@ -661,7 +661,8 @@ export const MoviePanel = () => {
     const writeMovieFile = async (name: string): Promise<number> => {
         setStatus("Fetching the session...");
         const timeCapsule = moorhenInstance.getTimeCapsuleRef().current;
-        const sessionData = await timeCapsule.fetchSession(true);
+        // Without the session's own copy of the movie: the file holds the movie beside the session
+        const { movieData: _movieData, ...sessionData } = await timeCapsule.fetchSession(true);
         const sessionBytes = moorhensession.Session
             .encode(moorhensession.Session.fromObject(sessionData)).finish();
 

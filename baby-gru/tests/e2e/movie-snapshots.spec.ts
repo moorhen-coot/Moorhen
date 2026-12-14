@@ -1,4 +1,6 @@
 import { type Page, expect, test } from "@playwright/test";
+import { readFileSync } from "fs";
+import JSZip from "jszip";
 import { startAndGetInstance } from "./helpers";
 import { surfaceOpacityMovie } from "./movieOpacityCase";
 
@@ -1007,5 +1009,94 @@ test.describe("a movie with keyframes from snapshots", () => {
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresCount).toBe(0);
         state = await movieState(page, moorhen.elementId);
         expect(state.stageSize, "the keyframe shows the movie scene as it was, alone").toBe(sceneSize);
+    });
+
+    test("a session holds the movie: loaded into a new page its keyframes are shown alone and it plays, and a movie file's session holds no copy", async ({
+        page,
+    }) => {
+        test.setTimeout(300_000);
+
+        let moorhen = await startAndGetInstance(page);
+        await moorhen.loadFiles([{ url: "/tests/test_data/5a3h.pdb", filename: "5a3h.pdb" }]);
+        const showPanel = (targetId: string) =>
+            page.evaluate(async id => {
+                const instance = await (document.getElementById(id) as any).getMoorhenInstance();
+                instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
+            }, targetId);
+        await showPanel(moorhen.elementId);
+
+        // Two keyframes from the screen, the second with spheres; the first is then shown, alone
+        const addKeyframe = page.getByRole("button", { name: "Add keyframe", exact: true });
+        await addKeyframe.click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(1);
+        await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            const molecule = instance.getMoleculeList()[0];
+            await instance.representation.create(molecule.uniqueId, { representationStyle: "VdwSpheres", cid: "//A/10-20" });
+        }, moorhen.elementId);
+        await addKeyframe.click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(2);
+        await page.getByText("Keyframe 1", { exact: true }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresCount).toBe(0);
+        const before = await movieState(page, moorhen.elementId);
+        expect([before.selectedScene, before.selectedKeyframe, before.thumbnails]).toEqual(["movie", 0, [true, true]]);
+
+        // The session as a file (protobuf), and the movie as the store has it
+        const saved = await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            const { moorhensession } = await import("/src/protobuf/MoorhenSession.js");
+            const session = await instance.getTimeCapsuleRef().current.fetchSession(true);
+            const bytes = moorhensession.Session.encode(moorhensession.Session.fromObject(session)).finish();
+            let binary = "";
+            for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+            return { session: btoa(binary), movie: JSON.stringify(instance.store.getState().movie.document) };
+        }, moorhen.elementId);
+        expect(Buffer.from(saved.session, "base64").includes('"movies":['), "the session file holds the movie").toBe(true);
+
+        // A movie file holds the movie beside its session, which is written without its own copy
+        const download = page.waitForEvent("download", { timeout: 60_000 });
+        await page.getByRole("button", { name: "Save…", exact: true }).click();
+        const zip = await JSZip.loadAsync(readFileSync(await (await download).path()));
+        const manifest = JSON.parse(await zip.file("moorhen-movie.json").async("string"));
+        expect(JSON.stringify(manifest.movie)).toBe(saved.movie);
+        const embedded = Buffer.from(await zip.file("session.pb").async("uint8array"));
+        expect(embedded.includes('"snapshots":['), "the embedded session has its scenes").toBe(true);
+        expect(embedded.includes('"movies":['), "and no second copy of the movie").toBe(false);
+
+        // A new page, with nothing: the session brings the molecule, the scenes and the movie
+        moorhen = await startAndGetInstance(page);
+        expect((await movieState(page, moorhen.elementId).catch(() => null))?.keyframes ?? 0).toBe(0);
+        const status = await page.evaluate(
+            async ([targetId, base64]) => {
+                const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+                const { MoorhenTimeCapsule } = await import("/src/utils/MoorhenTimeCapsule.ts");
+                const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+                return MoorhenTimeCapsule.loadSessionFromArrayBuffer(bytes.buffer, instance);
+            },
+            [moorhen.elementId, saved.session]
+        );
+        expect(status).toBe(0);
+        await showPanel(moorhen.elementId);
+        const loaded = await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            return JSON.stringify(instance.store.getState().movie.document);
+        }, moorhen.elementId);
+        expect(loaded, "the movie as it was saved, pictures and all").toBe(saved.movie);
+        let state = await movieState(page, moorhen.elementId);
+        expect([state.selectedScene, state.selectedKeyframe, state.spheresCount, state.thumbnails]).toEqual(["movie", 0, 0, [true, true]]);
+        await expect(page.getByText("Keyframe 1", { exact: true })).toBeVisible();
+        await expect(page.getByText("Keyframe 2", { exact: true })).toBeVisible();
+
+        // Its keyframes are shown alone, over the molecule the session restored
+        await page.getByText("Keyframe 2", { exact: true }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresCount).toBe(1);
+        await page.getByText("Keyframe 1", { exact: true }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresCount).toBe(0);
+
+        // And it plays, ending as the second
+        await page.getByRole("button", { name: "Play", exact: true }).click();
+        await expect(page.getByText("Played", { exact: true })).toBeVisible({ timeout: 60_000 });
+        state = await movieState(page, moorhen.elementId);
+        expect([state.spheresCount, state.spheresFade, state.selectedKeyframe, state.stageSize]).toEqual([1, 1, 1, before.stageSize + 1]);
     });
 });

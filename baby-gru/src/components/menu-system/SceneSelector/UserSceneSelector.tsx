@@ -14,15 +14,15 @@ import "./scene-selector.css";
 const scenesInfo = (
     <span>
         <b>Scenes</b>
-        <br />A scene is a whole look of the view: the representations of every molecule, the drawings, and the scene settings (lighting, background,
-        effects, fog and clipping). Switching scene swaps all of it, the camera stays where it is. A scene keeps its changes while you work
-        in another one.
+        <br />A scene is a whole look of the view: the representations of every molecule, the drawings, and the scene settings (lighting,
+        background, effects, fog and clipping). Switching scene swaps all of it, the camera stays where it is. A scene keeps its changes
+        while you work in another one.
         <br />
         <br />
         <b>General and Model Building</b>
         <br />
-        Built in. Save their settings (background colour, lightning...) to start Moorhen with them; reset brings back the saved or the default settings, and the default
-        representations if you tick the box.
+        Built in. Save their settings (background colour, lightning...) to start Moorhen with them; reset brings back the saved or the
+        default settings, and the default representations if you tick the box.
         <br />
         <br />
         <b>Custom scenes</b>
@@ -37,7 +37,8 @@ const scenesInfo = (
         <br />
         <b>Snapshots</b>
         <br />
-        A scene with its camera, that cannot be changed: changes made while it is shown are not kept.
+        A scene with its camera, that cannot be changed: changes made while it is shown are not kept. The target button moves the camera to
+        a snapshot&apos;s view and leaves the current scene as it is.
         <br />
         <br />
         The copy button gives a scene the settings (and representations) of another one, the gear opens the scene settings.
@@ -134,6 +135,17 @@ export const UserSceneSelector = () => {
             const name = [...userScenes, ...userSnapshots].find(userScene => userScene.id === id)?.name ?? id;
             return (
                 <>
+                    {/* Its camera alone: the scene shown stays. The selector stays open, to go from view to view */}
+                    {kind === "Snapshot" && (
+                        <MoorhenButton
+                            type="icon-only"
+                            icon="MatSymMyLocation"
+                            tooltip="Go to this snapshot's view, without changing scene"
+                            ariaLabel={`Go to the view of snapshot "${name}", without changing scene`}
+                            disabled={isLocked}
+                            onClick={() => moorhenInstance.userScene.recallView(id)}
+                        />
+                    )}
                     {/* The movie plays in its scene: it cannot be deleted while the movie has keyframes */}
                     {!(isMovieScene(id) && hasMovieKeyframes) && (
                         <MoorhenPopoverButton
@@ -225,21 +237,24 @@ export const UserSceneSelector = () => {
             >
                 <MoorhenStack className="moorhen__scene-selector-menu" style={{ maxHeight: "80vh", overflowY: "auto" }}>
                     <MoorhenStack direction="line" align="center">
-                        <div className="moorhen__submenu-title" style={{ flex: 1, display: "flex", alignItems: "center", pointerEvents: "auto" }}>
+                        <div
+                            className="moorhen__submenu-title"
+                            style={{ flex: 1, display: "flex", alignItems: "center", pointerEvents: "auto" }}
+                        >
                             Scenes
-                        
-                        <MoorhenInfoCard infoText={scenesInfo} popoverPlacement="right" width="25rem" />
-                        <MoorhenButton
-                            type="icon-only"
-                            icon="MatSymSettings"
-                            tooltip="Scene settings"
-                            ariaLabel="Scene settings"
-                            style={{ alignSelf: "top", position: "absolute", right: "0.5rem" }}
-                            onClick={() => {
-                                dispatch(setShownSidePanel("sceneSettings"));
-                                setIsShown(false);
-                            }}
-                        /></div>
+                            <MoorhenInfoCard infoText={scenesInfo} popoverPlacement="right" width="25rem" />
+                            <MoorhenButton
+                                type="icon-only"
+                                icon="MatSymSettings"
+                                tooltip="Scene settings"
+                                ariaLabel="Scene settings"
+                                style={{ alignSelf: "top", position: "absolute", right: "0.5rem" }}
+                                onClick={() => {
+                                    dispatch(setShownSidePanel("sceneSettings"));
+                                    setIsShown(false);
+                                }}
+                            />
+                        </div>
                     </MoorhenStack>
                     {userScenes.filter(userScene => !isMovieScene(userScene.id)).map(sceneItem)}
                     <MoorhenButton

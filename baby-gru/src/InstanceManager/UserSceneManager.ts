@@ -679,6 +679,30 @@ export class MoorhenUserSceneManager {
         this.recordInHistory();
     }
 
+    /**
+     * Move the camera to a snapshot's view (centre, zoom and rotation) without showing the snapshot: the
+     * scene shown stays as it is, with its representations and settings.
+     * @param snapshotId - Id of the snapshot.
+     * @returns False if there is no such snapshot, or while a scene switch runs or a movie plays (they hold
+     * the camera).
+     * @example
+     * const id = moorhenInstance.userScene.takeSnapshot("Active site");
+     * // ... later, from any scene
+     * moorhenInstance.userScene.recallView(id);
+     */
+    public recallView(snapshotId: string): boolean {
+        const camera = isSnapshot(snapshotId) ? this.contentOf(snapshotId)?.camera : undefined;
+        if (!camera || !this.canChange) return false;
+        this.moveCameraTo(camera);
+        return true;
+    }
+
+    private moveCameraTo(camera: SceneContent["camera"]) {
+        this.instance.dispatch(setOrigin([...camera.origin]));
+        this.instance.dispatch(setZoom(camera.zoom));
+        this.instance.dispatch(setQuat([...camera.quat]));
+    }
+
     /** Neither a scene switch running nor a movie playing (the scene must not change under it) */
     private get canChange(): boolean {
         return !this.isChanging && !this.instance.store.getState().movie.isPlaying;
@@ -888,12 +912,8 @@ export class MoorhenUserSceneManager {
             const rules = sceneRules(molecule.uniqueId);
             if (drawnJson(rules) !== drawnJson(shownRules.get(molecule.uniqueId))) await this.setDefaultColourRules(molecule, rules);
         }
-        if (content.camera) {
-            // Before the scene settings: automatic fog and clipping follow the zoom
-            this.instance.dispatch(setOrigin([...content.camera.origin]));
-            this.instance.dispatch(setZoom(content.camera.zoom));
-            this.instance.dispatch(setQuat([...content.camera.quat]));
-        }
+        // Before the scene settings: automatic fog and clipping follow the zoom
+        if (content.camera) this.moveCameraTo(content.camera);
         this.applySceneSettings(content);
         this.showAnnotations(content);
         this.showMaps(content);

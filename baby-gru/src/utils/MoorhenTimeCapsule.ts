@@ -45,7 +45,8 @@ import {
     setUseOffScreenBuffers,
     MoorhenReduxStoreType,
 } from "../store";
-import { newMovie } from "../store/movieSlice";
+import { newMovie, selectKeyframe, setMovieDocument } from "../store/movieSlice";
+import { exportMovieState, readMovieData } from "./movieSession";
 
 import { addShapeOverlay, setOverlayDrawOrder, shapesFromSession } from "../store/overlaysSlice";
 import type {
@@ -232,6 +233,11 @@ export type backupSession = {
      * when the session was saved; sessions saved without it load into the "General" scene.
      */
     sceneData?: string;
+    /**
+     * The movie (JSON of a MovieSessionState, movieSession.ts). Absent when there is none: loading a session
+     * replaces the movie, by this one or by none.
+     */
+    movieData?: string;
     /**
      * Every ligand dictionary read into Coot (store `dictionaries`), including those whose molecule has
      * since been deleted. Older sessions only have each molecule's own copy (moleculeData[].ligandDicts).
@@ -709,6 +715,8 @@ export class MoorhenTimeCapsule {
         };
         const sceneData = this.getSceneData?.();
         if (sceneData) session.sceneData = sceneData;
+        const movieState = exportMovieState(state.movie);
+        if (movieState) session.movieData = JSON.stringify(movieState);
 
         return session;
     }
@@ -944,6 +952,12 @@ export class MoorhenTimeCapsule {
                 return MoorhenTimeCapsule.NEWER_VERSION_STATUS;
             }
         }
+        const movieRead = readMovieData(sessionData.movieData);
+        if (movieRead.newer) {
+            console.warn(MoorhenTimeCapsule.NEWER_VERSION_MESSAGE);
+            return MoorhenTimeCapsule.NEWER_VERSION_STATUS;
+        }
+        const sessionMovie = movieRead.movie;
         if (!Object.hasOwn(sessionData, "version") || timeCapsuleRef.current.version !== sessionData.version) {
             if (!MoorhenTimeCapsule.supportedLegacyVersions.includes(sessionData.version)) {
                 console.warn(`Outdated session backup version (${sessionData.version}), wont load...`);
@@ -959,12 +973,18 @@ export class MoorhenTimeCapsule {
             }
             timeCapsuleRef.current.setBusy(true);
             // A session replaces everything, the movie included: its scene and the objects it
-            // fades are about to go (a movie file sets its own movie after loading its session)
+            // fades are about to go. The session's own movie is set once its objects are back (a movie
+            // file sets its own after loading its session, which is written without one).
             store.dispatch(newMovie());
             try {
                 await whileRestoringSession(moorhenInstance, () =>
                     MoorhenTimeCapsule.restoreSessionData(sessionData, sceneState, moorhenInstance, fetchExternalUrl)
                 );
+                if (sessionMovie) {
+                    store.dispatch(setMovieDocument(sessionMovie.document));
+                    // Otherwise the first, as for any movie that arrives
+                    if (sessionMovie.selected !== undefined) store.dispatch(selectKeyframe(sessionMovie.selected));
+                }
             } catch (error) {
                 // Molecules may already be deleted: drop the old scenes, which refer to them
                 moorhenInstance.userScene.resetForLegacySession();
