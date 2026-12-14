@@ -202,7 +202,9 @@ describe("the WebGPU shader", () => {
         // spheres have their own. WebGPU has to draw that same line by hand.
         const applications = wgsl.match(/viewDependentAlpha\(faded\(in\.colour\.a\), /g) ?? [];
         expect(applications).toHaveLength(3);
-        expect(wgsl.match(/viewDependentAlpha\(/g)).toHaveLength(4);
+        // And to a surface shaded per pixel (the smooth surface), along its field's normal
+        expect(wgsl).toContain("viewDependentAlpha(faded(base.a), n)");
+        expect(wgsl.match(/viewDependentAlpha\(/g)).toHaveLength(5);
         // The textured path takes the mapped normal, as the WebGL one does: it applies this to
         // `norm` after mappedNormal has had it, so a bumped surface thickens along its bumps.
         expect(wgsl).toContain("viewDependentAlpha(faded(in.colour.a), n)");
@@ -216,7 +218,7 @@ describe("the WebGPU shader", () => {
         expect(wgsl).toContain("fn faded(alpha: f32) -> f32 {\n    return alpha * draw.params.x;\n}");
         expect(wgsl.match(/draw\.params\.x/g)).toHaveLength(1);
         const calls = wgsl.match(/(?<!fn )fogged\((?!\))[\s\S]*?eyeDistance\)/g) ?? [];
-        expect(calls).toHaveLength(7);
+        expect(calls).toHaveLength(8);
         for (const call of calls) expect(call).toContain("faded(");
     });
 });

@@ -3998,6 +3998,24 @@ export interface VectorLigandInfo extends ClassHandle, Iterable<LigandInfo> {
   set(_0: number, _1: LigandInfo): boolean;
 }
 
+export type LigandBonding = {
+  cid: EmbindString,
+  resName: EmbindString,
+  chainName: EmbindString,
+  resNum: EmbindString,
+  modelName: EmbindString,
+  covalent: boolean,
+  anchor: EmbindString
+};
+
+export interface VectorLigandBonding extends ClassHandle, Iterable<LigandBonding> {
+  push_back(_0: LigandBonding): void;
+  resize(_0: number, _1: LigandBonding): void;
+  size(): number;
+  get(_0: number): LigandBonding | undefined;
+  set(_0: number, _1: LigandBonding): boolean;
+}
+
 export type AtomInfo = {
   x: number,
   y: number,
@@ -4022,6 +4040,20 @@ export interface VectorAtomInfo extends ClassHandle, Iterable<AtomInfo> {
   size(): number;
   get(_0: number): AtomInfo | undefined;
   set(_0: number, _1: AtomInfo): boolean;
+}
+
+export interface StructureRecordDiff extends ClassHandle {
+  changed: boolean;
+  whole: boolean;
+  residues_changed: number;
+  residues_added: number;
+  residues_removed: number;
+  get first_residue(): string;
+  set first_residue(value: EmbindString);
+  get last_residue(): string;
+  set last_residue(value: EmbindString);
+  residue_count(): number;
+  atom_count(): number;
 }
 
 export type array_native_double_9 = [ number, number, number, number, number, number, number, number, number ];
@@ -4426,6 +4458,9 @@ interface EmbindModule {
   unpackCootDataFile(_0: EmbindString, _1: boolean, _2: EmbindString, _3: EmbindString): void;
   get_heap_stats_json(): string;
   testFloat32Array(_0: any): any;
+  smoothSurfaceFromAtoms(_0: any, _1: any, _2: number, _3: any): any;
+  smoothSurfaceFieldFromAtoms(_0: any, _1: number, _2: any): any;
+  smoothSurfaceUnblurredFieldFromAtoms(_0: any, _1: number, _2: any): any;
   Coord_orth: {
     new(_0: number, _1: number, _2: number): Coord_orth;
   };
@@ -5049,6 +5084,9 @@ interface EmbindModule {
   VectorLigandInfo: {
     new(): VectorLigandInfo;
   };
+  VectorLigandBonding: {
+    new(): VectorLigandBonding;
+  };
   VectorAtomInfo: {
     new(): VectorAtomInfo;
   };
@@ -5057,6 +5095,13 @@ interface EmbindModule {
   count_residues_in_selection(_0: Structure, _1: Selection): number;
   get_pdb_string_from_gemmi_struct(_0: Structure): string;
   get_mmcif_string_from_gemmi_struct(_0: Structure): string;
+  structure_record(_0: Structure): Structure;
+  StructureRecordDiff: {};
+  replace_structure_record(_0: Structure, _1: Structure): StructureRecordDiff;
+  apply_structure_record_diff(_0: Structure, _1: StructureRecordDiff): StructureRecordDiff;
+  write_structure(_0: Structure, _1: cifDocument | null, _2: boolean, _3: EmbindString, _4: EmbindString, _5: VectorString): string;
+  structure_residue_names(_0: Structure): VectorString;
+  document_dictionaries(_0: cifDocument): string;
   structure_is_ligand(_0: Structure): boolean;
   read_structure_from_string(_0: EmbindString, _1: EmbindString): Structure;
   read_string(_0: EmbindString): cifDocument;
@@ -5106,6 +5151,7 @@ interface EmbindModule {
   cif_parse_string(_0: cifDocument, _1: EmbindString): void;
   get_atom_info_for_selection(_0: Structure, _1: EmbindString, _2: EmbindString): VectorAtomInfo;
   get_ligand_info_for_structure(_0: Structure): VectorLigandInfo;
+  get_ligand_bonding_for_structure(_0: Structure): VectorLigandBonding;
   get_sequence_info(_0: Structure, _1: EmbindString): VectorSequenceEntry;
   get_structure_bfactors(_0: Structure): VectorResidueBFactorInfo;
   guess_coord_data_format(_0: EmbindString): number;

@@ -2308,6 +2308,24 @@ export interface VectorLigandInfo extends ClassHandle, Iterable<LigandInfo> {
   set(_0: number, _1: LigandInfo): boolean;
 }
 
+export type LigandBonding = {
+  cid: string,
+  resName: string,
+  chainName: string,
+  resNum: string,
+  modelName: string,
+  covalent: boolean,
+  anchor: string
+};
+
+export interface VectorLigandBonding extends ClassHandle, Iterable<LigandBonding> {
+  push_back(_0: LigandBonding): void;
+  resize(_0: number, _1: LigandBonding): void;
+  size(): number;
+  get(_0: number): LigandBonding | undefined;
+  set(_0: number, _1: LigandBonding): boolean;
+}
+
 export type AtomInfo = {
   x: number,
   y: number,
@@ -2821,6 +2839,9 @@ interface EmbindModule {
   VectorLigandInfo: {
     new(): VectorLigandInfo;
   };
+  VectorLigandBonding: {
+    new(): VectorLigandBonding;
+  };
   VectorAtomInfo: {
     new(): VectorAtomInfo;
   };
@@ -2881,6 +2902,7 @@ interface EmbindModule {
   cif_parse_string(_0: cifDocument, _1: EmbindString): void;
   get_atom_info_for_selection(_0: Structure, _1: EmbindString, _2: EmbindString): VectorAtomInfo;
   get_ligand_info_for_structure(_0: Structure): VectorLigandInfo;
+  get_ligand_bonding_for_structure(_0: Structure): VectorLigandBonding;
   get_sequence_info(_0: Structure, _1: EmbindString): VectorSequenceEntry;
   get_structure_bfactors(_0: Structure): VectorResidueBFactorInfo;
   guess_coord_data_format(_0: EmbindString): number;

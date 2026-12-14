@@ -37,7 +37,13 @@ import {
     setMaxBackupCount,
     setModificationCountBackupThreshold,
 } from "../../store/backupSettingsSlice";
-import { setDefaultExpandDisplayCards, setDevMode, setTransparentModalsOnMouseOut, setUseGemmi } from "../../store/generalStatesSlice";
+import {
+    setDefaultExpandDisplayCards,
+    setDevMode,
+    setTransparentModalsOnMouseOut,
+    setUseGemmi,
+    setUseSmoothSurface,
+} from "../../store/generalStatesSlice";
 import { defaultValidationGradient, setValidationGradient } from "../../store/bottomPanelsSlice";
 import { setElementsIndicesRestrict } from "../../store/glRefSlice";
 import { DEFAULT_ATOM_LABEL_DEFAULTS, setAtomLabelDefaults, setAtomLabelDepthMode, setGLLabelsFontFamily, setGLLabelsFontSize } from "../../store/labelSettingsSlice";
@@ -309,6 +315,13 @@ export const PREFERENCES_MAP: { [key: number]: PreferenceEntry } = {
         valueSetter: setValidationGradient,
         selector: (state: RootState) => state.bottomPanels.validationGradient,
         defaultValue: defaultValidationGradient,
+    },
+    // 60: 59 was taken by atomLabelDefaults when the two branches were merged
+    60: {
+        label: "useSmoothSurface",
+        valueSetter: setUseSmoothSurface,
+        selector: (state: RootState) => state.generalStates.useSmoothSurface,
+        defaultValue: true,
     },
 };
 
