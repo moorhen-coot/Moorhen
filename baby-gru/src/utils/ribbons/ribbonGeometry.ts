@@ -151,7 +151,17 @@ export type RibbonMesh = {
     colours: Float32Array;
     indices: Uint32Array;
     vertexOwners: Uint32Array;
+    /**
+     * Only when the style colours a region of a section (helix inside or edges, strand edges): for each vertex, how
+     * far its colour has gone from its residue's to the region's (the section's t), 0 for every other vertex. A
+     * recolour needs it: a vertex's colour is residue + (region - residue) * mix.
+     */
+    regionMix?: Float32Array;
 };
+
+/** Whether the style colours any region of a section, so that drawRibbons writes RibbonMesh.regionMix. */
+export const styleHasRegionColours = (style: RibbonStyle): boolean =>
+    !!(style.helixInsideColour || style.helixEdgeColour || style.strandEdgeColour);
 
 // ---------------------------------------------------------------------------------------------
 // Splines
@@ -746,6 +756,8 @@ class RibbonWriter {
     colours!: Float32Array;
     owners!: Uint32Array;
     indices!: Uint32Array;
+    /** RibbonMesh.regionMix, or null when the style colours no region. */
+    mix: Float32Array | null = null;
     vertexCount = 0;
     indexCount = 0;
 
@@ -1153,6 +1165,7 @@ class RibbonWriter {
             // with a jump where the ribbon leaves the coil.
             const rc = this.regionColour(i, layout.region[k]);
             if (rc) {
+                if (this.mix) this.mix[first + k] = t;
                 cd[ci] = base0 + (rc[0] - base0) * t;
                 cd[ci + 1] = base1 + (rc[1] - base1) * t;
                 cd[ci + 2] = base2 + (rc[2] - base2) * t;
@@ -1344,6 +1357,7 @@ export const drawRibbonsWithRoom = (
     writer.colours = new Float32Array(4 * (verts + extraVertices));
     writer.owners = new Uint32Array(verts + extraVertices);
     writer.indices = new Uint32Array(idx + extraIndices);
+    writer.mix = styleHasRegionColours(style) ? new Float32Array(verts + extraVertices) : null;
 
     for (let s = 0; s < segments.length; s++) {
         const seg = segments[s];
@@ -1361,6 +1375,7 @@ export const drawRibbonsWithRoom = (
             colours: writer.colours,
             indices: writer.indices,
             vertexOwners: writer.owners,
+            ...(writer.mix ? { regionMix: writer.mix } : {}),
         },
         vertexCount: writer.vertexCount,
         indexCount: writer.indexCount,

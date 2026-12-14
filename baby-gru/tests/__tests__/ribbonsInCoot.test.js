@@ -163,6 +163,58 @@ describe("Moorhen's ribbons in Moorhen", () => {
         expect(bases.vert_tri[0][0].length / 3).toBeLessThan(vertices.DishyBases)
     })
 
+    test("recolour, without a rebuild, to what a redraw would draw - coloured helix regions, opacity and all", async () => {
+        const molecule = await load('5a3h.pdb')
+        const rep = representation(molecule)
+        molecule.defaultM2tParams = { ...molecule.defaultM2tParams, ribbonStyleHelixShape: "piped", ribbonStyleHelixInsideColour: "#12ab34", ribbonStyleStrandEdgeColour: "#ffffff" }
+        const { ColourRule } = require("../../src/utils/MoorhenColourRule")
+        const rule = (cid, colour) => new ColourRule("cid", cid, colour, mockMoorhenInstance.commandCentre, false)
+        rep.colourRules = [rule("//A", "#0000ff")]
+        const drawn = ribbonOf((await buffers(rep, true)).objects)
+        // What buildBuffers keeps of it, and what recolour hands back
+        const buffer = { triangleColours: [drawn.col_tri[0][0]], setVertexColours(colours) { this.triangleColours[0] = colours; this.given = (this.given ?? 0) + 1 } }
+        rep.buffers = [buffer]
+
+        // A per-residue rule (as B-factor colouring gives) over a chain colour
+        const multi = new ColourRule("b-factor", "/*/*/*/*", "#ffffff", mockMoorhenInstance.commandCentre, true)
+        multi.setMultiColourData(Array.from({ length: 300 }, (_, i) => `//A/${i + 1}^#${((i * 2654435761) % 16777216).toString(16).padStart(6, "0")}`).join("|"))
+        rep.colourRules = [rule("//A", "#ff0000"), multi, rule("//A/40-60", "#00ff00")]
+        const build = jest.spyOn(rep, "buildRibbons")
+        try {
+            expect(await rep.recolour()).toBe(true)
+            expect(build).not.toHaveBeenCalled()
+        } finally {
+            build.mockRestore()
+        }
+        expect(buffer.given).toBe(1)
+        const redrawn = ribbonOf((await buffers(rep, true)).objects).col_tri[0][0]
+        const recoloured = buffer.triangleColours[0]
+        expect(recoloured.length).toBe(redrawn.length)
+        let worst = 0
+        for (let i = 0; i < redrawn.length; i++) worst = Math.max(worst, Math.abs(recoloured[i] - redrawn[i]))
+        expect(worst).toBeLessThan(1e-6)
+        // The helices' insides kept their own colour
+        let inside = 0
+        for (let v = 0; v < recoloured.length; v += 4) if ([0x12, 0xab, 0x34].every((x, k) => Math.abs(recoloured[v + k] * 255 - x) < 0.5)) inside++
+        expect(inside).toBeGreaterThan(100)
+
+        // A faded representation stays faded
+        rep.buffers = [buffer]
+        rep.nonCustomOpacity = 0.5
+        rep.colourRules = [rule("//A", "#ffff00")]
+        expect(await rep.recolour()).toBe(true)
+        expect(buffer.triangleColours[0][3]).toBe(0.5)
+        expect(buffer.triangleColours[0][0]).toBe(1)
+        rep.nonCustomOpacity = 1
+
+        // Not what was built: a redraw instead
+        rep.buffers = [{ triangleColours: [new Float32Array(8)], setVertexColours() { throw new Error("not this one") } }]
+        expect(await rep.recolour()).toBe(false)
+        rep.buffers = [buffer]
+        molecule.cachedGemmiAtoms = [...molecule.cachedGemmiAtoms]
+        expect(await rep.recolour()).toBe(false)
+    })
+
     test("draw helices and strands in each cross section and their own colours, which Coot is not sent", async () => {
         const molecule = await load('5a3h.pdb')
         const rep = representation(molecule)

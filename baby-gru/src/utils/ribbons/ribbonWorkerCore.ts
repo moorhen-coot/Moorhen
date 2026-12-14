@@ -77,7 +77,16 @@ export class RibbonWorkerCore {
 export const ribbonTransferables = (response: RibbonWorkerResponse): ArrayBuffer[] => {
     if (response.kind !== "built") return [];
     const m = response.result.mesh;
-    const arrays: ArrayBufferView[] = [m.positions, m.normals, m.colours, m.indices, m.vertexOwners];
+    const arrays: ArrayBufferView[] = [
+        m.positions,
+        m.normals,
+        m.colours,
+        m.indices,
+        m.vertexOwners,
+        response.result.ownerResidues,
+        response.result.ownerColours,
+    ];
+    if (m.regionMix) arrays.push(m.regionMix);
     const p = response.pickInfo;
     if (p) arrays.push(p.vertex_pick_points, p.owner_codes, p.influence_index_offsets, p.influence_point_indexes, p.influence_weights);
     const buffers = new Set<ArrayBuffer>();

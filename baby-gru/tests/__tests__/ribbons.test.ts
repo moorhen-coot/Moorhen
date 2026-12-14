@@ -10,7 +10,14 @@ import * as path from "path";
 import { cidMatchesAtom, parseCid, parseMultiCid } from "../../src/utils/ribbons/cidMatcher";
 import { resetRibbonSecondaryStructureCall, ribbonSecondaryStructure } from "../../src/utils/ribbons/moorhenRibbons";
 import { DrawnBaseStyle, drawBases } from "../../src/utils/ribbons/ribbonBases";
-import { SecondaryStructureSource, buildRibbonMesh } from "../../src/utils/ribbons/ribbonBuilder";
+import {
+    RibbonBuildOptions,
+    RibbonColourRule,
+    SecondaryStructureSource,
+    buildRibbonMesh,
+    recolourRibbonVertices,
+    ribbonOwnerColours,
+} from "../../src/utils/ribbons/ribbonBuilder";
 import {
     RIBBON_COIL,
     RIBBON_HELIX,
@@ -926,5 +933,117 @@ describe("nucleotide bases", () => {
         expect(alone.mesh.positions.length).toBe(withRibbon.mesh.positions.length - ribbonOnly.mesh.positions.length);
         // Five nucleotides drawn, four with bases (the fifth has no ring atoms)
         expect(new Set(alone.mesh.vertexOwners).size).toBe(4);
+    });
+});
+
+describe("recolouring a built ribbon", () => {
+    // A real file's atoms and its HELIX and SHEET records
+    const fromPdb = (file: string) => {
+        const lines = fs.readFileSync(path.join(__dirname, "..", "test_data", file), "utf8").split("\n");
+        const atoms: TraceAtomInfo[] = lines
+            .filter(line => line.startsWith("ATOM  ") || line.startsWith("HETATM"))
+            .map(line => ({
+                name: line.slice(12, 16).trim(),
+                alt_loc: line.slice(16, 17).trim(),
+                res_name: line.slice(17, 20).trim(),
+                chain_id: line.slice(21, 22).trim(),
+                res_no: line.slice(22, 27).trim(),
+                x: parseFloat(line.slice(30, 38)),
+                y: parseFloat(line.slice(38, 46)),
+                z: parseFloat(line.slice(46, 54)),
+                occupancy: parseFloat(line.slice(54, 60)),
+                element: line.slice(76, 78).trim(),
+                mol_name: "1",
+            }));
+        const helices = lines
+            .filter(line => line.startsWith("HELIX "))
+            .map(line => ({ chain: line.slice(19, 20), from: parseInt(line.slice(21, 25)), to: parseInt(line.slice(33, 37)) }));
+        const strands = lines
+            .filter(line => line.startsWith("SHEET "))
+            .map(line => ({ chain: line.slice(21, 22), from: parseInt(line.slice(22, 26)), to: parseInt(line.slice(33, 37)) }));
+        const secondaryStructure: SecondaryStructureSource = { kind: "header", helices, strands };
+        return { trace: buildRibbonTrace(atoms), secondaryStructure };
+    };
+    const chainRules: RibbonColourRule[] = [
+        { cid: "//A", rgba: [0.9, 0.2, 0.2, 1] },
+        { cid: "//B", rgba: [0.2, 0.2, 0.9, 1] },
+        { cid: "//C", rgba: [0.2, 0.8, 0.2, 1] },
+    ];
+    // One colour per residue (as a B-factor or pLDDT rule gives), then a range and a two-part CID over them
+    const perResidueRules = (trace: ReturnType<typeof buildRibbonTrace>): RibbonColourRule[] => [
+        ...trace.segments.flatMap(seg =>
+            seg.residues.map((r, i) => ({ cid: `//${r.chain}/${r.seqNum}`, rgba: [(i % 7) / 7, (i % 5) / 5, (i % 3) / 3, 1] }))
+        ),
+        { cid: "//A/20-30", rgba: [1, 1, 0, 1] },
+        { cid: "//A/40-42||//B/1-4", rgba: [0, 1, 1, 1] },
+    ];
+    const maxDifference = (a: ArrayLike<number>, b: ArrayLike<number>) => {
+        expect(a.length).toBe(b.length);
+        let worst = 0;
+        for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i]));
+        return worst;
+    };
+    const check = async (file: string, ribbonStyle: RibbonStyle, extra: Partial<RibbonBuildOptions> = {}) => {
+        const { trace, secondaryStructure } = fromPdb(file);
+        const common = { style: ribbonStyle, secondaryStructure, secondaryStructureKey: "header", selection: "/*/*/*/*", ...extra };
+        const first = await buildRibbonMesh(trace, { ...common, colourRules: chainRules });
+        const newRules = perResidueRules(trace);
+        const fresh = await buildRibbonMesh(trace, { ...common, colourRules: newRules });
+        // The owners' new colours, without a build, are a new build's
+        const ownerColours = await ribbonOwnerColours(trace, first.ownerResidues, newRules);
+        expect(Array.from(ownerColours)).toEqual(Array.from(fresh.ownerColours));
+        // And so are the vertices' colours, the regions' share kept, with the same geometry
+        const recoloured = recolourRibbonVertices(
+            first.mesh.colours,
+            first.mesh.vertexOwners,
+            first.mesh.regionMix,
+            first.ownerColours,
+            ownerColours
+        );
+        expect(maxDifference(recoloured, fresh.mesh.colours)).toBeLessThan(1e-6);
+        expect(maxDifference(first.mesh.positions, fresh.mesh.positions)).toBe(0);
+        // And back again
+        const back = recolourRibbonVertices(recoloured, first.mesh.vertexOwners, first.mesh.regionMix, ownerColours, first.ownerColours);
+        expect(maxDifference(back, first.mesh.colours)).toBeLessThan(1e-6);
+        return first;
+    };
+
+    it("plain ribbons: every vertex is its residue's colour, and there is no region mix", async () => {
+        const first = await check("5a3h.pdb", style());
+        expect(first.mesh.regionMix).toBeUndefined();
+        for (let v = 0; v < first.mesh.vertexOwners.length; v += 97) {
+            const o = first.mesh.vertexOwners[v];
+            expect(Array.from(first.mesh.colours.slice(4 * v, 4 * v + 4))).toEqual(Array.from(first.ownerColours.slice(4 * o, 4 * o + 4)));
+        }
+    });
+
+    it("coloured helix insides and edges and strand edges keep their colours, fading in as before", async () => {
+        const first = await check(
+            "5a3h.pdb",
+            style({
+                helixShape: "piped",
+                strandShape: "square",
+                helixInsideColour: [1, 0.5, 0, 1],
+                helixEdgeColour: [0.1, 0.1, 0.1, 1],
+                strandEdgeColour: [1, 1, 1, 1],
+            })
+        );
+        const mix = first.mesh.regionMix!;
+        expect(mix).toBeDefined();
+        expect(mix.length).toBe(first.mesh.vertexOwners.length);
+        // Some vertices wholly the region's, some on their way in, most the residue's
+        expect(mix.some(w => w === 1)).toBe(true);
+        expect(mix.some(w => w > 0 && w < 1)).toBe(true);
+        expect(mix.filter(w => w === 0).length).toBeGreaterThan(mix.length / 3);
+    });
+
+    it("nucleic acid with bases, sticks and ring fill, takes its new colours too", async () => {
+        await check("3L1P.pdb", style(), { bases: { kind: "StickBases", sides: 12 } });
+        const filled = await check("3L1P.pdb", style({ helixEdgeColour: [0, 0, 0, 1] }), { bases: { kind: "BaseFill", sides: 12 } });
+        expect(filled.mesh.regionMix!.some(w => w > 0)).toBe(true);
+    });
+
+    it("a worm takes its new colours too", async () => {
+        await check("5a3h.pdb", style(), { wormRadii: [] });
     });
 });

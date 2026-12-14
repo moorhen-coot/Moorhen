@@ -82,6 +82,10 @@ export type RibbonBuildResult = {
     owners: string[];
     /** Whether any drawn residue is a nucleotide. */
     hasNucleic: boolean;
+    /** For each owner, its residue's place in the trace (all segments' residues in order): for ribbonOwnerColours. */
+    ownerResidues: Uint32Array;
+    /** For each owner, the colour its residue was drawn in (RGBA, 0-1). */
+    ownerColours: Float32Array;
 };
 
 export const residueKey = (model: string, chain: string, seqNum: number, insCode: string) => `${model}/${chain}/${seqNum}${insCode}`;
@@ -245,31 +249,7 @@ export const buildRibbonMesh = async (trace: RibbonTrace, options: RibbonBuildOp
     }
 
     // Colours.
-    const colours = new Float32Array(4 * total);
-    const fallback = options.defaultColour ?? [1, 1, 1, 1];
-    for (let i = 0; i < total; i++) colours.set(fallback, 4 * i);
-    for (const rule of options.colourRules) {
-        const rgba = rule.rgba;
-        const apply = (i: number) => {
-            colours[4 * i] = rgba[0];
-            colours[4 * i + 1] = rgba[1];
-            colours[4 * i + 2] = rgba[2];
-            colours[4 * i + 3] = rgba[3] ?? 1;
-        };
-        const parts = rule.cid.split("||");
-        for (const part of parts) {
-            if (part.trim() === "") continue;
-            const parsed = parseMultiCid(part);
-            if (parsed && parsed.length === 1) {
-                forEachSelected(flat, parsed[0], apply);
-            } else if (options.resolveCid) {
-                const keys = await options.resolveCid(part);
-                flat.residues.forEach((r, i) => {
-                    if (keys.has(atomKey(r.model, r.chain, r.resNo, r.guideName))) apply(i);
-                });
-            }
-        }
-    }
+    const colours = await residueColours(flat, options.colourRules, options.defaultColour, options.resolveCid);
 
     // Worm radii, by chain, number and insertion code (Coot's residue properties ignore the model).
     let radiiByKey: Map<string, RibbonWormRadius> | null = null;
@@ -282,6 +262,7 @@ export const buildRibbonMesh = async (trace: RibbonTrace, options: RibbonBuildOp
     const prepared = preparedSegments(trace, options.secondaryStructure, options.secondaryStructureKey);
 
     const owners: string[] = [];
+    const ownerResidueList: number[] = [];
     const draws: RibbonSegmentDraw[] = [];
     let offset = 0;
     let hasNucleic = false;
@@ -295,6 +276,7 @@ export const buildRibbonMesh = async (trace: RibbonTrace, options: RibbonBuildOp
             if (segDrawn[i]) {
                 ownerIndex[i] = owners.length;
                 owners.push(seg.residues[i].cid);
+                ownerResidueList.push(offset + i);
                 if (seg.kind === "nucleic") hasNucleic = true;
             }
         }
@@ -342,7 +324,96 @@ export const buildRibbonMesh = async (trace: RibbonTrace, options: RibbonBuildOp
     const ribbon = drawRibbonsWithRoom(prepared, ribbonDraws, options.style, plan?.vertices ?? 0, plan?.indices ?? 0);
     if (plan) drawPlannedBases(plan, ribbon.mesh, ribbon.vertexCount, ribbon.indexCount);
     const mesh = ribbon.mesh;
-    return { mesh, owners, hasNucleic };
+    const ownerResidues = Uint32Array.from(ownerResidueList);
+    return { mesh, owners, hasNucleic, ownerResidues, ownerColours: gatherColours(colours, ownerResidues) };
 };
+
+/** The colours of the residues listed, in that order: 4 each. */
+const gatherColours = (colours: Float32Array, residues: Uint32Array): Float32Array => {
+    const out = new Float32Array(4 * residues.length);
+    for (let o = 0; o < residues.length; o++) out.set(colours.subarray(4 * residues[o], 4 * residues[o] + 4), 4 * o);
+    return out;
+};
+
+/**
+ * Each residue's colour (RGBA, 4 per residue of the trace, in order), from the colour rules at its guide atom: in
+ * order, a later rule over an earlier one, as Coot's M2T colour schemes do; a residue no rule colours takes
+ * `defaultColour` (white).
+ */
+const residueColours = async (
+    flat: FlatTrace,
+    colourRules: RibbonColourRule[],
+    defaultColour: ArrayLike<number> | undefined,
+    resolveCid: RibbonBuildOptions["resolveCid"]
+): Promise<Float32Array> => {
+    const total = flat.residues.length;
+    const colours = new Float32Array(4 * total);
+    const fallback = defaultColour ?? [1, 1, 1, 1];
+    for (let i = 0; i < total; i++) colours.set(fallback, 4 * i);
+    for (const rule of colourRules) {
+        const rgba = rule.rgba;
+        const apply = (i: number) => {
+            colours[4 * i] = rgba[0];
+            colours[4 * i + 1] = rgba[1];
+            colours[4 * i + 2] = rgba[2];
+            colours[4 * i + 3] = rgba[3] ?? 1;
+        };
+        const parts = rule.cid.split("||");
+        for (const part of parts) {
+            if (part.trim() === "") continue;
+            const parsed = parseMultiCid(part);
+            if (parsed && parsed.length === 1) {
+                forEachSelected(flat, parsed[0], apply);
+            } else if (resolveCid) {
+                const keys = await resolveCid(part);
+                flat.residues.forEach((r, i) => {
+                    if (keys.has(atomKey(r.model, r.chain, r.resNo, r.guideName))) apply(i);
+                });
+            }
+        }
+    }
+    return colours;
+};
+
+/**
+ * A built mesh's vertex colours with its owners' colours changed from `before` to `after` (4 per owner): each vertex
+ * takes its owner's new colour, except where the style coloured a region of the section (`regionMix`, from
+ * RibbonMesh.regionMix), whose colour is residue + (region - residue) * mix - there the region's part stays and only
+ * the residue's moves. The same colours a new build with the new colours would give, without building.
+ */
+export const recolourRibbonVertices = (
+    colours: ArrayLike<number>,
+    vertexOwners: Uint32Array,
+    regionMix: Float32Array | undefined,
+    before: Float32Array,
+    after: Float32Array
+): Float32Array => {
+    const out = new Float32Array(4 * vertexOwners.length);
+    for (let v = 0; v < vertexOwners.length; v++) {
+        const o = 4 * vertexOwners[v],
+            w = regionMix ? regionMix[v] : 0;
+        if (w === 0) {
+            out[4 * v] = after[o];
+            out[4 * v + 1] = after[o + 1];
+            out[4 * v + 2] = after[o + 2];
+            out[4 * v + 3] = after[o + 3];
+        } else {
+            for (let k = 0; k < 4; k++) out[4 * v + k] = colours[4 * v + k] + (after[o + k] - before[o + k]) * (1 - w);
+        }
+    }
+    return out;
+};
+
+/**
+ * The colours of a built mesh's owners (RibbonBuildResult.ownerResidues) under these colour rules, without building
+ * anything: what a recolour needs. The trace must be the one the mesh was built from.
+ */
+export const ribbonOwnerColours = async (
+    trace: RibbonTrace,
+    ownerResidues: Uint32Array,
+    colourRules: RibbonColourRule[],
+    options: { defaultColour?: ArrayLike<number>; resolveCid?: RibbonBuildOptions["resolveCid"] } = {}
+): Promise<Float32Array> =>
+    gatherColours(await residueColours(flatten(trace), colourRules, options.defaultColour, options.resolveCid), ownerResidues);
 
 export { RIBBON_COIL, RIBBON_HELIX, RIBBON_STRAND, RIBBON_NUCLEIC };

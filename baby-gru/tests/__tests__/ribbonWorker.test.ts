@@ -73,6 +73,11 @@ const sameMesh = (a: RibbonBuildResult, b: RibbonBuildResult) => {
         expect(a.mesh[k].length).toBe(b.mesh[k].length);
         expect(Array.from(a.mesh[k])).toEqual(Array.from(b.mesh[k]));
     }
+    // What a recolour needs
+    expect(Array.from(a.ownerResidues)).toEqual(Array.from(b.ownerResidues));
+    expect(Array.from(a.ownerColours)).toEqual(Array.from(b.ownerColours));
+    expect(a.mesh.regionMix === undefined).toBe(b.mesh.regionMix === undefined);
+    if (a.mesh.regionMix) expect(Array.from(a.mesh.regionMix)).toEqual(Array.from(b.mesh.regionMix!));
 };
 
 /** A Worker, as far as the client can tell: a core run a task later, on clones of what it is sent. */
@@ -113,6 +118,25 @@ describe("the ribbon worker's core", () => {
         const buffers = ribbonTransferables(response);
         expect(new Set(buffers).size).toBe(buffers.length);
         expect(buffers.length).toBeGreaterThan(0);
+    });
+
+    it("brings back what a recolour needs, region mix included, transferred", async () => {
+        const options = optionsFor({
+            style: { ...defaultRibbonStyle(), samplesPerResidue: 6, profileVertices: 12, helixInsideColour: [1, 0.5, 0, 1] },
+            secondaryStructure: { kind: "header", helices: [{ chain: "A", from: 10, to: 30 }], strands: [] },
+            secondaryStructureKey: "header",
+        });
+        const core = new RibbonWorkerCore();
+        const { resolveCid: _unused, ...plain } = options;
+        const response = await core.handle(structuredClone({ id: 1, traceId: 1, trace: protein, options: plain }));
+        expect(response.kind).toBe("built");
+        if (response.kind !== "built") return;
+        sameMesh(response.result, await buildRibbonMesh(protein, options));
+        expect(response.result.mesh.regionMix!.some(w => w > 0)).toBe(true);
+        const buffers = ribbonTransferables(response);
+        expect(new Set(buffers).size).toBe(buffers.length);
+        for (const array of [response.result.mesh.regionMix!, response.result.ownerResidues, response.result.ownerColours])
+            expect(buffers).toContain(array.buffer);
     });
 
     it("keeps traces it was sent, and asks again for one it has let go", async () => {

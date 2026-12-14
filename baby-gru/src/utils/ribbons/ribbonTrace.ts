@@ -109,7 +109,7 @@ const better = (candidate: TraceAtomInfo, current: TraceAtomInfo | undefined): b
     return (candidate.occupancy ?? 0) > (current.occupancy ?? 0);
 };
 
-const parseResNo = (resNo: string): { seqNum: number; insCode: string } => {
+export const parseResNo = (resNo: string): { seqNum: number; insCode: string } => {
     const m = /^\s*(-?\d+)\s*([A-Za-z]?)\s*$/.exec(resNo);
     if (!m) return { seqNum: parseInt(resNo, 10) || 0, insCode: "" };
     return { seqNum: parseInt(m[1], 10), insCode: m[2] };

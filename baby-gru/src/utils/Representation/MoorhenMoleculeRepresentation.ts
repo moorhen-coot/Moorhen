@@ -23,15 +23,16 @@ import { CommandSquashedError } from "@/InstanceManager/CommandCentre/CootComman
 import { wholeMeshPickInfo } from "../../WebGLgComponents/wholeMeshPick";
 import { type OwnedMeshPickInfo, type OwnerNumbering, newOwnerNumbering, ownedMeshPickInfo, ownedMeshPickInfoSliced } from "../../WebGLgComponents/ownedMeshPick";
 import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwners";
-import { RibbonBuildOptions, atomKey, buildRibbonMesh } from "../ribbons/ribbonBuilder";
+import { RibbonBuildOptions, RibbonBuildResult, atomKey, buildRibbonMesh, recolourRibbonVertices, ribbonOwnerColours } from "../ribbons/ribbonBuilder";
 import { RibbonWorkerSuperseded, buildRibbonMeshInBackground } from "../ribbons/ribbonWorkerClient";
-import { RibbonMesh, RibbonShape, RibbonStyle, defaultRibbonStyle } from "../ribbons/ribbonGeometry";
+import { RibbonShape, RibbonStyle, defaultRibbonStyle } from "../ribbons/ribbonGeometry";
 import { exportRibbonMesh } from "../ribbons/ribbonExport";
 import type { NucleotideBaseStyle } from "../ribbons/ribbonBases";
 
 /** Styles drawn by Moorhen's own ribbons (utils/ribbons): the ribbon, the worm, and nucleotide bases on their own */
 const OWN_RIBBON_STYLES = ["CRs", "Worm", "DishyBases"];
 import { ribbonSecondaryStructure, ribbonSettings, ribbonTraceForAtoms, traceModels } from "../ribbons/moorhenRibbons";
+import type { RibbonTrace } from "../ribbons/ribbonTrace";
 import {
     METABALLS_GRID_SIZE, METABALLS_ISO_LEVEL, METABALLS_RADIUS, METABALLS_SPHERE_ARGS,
     gpuMetaBallsSetting, metaballsInputFromSpheres, metaballsMeshData, sharedGpuMetaBalls,
@@ -42,7 +43,7 @@ import {
     smoothVertexColoursSliced, vertexNeighbours,
 } from "../smoothSurface";
 import { influenceListsFromSharesSliced } from "../../WebGLgComponents/ownedMeshPick";
-import { runSliced, yieldToBrowser } from "../timeSlicing";
+import { runSliced } from "../timeSlicing";
 import { surfaceAtomRadius } from "../m2tAtomRadii";
 import {
     GPU_SMOOTH_MAX_LINE, type GpuSmoothSurface, type SmoothBlurOptions, type SmoothUnblurredField, type SurfaceField, attachSurfaceColouring, checkGpuSurface,
@@ -51,6 +52,7 @@ import {
 } from "../../WebGPUComponents/smoothSurface";
 import { type GpuContext, getGpuContext, gpuMemoryOf, isGpuOutOfMemory } from "../../WebGPUComponents/gpu";
 import { surfaceChainGroups } from "../surfaceChainGroups";
+import { type AtomColourRule, colourAtomsByRules } from "../colourRuleAtoms";
 
 /**
  * For the catches that turn a failed mesh into an empty one: a mesh read squashed by a newer draw of the same
@@ -363,6 +365,18 @@ export class MoleculeRepresentation {
      * What a smooth surface made from the atoms keeps to be coloured again without being rebuilt
      * (recolour): its atoms, each vertex's nearest atoms, and its triangles. Null for anything else.
      */
+    /**
+     * What Moorhen's own ribbons, worm or bases keep to be coloured again without being rebuilt (recolour): the trace
+     * they were built from, each owner's residue and colour, and each vertex's owner and region mix
+     * (RibbonMesh.regionMix). Null for anything else.
+     */
+    ribbonColouring: {
+        trace: RibbonTrace;
+        ownerResidues: Uint32Array;
+        ownerColours: Float32Array;
+        vertexOwners: Uint32Array;
+        regionMix?: Float32Array;
+    } | null = null;
     smoothColouring: {
         records: moorhen.AtomInfo[];
         residueOf: Int32Array;
@@ -1908,6 +1922,10 @@ export class MoleculeRepresentation {
         const built = await this.buildRibbons(style, cidSelection, restrictSelection, options, true);
         if (!built) return null;
         const { mesh, owners } = built;
+        // Kept for recolour: a change of colour rules refills the colours, nothing more.
+        this.ribbonColouring = mesh.positions.length > 0
+            ? { trace: built.trace, ownerResidues: built.ownerResidues, ownerColours: built.ownerColours, vertexOwners: mesh.vertexOwners, regionMix: mesh.regionMix }
+            : null;
         // Nucleotide bases are in the same mesh as the ribbon (buildRibbons), so they light with their residue's
         // piece of ribbon without a highlight group.
         const numbering = newOwnerNumbering();
@@ -1941,7 +1959,7 @@ export class MoleculeRepresentation {
         restrictSelection?: string | null,
         options?: DrawOptions,
         withPickInfo = false
-    ): Promise<{ mesh: RibbonMesh; owners: string[]; pickInfo?: OwnedMeshPickInfo | null } | null> {
+    ): Promise<(RibbonBuildResult & { trace: RibbonTrace; pickInfo?: OwnedMeshPickInfo | null }) | null> {
         const colourRules = this.colourRules ?? [];
         if (colourRules.some(rule => rule.ruleType === "electrostatics")) return null;
 
@@ -1987,10 +2005,7 @@ export class MoleculeRepresentation {
             restrict: restrictSelection ? restrictSelection : null,
             colourRules: colourRules.flatMap(rule => rule.getUserDefinedColours()),
             wormRadii,
-            resolveCid: async (cid: string) => {
-                const selected = await molecule.gemmiAtomsForCid(cid);
-                return new Set(selected.map(atom => atomKey(atom.mol_name, atom.chain_id, atom.res_no, atom.name)));
-            },
+            resolveCid: this.ribbonResolveCid(),
         };
         // A big molecule is built in the ribbon worker (ribbonWorkerClient.ts), off the main thread. The key makes a
         // burst of redraws (a slider) latest-wins there: a request replaced by a newer draw's settles as that draw
@@ -1998,17 +2013,54 @@ export class MoleculeRepresentation {
         // what is on the screen, and the newer draw replaces it when its own arrives.
         const key = options?.drawGeneration !== undefined ? `${this.uniqueId}|${style}|${cidSelection}|${restrictSelection ?? ""}` : undefined;
         try {
-            return await buildRibbonMeshInBackground(trace, buildOptions, {
+            const built = await buildRibbonMeshInBackground(trace, buildOptions, {
                 urlPrefix: molecule.moorhenInstance?.paths?.urlPrefix,
                 key,
                 pickInfo: withPickInfo,
             });
+            return { ...built, trace };
         } catch (err) {
             if (!(err instanceof RibbonWorkerSuperseded)) throw err;
             this.throwIfStale(options);
             // Replaced, but not by a newer draw of this representation (not expected): build it here
-            return buildRibbonMesh(trace, buildOptions);
+            return { ...(await buildRibbonMesh(trace, buildOptions)), trace };
         }
+    }
+
+    /** For Moorhen's own ribbons: the guide atoms of a CID their matcher cannot read, from gemmi, as atomKey strings. */
+    private ribbonResolveCid(): (cid: string) => Promise<Set<string>> {
+        return async (cid: string) => {
+            const selected = await this.parentMolecule.gemmiAtomsForCid(cid);
+            return new Set(selected.map(atom => atomKey(atom.mol_name, atom.chain_id, atom.res_no, atom.name)));
+        };
+    }
+
+    /**
+     * recolour for Moorhen's own ribbons, worm and bases: each vertex takes its residue's new colour - a coloured
+     * helix or strand region keeps its own share (RibbonMesh.regionMix) - and the buffer uploads it on the next frame.
+     * No geometry, pick tables or worker. False if the buffer or the molecule's atoms are not what was built.
+     */
+    private async recolourOwnRibbons(): Promise<boolean> {
+        const state = this.ribbonColouring;
+        if (!state || !this.buffers?.length) return false;
+        const vertexCount = state.vertexOwners.length;
+        const buffer = this.buffers.find(b => b.triangleColours?.length === 1 && b.triangleColours[0]?.length === 4 * vertexCount);
+        if (!buffer) return false;
+        // Built from these atoms still (the trace is kept per atom list): otherwise the molecule changed, so redraw.
+        const atoms = await this.parentMolecule.gemmiAtomsForCid("/*/*/*/*");
+        if (ribbonTraceForAtoms(atoms) !== state.trace) return false;
+        const rules = (this.colourRules ?? []).flatMap(rule => rule.getUserDefinedColours());
+        const ownerColours = await ribbonOwnerColours(state.trace, state.ownerResidues, rules, { resolveCid: this.ribbonResolveCid() });
+        if (this.ribbonColouring !== state) return false;
+        const colours = recolourRibbonVertices(buffer.triangleColours[0], state.vertexOwners, state.regionMix, state.ownerColours, ownerColours);
+        // The opacity lives in the vertex colours' alpha (setNonCustomOpacity): kept through a recolour.
+        if (this.nonCustomOpacity < 0.99) {
+            for (let i = 3; i < colours.length; i += 4) colours[i] = this.nonCustomOpacity;
+        }
+        state.ownerColours = ownerColours;
+        buffer.setVertexColours(colours);
+        this.parentMolecule.store.dispatch(setRequestDrawScene(true));
+        return true;
     }
 
     /**
@@ -2402,12 +2454,14 @@ export class MoleculeRepresentation {
      */
     /**
      * Colour this representation again without rebuilding it - its colour rules, or the colour
-     * blend and smoothing settings, changed - and say whether it could. Only a smooth surface made
-     * from the atoms can: its vertex colours and hover shares are worked out again from the atoms
-     * it kept (smoothColouring) and handed to its buffer, which uploads them on the next frame. No
-     * Coot, no field, no worker. Anything else returns false, for the caller to redraw it.
+     * blend and smoothing settings, changed - and say whether it could. A smooth surface made from
+     * the atoms can: its vertex colours and hover shares are worked out again from the atoms it kept
+     * (smoothColouring) and handed to its buffer, which uploads them on the next frame. No Coot, no
+     * field, no worker. So can Moorhen's own ribbons, worms and bases (recolourOwnRibbons). Anything
+     * else returns false, for the caller to redraw it.
      */
     async recolour(): Promise<boolean> {
+        if (this.drawsOwnRibbons()) return this.recolourOwnRibbons();
         const state = this.smoothColouring;
         if (!state || !this.buffers?.length) return false;
         // Electrostatics colours from the M2T mesh's potential: that needs a redraw.
@@ -2442,31 +2496,21 @@ export class MoleculeRepresentation {
     }
 
     async smoothSurfaceAtomColours(records: moorhen.AtomInfo[]): Promise<Float32Array> {
-        const colours = new Float32Array(4 * records.length).fill(1);
-        const index = new Map<number, number>();
-        records.forEach((record, i) => index.set(record.serial, i));
-        // Each selection's atoms come over from gemmi as objects - a few milliseconds a chain on a large
-        // structure - so the browser gets a turn between them (timeSlicing.ts).
-        let slice = performance.now();
+        const rules: AtomColourRule[] = [];
         for (const rule of this.colourRules ?? []) {
             const pairs = rule.isMultiColourRule
                 ? (rule.multiColourData ?? "").split("|").filter(Boolean).map(entry => entry.split("^"))
                 : [[rule.cid, rule.color]];
             for (const [cid, hex] of pairs) {
                 if (!cid || !hex) continue;
-                if (performance.now() - slice > 10) {
-                    await yieldToBrowser();
-                    slice = performance.now();
-                }
                 const [r, g, b, a] = ColourRule.parseHexToRgba(hex);
-                const found = await this.parentMolecule.gemmiAtomsForCid(cid);
-                for (const atom of found) {
-                    const i = index.get(atom.serial);
-                    if (i !== undefined) colours.set([r / 255, g / 255, b / 255, a], 4 * i);
-                }
+                rules.push({ cid, rgba: [r / 255, g / 255, b / 255, a] });
             }
         }
-        return colours;
+        // Matched in TS (colourRuleAtoms.ts) rather than one gemmi selection per CID: a per-residue rule
+        // (B-factor, pLDDT) has one CID per residue, which on a ribosome took seconds. It still gives the
+        // browser a turn every 10 ms.
+        return colourAtomsByRules(records, rules, cid => this.parentMolecule.gemmiAtomsForCid(cid));
     }
 
     /**
