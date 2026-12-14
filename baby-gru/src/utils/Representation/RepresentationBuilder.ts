@@ -70,6 +70,15 @@ export const neighbourResidues = (
     return residues.filter(residue => !own.has(residue)).join("||");
 };
 
+
+// The atoms "side chains only" leaves out. A protein's main chain (O, C, N, H - CA stays, to hold the side chain),
+// and a nucleotide's phosphate and sugar but for C1' (which holds the base), with the sugar's hydrogens: so a
+// nucleotide's side chain is its base. The protein names come first and as they always were, because a saved
+// representation is known to be side chains only by "!O,C,N" in its selection (cidBuildParams).
+// Line comments, not a block comment: the names have primes, and the selections built with this contain "*" and "/".
+export const SIDE_CHAIN_EXCLUDED_ATOMS =
+    "!O,C,N,H,P,OP1,OP2,OP3,O5',C5',C4',O4',C3',O3',C2',O2',H1',H2',H2'',H3',H4',H5',H5'',HO2',HO3',HO5'";
+
 /**
  * The model a CID selects, from its first component ("/2/A/..." -> 2), or null for all models (a
  * first component that is a star, empty or 0). This is where a representation keeps the model
@@ -149,7 +158,7 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
                     representationStyle === "CBs") &&
                 sideChainOnly
             ) {
-                cidSelection += "!O,C,N,H";
+                cidSelection += SIDE_CHAIN_EXCLUDED_ATOMS;
             }
 
             if (
@@ -177,7 +186,7 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
                 );
 
                 let extraRestrict = "";
-                if (sideChainOnly) extraRestrict += "/!O,C,N,H";
+                if (sideChainOnly) extraRestrict += "/" + SIDE_CHAIN_EXCLUDED_ATOMS;
                 if (notH && !sideChainOnly) extraRestrict += "/*[!H]";
                 if (notH && sideChainOnly) extraRestrict += "[!H]";
                 if (!notH && !sideChainOnly) extraRestrict += "/";

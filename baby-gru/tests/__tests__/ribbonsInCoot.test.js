@@ -139,7 +139,7 @@ describe("Moorhen's ribbons in Moorhen", () => {
         expect(molecule.hasDNA).toBeTruthy()
         const rep = representation(molecule)
         const vertices = {}
-        for (const style of ["StickBases", "DishyBases", "BaseBlocks"]) {
+        for (const style of ["StickBases", "DishyBases", "BaseBlocks", "BaseFill"]) {
             molecule.defaultM2tParams = { ...molecule.defaultM2tParams, nucleotideRibbonStyle: style }
             const { objects } = await buffers(rep, true)
             expect(objects.length).toBe(1)
@@ -147,6 +147,8 @@ describe("Moorhen's ribbons in Moorhen", () => {
         }
         expect(vertices.DishyBases).toBeGreaterThan(vertices.BaseBlocks)
         expect(vertices.BaseBlocks).toBeGreaterThan(vertices.StickBases)
+        // A fill is a block's slab with one stick, not two
+        expect(vertices.BaseFill).toBeLessThan(vertices.BaseBlocks)
         // "None": the ribbon alone, as a worm's length of it would be with no bases
         molecule.defaultM2tParams = { ...molecule.defaultM2tParams, nucleotideRibbonStyle: "None" }
         const plain = ribbonOf((await buffers(rep, true)).objects).vert_tri[0][0].length / 3

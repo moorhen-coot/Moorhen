@@ -9,6 +9,9 @@
  *   stick from C1' a third of the way to the dish's centre.
  * - "BaseBlocks" (as CCP4MG's base blocks): the base's rings filled in as a flat block, joined to the ribbon by
  *   sticks C3'-C1' and C1' to the base.
+ * - "BaseFill": the base's rings filled in thinly, set just inside the ring so that a bonds representation of the
+ *   bases (the picture wizard's "Ribbons and bases") rims it; joined to the ribbon by a stick C3'-C1' only, the
+ *   bonds drawing C1' to the base.
  *
  * Bases are recognised by their ring atoms, not their names, so modified nucleotides with standard ring atom names
  * (pseudouridine, methylated bases...) are drawn too.
@@ -17,7 +20,7 @@ import { RibbonMesh } from "./ribbonGeometry";
 import { NucleotideAtoms } from "./ribbonTrace";
 
 /** How a ribbon's nucleotide bases are drawn; "None" leaves them out. */
-export type NucleotideBaseStyle = "StickBases" | "DishyBases" | "BaseBlocks" | "None";
+export type NucleotideBaseStyle = "StickBases" | "DishyBases" | "BaseBlocks" | "BaseFill" | "None";
 
 /** The styles that draw something */
 export type DrawnBaseStyle = Exclude<NucleotideBaseStyle, "None">;
@@ -128,6 +131,29 @@ const DISH_STICK = 0.2;
 const DISH_SUGAR_HALF_THICKNESS = 0.06;
 const BLOCK_HALF_THICKNESS = 0.25;
 const BLOCK_STICK = 0.2;
+/**
+ * A fill sits inside bonds: Moorhen's default bonds are 0.1 Å in radius (atoms 0.2), so 0.1 Å thick in all and set
+ * 0.1 Å in from the ring's atoms, it meets the bonds' inner sides rather than burying them. Its stick is a bond's.
+ */
+const FILL_HALF_THICKNESS = 0.05;
+const FILL_INSET = 0.1;
+const FILL_STICK = 0.1;
+
+/**
+ * The ring `points` (in order round `normal`, as polygonNormal has it) moved `d` in from each edge, in their plane:
+ * each point to where its two edges, moved in, meet. Right at the fused corners of a purine, where the ring turns
+ * the other way, too.
+ */
+const insetRing = (points: V3[], normal: V3, d: number): V3[] => {
+    const n = points.length;
+    const inward = (a: V3, b: V3): V3 => norm(cross(normal, sub(b, a)));
+    return points.map((p, k) => {
+        const n1 = inward(points[(k + n - 1) % n], p),
+            n2 = inward(p, points[(k + 1) % n]);
+        const c = 1 + dot(n1, n2);
+        return c < 1e-6 ? p : add(p, scale(add(n1, n2), d / c));
+    });
+};
 
 /** Cosines and sines round K sides and over `stacks` from pole to pole. */
 type Tables = { K: number; stacks: number; cosK: Float64Array; sinK: Float64Array; cosP: Float64Array; sinP: Float64Array };
@@ -330,6 +356,9 @@ const baseSize = (shape: BaseShape, kind: DrawnBaseStyle, t: BaseTables): [numbe
             for (let k = 0; k < 5; k++) parts.push(tubeSize(t.small), ballSize(t.small));
         }
         if (shape.c1) parts.push(tubeSize(t.small), ballSize(t.small));
+    } else if (kind === "BaseFill") {
+        parts.push(slabSize(shape.outline.length), tubeSize(t.normal));
+        if (shape.c1) parts.push(ballSize(t.normal));
     } else {
         parts.push(slabSize(shape.outline.length), tubeSize(t.normal));
         if (shape.c1) parts.push(tubeSize(t.normal), ballSize(t.normal));
@@ -358,6 +387,12 @@ const drawBase = (w: BaseWriter, input: BaseInput, shape: BaseShape, kind: Drawn
             w.tube(shape.c1, end, DISH_STICK, t.small);
             w.ball(end, DISH_STICK, t.small);
         }
+    } else if (kind === "BaseFill") {
+        w.slab(insetRing(shape.outline, shape.normal, FILL_INSET), shape.normal, FILL_HALF_THICKNESS);
+        // To C1', where the bonds take over; without one, to the base as blocks are
+        const end = shape.c1 ?? shape.glycosidic;
+        w.tube(input.anchor, end, FILL_STICK, t.normal);
+        if (shape.c1) w.ball(shape.c1, FILL_STICK, t.normal);
     } else {
         w.slab(shape.outline, shape.normal, BLOCK_HALF_THICKNESS);
         if (shape.c1) {

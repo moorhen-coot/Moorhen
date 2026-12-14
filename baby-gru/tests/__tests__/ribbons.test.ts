@@ -5,6 +5,8 @@
  * per residue.
  */
 import { describe, expect, it } from "@jest/globals";
+import * as fs from "fs";
+import * as path from "path";
 import { cidMatchesAtom, parseCid, parseMultiCid } from "../../src/utils/ribbons/cidMatcher";
 import { resetRibbonSecondaryStructureCall, ribbonSecondaryStructure } from "../../src/utils/ribbons/moorhenRibbons";
 import { DrawnBaseStyle, drawBases } from "../../src/utils/ribbons/ribbonBases";
@@ -745,7 +747,7 @@ describe("nucleotide bases", () => {
         selection: "//A/2-3",
         colourRules: [{ cid: "//A/3", rgba: [0, 1, 0, 1] }],
     };
-    const styles: DrawnBaseStyle[] = ["StickBases", "DishyBases", "BaseBlocks"];
+    const styles: DrawnBaseStyle[] = ["StickBases", "DishyBases", "BaseBlocks", "BaseFill"];
 
     it("keeps the sugar and base atoms of each nucleotide", () => {
         const atoms = trace.segments[0].nucleotideAtoms!;
@@ -779,6 +781,96 @@ describe("nucleotide bases", () => {
                 )
             )
         ).toBeGreaterThan(0.99);
+    });
+
+    it("a ring fill sits thin and just inside a real base's ring, for bonds to rim it; its stick stops at C1'", () => {
+        // An adenine (two rings, so a ring outline that turns in at the fused atoms) and a thymine, from 3L1P
+        const lines = fs
+            .readFileSync(path.join(__dirname, "..", "test_data", "3L1P.pdb"), "utf8")
+            .split("\n")
+            .filter(line => line.startsWith("ATOM  "));
+        const residueAtoms = (resName: string) => {
+            const first = lines.find(line => line.slice(17, 20).trim() === resName)!;
+            const id = first.slice(17, 27);
+            const at: Record<string, [number, number, number]> = {};
+            for (const line of lines.filter(l => l.slice(17, 27) === id))
+                at[line.slice(12, 16).trim()] = [30, 38, 46].map(c => parseFloat(line.slice(c, c + 8))) as [number, number, number];
+            return at;
+        };
+        type V = number[];
+        const sub = (a: V, b: V) => a.map((x, i) => x - b[i]);
+        const dot = (a: V, b: V) => a.reduce((t, x, i) => t + x * b[i], 0);
+        const cross = (a: V, b: V) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        const unit = (a: V) => a.map(x => x / Math.hypot(...a));
+        const toSegment = (p: V, a: V, b: V) => {
+            const ab = sub(b, a);
+            const t = Math.max(0, Math.min(1, dot(sub(p, a), ab) / dot(ab, ab)));
+            return Math.hypot(
+                ...sub(
+                    p,
+                    a.map((x, i) => x + t * ab[i])
+                )
+            );
+        };
+        for (const [resName, ring] of [
+            ["DA", PURINE],
+            ["DT", PYRIMIDINE],
+        ] as const) {
+            const at = residueAtoms(resName);
+            const input = { atoms: at, resName, anchor: at["C3'"], colour: [1, 1, 1, 1], owner: 0 };
+            const fill = drawBases([input], { kind: "BaseFill", sides: 12 });
+            const blocks = drawBases([input], { kind: "BaseBlocks", sides: 12 });
+            const pts = ring.map(name => at[name]);
+            const centre = [0, 1, 2].map(d => pts.reduce((t, p) => t + p[d], 0) / pts.length);
+            let newell = [0, 0, 0];
+            pts.forEach((p, k) => (newell = newell.map((x, i) => x + cross(p, pts[(k + 1) % pts.length])[i])));
+            const normal = unit(newell);
+            // The ring in its own plane, and whether a point in that plane is inside it (winding)
+            const u = unit(sub(pts[0], centre)),
+                w = cross(normal, u);
+            const flat = (p: V) => [dot(sub(p, centre), u), dot(sub(p, centre), w)];
+            const ring2 = pts.map(flat);
+            const inside = (q: V) => {
+                let wind = 0;
+                ring2.forEach((a, k) => {
+                    const b = ring2[(k + 1) % ring2.length];
+                    wind += Math.atan2(
+                        cross([...a.map((x, i) => x - q[i]), 0], [...b.map((x, i) => x - q[i]), 0])[2],
+                        dot(sub(a, q), sub(b, q))
+                    );
+                });
+                return Math.abs(wind) > Math.PI;
+            };
+            const slab = 2 * (ring.length + 1) + 4 * ring.length;
+            const measure = (m: RibbonMesh) => {
+                let thick = 0,
+                    nearest = Infinity,
+                    allInside = true;
+                for (let v = 0; v < slab; v++) {
+                    const p = [0, 1, 2].map(d => m.positions[3 * v + d]);
+                    thick = Math.max(thick, Math.abs(dot(sub(p, centre), normal)));
+                    const q = flat(p);
+                    if (!inside(q)) allInside = false;
+                    ring2.forEach(
+                        (a, k) => (nearest = Math.min(nearest, toSegment([...q, 0], [...a, 0], [...ring2[(k + 1) % ring2.length], 0])))
+                    );
+                }
+                return { thick, nearest, allInside };
+            };
+            const f = measure(fill),
+                b = measure(blocks);
+            expect(f.thick).toBeLessThan(0.05 + 0.03);
+            expect(f.allInside).toBe(true);
+            expect(f.nearest).toBeGreaterThan(0.09);
+            // Blocks, for comparison: thick, and out to the atoms
+            expect(b.thick).toBeGreaterThan(0.2);
+            expect(b.nearest).toBeLessThan(0.01);
+            // The rest of the fill is its stick, C3' to C1', and the ball at C1': nothing towards the base
+            for (let v = slab; v < fill.positions.length / 3; v++) {
+                const p = [0, 1, 2].map(d => fill.positions[3 * v + d]);
+                expect(Math.min(toSegment(p, at["C3'"], at["C1'"]), Math.hypot(...sub(p, at["C1'"])))).toBeLessThan(0.1 + 1e-4);
+            }
+        }
     });
 
     it("sticks run from the C3' on the ribbon to N1 of a purine and O4 of a pyrimidine (or the ring's far edge)", () => {

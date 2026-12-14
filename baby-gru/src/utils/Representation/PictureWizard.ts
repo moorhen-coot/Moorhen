@@ -1,7 +1,8 @@
 import { enqueueSnackbar } from "@/store";
 import type { MoorhenMolecule } from "../MoorhenMolecule";
 import type { MoleculeRepresentation } from "./MoorhenMoleculeRepresentation";
-import { createRepresentation, type CreateRepresentationParams } from "./RepresentationBuilder";
+import { NUCLEOTIDE_NAMES } from "../residueKinds";
+import { SIDE_CHAIN_EXCLUDED_ATOMS, createRepresentation, type CreateRepresentationParams } from "./RepresentationBuilder";
 import { Dispatch } from "@reduxjs/toolkit";
 
 export type PictureWizardType =
@@ -9,6 +10,7 @@ export type PictureWizardType =
     | "bonds"
     | "ribbons-and-ligands"
     | "ribbons-and-side-chains"
+    | "ribbons-and-bases"
     | "catrace";
 
 export type PictureWizardRuleType = "ligands" | "cid";
@@ -37,7 +39,28 @@ type WizardStep = Omit<CreateRepresentationParams, "molecule" | "neighboursDista
 /** Ribbon: shared by every ribbon-based wizard type. */
 const ribbonStep = (): WizardStep => ({ ruleType: "molecule", representationStyle: "CRs" });
 
-/** Side chains: every non-water side chain (backbone atoms excluded) as sticks. */
+/**
+ * A ribbon whose nucleotides' bases are thin fills (BaseFill) for bonds drawn over them to rim, joined to the ribbon
+ * at C1', where the bonds of the base (sideChainsStep, basesStep) start. Its own ribbon settings: the molecule's
+ * defaults, but for the bases.
+ */
+const ribbonForBondedBasesStep = (molecule: MoorhenMolecule): WizardStep => ({
+    ruleType: "molecule",
+    representationStyle: "CRs",
+    m2tParams: { ...molecule.defaultM2tParams, nucleotideRibbonStyle: "BaseFill" },
+});
+
+/**
+ * Bases: the bases of the nucleotides as sticks, from C1' (the nucleotide's "side chain": see
+ * SIDE_CHAIN_EXCLUDED_ATOMS), and nothing of anything else.
+ */
+const basesStep = (): WizardStep => ({
+    ruleType: "cid",
+    representationStyle: "CBs",
+    cid: `/*/*/(${NUCLEOTIDE_NAMES.join(",")})/${SIDE_CHAIN_EXCLUDED_ATOMS}`,
+});
+
+/** Side chains: every non-water side chain (backbone atoms excluded; a nucleotide's is its base) as sticks. */
 const sideChainsStep = (): WizardStep => ({
     ruleType: "molecule",
     representationStyle: "CBs",
@@ -136,7 +159,10 @@ function buildWizardSteps(params: BuildWizardStepsParams): WizardStep[] {
             return steps;
         }
         case "ribbons-and-side-chains":
-            return [sideChainsStep(), ribbonStep()];
+            // A nucleotide's side chain is its base: rimming a fill on the ribbon, rather than over its stick
+            return [sideChainsStep(), molecule.hasDNA ? ribbonForBondedBasesStep(molecule) : ribbonStep()];
+        case "ribbons-and-bases":
+            return [basesStep(), ribbonForBondedBasesStep(molecule)];
         case "catrace":
             return [caTraceStep()];
         case "bonds":

@@ -597,6 +597,7 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
                 <option value={"StickBases"}>Sticks</option>
                 <option value={"DishyBases"}>Dishes</option>
                 <option value={"BaseBlocks"}>Blocks</option>
+                <option value={"BaseFill"}>Ring fill (for bonds)</option>
                 <option value={"None"}>None</option>
             </MoorhenSelect>
             <MoorhenSelect
