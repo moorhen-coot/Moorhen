@@ -5,7 +5,7 @@ import { RootState } from "@/store/MoorhenReduxStore";
 import { useCommandCentre } from "../../../InstanceManager";
 import { moorhen } from "../../../types/moorhen";
 import { ColourRule, ColourRulePropertyType, ColourRuleSelectionType } from "../../../utils/MoorhenColourRule";
-import { cidToSpec, getMultiColourRuleArgs, hexToRGBA, rgbaToHex } from "../../../utils/utils";
+import { cidToSpec, getMultiColourRuleArgs, hexToRGB, rgbToHex } from "../../../utils/utils";
 import { MoorhenButton, MoorhenColourPicker, MoorhenSelect, MoorhenToggle } from "../../inputs";
 import { MoorhenCidInputForm } from "../../inputs/Cid/MoorhenCidInputForm";
 import { MoorhenChainSelect } from "../../inputs/Selector/MoorhenChainSelect";
@@ -383,9 +383,8 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
                             <HexColorInput className="moorhen-hex-input" color={selectedColour} onChange={handleColorChange} />
                         </div> */}
                         <MoorhenColourPicker
-                            colour={hexToRGBA(selectedColour)}
-                            setColour={(c) => setSelectedColour(rgbaToHex(c[0], c[1], c[2], c[3]))}
-                            useAlpha={true}
+                            colour={hexToRGB(selectedColour)}
+                            setColour={c => setSelectedColour(rgbToHex(c[0], c[1], c[2]))}
                             hexFormat
                             label="Select colour"
                             asPopoverButton={false}

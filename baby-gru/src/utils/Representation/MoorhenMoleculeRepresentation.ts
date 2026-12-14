@@ -505,7 +505,8 @@ export class MoleculeRepresentation {
     }
 
     /**
-     * A method to set alpha for molecular representation in case of colour not picked with colour picker
+     * Set the opacity of this representation, 0 to 1, whatever its colours are (the name is from
+     * when it applied to the multi-colour modes only)
      */
     setNonCustomOpacity(nonCustomOpacity: number) {
         if (typeof nonCustomOpacity !== "number") return;
@@ -2180,11 +2181,12 @@ export class MoleculeRepresentation {
                     await yieldToBrowser();
                     slice = performance.now();
                 }
-                const [r, g, b, a] = ColourRule.parseHexToRgba(hex);
+                // A rule has no alpha (withoutAlpha, MoorhenColourRule): the opacity is the representation's.
+                const [r, g, b] = ColourRule.parseHexToRgba(hex);
                 const found = await this.parentMolecule.gemmiAtomsForCid(cid);
                 for (const atom of found) {
                     const i = index.get(atom.serial);
-                    if (i !== undefined) colours.set([r / 255, g / 255, b / 255, a], 4 * i);
+                    if (i !== undefined) colours.set([r / 255, g / 255, b / 255, 1], 4 * i);
                 }
             }
         }

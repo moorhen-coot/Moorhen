@@ -6,7 +6,12 @@ import { MoleculeRepresentation, RepresentationStyles } from "@/utils/Representa
 import { addCustomRepresentation } from "../../../../store/moleculesSlice";
 import { moorhen } from "../../../../types/moorhen";
 import { ColourRule } from "../../../../utils/MoorhenColourRule";
-import { COOT_BOND_REPRESENTATIONS, M2T_REPRESENTATIONS, M2T_SURFACE_REPRESENTATIONS } from "../../../../utils/enums";
+import {
+    COOT_BOND_REPRESENTATIONS,
+    M2T_REPRESENTATIONS,
+    M2T_SURFACE_REPRESENTATIONS,
+    denserAtEdgesByDefault,
+} from "../../../../utils/enums";
 import { MoorhenButton, MoorhenSlider, MoorhenToggle } from "../../../inputs";
 import { MoorhenStack } from "../../../interface-base";
 import {
@@ -26,7 +31,6 @@ import {
     ATOM_PROPERTY_DECIMAL_PLACES,
     AtomProperty,
     extractRepresentationParams,
-    getNonCustomAlpha,
 } from "../../../../utils/Representation/RepresentationBuilder";
 
 export const AddCustomRepresentationCard = memo(
@@ -80,11 +84,20 @@ export const AddCustomRepresentationCard = memo(
         const [surfaceBondedLigands, setSurfaceBondedLigands] = useState<boolean>(!(existingParams?.surfaceExcludeBondedLigands ?? false));
         const [surfaceFreeLigands, setSurfaceFreeLigands] = useState<boolean>(!(existingParams?.surfaceExcludeFreeLigands ?? true));
         const useSmoothSurface = useSelector((state: RootState) => state.generalStates.useSmoothSurface);
-        // From the build parameters, as the opacity beside it is, falling back to the live
-        // representation for one built before the params carried it.
-        const [viewDependentTransparency, setViewDependentTransparency] = useState<boolean>(
-            existingParams?.viewDependentTransparency
-            ?? props.representation?.viewDependentTransparency ?? false);
+        // "Denser at edges". null: not chosen, so ticked for a surface or MetaBalls and not for
+        // the rest (denserAtEdgesByDefault), following the style selector. This card's default
+        // only: the builder's is off. A representation being edited that is already see-through
+        // keeps what it has, as that is what is on screen; one still solid has nothing to show for
+        // the switch either way, so it gets the default too, and takes it once its opacity is
+        // lowered here (ColourSettingsSection, handleOpacityChange) or on Apply.
+        // (From the build parameters, as the opacity beside it is, falling back to the live
+        // representation for one built before the params carried it.)
+        const [edgeDensityChoice, setEdgeDensityChoice] = useState<boolean | null>(() => {
+            const opacity = existingParams?.nonCustomOpacity ?? props.representation?.nonCustomOpacity ?? 1;
+            if (opacity >= 0.99) return null;
+            return existingParams?.viewDependentTransparency ?? props.representation?.viewDependentTransparency ?? null;
+        });
+        const viewDependentTransparency = edgeDensityChoice ?? denserAtEdgesByDefault(representationStyle);
         const [colour, setColour] = useState<string>(
             existingParams && !existingParams.useDefaultColours && existingParams.colour !== ""
                 ? existingParams.colour
@@ -202,6 +215,11 @@ export const AddCustomRepresentationCard = memo(
             representationStyle !== "adaptativeBonds" &&
             representationStyle !== "residue_environment";
 
+        const isSurface = M2T_SURFACE_REPRESENTATIONS.includes(representationStyle);
+        // Whether this is drawn as Moorhen's smooth surface: the condition getM2TRepresentationBuffers
+        // draws by. A surface restricted to neighbours is still M2T's, whatever the preference.
+        const isSmoothSurface = isSurface && useSmoothSurface && !restrictToNeighbours;
+
         const isThereLigand: boolean = props.molecule.ligands.length > 0;
 
         const handleDefaultRepresentationSettingsChange = () => {
@@ -224,8 +242,6 @@ export const AddCustomRepresentationCard = memo(
 
         const applyRepresentation = async () => {
             props.setBusy?.(true);
-
-            const nonCustomAlpha = getNonCustomAlpha(colourMode, nonCustomOpacity);
 
             if (mode === "add") {
                 if (representationStyle === "adaptativeBonds") {
@@ -274,7 +290,7 @@ export const AddCustomRepresentationCard = memo(
                             representationStyle === "Worm" && !useDefaultRepresentationSettings
                                 ? { ...representationRef.current.wormOptions }
                                 : null,
-                        nonCustomOpacity: nonCustomAlpha,
+                        nonCustomOpacity,
                         viewDependentTransparency,
                         hbondedTo,
                         surfaceChainsSeparate,
@@ -330,7 +346,7 @@ export const AddCustomRepresentationCard = memo(
                             representationStyle === "Worm" && !useDefaultRepresentationSettings
                                 ? { ...representationRef.current.wormOptions }
                                 : null,
-                        nonCustomOpacity: nonCustomAlpha,
+                        nonCustomOpacity,
                         viewDependentTransparency,
                         hbondedTo,
                         surfaceChainsSeparate,
@@ -434,7 +450,7 @@ export const AddCustomRepresentationCard = memo(
                         ruleType={ruleType}
                     />
                 </MoorhenStack>
-                {useSmoothSurface && M2T_SURFACE_REPRESENTATIONS.includes(representationStyle) && (
+                {isSmoothSurface && (
                     // The representation's own, whatever the general settings: one smooth surface
                     // per chain, each from its own atoms, interfaces included.
                     <>
@@ -460,8 +476,9 @@ export const AddCustomRepresentationCard = memo(
                         />
                     </>
                 )}
+                {/* Not for a smooth surface: the settings are M2T's (probe radius, radius multiplier), which it does not read. */}
                 {(["CBs", "CAs", "ligands", "CRs", "Worm", "residue_environment"].includes(representationStyle) ||
-                    M2T_SURFACE_REPRESENTATIONS.includes(representationStyle)) && (
+                    (isSurface && !isSmoothSurface)) && (
                     <MoorhenToggle
                         type="switch"
                         label="Apply general representation settings"
@@ -469,7 +486,7 @@ export const AddCustomRepresentationCard = memo(
                         onChange={handleDefaultRepresentationSettingsChange}
                     />
                 )}
-                {!useDefaultRepresentationSettings && M2T_SURFACE_REPRESENTATIONS.includes(representationStyle) && (
+                {!useDefaultRepresentationSettings && isSurface && !isSmoothSurface && (
                     <MolSurfSettingsPanel representation={representationRef.current} surfaceStyle={representationStyle} />
                 )}
                 {!useDefaultRepresentationSettings && representationStyle === "CRs" && (
@@ -520,7 +537,7 @@ export const AddCustomRepresentationCard = memo(
                     nonCustomOpacity={nonCustomOpacity}
                     setNonCustomOpacity={setNonCustomOpacity}
                     viewDependentTransparency={viewDependentTransparency}
-                    setViewDependentTransparency={setViewDependentTransparency}
+                    setViewDependentTransparency={setEdgeDensityChoice}
                     representationStyle={representationStyle}
                     mode={mode}
                     molecule={props.molecule}
