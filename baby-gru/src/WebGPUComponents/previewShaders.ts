@@ -765,7 +765,8 @@ fn fieldColourOf(in: FieldOut, base: vec4f, frontFacing: bool) -> vec4f {
     let n = normalize(fieldNormal(in));
     let shadow = fieldShadow(in, n);
     let colour = select(base * backShade(shadow), lit(base, n, occlusionAt(in.position), shadow), frontFacing);
-    return fogged(colour * edgeAt(in.position), base.a, in.eyeDistance);
+    // Denser at the edge as a mesh is (meshColour), along the field's normal.
+    return fogged(colour * edgeAt(in.position), viewDependentAlpha(base.a, n), in.eyeDistance);
 }
 
 @fragment
