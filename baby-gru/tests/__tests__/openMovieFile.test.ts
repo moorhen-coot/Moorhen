@@ -46,7 +46,7 @@ const movieFile = async (name: string, session?: Uint8Array): Promise<File> => {
  * Only what openMovieFile touches: somewhere to dispatch, somewhere to look afterwards, and the
  * scenes, to show the movie scene if the session has one.
  */
-const anInstance = (sceneIds: string[] = ["General", "Model Building"], isPlaying = false) => {
+const anInstance = (sceneIds: string[] = ["General", "Model Building"], isPlaying = false, current: MovieDocument = emptyMovie()) => {
     const dispatched: { type: string; payload?: unknown }[] = [];
     const select = jest.fn(async (_sceneId: string) => true);
     const adoptSceneAsLook = jest.fn(() => false);
@@ -55,7 +55,7 @@ const anInstance = (sceneIds: string[] = ["General", "Model Building"], isPlayin
         select,
         adoptSceneAsLook,
         instance: {
-            store: { dispatch: (action: any) => dispatched.push(action), getState: () => ({ movie: { isPlaying } }) },
+            store: { dispatch: (action: any) => dispatched.push(action), getState: () => ({ movie: { isPlaying, document: current } }) },
             userScene: { list: sceneIds.map(id => ({ id, name: id })), selected: "General", select, waitUntilIdle: async () => {} },
             movie: { adoptSceneAsLook },
         } as any,
@@ -95,6 +95,15 @@ describe("opening a movie file", () => {
         expect(result.message).toMatch(/carries no scene/);
         expect(mockLoadSession).not.toHaveBeenCalled();
         expect(types(dispatched)).toContain("movie/setMovieDocument");
+    });
+
+    it("opens it beside a movie that is being made, where the file brings no session to replace it", async () => {
+        const { instance, dispatched } = anInstance(undefined, false, aMovie());
+        const result = await openMovieFile(await movieFile("path-only.mhm"), instance);
+        expect(result.ok).toBe(true);
+        const added = dispatched.find(action => action.type === "movie/addMovie");
+        expect(added?.payload).toMatchObject({ document: { name: "A tour" }, fileName: "path-only.mhm" });
+        expect(types(dispatched)).not.toContain("movie/setMovieDocument");
     });
 
     it("shows the movie scene when the session has one", async () => {

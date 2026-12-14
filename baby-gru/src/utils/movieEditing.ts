@@ -204,19 +204,35 @@ export function setSegment(
  * has to start from the same place or the movie cuts.
  *
  * The thumbnail comes with it, since it is a picture of a view that has not changed.
+ *
+ * What led away from the original leads away from the copy, untouched: as long, and the same
+ * motion. Between the two the view does not change, so what is put there is a hold, of the length
+ * any new segment has - for the author to turn into the spin or the rock the copy was made for.
+ * The movie is that much longer. (Not the halves `addKeyframe` makes of a segment it splits: that
+ * keeps the length of a path a keyframe is added along, and a copy is not along the path, it is
+ * at its start. Half the time for the journey that was already there is not what cloning asks.)
+ *
+ * Under the last keyframe a trailing motion becomes the one between the two, as when a keyframe
+ * is added after it.
  */
 export function cloneKeyframe(document: MovieDocument, index: number): MovieDocument {
     const original = document.path.keyframes[index];
     if (!original) return document;
     // Not its pause: the two would be paused on one after the other, which nobody asked for
     const { pause: _pause, ...copied } = original;
-    return addKeyframe(document, {
+    const cloned = addKeyframe(document, {
         ...copied,
         origin: [...original.origin] as Keyframe["origin"],
         quat: [...original.quat] as Keyframe["quat"],
         ...(original.opacity ? { opacity: { ...original.opacity } } : {}),
         ...(original.scene ? { scene: { ...original.scene } } : {}),
     }, index + 1);
+    // The last keyframe's copy was appended: nothing was split
+    const leading = document.path.segments[index];
+    if (index >= document.path.keyframes.length - 1 || !leading) return cloned;
+    const segments = [...cloned.path.segments];
+    segments.splice(index, 2, { seconds: DEFAULT_SEGMENT_SECONDS, motion: { kind: "hold" } }, leading);
+    return withPath(cloned, cloned.path.keyframes, segments);
 }
 
 /**

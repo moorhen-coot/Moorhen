@@ -124,6 +124,7 @@ export {
 }  from "./moleculesSlice";
 export {
     setMovieDocument, setMovieName, setMovieFileName, newMovie,
+    addMovie, selectMovie, removeMovie, setMovies, movieList,
     setMoviePlaying, setMovieBusy, setMovieStatus, selectKeyframe,
     appendKeyframe, insertKeyframe, updateKeyframe, removeKeyframe, reorderKeyframe,
     duplicateKeyframe,

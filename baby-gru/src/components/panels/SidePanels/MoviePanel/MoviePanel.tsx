@@ -47,15 +47,15 @@
  * and a movie has to go on playing, and be playable, without one.
  */
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useDispatch, useSelector, useStore } from "react-redux";
 import { MoorhenStack } from "@/components/interface-base";
-import { MoorhenButton, MoorhenPopoverButton, MoorhenSelect, MoorhenTextInput } from "@/components/inputs";
+import { MoorhenButton, MoorhenCheckList, MoorhenPopoverButton, MoorhenSelect, MoorhenTextInput } from "@/components/inputs";
 import { MoorhenNumberInput } from "@/components/inputs";
 import { RootState } from "@/store";
 import { MOVIE_SCENE_ID } from "@/store/userScenesSlice";
 import {
-    clearTrailingMotion, duplicateKeyframe, removeKeyframe, reorderKeyframe, setMovieName, setMovieStatus,
+    clearTrailingMotion, duplicateKeyframe, movieList, removeKeyframe, reorderKeyframe, setMovieName,
     updateKeyframe, updateMotion, updateMovieOutput, updateSegment,
 } from "@/store";
 import { useMoorhenInstance } from "@/InstanceManager";
@@ -91,6 +91,18 @@ export const MoviePanel = () => {
     const selectedScene = useSelector((state: RootState) => state.userScenes.selectedScene);
     // What a keyframe can take its look from
     const snapshots = useSelector((state: RootState) => state.userScenes.snapshots);
+
+    // The session's movies, for the selector: names only, so that editing a keyframe does not redraw it
+    const movieNames = useSelector(
+        (state: RootState) => movieList(state.movie).map(listed => listed.document.name),
+        (a, b) => a.length === b.length && a.every((name, index) => name === b[index])
+    );
+    const moviePosition = useSelector((state: RootState) => state.movie.position);
+    // The snapshots ticked in "Keyframes from snapshots", and whether it is open
+    const [tickedSnapshots, setTickedSnapshots] = useState<string[]>([]);
+    const [snapshotsShown, setSnapshotsShown] = useState(false);
+    // Whether "Delete movie" is asking to be confirmed
+    const [deleteShown, setDeleteShown] = useState(false);
 
     const openInputRef = useRef<HTMLInputElement | null>(null);
     const glRef = moorhenInstance.getVideoRecorderRef().current?.glRef;
@@ -179,16 +191,6 @@ export const MoviePanel = () => {
                 {isSelected && (
                     <MoorhenStack>
                         <div style={{ display: "flex", gap: "0.25rem", alignItems: "center" }}>
-                            {/* One keyframe given to the others: all it shows */}
-                            {keyframes.length > 1 && (
-                                <MoorhenButton
-                                    disabled={busy || playing}
-                                    tooltip="Give every keyframe what this one shows. Each keeps its view."
-                                    onClick={event => { event.stopPropagation(); movie.giveLookToAll(index); }}
-                                >
-                                    Look to all
-                                </MoorhenButton>
-                            )}
                             <span style={{ flex: 1 }} />
                             <MoorhenButton
                                 type="icon-only"
@@ -226,20 +228,11 @@ export const MoviePanel = () => {
         const current = store.getState().movie.document.path.keyframes[index];
         if (current) dispatch(updateKeyframe({ index, keyframe: withPause(current, seconds) }));
     };
-    const setStatus = (message: string) => dispatch(setMovieStatus(message));
-    const setPauseOnAll = (seconds: number) => {
-        store.getState().movie.document.path.keyframes.forEach((keyframe, index) => {
-            if (keyframePause(keyframe) !== seconds) dispatch(updateKeyframe({ index, keyframe: withPause(keyframe, seconds) }));
-        });
-        setStatus(seconds > 0 ? `Every keyframe paused on for ${seconds.toFixed(1)}s` : "No keyframe paused on");
-    };
-
     const segmentRow = (index: number) => {
         const segment = segments[index];
         const isTrailing = index === keyframes.length - 1;
         if (!segment && !isTrailing) return null;
         const pause = keyframePause(keyframes[index]);
-        const samePauseEverywhere = keyframes.every(keyframe => keyframePause(keyframe) === pause);
 
         return (
             <div
@@ -261,16 +254,6 @@ export const MoviePanel = () => {
                     value={pause}
                     setValue={value => setPause(index, value)}
                 />
-                {/* Only beside a pause there is: on every row it would be a button per keyframe
-                    for something done once */}
-                {pause > 0 && !samePauseEverywhere && (
-                    <MoorhenButton
-                        tooltip={`Pause for ${pause.toFixed(1)}s on every keyframe`}
-                        onClick={() => setPauseOnAll(pause)}
-                    >
-                        to all
-                    </MoorhenButton>
-                )}
                 {segment && (
                     <MoorhenNumberInput
                         label={pause > 0 ? "then" : "s"}
@@ -323,7 +306,61 @@ export const MoviePanel = () => {
                 sets no gap by default, so every child used to sit flush against the next and the
                 spacing came from whatever ad-hoc margin each happened to carry - which is why the
                 name box touched the heading and the buttons touched the first keyframe. */}
-            <MoorhenStack gap="0.6rem" style={{ padding: "0.6rem 0.5rem 0 0.5rem" }}>
+            {/* As tall as the panel and no taller: the keyframes scroll in their own container
+                below, under controls that stay where they are. */}
+            <MoorhenStack gap="0.6rem" style={{ padding: "0.6rem 0.5rem 0 0.5rem", height: "100%", boxSizing: "border-box" }}>
+                {/* Which of the session's movies this is. All of them are kept with the session;
+                    they share the movie scene, which shows the one chosen here. */}
+                <MoorhenStack direction="row" align="center" gap="0.25rem" flex={0}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                        <MoorhenSelect
+                            label="Movie"
+                            value={String(moviePosition)}
+                            disabled={busy || playing}
+                            onChange={event => void movie.select(Number(event.target.value))}
+                        >
+                            {movieNames.map((name, index) => (
+                                <option key={index} value={String(index)}>{name || "(no name)"}</option>
+                            ))}
+                        </MoorhenSelect>
+                    </div>
+                    <MoorhenButton
+                        type="icon-only"
+                        icon="MatSymAdd"
+                        ariaLabel="New movie"
+                        tooltip="Start another movie. The others are kept."
+                        disabled={busy || playing}
+                        onClick={() => movie.create()}
+                    />
+                    {/* Asked again before it goes: a movie is not put back, and the button sits
+                        beside the one that makes them */}
+                    <MoorhenPopoverButton
+                        icon="MatSymDelete"
+                        ariaLabel="Delete movie"
+                        tooltip="Delete this movie. Snapshots and scenes are not affected."
+                        disabled={busy || playing || (movieNames.length === 1 && keyframes.length === 0)}
+                        popoverPlacement="bottom"
+                        isShown={deleteShown}
+                        setIsShown={setDeleteShown}
+                        popoverContent={
+                            <MoorhenStack gap="0.5rem" style={{ padding: "0.25rem" }}>
+                                <span>
+                                    {`Delete "${document.name}"`}
+                                    {keyframes.length > 0 ? ` and its ${keyframes.length} keyframe${keyframes.length > 1 ? "s" : ""}` : ""}?
+                                </span>
+                                <MoorhenStack direction="row" gap="0.25rem" justify="flex-end" flex={0}>
+                                    <MoorhenButton variant="secondary" onClick={() => setDeleteShown(false)}>Cancel</MoorhenButton>
+                                    <MoorhenButton
+                                        variant="danger"
+                                        onClick={() => { setDeleteShown(false); void movie.remove(); }}
+                                    >
+                                        Delete movie
+                                    </MoorhenButton>
+                                </MoorhenStack>
+                            </MoorhenStack>
+                        }
+                    />
+                </MoorhenStack>
                 <MoorhenStack direction="row" align="center" gap="0.25rem" flex={0}>
                     <div style={{ flex: 1, minWidth: 0 }}>
                         <MoorhenTextInput
@@ -426,37 +463,53 @@ export const MoviePanel = () => {
                     "Add keyframe from this view" said where the shot comes from, which is the one
                     thing the button cannot help being - there is nowhere else it could come from.
                     The tooltip keeps the explanation for anyone who wants it. */}
-                <MoorhenButton
-                    onClick={() => movie.addKeyframe()}
-                    disabled={busy || playing}
-                    tooltip="Capture what is shown now as a new keyframe: the view and everything in it"
-                >
-                    Add keyframe
-                </MoorhenButton>
-
-                {/* A keyframe copied from a snapshot instead of from the screen. Listed even with
-                    nothing to list, saying where snapshots come from - an absent control teaches
-                    nobody that it exists. */}
-                {snapshotsWithView.length > 0 ? (
-                    <MoorhenSelect
-                        label="Add keyframe from snapshot"
-                        value=""
+                <MoorhenStack direction="row" align="center" gap="0.25rem" flex={0} style={{ flexWrap: "wrap" }}>
+                    <MoorhenButton
+                        onClick={() => movie.addKeyframe()}
                         disabled={busy || playing}
-                        onChange={event => {
-                            const id = event.target.value;
-                            if (id) void movie.addKeyframeFromSnapshot(id);
-                        }}
+                        tooltip="Capture what is shown now as a new keyframe: the view and everything in it"
                     >
-                        <option value="">Choose...</option>
-                        {snapshotsWithView.map(snapshot => (
-                            <option key={snapshot.id} value={snapshot.id}>{snapshot.name}</option>
-                        ))}
-                    </MoorhenSelect>
-                ) : (
-                    <span style={{ fontSize: "0.8rem", opacity: 0.8 }}>
-                        A snapshot (scene selector) can be added as a keyframe too.
-                    </span>
-                )}
+                        Keyframe from current view
+                    </MoorhenButton>
+
+                    {/* Keyframes copied from snapshots instead of from the screen: tick those wanted,
+                        and they are added in the order they are listed. There with no snapshot too,
+                        saying where snapshots come from - an absent control teaches nobody that it
+                        exists. */}
+                    <MoorhenPopoverButton
+                        type="default"
+                        icon="MatSymAdd"
+                        label="Keyframes from snapshots"
+                        tooltip="Add keyframes from snapshots: each with its view and all it shows"
+                        disabled={busy || playing}
+                        popoverPlacement="bottom"
+                        isShown={snapshotsShown}
+                        setIsShown={setSnapshotsShown}
+                        popoverContent={
+                            <MoorhenStack gap="0.5rem" style={{ padding: "0.25rem", minWidth: "16rem" }}>
+                                <MoorhenCheckList
+                                    label="Snapshots"
+                                    options={snapshotsWithView.map(snapshot => ({ value: snapshot.id, label: snapshot.name }))}
+                                    selected={tickedSnapshots}
+                                    setSelected={setTickedSnapshots}
+                                    emptyText="No snapshot yet. Take one from the scene selector."
+                                    maxHeight="16rem"
+                                />
+                                <MoorhenButton
+                                    disabled={busy || playing || tickedSnapshots.length === 0}
+                                    onClick={() => {
+                                        const ids = tickedSnapshots;
+                                        setSnapshotsShown(false);
+                                        setTickedSnapshots([]);
+                                        void movie.addKeyframesFromSnapshots(ids);
+                                    }}
+                                >
+                                    {tickedSnapshots.length > 1 ? `Add ${tickedSnapshots.length} keyframes` : "Add keyframe"}
+                                </MoorhenButton>
+                            </MoorhenStack>
+                        }
+                    />
+                </MoorhenStack>
 
                 <MoorhenStack direction="row" align="center" gap="0.25rem" flex={0}>
                     <MoorhenButton onClick={() => (playing ? movie.stop() : void movie.play())} disabled={busy}>
@@ -497,7 +550,16 @@ export const MoviePanel = () => {
 
                 {/* The list of shots is the other half of the panel, so it starts with a visible
                     break rather than butting straight up against the buttons. */}
-                <MoorhenStack gap="0.25rem" style={{ marginTop: "0.5rem" }}>
+                <MoorhenStack
+                    gap="0.25rem"
+                    className="moorhen__movie-keyframes"
+                    // Their own container, which scrolls: what is above stays in reach however many
+                    // there are. Never so short that a card cannot be seen - the panel scrolls then.
+                    style={{
+                        marginTop: "0.5rem", flex: "1 1 0", minHeight: "12rem", overflowY: "auto",
+                        paddingRight: "0.25rem", paddingBottom: "0.5rem",
+                    }}
+                >
                 {keyframes.length === 0
                     ? <span>No keyframes yet. Set up a view and add one.</span>
                     : keyframes.map((_, index) => (

@@ -45,7 +45,7 @@ import {
     setUseOffScreenBuffers,
     MoorhenReduxStoreType,
 } from "../store";
-import { newMovie, selectKeyframe, setMovieDocument } from "../store/movieSlice";
+import { newMovie, selectKeyframe, setMovies } from "../store/movieSlice";
 import { exportMovieState, readMovieData } from "./movieSession";
 
 import { addShapeOverlay, setOverlayDrawOrder, shapesFromSession } from "../store/overlaysSlice";
@@ -981,7 +981,7 @@ export class MoorhenTimeCapsule {
                     MoorhenTimeCapsule.restoreSessionData(sessionData, sceneState, moorhenInstance, fetchExternalUrl)
                 );
                 if (sessionMovie) {
-                    store.dispatch(setMovieDocument(sessionMovie.document));
+                    store.dispatch(setMovies({ movies: movieRead.movies, active: movieRead.active }));
                     // Otherwise the first, as for any movie that arrives
                     if (sessionMovie.selected !== undefined) store.dispatch(selectKeyframe(sessionMovie.selected));
                     // A movie of views only (a session saved before keyframes held looks) takes the scene

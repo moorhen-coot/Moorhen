@@ -65,7 +65,7 @@ export async function surfaceOpacityMovie(page: Page, edgeDense = false) {
         (window as any).__surface = instance.representation.getList(molecule.uniqueId).find((rep: any) => rep.uniqueId === uid);
         instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
     }, id);
-    const addKeyframe = page.getByRole("button", { name: "Add keyframe", exact: true });
+    const addKeyframe = page.getByRole("button", { name: "Keyframe from current view", exact: true });
     await addKeyframe.click();
     await expect.poll(async () => (await state()).keyframes).toBe(1);
     await page.evaluate(dense => {

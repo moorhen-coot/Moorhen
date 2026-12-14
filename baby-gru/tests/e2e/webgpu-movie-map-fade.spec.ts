@@ -2,6 +2,19 @@ import { type Page, expect, test } from "@playwright/test";
 import { startAndGetInstance } from "./helpers";
 
 /**
+ * "Keyframes from snapshots" in the movie panel: open it, tick the snapshot of that name, and add. Called as the
+ * select it used to be.
+ */
+const snapshotKeyframes = (page: Page) => ({
+    selectOption: async ({ label }: { label: string }) => {
+        await page.getByRole("button", { name: "Keyframes from snapshots" }).click();
+        // Its label: the box itself is drawn by the label, and is not there to click
+        await page.locator(".moorhen__check-list label").filter({ hasText: label }).click();
+        await page.getByRole("button", { name: "Add keyframe", exact: true }).click();
+    },
+});
+
+/**
  * A movie fading a map's representations between keyframes, with the main view drawn by WebGPU and the map
  * contoured on the GPU (src/.roadmaps/movie-snapshots.md, GpuMapLayer).
  *
@@ -144,7 +157,7 @@ test("a movie fades a map contoured on the GPU between keyframes", async ({ page
         instance.dispatch({ type: "movie/updateMovieOutput", payload: { width: 320, height: 240, fps: 10 } });
     }, id);
 
-    const fromSnapshot = page.getByLabel("Add keyframe from snapshot");
+    const fromSnapshot = snapshotKeyframes(page);
     for (const [count, label] of [
         [1, "Mesh"],
         [2, "Surface"],

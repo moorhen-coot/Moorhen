@@ -5,6 +5,19 @@ import { startAndGetInstance } from "./helpers";
 import { surfaceOpacityMovie } from "./movieOpacityCase";
 
 /**
+ * "Keyframes from snapshots" in the movie panel: open it, tick the snapshot of that name, and add. Called as the
+ * select it used to be.
+ */
+const snapshotKeyframes = (page: Page) => ({
+    selectOption: async ({ label }: { label: string }) => {
+        await page.getByRole("button", { name: "Keyframes from snapshots" }).click();
+        // Its label: the box itself is drawn by the label, and is not there to click
+        await page.locator(".moorhen__check-list label").filter({ hasText: label }).click();
+        await page.getByRole("button", { name: "Add keyframe", exact: true }).click();
+    },
+});
+
+/**
  * A movie whose keyframes are snapshots (src/.roadmaps/movie-snapshots.md).
  *
  * Two snapshots of one scene: as loaded on a black background, then with spheres on a residue on a
@@ -99,8 +112,8 @@ test.describe("a movie with keyframes from snapshots", () => {
             instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
         }, moorhen.elementId);
 
-        const fromSnapshot = page.getByLabel("Add keyframe from snapshot");
-        await expect(fromSnapshot).toBeVisible();
+        const fromSnapshot = snapshotKeyframes(page);
+        await expect(page.getByRole("button", { name: "Keyframes from snapshots" })).toBeVisible();
 
         // The first keyframe: the movie scene shows it, as the first snapshot
         await fromSnapshot.selectOption({ label: "Plain" });
@@ -226,7 +239,7 @@ test.describe("a movie with keyframes from snapshots", () => {
         const scene = state.selectedScene;
         const plainSize = state.stageSize;
         expect(scene).not.toBe("movie");
-        const addKeyframe = page.getByRole("button", { name: "Add keyframe", exact: true });
+        const addKeyframe = page.getByRole("button", { name: "Keyframe from current view", exact: true });
         await addKeyframe.click();
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(1);
         await addSpheres();
@@ -263,8 +276,12 @@ test.describe("a movie with keyframes from snapshots", () => {
         state = await movieState(page, moorhen.elementId);
         expect([state.spheresCount, state.spheresFade, state.selectedKeyframe, state.stageSize]).toEqual([1, 1, 1, plainSize + 1]);
 
-        // "Look to all": the first keyframe shows what the second does, from its own view; its picture is taken again
-        await page.getByRole("button", { name: "Look to all" }).click();
+        // The second keyframe's look given to all (no button for it: `movie.giveLookToAll`): the first shows what
+        // the second does, from its own view; its picture is taken again
+        await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            instance.movie.giveLookToAll(1);
+        }, moorhen.elementId);
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).lookSizes).toEqual([plainSize + 1, plainSize + 1]);
         expect((await movieState(page, moorhen.elementId)).thumbnails).toEqual([false, true]);
         await page.getByText("Keyframe 1", { exact: true }).click();
@@ -324,7 +341,7 @@ test.describe("a movie with keyframes from snapshots", () => {
         }, moorhen.elementId);
         test.skip(!canEncode, "this browser has no H.264 encoder (WebCodecs)");
 
-        const fromSnapshot = page.getByLabel("Add keyframe from snapshot");
+        const fromSnapshot = snapshotKeyframes(page);
         await fromSnapshot.selectOption({ label: "Plain" });
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual([true]);
         await fromSnapshot.selectOption({ label: "Spheres" });
@@ -435,7 +452,7 @@ test.describe("a movie with keyframes from snapshots", () => {
             instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
         }, moorhen.elementId);
 
-        const fromSnapshot = page.getByLabel("Add keyframe from snapshot");
+        const fromSnapshot = snapshotKeyframes(page);
         await fromSnapshot.selectOption({ label: "Plain" });
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual([true]);
         let objects = await objectsNow();
@@ -596,7 +613,7 @@ test.describe("a movie with keyframes from snapshots", () => {
         }, moorhen.elementId);
 
         // Plain, Objects, Plain
-        const fromSnapshot = page.getByLabel("Add keyframe from snapshot");
+        const fromSnapshot = snapshotKeyframes(page);
         for (const [count, label] of [
             [1, "Plain"],
             [2, "Objects"],
@@ -613,7 +630,7 @@ test.describe("a movie with keyframes from snapshots", () => {
         expect(await pauses(), "a keyframe from a snapshot is stopped on for two seconds").toEqual([2, 2, 2]);
 
         // One taken from the screen is not stopped on: it is as likely a point on the way
-        await page.getByRole("button", { name: "Add keyframe", exact: true }).click();
+        await page.getByRole("button", { name: "Keyframe from current view", exact: true }).click();
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(4);
         expect(await pauses()).toEqual([2, 2, 2, 0]);
 
@@ -725,7 +742,7 @@ test.describe("a movie with keyframes from snapshots", () => {
             instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
         }, moorhen.elementId);
 
-        const fromSnapshot = page.getByLabel("Add keyframe from snapshot");
+        const fromSnapshot = snapshotKeyframes(page);
         for (const [count, label] of [
             [1, "Open"],
             [2, "Slab"],
@@ -853,7 +870,7 @@ test.describe("a movie with keyframes from snapshots", () => {
         }, moorhen.elementId);
 
         // Plain, Spheres (closer), Plain: one second each way
-        const fromSnapshot = page.getByLabel("Add keyframe from snapshot");
+        const fromSnapshot = snapshotKeyframes(page);
         for (const [count, label] of [
             [1, "Plain"],
             [2, "Spheres"],
@@ -886,15 +903,8 @@ test.describe("a movie with keyframes from snapshots", () => {
         expect(document, "no keyframe was added to pause").toEqual({ pauses: [0, 1, 0], keyframes: 3 });
         if (process.env.MOORHEN_E2E_SHOT) await page.screenshot({ path: process.env.MOORHEN_E2E_SHOT });
 
-        // "to all", offered beside the one pause there is, puts it on every keyframe; zero takes one away
-        await expect(page.getByRole("button", { name: "to all", exact: true })).toHaveCount(1);
-        await page.getByRole("button", { name: "to all", exact: true }).click();
+        // No button to put it on every keyframe: each pause is its own keyframe's
         await expect(page.getByRole("button", { name: "to all", exact: true })).toHaveCount(0);
-        await expect(page.getByText(/3 keyframes · 5\.0s · 50 frames/)).toBeVisible();
-        await pauses.nth(0).fill("0");
-        await pauses.nth(0).press("Enter");
-        await pauses.nth(2).fill("0");
-        await pauses.nth(2).press("Enter");
         await expect(page.getByText(/3 keyframes · 3\.0s · 30 frames/)).toBeVisible();
 
         test.skip(!canEncode, "this browser has no H.264 encoder (WebCodecs)");
@@ -1039,7 +1049,7 @@ test.describe("a movie with keyframes from snapshots", () => {
             instance.dispatch({ type: "movie/updateMovieOutput", payload: { width: 320, height: 240, fps: 10 } });
         }, moorhen.elementId);
 
-        const fromSnapshot = page.getByLabel("Add keyframe from snapshot");
+        const fromSnapshot = snapshotKeyframes(page);
         for (const [count, label] of [
             [1, "Mesh"],
             [2, "Surface"],
@@ -1240,7 +1250,7 @@ test.describe("a movie with keyframes from snapshots", () => {
 
         // The first thing done with it gives it the movie scene as the look of its first keyframe, which the
         // second keeps. The keyframe added holds what is shown, as in any movie.
-        await page.getByRole("button", { name: "Add keyframe", exact: true }).click();
+        await page.getByRole("button", { name: "Keyframe from current view", exact: true }).click();
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(3);
         state = await movieState(page, moorhen.elementId);
         expect(state.hasLooks).toEqual([true, false, true]);
@@ -1263,7 +1273,7 @@ test.describe("a movie with keyframes from snapshots", () => {
             await instance.representation.create(molecule.uniqueId, { representationStyle: "VdwSpheres", cid: "//A/10-20" });
             instance.userScene.takeSnapshot("Spheres");
         }, moorhen.elementId);
-        await page.getByLabel("Add keyframe from snapshot").selectOption({ label: "Spheres" });
+        await snapshotKeyframes(page).selectOption({ label: "Spheres" });
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(4);
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresFade).toBe(1);
 
@@ -1275,6 +1285,115 @@ test.describe("a movie with keyframes from snapshots", () => {
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).spheresCount).toBe(0);
         state = await movieState(page, moorhen.elementId);
         expect(state.stageSize, "the keyframe shows the movie scene as it was, alone").toBe(sceneSize);
+    });
+
+    test("several movies in a session: chosen at the top of the panel, keyframes from ticked snapshots, a list that scrolls, and a clone that halves nothing", async ({
+        page,
+    }) => {
+        test.setTimeout(240_000);
+
+        let moorhen = await startAndGetInstance(page);
+        await moorhen.loadFiles([{ url: "/tests/test_data/5a3h.pdb", filename: "5a3h.pdb" }]);
+        await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            for (const name of ["First", "Second", "Third"]) instance.userScene.takeSnapshot(name);
+            instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
+        }, moorhen.elementId);
+        const movies = () =>
+            page.evaluate(async targetId => {
+                const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+                const { movie } = instance.store.getState();
+                return {
+                    list: instance.movie.list.map((listed: any) => `${listed.name}:${listed.keyframes}${listed.isCurrent ? "*" : ""}`),
+                    names: movie.document.path.keyframes.map((keyframe: any) => keyframe.lookName ?? "screen"),
+                    seconds: movie.document.path.segments.map((segment: any) => `${segment.motion.kind} ${segment.seconds}`),
+                };
+            }, moorhen.elementId);
+
+        // Two of the three snapshots ticked, added with one button, in the order they are listed
+        await page.getByRole("button", { name: "Keyframes from snapshots" }).click();
+        const add = page.getByRole("button", { name: /^Add (keyframe|\d+ keyframes)$/ });
+        await expect(add, "nothing ticked, nothing to add").toBeDisabled();
+        await page.locator(".moorhen__check-list label").filter({ hasText: "Third" }).click();
+        await page.locator(".moorhen__check-list label").filter({ hasText: "First" }).click();
+        await expect(add).toHaveText("Add 2 keyframes");
+        await add.click();
+        await expect(page.getByRole("checkbox", { name: "First", exact: true }), "the list closes").toHaveCount(0);
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails, { timeout: 30_000 }).toEqual([true, true]);
+        expect((await movies()).names).toEqual(["First", "Third"]);
+
+        // A clone: the move that led away from the first keyframe leads away from its copy, as long as it was
+        await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            instance.dispatch({ type: "movie/updateSegment", payload: { index: 0, change: { seconds: 5 } } });
+        }, moorhen.elementId);
+        await page.getByText("Keyframe 1", { exact: true }).click();
+        await page.getByRole("button", { name: "Clone", exact: true }).first().click();
+        await expect.poll(async () => (await movies()).seconds).toEqual(["hold 3", "move 5"]);
+
+        // The keyframes are in a container of their own, which scrolls; what is above it stays where it is
+        for (let count = 0; count < 4; count++) await page.getByRole("button", { name: "Keyframe from current view", exact: true }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(7);
+        const list = page.locator(".moorhen__movie-keyframes");
+        const scroll = await list.evaluate(element => {
+            element.scrollTop = element.scrollHeight;
+            return { scrolled: element.scrollTop, taller: element.scrollHeight > element.clientHeight, overflow: getComputedStyle(element).overflowY };
+        });
+        expect(scroll.overflow).toBe("auto");
+        expect(scroll.taller, "seven keyframes do not fit").toBe(true);
+        expect(scroll.scrolled, "and the list scrolls").toBeGreaterThan(0);
+        await expect(page.getByLabel("Movie", { exact: true }), "the selector is still in view").toBeInViewport();
+        await expect(page.getByRole("button", { name: "Play", exact: true })).toBeInViewport();
+
+        // Another movie, started empty; the first is kept, and is put back as it was when chosen again
+        await page.getByRole("textbox", { name: "Name" }).fill("Tour");
+        await page.getByRole("textbox", { name: "Name" }).press("Enter");
+        await page.getByRole("button", { name: "New movie" }).click();
+        await expect.poll(async () => (await movies()).list).toEqual(["Tour:7", "Untitled movie:0*"]);
+        await expect(page.getByText("No keyframes yet. Set up a view and add one.")).toBeVisible();
+        await page.getByRole("button", { name: "Keyframe from current view", exact: true }).click();
+        await expect.poll(async () => (await movies()).list).toEqual(["Tour:7", "Untitled movie:1*"]);
+        await page.getByLabel("Movie", { exact: true }).selectOption({ label: "Tour" });
+        await expect.poll(async () => (await movies()).list).toEqual(["Tour:7*", "Untitled movie:1"]);
+        await expect(page.getByText("Keyframe 7", { exact: true })).toBeVisible();
+
+        // Both are in the session, with which was being worked on
+        const saved = await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            const { moorhensession } = await import("/src/protobuf/MoorhenSession.js");
+            const session = await instance.getTimeCapsuleRef().current.fetchSession(true);
+            const bytes = moorhensession.Session.encode(moorhensession.Session.fromObject(session)).finish();
+            let binary = "";
+            for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+            return btoa(binary);
+        }, moorhen.elementId);
+        moorhen = await startAndGetInstance(page);
+        const status = await page.evaluate(
+            async ([targetId, base64]) => {
+                const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+                const { MoorhenTimeCapsule } = await import("/src/utils/MoorhenTimeCapsule.ts");
+                const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+                return MoorhenTimeCapsule.loadSessionFromArrayBuffer(bytes.buffer, instance);
+            },
+            [moorhen.elementId, saved]
+        );
+        expect(status).toBe(0);
+        expect((await movies()).list).toEqual(["Tour:7*", "Untitled movie:1"]);
+
+        // Deleting the one worked on leaves the other
+        await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
+        }, moorhen.elementId);
+        // Asked first: cancelled, both are still there
+        const deleteMovie = page.getByRole("button", { name: "Delete movie" });
+        await deleteMovie.first().click();
+        await expect(page.getByText('Delete "Tour" and its 7 keyframes?')).toBeVisible();
+        await page.getByRole("button", { name: "Cancel", exact: true }).click();
+        expect((await movies()).list).toEqual(["Tour:7*", "Untitled movie:1"]);
+        await deleteMovie.first().click();
+        await deleteMovie.last().click();
+        await expect.poll(async () => (await movies()).list).toEqual(["Untitled movie:1*"]);
     });
 
     test("a session holds the movie: loaded into a new page its keyframes are shown alone and it plays, and a movie file's session holds no copy", async ({
@@ -1292,7 +1411,7 @@ test.describe("a movie with keyframes from snapshots", () => {
         await showPanel(moorhen.elementId);
 
         // Two keyframes from the screen, the second with spheres; the first is then shown, alone
-        const addKeyframe = page.getByRole("button", { name: "Add keyframe", exact: true });
+        const addKeyframe = page.getByRole("button", { name: "Keyframe from current view", exact: true });
         await addKeyframe.click();
         await expect.poll(async () => (await movieState(page, moorhen.elementId)).keyframes).toBe(1);
         await page.evaluate(async targetId => {

@@ -320,6 +320,24 @@ describe("cloning a keyframe", () => {
         expect(zooms(document)).toEqual([0, 0, 1]);
     });
 
+    it("leaves what led away from the original as long as it was, and holds between the two", () => {
+        const movie = setSegment(setSegment(movieOf(3), 0, { seconds: 5, motion: { kind: "move" } }), 1, { seconds: 7 });
+        const document = cloneKeyframe(movie, 0);
+        expect(zooms(document)).toEqual([0, 0, 1, 2]);
+        // Not 2.5 and 2.5: the journey to the next keyframe takes what it took
+        expect(seconds(document)).toEqual([DEFAULT_SEGMENT_SECONDS, 5, 7]);
+        expect(document.path.segments.map(segment => segment.motion.kind)).toEqual(["hold", "move", "move"]);
+        expect(document.path.segments[1]).toBe(movie.path.segments[0]);
+    });
+
+    it("has a trailing motion of the last keyframe lead to its copy, as long as it was", () => {
+        const movie = setSegment(movieOf(2), 1, { seconds: 4, motion: { kind: "spin" } });
+        const document = cloneKeyframe(movie, 1);
+        expect(zooms(document)).toEqual([0, 1, 1]);
+        expect(seconds(document)).toEqual([DEFAULT_SEGMENT_SECONDS, 4]);
+        expect(document.path.segments[1].motion.kind).toBe("spin");
+    });
+
     it("does not copy its pause: the two would be paused on one after the other", () => {
         const movie = movieOf(2);
         movie.path.keyframes[0] = { ...movie.path.keyframes[0], pause: 2 };

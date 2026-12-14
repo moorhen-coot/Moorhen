@@ -1,7 +1,11 @@
 import {
+    addMovie,
     appendKeyframe,
     enqueueSnackbar,
+    movieList,
+    removeMovie,
     selectKeyframe,
+    selectMovie,
     setMovieBusy,
     setMovieFileName,
     setMoviePlaying,
@@ -362,6 +366,74 @@ export class MovieManager {
     }
 
     /**
+     * The session's movies, as the movie panel lists them: their names, and which is being worked on
+     * (`document`). One at least - a session starts with an empty one.
+     * @example
+     * moorhenInstance.movie.list.map(movie => movie.name);
+     */
+    public get list(): { name: string; keyframes: number; isCurrent: boolean }[] {
+        const { movie } = this.state;
+        return movieList(movie).map(({ document }, index) => ({
+            name: document.name,
+            keyframes: document.path.keyframes.length,
+            isCurrent: index === movie.position,
+        }));
+    }
+
+    /** After the movie worked on has changed: its keyframe in place of the other movie's, if the movie scene is the one shown */
+    private async showCurrentMovie(): Promise<void> {
+        if (this.state.userScenes.selectedScene !== MOVIE_SCENE_ID) return;
+        if (this.document.path.keyframes.length > 0) await this.showKeyframe(this.state.movie.selected ?? 0);
+    }
+
+    /**
+     * Work on another of the session's movies: the one the panel edits, plays and exports. The
+     * movies share one scene; if it is the scene shown, it shows the movie's selected keyframe.
+     * @param index - Where the movie is in `list`.
+     * @returns False if there is no such movie, or while a movie plays or is exported, saved or opened.
+     * @example
+     * await moorhenInstance.movie.select(1);
+     */
+    public async select(index: number): Promise<boolean> {
+        if (!this.canEdit || !this.list[index]) return false;
+        if (index === this.state.movie.position) return true;
+        this.instance.dispatch(selectMovie(index));
+        this.say("");
+        await this.showCurrentMovie();
+        return true;
+    }
+
+    /**
+     * Start another movie, empty, beside those there are: it becomes the one worked on. What is on
+     * screen stays.
+     * @returns False while a movie plays or is exported, saved or opened.
+     * @example
+     * moorhenInstance.movie.create();
+     */
+    public create(): boolean {
+        if (!this.canEdit) return false;
+        this.instance.dispatch(addMovie());
+        this.say("");
+        return true;
+    }
+
+    /**
+     * Delete the movie being worked on. The next in the list is worked on, or the last; the only
+     * movie is emptied. Nothing else of the session goes: its snapshots and scenes are as they were.
+     * @returns False while a movie plays or is exported, saved or opened.
+     * @example
+     * await moorhenInstance.movie.remove();
+     */
+    public async remove(): Promise<boolean> {
+        if (!this.canEdit) return false;
+        const { name } = this.document;
+        this.instance.dispatch(removeMovie());
+        this.say(`Deleted ${name}`);
+        await this.showCurrentMovie();
+        return true;
+    }
+
+    /**
      * Add what is shown now as a new keyframe, after the others: the view and a copy of everything in
      * it. Whatever scene is shown - nothing is switched.
      * @returns The index of the new keyframe, or null if there is no 3D view yet, or while the movie
@@ -411,6 +483,22 @@ export class MovieManager {
         this.say(`Keyframe ${index + 1} added from "${snapshot.name}"`);
         await this.showKeyframe(index);
         return index;
+    }
+
+    /**
+     * Add a keyframe from each of several snapshots, in the order given (`addKeyframeFromSnapshot`).
+     * @param snapshotIds - Ids of the snapshots.
+     * @returns How many keyframes were added.
+     * @example
+     * await moorhenInstance.movie.addKeyframesFromSnapshots(moorhenInstance.userScene.snapshots.map(snapshot => snapshot.id));
+     */
+    public async addKeyframesFromSnapshots(snapshotIds: string[]): Promise<number> {
+        let added = 0;
+        for (const id of snapshotIds) {
+            if ((await this.addKeyframeFromSnapshot(id)) !== null) added++;
+        }
+        if (added > 1) this.say(`${added} keyframes added from snapshots`);
+        return added;
     }
 
     /**

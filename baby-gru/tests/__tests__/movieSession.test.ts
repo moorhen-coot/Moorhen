@@ -38,7 +38,7 @@ describe("the movie a session saves", () => {
         const saved = exportMovieState({ document, selected: 2 });
         expect(saved).toEqual({ formatVersion: MOVIE_DATA_FORMAT_VERSION, movies: [document], selectedKeyframe: 2 });
 
-        expect(readMovieData(JSON.stringify(saved))).toEqual({ newer: false, movie: { document, selected: 2 } });
+        expect(readMovieData(JSON.stringify(saved))).toEqual({ newer: false, movie: { document, selected: 2 }, movies: [document], active: 0 });
         expect(warned).not.toHaveBeenCalled();
     });
 
@@ -46,6 +46,37 @@ describe("the movie a session saves", () => {
         const document = movie(2);
         const read = readMovieData(JSON.stringify(exportMovieState({ document, selected: null })));
         expect(read.movie).toEqual({ document, selected: null });
+    });
+});
+
+describe("the movies of a session that has several", () => {
+    const named = (name: string, keyframes: number) => ({ ...movie(keyframes), name });
+
+    test("are all saved, as listed, with the one being worked on and its keyframe", () => {
+        const [first, second, third] = [named("One", 2), named("Two", 3), named("Three", 1)];
+        const saved = exportMovieState({ document: second, selected: 1, shelf: [{ document: first }, { document: third }], position: 1 });
+        expect(saved).toEqual({ formatVersion: MOVIE_DATA_FORMAT_VERSION, movies: [first, second, third], selectedMovie: 1, selectedKeyframe: 1 });
+
+        const read = readMovieData(JSON.stringify(saved));
+        expect(read.movies).toEqual([first, second, third]);
+        expect([read.active, read.movie]).toEqual([1, { document: second, selected: 1 }]);
+        expect(warned).not.toHaveBeenCalled();
+    });
+
+    test("leave out those without a keyframe, the one being worked on included", () => {
+        const kept = named("Kept", 2);
+        const saved = exportMovieState({ document: emptyMovie(), selected: null, shelf: [{ document: emptyMovie("Also empty") }, { document: kept }], position: 1 });
+        expect(saved).toEqual({ formatVersion: MOVIE_DATA_FORMAT_VERSION, movies: [kept] });
+        // The first, and its first keyframe as for any movie that arrives
+        expect(readMovieData(JSON.stringify(saved))).toEqual({ newer: false, movie: { document: kept }, movies: [kept], active: 0 });
+    });
+
+    test("leave out one that cannot be read, and say so; the one worked on is still the one worked on", () => {
+        const [first, last] = [named("One", 2), named("Last", 2)];
+        const read = readMovieData(JSON.stringify({ formatVersion: 1, movies: [first, { name: "broken" }, last], selectedMovie: 2, selectedKeyframe: 1 }));
+        expect(read.movies).toEqual([first, last]);
+        expect([read.active, read.movie]).toEqual([1, { document: last, selected: 1 }]);
+        expect(warned).toHaveBeenCalledTimes(1);
     });
 });
 
@@ -80,10 +111,11 @@ describe("reading a session's movie", () => {
         }
     });
 
-    test("takes the first of several movies, and says the others are not loaded", () => {
+    test("works on the first of several movies where the session does not say which", () => {
         const [first, second] = [movie(2), movie(3)];
         const read = readMovieData(JSON.stringify({ formatVersion: 1, movies: [first, second], selectedKeyframe: 1 }));
         expect(read.movie).toEqual({ document: first, selected: 1 });
-        expect(warned).toHaveBeenCalledWith("The session holds 2 movies: only the first is loaded");
+        expect([read.movies, read.active]).toEqual([[first, second], 0]);
+        expect(warned).not.toHaveBeenCalled();
     });
 });
