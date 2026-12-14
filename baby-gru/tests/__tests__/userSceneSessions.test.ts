@@ -22,6 +22,7 @@ import { MoorhenTimeCapsule } from "@/utils/MoorhenTimeCapsule";
 import { MoleculeRepresentation } from "@/utils/Representation/MoorhenMoleculeRepresentation";
 import { cidModel, withCidModel } from "@/utils/Representation/RepresentationBuilder";
 import { currentAlpha } from "@/utils/Representation/mapRepresentationData";
+import { ADDED_BACKUP_FIELD_DEFAULTS } from "@/utils/Representation/representationBackupDefaults";
 import type { Keyframe } from "@/utils/cameraPath";
 import { setMoleculeVisible } from "@/utils/moleculeVisibility";
 import { keyframeFromScreen, lookAt } from "@/utils/movieCompile";
@@ -332,6 +333,84 @@ describe("switching between scenes that draw the same representations", () => {
         const after = shownRepresentations();
         expect(after.length).toBeGreaterThan(0);
         expect(after.some(rep => before.includes(rep))).toBe(false);
+    });
+});
+
+describe("representations saved by a Moorhen older than some of their fields", () => {
+    const shownRepresentations = () => [...state().molecules.customRepresentations];
+    const ADDED_FIELDS = Object.keys(ADDED_BACKUP_FIELD_DEFAULTS);
+
+    /**
+     * The saved representations as that Moorhen wrote them: without the fields added since, and a worm's own
+     * options without the ones added since
+     */
+    const asOlderMoorhen = (representations: { params: Record<string, unknown> }[]) => {
+        for (const { params } of representations) {
+            const ownWormOptions = params.wormOptions as { radiusSource: string } | null;
+            for (const field of ADDED_FIELDS) delete params[field];
+            if (ownWormOptions) params.wormOptions = { radiusSource: ownWormOptions.radiusSource };
+        }
+    };
+
+    /** The defaults, a worm with its own options and spheres on one residue */
+    const draw = async () => {
+        const { representation } = cloud.instance;
+        const moleculeUid = cloud.instance.getMoleculeList()[0].uniqueId;
+        await representation.create(moleculeUid, { representationStyle: "Worm", wormOptions: { radiusSource: "uniform" } });
+        await representation.create(moleculeUid, { representationStyle: "VdwSpheres", cid: "//A/10" });
+    };
+
+    test("are kept, not rebuilt, when a snapshot from the session shows them as they are", async () => {
+        const { userScene } = cloud.instance;
+        await draw();
+        const snapshotId = userScene.takeSnapshot("Same look");
+        const session = JSON.parse(await saveSession());
+        const sceneData = JSON.parse(session.sceneData);
+        for (const entry of [...sceneData.scenes, ...sceneData.snapshots]) asOlderMoorhen(entry.sections?.representations ?? []);
+        session.sceneData = JSON.stringify(sceneData);
+        expect(session.sceneData).not.toContain("viewDependentTransparency");
+
+        expect(await loadSession(JSON.stringify(session))).toBe(0);
+        const loaded = shownRepresentations();
+        expect(loaded.map(rep => rep.style)).toEqual(expect.arrayContaining(["Worm", "VdwSpheres"]));
+
+        expect(await userScene.select(snapshotId)).toBe(true);
+        const shown = shownRepresentations();
+        expect(shown).toHaveLength(loaded.length);
+        expect(shown.every(rep => loaded.includes(rep))).toBe(true);
+        // And back to the scene, itself read from the session
+        expect(await userScene.select("General")).toBe(true);
+        expect(shownRepresentations().every(rep => loaded.includes(rep))).toBe(true);
+        expect(shownRepresentations()).toHaveLength(loaded.length);
+    });
+
+    test("are kept when a movie keyframe shows them, which no file reader filled in", async () => {
+        const { userScene } = cloud.instance;
+        await draw();
+        const look = structuredClone(userScene.shownContent());
+        asOlderMoorhen(look.sections.representations as never);
+        expect(look.sections.representations[0].params).not.toHaveProperty("viewDependentTransparency");
+        const before = shownRepresentations();
+
+        expect(await userScene.showMovieStage(look, "Movie")).toBe(true);
+        const shown = shownRepresentations();
+        expect(shown).toHaveLength(before.length);
+        expect(shown.every(rep => before.includes(rep))).toBe(true);
+        expect(userScene.isMovieStageShown(look, true)).toBe(true);
+    });
+
+    test("when rebuilt, say for each of those fields the default it is counted as", async () => {
+        const { representation } = cloud.instance;
+        const moleculeUid = cloud.instance.getMoleculeList()[0].uniqueId;
+        await draw();
+        for (const shown of shownRepresentations()) {
+            const older = Object.fromEntries(Object.entries(shown.backup()).filter(([field]) => !ADDED_FIELDS.includes(field)));
+            const uid = await representation.create(moleculeUid, { ...older, uniqueId: undefined } as never);
+            const rebuilt = shownRepresentations()
+                .find(rep => rep.uniqueId === uid)
+                .backup();
+            expect(Object.fromEntries(ADDED_FIELDS.map(field => [field, rebuilt[field]]))).toEqual(ADDED_BACKUP_FIELD_DEFAULTS);
+        }
     });
 });
 

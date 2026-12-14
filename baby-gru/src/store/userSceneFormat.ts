@@ -1,6 +1,7 @@
 import type { ColourRuleData } from "../utils/MoorhenColourRule";
 import type { RepresentationBackup } from "../utils/Representation/RepresentationBuilder";
 import type { MapRepresentationData } from "../utils/Representation/mapRepresentationData";
+import { completeRepresentationBackup } from "../utils/Representation/representationBackupDefaults";
 import type { MoorhenAnnotation } from "./annotationsSlice";
 import type { SceneSettingsSnapshot } from "./sceneSettingsSlice";
 import type { ThreeDObject } from "./threeDObjectsSlice";
@@ -79,23 +80,45 @@ export type UserSceneState = {
     snapshots: UserSceneFileEntry[];
 };
 
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
 /**
  * Fields of a representation backup or colour rule that identify it or say how much of it is seen
  * (shown or hidden, faded by a movie), rather than what it draws
  */
 const NOT_DRAWN_FIELDS = ["uniqueId", "parentRepresentationUniqueId", "parentMoleculeMolNo", "visible", "interfaceVisible", "fade"];
 
-/** `value` as JSON without the fields that do not change what is drawn: equal strings draw the same */
-export const drawnJson = (value: unknown) => JSON.stringify(value, (key, item) => (NOT_DRAWN_FIELDS.includes(key) ? undefined : item));
+/** `value` without the fields in `without`, at any depth, and with the fields of every object in one fixed order */
+const inFixedOrder = (value: unknown, without: string[]): unknown => {
+    if (Array.isArray(value)) return value.map(item => inFixedOrder(item, without));
+    if (!isObject(value)) return value;
+    return Object.fromEntries(
+        Object.keys(value)
+            .filter(key => !without.includes(key))
+            .sort()
+            .map(key => [key, inFixedOrder(value[key], without)])
+    );
+};
+
+/**
+ * `value` as JSON without the fields that do not change what is drawn: equal strings draw the same. The order
+ * its fields were written in does not count (a field added to a format since a file was written lands elsewhere
+ * in what is read from that file than in what is made now).
+ * @param alsoWithout - More fields to leave out
+ */
+export const drawnJson = (value: unknown, alsoWithout: string[] = []) =>
+    JSON.stringify(inFixedOrder(value, [...NOT_DRAWN_FIELDS, ...alsoWithout]));
 
 /**
  * What a representation draws: two representations with the same key are identical except for
- * their ids, visibility and fade, so one can stand in for the other without being rebuilt.
+ * their ids, visibility and fade, so one can stand in for the other without being rebuilt. A field
+ * `params` was written without (by a Moorhen older than the field) counts as its default, which is what
+ * a representation built from `params` has.
  * @param defaultColourRules - The molecule's default colour rules, which a representation using
  * them is drawn with.
  */
 export const drawnKey = (moleculeUniqueId: string, params: RepresentationBackup, defaultColourRules: ColourRuleData[] | null): string =>
-    `${moleculeUniqueId} ${drawnJson(params)} ${params.useDefaultColours ? drawnJson(defaultColourRules) : ""}`;
+    `${moleculeUniqueId} ${drawnJson(completeRepresentationBackup(params))} ${params.useDefaultColours ? drawnJson(defaultColourRules) : ""}`;
 
 /**
  * How see-through a representation is, apart from a movie's fade: its own opacity and whether it thickens edge-on.
@@ -113,9 +136,7 @@ export const drawnShapeKey = (
     params: RepresentationBackup,
     defaultColourRules: ColourRuleData[] | null
 ): string => {
-    const shape = JSON.stringify(params, (key, item) =>
-        NOT_DRAWN_FIELDS.includes(key) || OPACITY_FIELDS.includes(key) ? undefined : item
-    );
+    const shape = drawnJson(completeRepresentationBackup(params), OPACITY_FIELDS);
     return `${moleculeUniqueId} ${shape} ${params.useDefaultColours ? drawnJson(defaultColourRules) : ""}`;
 };
 
@@ -132,8 +153,6 @@ export const ownOpacity = (params: Pick<RepresentationBackup, "nonCustomOpacity"
  */
 export const edgeOnThickening = (params: Pick<RepresentationBackup, "nonCustomOpacity" | "viewDependentTransparency">): boolean | null =>
     ownOpacity(params) < SEE_THROUGH_BELOW ? !!params.viewDependentTransparency : null;
-
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 const isNumberArray = (value: unknown, length: number): value is number[] =>
     Array.isArray(value) && value.length === length && value.every(item => typeof item === "number");
@@ -250,8 +269,11 @@ export const fromFileEntry = (entry: UserSceneFileEntry): UserScene => {
         },
         sections: {
             ...entry.sections,
+            // Fields added to a representation since the file was written get their defaults
             representations: Array.isArray(representations)
-                ? representations.filter(item => isObject(item) && typeof item.moleculeUniqueId === "string" && isObject(item.params))
+                ? representations
+                      .filter(item => isObject(item) && typeof item.moleculeUniqueId === "string" && isObject(item.params))
+                      .map(item => ({ ...item, params: completeRepresentationBackup(item.params) }))
                 : [],
             sceneSettings: isObject(sceneSettings) ? sceneSettings : {},
         },
