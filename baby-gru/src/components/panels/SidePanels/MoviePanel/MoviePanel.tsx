@@ -56,7 +56,7 @@ import { RootState } from "@/store";
 import { MOVIE_SCENE_ID } from "@/store/userScenesSlice";
 import {
     clearTrailingMotion, duplicateKeyframe, movieList, removeKeyframe, reorderKeyframe, setMovieName,
-    updateKeyframe, updateMotion, updateMovieOutput, updateSegment,
+    updateKeyframe, updateMovieOutput, updateSegment,
 } from "@/store";
 import { useMoorhenInstance } from "@/InstanceManager";
 import { documentDuration, documentFrameCount, movieProblems } from "@/utils/movieDocument";
@@ -224,6 +224,10 @@ export const MoviePanel = () => {
         const current = store.getState().movie.document.path.keyframes[index];
         if (current) dispatch(updateKeyframe({ index, keyframe: withPause(current, seconds) }));
     };
+    /** One action of a row with its time: laid out in a line, and never broken across two */
+    const block: React.CSSProperties = { display: "inline-flex", alignItems: "center", gap: "0.15rem", whiteSpace: "nowrap", flex: "0 0 auto" };
+    const unit = <span style={{ fontSize: "0.85rem", opacity: 0.8 }}>s</span>;
+
     const segmentRow = (index: number) => {
         const segment = segments[index];
         const isTrailing = index === keyframes.length - 1;
@@ -235,73 +239,90 @@ export const MoviePanel = () => {
             <div
                 key={`segment-${index}`}
                 style={{
-                    display: "flex", alignItems: "center", gap: "0.25rem", flexWrap: "wrap",
-                    padding: "0.25rem 1rem", marginBottom: "0.25rem",
+                    display: "flex", alignItems: "center", gap: "0.25rem 0.35rem", flexWrap: "wrap",
+                    padding: "0.25rem 0.4rem", marginBottom: "0.25rem",
                     borderLeft: "3px solid #bbb",
                 }}
             >
-                {/* The keyframe's, shown with what leads away from it: stay this long, then go.
-                    Zero is not staying, which is how a movie made before this plays. */}
-                <MoorhenNumberInput
-                    label="Pause"
-                    width="3.2rem"
-                    decimalDigits={1}
-                    allowNegativeValues={false}
-                    tooltip="Seconds the movie stays on this keyframe once it is there, before going on"
-                    value={pause}
-                    setValue={value => setPause(index, value)}
-                />
-                {/* Every time in the row says what it is in, after the number: a unit before one
-                    read as a label for it */}
-                <span style={{ fontSize: "0.85rem", opacity: 0.8 }}>s</span>
-                {segment && (
-                    <>
-                        <MoorhenNumberInput
-                            label="then"
-                            width="3.2rem"
-                            decimalDigits={1}
-                            tooltip="Seconds the motion that leads away from this keyframe takes"
-                            value={segment.seconds}
-                            setValue={value => {
-                                dispatch(updateSegment({ index, change: { seconds: value } }));
-                            }}
-                        />
-                        <span style={{ fontSize: "0.85rem", opacity: 0.8 }}>s</span>
-                    </>
-                )}
-                <MoorhenSelect
-                    inline
-                    value={segment?.motion.kind ?? ""}
-                    onChange={event => {
-                        const kind = event.target.value;
-                        // The empty choice is only offered at the end, and it is how a trailing
-                        // motion is taken away again: whatever this dropdown can add, it has to be
-                        // able to remove.
-                        if (!kind) dispatch(clearTrailingMotion());
-                        else dispatch(updateMotion({ index, motion: { kind } as Motion }));
-                    }}
-                >
-                    {isTrailing && <option value="">end</option>}
-                    {MOTIONS.map(kind => (
-                        <option
-                            key={kind}
-                            value={kind}
-                            // A move needs a destination. Left visible rather than filtered out so
-                            // that the four motions are always the same four in the same order.
-                            disabled={isTrailing && kind === "move"}
-                        >
-                            {kind}
-                        </option>
-                    ))}
-                </MoorhenSelect>
+                {/* Each thing the movie does here, with the time it takes: the action, the
+                    seconds, the unit - kept together as one block, so that where the row wraps it
+                    wraps between two of them and never inside one. */}
+
+                {/* The keyframe's own: stay this long, then go. Zero is not staying, which is how
+                    a movie made before this plays. */}
+                <span style={block}>
+                    <MoorhenNumberInput
+                        label="Pause"
+                        width="2.6rem"
+                        decimalDigits={1}
+                        allowNegativeValues={false}
+                        tooltip="Seconds the movie stays on this keyframe once it is there, before going on"
+                        value={pause}
+                        setValue={value => setPause(index, value)}
+                    />
+                    {unit};
+                </span>
+
+                {/* What leads away from it */}
+                <span style={block}>
+                    <MoorhenSelect
+                        inline
+                        value={segment?.motion.kind ?? ""}
+                        onChange={event => {
+                            const kind = event.target.value;
+                            // The empty choice is only offered at the end, and it is how a trailing
+                            // motion is taken away again: whatever this dropdown can add, it has to be
+                            // able to remove.
+                            if (!kind) {
+                                dispatch(clearTrailingMotion());
+                                return;
+                            }
+                            const motion = { kind } as Motion;
+                            // A spin or a rock newly chosen goes on to the next keyframe when it is
+                            // done, which is what is expected of it: cutting there is the choice to
+                            // make. One that was a spin or a rock already keeps what it was followed by.
+                            const startsTurning = turnsOnTheSpot(motion) && !(segment && turnsOnTheSpot(segment.motion));
+                            dispatch(updateSegment({ index, change: { motion, ...(startsTurning && { thenMove: DEFAULT_SEGMENT_SECONDS }) } }));
+                        }}
+                    >
+                        {isTrailing && <option value="">end</option>}
+                        {MOTIONS.map(kind => (
+                            <option
+                                key={kind}
+                                value={kind}
+                                // A move needs a destination. Left visible rather than filtered out so
+                                // that the four motions are always the same four in the same order.
+                                disabled={isTrailing && kind === "move"}
+                            >
+                                {kind}
+                            </option>
+                        ))}
+                    </MoorhenSelect>
+                    {segment && (
+                        <>
+                            <MoorhenNumberInput
+                                width="2.6rem"
+                                decimalDigits={1}
+                                tooltip="Seconds the motion that leads away from this keyframe takes"
+                                value={segment.seconds}
+                                setValue={value => {
+                                    dispatch(updateSegment({ index, change: { seconds: value } }));
+                                }}
+                            />
+                            {unit}
+                            {/* Something follows: what a spin or a rock goes on to, or the end */}
+                            {(turnsOnTheSpot(segment.motion) || isTrailing) && ";"}
+                        </>
+                    )}
+                </span>
+
                 {/* What a spin or a rock is followed by. It ends where it began, so the movie can go
                     on from there to the next keyframe without a second keyframe to go on from; or
                     cut to it, as it always did. Under the last keyframe there is only the end. */}
                 {segment && turnsOnTheSpot(segment.motion) && !isTrailing && (
-                    <>
+                    <span style={block}>
                         <MoorhenSelect
                             inline
-                            label="and"
                             value={following > 0 ? "move" : ""}
                             onChange={event =>
                                 dispatch(updateSegment({
@@ -313,20 +334,22 @@ export const MoviePanel = () => {
                             <option value="move">move</option>
                         </MoorhenSelect>
                         {following > 0 && (
-                            <MoorhenNumberInput
-                                width="3.2rem"
-                                decimalDigits={1}
-                                allowNegativeValues={false}
-                                tooltip="Seconds the move to the next keyframe takes, once the spin or the rock is done"
-                                value={following}
-                                setValue={value => { dispatch(updateSegment({ index, change: { thenMove: value > 0 ? value : undefined } })); }}
-                            />
+                            <>
+                                <MoorhenNumberInput
+                                    width="2.6rem"
+                                    decimalDigits={1}
+                                    allowNegativeValues={false}
+                                    tooltip="Seconds the move to the next keyframe takes, once the spin or the rock is done"
+                                    value={following}
+                                    setValue={value => { dispatch(updateSegment({ index, change: { thenMove: value > 0 ? value : undefined } })); }}
+                                />
+                                {unit}
+                            </>
                         )}
-                        {following > 0 && <span style={{ fontSize: "0.85rem", opacity: 0.8 }}>s</span>}
-                    </>
+                    </span>
                 )}
                 {isTrailing && segment && (
-                    <span style={{ fontSize: "0.75rem", opacity: 0.7 }}>and end</span>
+                    <span style={{ ...block, fontSize: "0.85rem", opacity: 0.8 }}>end</span>
                 )}
             </div>
         );

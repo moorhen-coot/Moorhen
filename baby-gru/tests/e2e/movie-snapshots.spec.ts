@@ -1317,13 +1317,21 @@ test.describe("a movie with keyframes from snapshots", () => {
         // A move: nothing to follow it with. A spin: cut to the next keyframe, or move to it
         const motions = page.locator("select").filter({ has: page.locator('option[value="rock"]') });
         await expect(motions).toHaveCount(2);
-        const and = page.getByLabel("and", { exact: true });
+        // What a spin or a rock goes on to: the select after it
+        const and = page.locator("select").filter({ has: page.locator('option:text-is("cut")') });
         await expect(and).toHaveCount(0);
+        // Chosen, a spin goes on to the next keyframe: that is what is expected of it, and cutting is the choice
         await motions.first().selectOption("spin");
-        await expect(and).toHaveValue("");
-        await expect(page.getByText(/2 keyframes · 3\.0s/)).toBeVisible();
-        await and.selectOption("move");
+        await expect(and).toHaveValue("move");
         await expect(page.getByText(/2 keyframes · 6\.0s/), "the spin, and the move after it").toBeVisible();
+        await and.selectOption("");
+        await expect(page.getByText(/2 keyframes · 3\.0s/)).toBeVisible();
+        // A rock in its place keeps the cut that was chosen
+        await motions.first().selectOption("rock");
+        await expect(and).toHaveValue("");
+        await motions.first().selectOption("spin");
+        await and.selectOption("move");
+        await expect(page.getByText(/2 keyframes · 6\.0s/)).toBeVisible();
         const segment = () =>
             page.evaluate(async targetId => {
                 const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
@@ -1335,7 +1343,7 @@ test.describe("a movie with keyframes from snapshots", () => {
         // The last keyframe: "end", and after a motion of its own, "and end" - never a move
         await expect(motions.last().locator("option").first()).toHaveText("end");
         await motions.last().selectOption("rock");
-        await expect(page.getByText("and end", { exact: true })).toBeVisible();
+        await expect(page.locator(".moorhen__movie-keyframes span").filter({ hasText: /^end$/ })).toBeVisible();
         await expect(and, "only the spin that has somewhere to go").toHaveCount(1);
         await motions.last().selectOption("");
         if (process.env.MOORHEN_E2E_SHOT) {

@@ -221,7 +221,9 @@ export interface Segment {
     motion: Motion;
     /**
      * After a spin or a rock: seconds of a move from there to the next keyframe. Absent or zero,
-     * the movie cuts to the next keyframe when the spin is done, as it always did.
+     * the movie cuts to the next keyframe when the spin is done, as it always did - which is what
+     * a movie made before this does. The panel gives a spin or a rock one when it is chosen: going
+     * on is what is expected, and cutting is the choice.
      *
      * "Spin here, and then go there" used to take the keyframe twice - once to spin on, and a copy
      * to move from. This is that copy, made by the sampler instead of by the author (`unfolded`):
