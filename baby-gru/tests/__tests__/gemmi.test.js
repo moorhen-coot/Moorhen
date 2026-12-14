@@ -66,12 +66,17 @@ describe("Testing gemmi", () => {
         const residue_seqId = residue.seqid
         expect(chains.size()).toBe(1)
         expect(chain.name).toBe('A')
-        expect(residues.size()).toBe(1)
+        // One residue per molecule of the asymmetric unit: the indium complex (128 atoms) and the
+        // toluene it crystallised with (C7 H8, 15 atoms)
+        expect(residues.size()).toBe(2)
         expect(residue_seqId.str()).toBe('1')
         const atoms = residue.atoms
-        expect(atoms.size()).toBe(143)
+        expect(atoms.size()).toBe(128)
+        const solvent = residues.get(1)
+        const solventAtoms = solvent.atoms
+        expect(solventAtoms.size()).toBe(15)
 
-        cleanUpVariables.push(st, model, chains, chain, residues, residue_seqId, residue, atoms)
+        cleanUpVariables.push(st, model, chains, chain, residues, residue_seqId, residue, atoms, solvent, solventAtoms)
 
     })
 

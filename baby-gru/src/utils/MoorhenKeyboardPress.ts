@@ -13,15 +13,15 @@ import { triggerUpdate } from "../store/moleculeMapUpdateSlice";
 import { setOrigin, setZoom, setQuat, setShortCutHelp,setClipStart, setClipEnd, triggerClearLabels } from "../store";
 import { Shortcut } from '../InstanceManager/Preferences';
 import { cidToSpec, getCentreAtom } from "./utils"
+import { goToBlob } from "./goToBlob"
 import { setShownControl, RootState, enqueueSnackbar  } from '@/store';
 import { MoorhenInstance } from '@/InstanceManager';
 
 const apresEdit = (molecule: moorhen.Molecule, moorhenInstance: MoorhenInstance ) => {
-    molecule.setAtomsDirty(true)
+    molecule.markAtomsChanged()
     molecule.redraw()
     moorhenInstance.dispatch( setHoveredAtom({ molecule: null, cid: null,  atomInfo: null }) )
     moorhenInstance.dispatch( triggerUpdate(molecule.molNo) )
-    moorhenInstance.triggerMoleculeChanged(molecule.uniqueId, "refine");
 }
 
 
@@ -168,19 +168,14 @@ export const moorhenKeyPress = (
     }
 
     else if ((action === 'undo' || action === 'redo') && !viewOnly) {
-        const selectedMolNo = commandCentre.history.lastModifiedMolNo()
-        const selectedMolecule = molecules.find(molecule => molecule.molNo === selectedMolNo)
-        let promise: Promise<void>
-        if(!selectedMolecule) {
-            return true
-        } else if (action === 'undo') {
-            promise = selectedMolecule.undo()
-        } else {
-            promise = selectedMolecule.redo()
-        }
-        promise.then(_ => {
-            dispatch( triggerUpdate(selectedMolecule.molNo) )
-        })
+        // The last change made, or undone, of whichever molecule: the instance's history has them in order
+        const history = moorhenInstance.structureHistory
+        const step = action === 'undo' ? history.undo() : history.redo()
+        step.then(async changedMolecule => {
+            if (!changedMolecule) return
+            await changedMolecule.redraw()
+            dispatch( triggerUpdate(changedMolecule.molNo) )
+        }).catch(err => console.error(`Could not ${action}`, err))
         return false
     }
 
@@ -238,6 +233,26 @@ export const moorhenKeyPress = (
         return doShortCut(eigenFlip)
     }
 
+    else if (action === 'add_water' && !viewOnly) {
+        const addWater = async (): Promise<boolean> => {
+            // Add to the hovered molecule if shortcuts act on the hovered atom, otherwise to the
+            // molecule with the atom nearest the centre of the view.
+            let chosenMolecule: moorhen.Molecule = shortcutOnHoveredAtom ? hoveredAtom.molecule : null
+            if (!chosenMolecule) {
+                [chosenMolecule] = await getCentreAtom(molecules, commandCentre, store)
+            }
+            if (!chosenMolecule) {
+                dispatch(enqueueSnackbar({ message: "No model to add a water to", variant: "warning" }))
+                return true
+            }
+            if (showShortcutToast) dispatch(enqueueSnackbar({ message: "Add water", variant: "info" }))
+            await chosenMolecule.addLigandOfType("HOH")
+            dispatch(triggerUpdate(chosenMolecule.molNo))
+            return false
+        }
+        return addWater()
+    }
+
     else if (action === 'go_to_residue' && molecules.length > 0) {
         dispatch(setShownControl({ name: "goToResidue"}))
     }
@@ -252,16 +267,11 @@ export const moorhenKeyPress = (
             windowY: frontAndBack[3],
         };
 
-        moorhenInstance.workerCommand.go_to_blob_array(
+        void goToBlob(
+            moorhenInstance,
             [goToBlobEvent.front[0], goToBlobEvent.front[1], goToBlobEvent.front[2]],
-            [goToBlobEvent.back[0], goToBlobEvent.back[1], goToBlobEvent.back[2]],
-            0.5
+            [goToBlobEvent.back[0], goToBlobEvent.back[1], goToBlobEvent.back[2]]
         )
-        .then(newOrigin => {
-            if (newOrigin.length === 3) {
-                dispatch(setOrigin([-newOrigin[0], -newOrigin[1], -newOrigin[2]]))
-            }
-        })
     }
 
     else if (action === 'clear_labels') {

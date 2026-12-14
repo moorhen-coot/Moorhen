@@ -1,9 +1,7 @@
 import { moorhen } from "../../types/moorhen";
 import { MoorhenContextButtonBase, ContextButtonProps } from "./MoorhenContextButtonBase";
-import { useMoorhenInstance } from "@/hooks";
 
 export const MoorhenJedFlipTrueButton = (props: ContextButtonProps) => {
-    const moorhenInstance = useMoorhenInstance();
     const editCommand = (selectedMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
         return selectedMolecule.moorhenInstance.workerCommand.jed_flip(selectedMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}/${chosenAtom.atom_name}${chosenAtom.alt_conf === "" ? "" : ":" + chosenAtom.alt_conf}`, true);
     };
@@ -20,7 +18,6 @@ export const MoorhenJedFlipTrueButton = (props: ContextButtonProps) => {
             ligandOnly={true}
             toolTipLabel="JED Flip: wag the dog"
             editCommand={editCommand}
-            onExit={() => moorhenInstance.triggerMoleculeChanged(props.selectedMolecule.uniqueId, "modify")}
             {...props}
         />
     );

@@ -8,8 +8,8 @@ declare global {
     function print(arg0: string): void;
     function createCoot64Module(arg0: any): Promise<libcootApi.CootModule>;
     function createCootModule(arg0: any): Promise<libcootApi.CootModule>;
-    function createGemmi64Module(arg0: any): Promise<any>; //FIXME
-    function createGemmiModule(arg0: any): Promise<any>; //FIXME
+    function createGemmi64Module(arg0: any): Promise<gemmi.MainModule>;
+    function createGemmiModule(arg0: any): Promise<gemmi.MainModule>;
 }
 
 export namespace libcootApi {
@@ -81,8 +81,8 @@ export namespace libcootApi {
         metadata_has_string_field(metadata: gemmi.Metadata, fieldName: string): boolean;
         selection_get_models(selection: gemmi.Selection, structure: gemmi.Structure): emscriptem.vector<gemmi.Model>;
         selection_get_chains(selection: gemmi.Selection, model: gemmi.Model): emscriptem.vector<gemmi.Chain>;
-        selection_get_residues(selection: gemmi.Selection, chain: gemmi.Chain): emscriptem.vector<gemmi.Residue>;
-        selection_get_atoms(selection: gemmi.Selection, residue: gemmi.Residue): emscriptem.vector<gemmi.Atom>;
+        selection_get_residues(selection: gemmi.Selection, chain: gemmi.Chain): emscriptem.vector<gemmi.GemmiResidue>;
+        selection_get_atoms(selection: gemmi.Selection, residue: gemmi.GemmiResidue): emscriptem.vector<gemmi.GemmiAtom>;
         // Gemmi enums
         CoorFormat: { Unknown: number; UnknownAny: number; Pdb: number; Mmcif: number; Mmjson: number; ChemComp: number; };
         // Gemmi vector constructors
@@ -754,8 +754,8 @@ export namespace libcootApi {
         metadata_has_string_field(metadata: gemmi.Metadata, fieldName: string): boolean;
         selection_get_models(selection: gemmi.Selection, structure: gemmi.Structure): emscriptem.vector<gemmi.Model>;
         selection_get_chains(selection: gemmi.Selection, model: gemmi.Model): emscriptem.vector<gemmi.Chain>;
-        selection_get_residues(selection: gemmi.Selection, chain: gemmi.Chain): emscriptem.vector<gemmi.Residue>;
-        selection_get_atoms(selection: gemmi.Selection, residue: gemmi.Residue): emscriptem.vector<gemmi.Atom>;
+        selection_get_residues(selection: gemmi.Selection, chain: gemmi.Chain): emscriptem.vector<gemmi.GemmiResidue>;
+        selection_get_atoms(selection: gemmi.Selection, residue: gemmi.GemmiResidue): emscriptem.vector<gemmi.GemmiAtom>;
         // Gemmi enums
         CoorFormat: { Unknown: number; UnknownAny: number; Pdb: number; Mmcif: number; Mmjson: number; ChemComp: number; };
         // Gemmi vector/type constructors

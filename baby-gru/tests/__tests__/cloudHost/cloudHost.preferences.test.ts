@@ -87,7 +87,13 @@ describe("PRF: preferences", () => {
         await cloud.instance.preferences.import(fixture);
         expect(valueOf(cloud, "defaultMapSamplingRate")).toBe(2.5);
         expect(valueOf(cloud, "General.backgroundColor")).toEqual([0.1, 0.1, 0.1, 1]);
-        expect(valueOf(cloud, "shortCuts")).toBe(fixture.entries.shortCuts.value);
+        // The imported shortcut set is kept as it is, with any shortcut added to the defaults since
+        // it was saved (add_water) appended
+        const imported = JSON.parse(fixture.entries.shortCuts.value as string);
+        const defaults = pref("shortCuts").defaultValue as Record<string, unknown>;
+        const newDefaults = Object.fromEntries(Object.entries(defaults).filter(([action]) => !(action in imported)));
+        expect(Object.keys(newDefaults)).toContain("add_water");
+        expect(JSON.parse(valueOf(cloud, "shortCuts") as string)).toEqual({ ...imported, ...newDefaults });
         expect(JSON.parse(valueOf(cloud, "shortCuts") as string).show_shortcuts.keyPress).toBe("j");
     });
 

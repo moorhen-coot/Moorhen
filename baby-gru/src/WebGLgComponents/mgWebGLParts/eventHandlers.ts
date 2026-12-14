@@ -58,9 +58,18 @@ export function doClick(self: MGWebGL, event) {
         const [minidx, minj, mindist, minsym, minx, miny, minz, minidx_pi,minj_pi,mindist_pi,minsym_pi,minx_pi,miny_pi,minz_pi] = self.getAtomFomMouseXY(event, self);
         if (minidx > -1) {
             const atomLabel = parseAtomInfoLabel(displayBuffers[minidx].atoms[minj]);
+            // A symmetry copy is the same atom record drawn somewhere else: the pick gives the
+            // copy's index (minsym) and where it is (minx, miny, minz). Labels and measurements
+            // are about the point clicked, so they take that position - centring already does.
+            // The atomClicked event and dragging below still get the real atom, which is what
+            // anything that edits the model needs. The label names the copy by its operator, in the
+            // PDB's n_klm form, when the operator is known (symmetryOperatorCode.ts).
+            const onSymmetryCopy = minsym > -1
+            const symop = onSymmetryCopy ? displayBuffers[minidx].symmetryOperators?.[minsym] : null
             const theAtom : webGL.clickAtom = {
                ...displayBuffers[minidx].atoms[minj],
-               label: atomLabel,
+               ...(onSymmetryCopy ? { x: minx, y: miny, z: minz } : {}),
+               label: symop ? `${atomLabel} ${symop}` : atomLabel,
                displayBuffer: displayBuffers[minidx]
             };
             const atomClicked: moorhen.AtomClickedEvent = new CustomEvent("atomClicked", {
@@ -77,7 +86,7 @@ export function doClick(self: MGWebGL, event) {
             }
             if (self.keysDown['label_atom']) {
                 if(self.drawEnvBOcc) {
-                    theAtom.label = displayBuffers[minidx].atoms[minj].tempFactor.toFixed(2) + " " + displayBuffers[minidx].atoms[minj].occupancy.toFixed(2) + " " + atomLabel
+                    theAtom.label = displayBuffers[minidx].atoms[minj].tempFactor.toFixed(2) + " " + displayBuffers[minidx].atoms[minj].occupancy.toFixed(2) + " " + theAtom.label
                 }
                 updateLabels = true
                 if (self.labelledAtoms.length === 0) {

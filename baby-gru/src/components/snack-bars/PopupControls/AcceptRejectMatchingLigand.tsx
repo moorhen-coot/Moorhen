@@ -49,7 +49,6 @@ export const AcceptRejectMatchingLigand = () => {
 
         console.log("match result", matched);
         if (matched) {
-            copyMovingMoleculeRef.current.setAtomsDirty(true);
             await copyMovingMoleculeRef.current.fetchIfDirtyAndDraw("ligands");
             await copyMovingMoleculeRef.current.centreOn("/*/*/*/*", true, true);
         } else {
@@ -78,7 +77,6 @@ export const AcceptRejectMatchingLigand = () => {
         if (acceptTransform) {
             await referenceMolecule.deleteCid(props.refLigandCid, false);
             await referenceMolecule.mergeMolecules([copyMovingMoleculeRef.current], false);
-            referenceMolecule.setAtomsDirty(true);
             await copyMovingMoleculeRef.current.delete();
             await referenceMolecule.redraw();
             dispatch(triggerUpdate(props.refMolNo));

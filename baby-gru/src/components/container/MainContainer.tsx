@@ -140,7 +140,6 @@ export const MoorhenContainer = (props: ContainerProps) => {
 
     const defaultMapSamplingRate = useSelector((state: moorhen.State) => state.mapContourSettings.defaultMapSamplingRate);
 
-    const makeBackups = useSelector((state: moorhen.State) => state.backupSettings.makeBackups);
     const maxBackupCount = useSelector((state: moorhen.State) => state.backupSettings.maxBackupCount);
     const modificationCountBackupThreshold = useSelector((state: moorhen.State) => state.backupSettings.modificationCountBackupThreshold);
 
@@ -397,12 +396,6 @@ export const MoorhenContainer = (props: ContainerProps) => {
             dispatch(setIsDark(_isDark));
         }
     }, [backgroundColor]);
-
-    useEffect(() => {
-        if (commandCentre.current && makeBackups !== null && cootInitialized) {
-            cootAPIHelpers.setMakeBackups(moorhenInstance, makeBackups);
-        }
-    }, [makeBackups]);
 
     useEffect(() => {
         if (drawMissingLoops !== null && cootInitialized) {

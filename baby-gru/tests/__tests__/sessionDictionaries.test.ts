@@ -119,12 +119,14 @@ test("a molecule made from another's dictionary gets it, read again only if it w
     await first.instance.files.loadFiles({ url: jobUrl("5a3h.pdb"), filename: "5a3h.pdb" }, "cloud");
     const model = first.instance.getMoleculeList()[0];
     const bgcDictionary = (await (await fetch(jobUrl("BGC.cif"))).text()) as string;
-    // Read for the model only, as loadMissingMonomers does
-    await model.addDict(bgcDictionary);
-    // Another molecule has none (as a pose Coot fitted from a template made with the model's)
+    // Another molecule has none (as a pose Coot fitted from a template made with the model's). Loaded
+    // before the model gets its dictionary: one loaded after would take it from the instance's list
+    // (loadMissingMonomer)
     const other = first.instance.getMolecule(
         (await first.instance.files.loadFiles({ url: jobUrl("5a3h.pdb"), filename: "other.pdb" }, "cloud"))[0].uniqueID
     );
+    // Read for the model only, as loadMissingMonomers does
+    await model.addDict(bgcDictionary);
     expect(await missingDictionaries(first, other.molNo)).toContain("BGC");
 
     await giveDictionary(first.store, [other], model.getDict("BGC"));

@@ -64,6 +64,22 @@ export const isReadForEveryMolecule = (store: Store, text: string): boolean => {
 };
 
 /**
+ * A dictionary the instance already has for a residue type, that Coot does not have for the molecule
+ * asked about: one read for some other molecule only (the latest, those read but not recorded yet
+ * included). One read for every molecule, or for that molecule, is Coot's already, and is not
+ * returned. Looked up before the monomer libraries by whatever needs a dictionary for a molecule: a
+ * dictionary brought into the session stands over the library's of the same code, and is there
+ * offline or for a code no library has.
+ * @param forUid - The molecule the dictionary is wanted for (its uniqueId); null or omitted for every molecule
+ */
+export const findLoadedDictionary = (store: Store, compId: string, forUid?: string | null): LoadedDictionary | undefined => {
+    const loaded: Record<string, LoadedDictionary> = store.getState().dictionaries?.loaded ?? {};
+    return [...Object.values(loaded), ...(pending.get(store) ?? [])]
+        .reverse()
+        .find(dictionary => dictionary.compId === compId && dictionary.moleculeUid !== null && dictionary.moleculeUid !== (forUid ?? null));
+};
+
+/**
  * Give molecules a dictionary that some other molecule was made with (fitted poses, from their
  * template's). One read for every molecule is theirs already: only cached on them, so that they save
  * it. One read for one molecule only is not, and is read for each of them (addDict).
@@ -86,8 +102,10 @@ export const splitDictionary = (text: string): [string, string][] => {
     const blocks: [string, string][] = [];
     let compId = "list";
     let lines: string[] = [];
-    const rx1 = /data_comp_(.*)/;
-    const rx2 = /data_(.*)/;
+    // At the start of the line only: a tag may have "data_" in its name (Grade2's
+    // _gphl_chem_comp_info.mogul_data_libraries), and is not the start of a block
+    const rx1 = /^data_comp_(.*)/;
+    const rx2 = /^data_(.*)/;
     for (const line of text.split("\n")) {
         const trimmed = line.trim();
         const match = rx1.exec(trimmed) ?? rx2.exec(trimmed);
@@ -104,6 +122,82 @@ export const splitDictionary = (text: string): [string, string][] => {
     }
     if (compId !== "list") blocks.push([compId, lines.join("\n")]);
     return blocks;
+};
+
+/** The values on a CIF line, quoted ones whole */
+const cifValues = (line: string): string[] =>
+    [...line.matchAll(/'([^']*)'(?=\s|$)|"([^"]*)"(?=\s|$)|(\S+)/g)].map(match => match[1] ?? match[2] ?? match[3]);
+
+/**
+ * The compound's name as its dictionary gives it (`_chem_comp.name`): from the row of the
+ * data_comp_list table for that compound (monomer library, AceDRG), or the single value of a
+ * dictionary with no such table (PDBe). Undefined if the text does not say: only the first
+ * compound of a file keeps the data_comp_list block (splitDictionary).
+ */
+export const dictionaryCompoundName = (content: string, compId: string): string | undefined => {
+    const named = (value: string | undefined) => {
+        const name = value?.trim();
+        return name && name !== "." && name !== "?" ? name : undefined;
+    };
+    const lines = content.split("\n").map(line => line.trim());
+    let tags: string[] | null = null; // of the loop being read
+    let inRows = false;
+    for (let index = 0; index < lines.length; index++) {
+        const line = lines[index];
+        if (line === "loop_") {
+            tags = [];
+            inRows = false;
+        } else if (line.startsWith("_")) {
+            const [tag, value] = cifValues(line);
+            if (tags && !inRows) {
+                tags.push(tag);
+            } else {
+                tags = null;
+                if (tag === "_chem_comp.name") {
+                    if (value !== undefined) return named(value);
+                    // The value on the next line(s): quoted, or a text field between semicolons
+                    const next = lines[index + 1] ?? "";
+                    if (!next.startsWith(";")) return named(cifValues(next)[0]);
+                    const end = lines.findIndex((other, at) => at > index + 1 && other.startsWith(";"));
+                    return named([next.slice(1), ...lines.slice(index + 2, end === -1 ? undefined : end)].join(" ").trim());
+                }
+            }
+        } else if (tags && line !== "" && !line.startsWith("#") && !line.startsWith("data_")) {
+            inRows = true;
+            const idAt = tags.indexOf("_chem_comp.id");
+            const nameAt = tags.indexOf("_chem_comp.name");
+            const values = idAt !== -1 && nameAt !== -1 ? cifValues(line) : [];
+            if (values[idAt] === compId) return named(values[nameAt]);
+        } else {
+            tags = null;
+        }
+    }
+    return undefined;
+};
+
+/**
+ * Whether a compound's dictionary (one data_comp_ block) is a minimal description: its atoms, and
+ * usually its bonds, with none of the angles a refinement holds a molecule with (nor torsions,
+ * planes or chiral centres, which come with them). What Moorhen derives from a small-molecule CIF or
+ * a SMILES string is one, and so is a PDB chemical component file (PDBe's); a monomer library's or
+ * AceDRG's is not. Told from the content, not from `_chem_comp.desc_level` (M for these): that is in
+ * the list of compounds, which only the first compound of a file keeps (splitDictionary), and not
+ * every program sets it. A compound of one or two atoms has no angle to give, and is never one.
+ */
+export const isMinimalDictionary = (content: string): boolean => {
+    if (/^_chem_comp_angle\./m.test(content)) return false;
+    const lines = content.split("\n").map(line => line.trim());
+    const firstTag = lines.findIndex(line => line.startsWith("_chem_comp_atom."));
+    // Not a table (one atom, as tag and value pairs), or no atoms at all
+    if (firstTag === -1 || lines[firstTag - 1] !== "loop_") return false;
+    let atoms = 0;
+    for (let index = firstTag; index < lines.length && atoms < 3; index++) {
+        const line = lines[index];
+        if (line.startsWith("_chem_comp_atom.") || line === "" || line.startsWith("#")) continue;
+        if (line === "loop_" || line.startsWith("_") || line.startsWith("data_")) break;
+        atoms++;
+    }
+    return atoms >= 3;
 };
 
 /**
@@ -132,7 +226,13 @@ export const readDictionary = async (
     if (blocks.length === 0 || (molecule && !molecule.uniqueId)) return;
     recordDictionaries(
         target.store,
-        blocks.map(([compId, content]) => ({ compId, content, moleculeUid: molecule?.uniqueId ?? null, source }))
+        blocks.map(([compId, content]) => ({
+            compId,
+            content,
+            moleculeUid: molecule?.uniqueId ?? null,
+            source,
+            ...(isMinimalDictionary(content) ? { minimal: true } : {}),
+        }))
     );
     // Read for every molecule: those whose records list one of its types as missing ask Coot again
     // (the one it was read for, if any, does so itself)

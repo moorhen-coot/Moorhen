@@ -27,7 +27,7 @@ export const MoorhenLigandList = (props: {
     async function updateLigandList() {
         props.setBusy?.(true);
         await listRun.run(async options => {
-            if (props.molecule.gemmiStructure === null || props.molecule.atomsDirty || props.molecule.ligands === null) {
+            if (props.molecule.gemmiStructure === null || props.molecule.gemmiStructureStale || props.molecule.ligands === null) {
                 await props.molecule.updateAtoms();
             }
             if (props.molecule.gemmiStructure === null || props.molecule.ligands === null) {

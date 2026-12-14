@@ -38,7 +38,7 @@ export { MoorhenValidation } from "./components/validation-tools/MoorhenValidati
 export { MoorhenWaterValidation } from "./components/validation-tools/MoorhenWaterValidation";
 export { autoOpenFiles } from "./utils/FileLoading";
 export { MoorhenInstance, MoorhenInstanceProvider } from "./InstanceManager";
-export type { LoadFilesResult, LoadFileFrom, LoadFileInput, LoadFileOptions, LoadFileSource } from "./InstanceManager/MoorhenInstance";
+export type { LoadFilesResult, LoadFileFrom, LoadFileInput, LoadFileOptions, LoadFileSource, SaveFormat } from "./InstanceManager/MoorhenInstance";
 export type { MtzMapRequest } from "./utils/MtzLoading";
 export type { BatchLigandSource, BatchLoadLigandsOptions, BatchLoadLigandsResult } from "./utils/BatchLigandLoading";
 export { MoorhenMenuSystem } from "./components/menu-system/MenuSystem";
@@ -54,7 +54,6 @@ export { createMoorhenStore } from "@/store/MoorhenReduxStore";
 // that the API reference (TypeDoc) documents them and can link to them.
 export type { ValidationData, ResidueValidationData, CootValidationData, CootContactAtom, MergedMolecule, SelectionHBond, SaltBridge, XhpiInteraction, WorkerCommandOptions, MapContourMesh, MapContourMeshType } from "./InstanceManager/CommandCentre/WorkerWrapper";
 export type { WorkerResponse, WorkerMessage, cootCommandKwargs } from "./InstanceManager/CommandCentre/MoorhenCommandCentre";
-export type { moleculeChangeAction } from "./InstanceManager/MoorhenInstance";
 export type { CreateRepresentationParams, PublicRepresentationStyles } from "./utils/Representation/RepresentationBuilder";
 export type { PictureWizardType } from "./utils/Representation/PictureWizard";
 export type { backupSession, backupKey } from "./utils/MoorhenTimeCapsule";

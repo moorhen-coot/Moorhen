@@ -78,6 +78,12 @@ export const DEFAULT_SHORTCUTS: { [key: string]: Shortcut } = {
         label: "Eigen flip ligand",
         viewOnly: false,
     },
+    add_water: {
+        modifiers: [],
+        keyPress: "w",
+        label: "Add a water at the centre of the view",
+        viewOnly: false,
+    },
     undo: {
         modifiers: ["ctrlKey"],
         keyPress: "z",

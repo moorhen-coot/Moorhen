@@ -87,7 +87,7 @@ export class MoorhenScriptApi  {
 
     redraw_molecules = async () => {
         await Promise.all(this.molecules.map(molecule => {
-            molecule.setAtomsDirty(true)
+            molecule.markAtomsChanged()
             return molecule.redraw()
           }))
     }

@@ -22,7 +22,7 @@
 import type { libcootApi } from "@/types/libcoot";
 import type { privateer } from "@/types/privateer";
 import type { MapUnitCellGrid } from "@/WebGPUComponents/mapContour/mapContourBox";
-import { throwIfCootFailed } from "./CootCommandError";
+import { throwIfCootFailed, throwIfModelNotReplaced } from "./CootCommandError";
 import type { WorkerResponse } from "./MoorhenCommandCentre";
 import { WorkerQueue } from "./WorkerQueue";
 import type { WorkerCommandOptions } from "./WorkerQueue";
@@ -189,7 +189,8 @@ export type BondMeshArgs = [
 ];
 
 /** How the worker returns a bonds mesh: instanced as is, or with its spheres as perfect (impostor) spheres */
-export type BondMeshType = "instanced_mesh" | "instanced_mesh_perfect_spheres";
+/** `instanced_mesh_bonds_only`: the bond cylinders without the atoms (links between two representations) */
+export type BondMeshType = "instanced_mesh" | "instanced_mesh_perfect_spheres" | "instanced_mesh_bonds_only";
 
 /** A mesh file format the exporters write: binary glTF, Wavefront OBJ or 3MF (its 3dmodel.model XML) */
 export type MeshFileType = "gltf" | "obj" | "3mf";
@@ -679,13 +680,18 @@ export class WorkerWrapper extends WorkerQueue {
         return this.runCoot({ command: "read_coords_string", commandArgs: [coordData, name], returnType: "status" }, true, options);
     }
 
-    /** Replace a molecule's model by the one in a coordinates string. Journalled by default. */
+    /**
+     * Replace a molecule's model by the one in a coordinates string. Journalled by default.
+     * @throws {CootCommandError} if Coot did not take the new model (it could not read the string): the molecule
+     * keeps its atoms.
+     */
     async replace_molecule_by_model_from_string(imol: number, coordData: string, options?: WorkerCommandOptions): Promise<void> {
-        return this.runCoot(
+        const status: number = await this.runCoot(
             { command: "replace_molecule_by_model_from_string", commandArgs: [imol, coordData], returnType: "status", changesMolecules: [imol] },
             true,
             options
         );
+        throwIfModelNotReplaced(status);
     }
 
     /** The molecule as PDB file contents */
@@ -708,10 +714,9 @@ export class WorkerWrapper extends WorkerQueue {
         return this.runCoot({ command: "set_use_gemmi", commandArgs: [useGemmi], returnType: "status" }, true, options);
     }
 
-    /** Whether Coot keeps backups of molecules for its own undo */
-    async set_make_backups(makeBackups: boolean, options?: WorkerCommandOptions): Promise<void> {
-        return this.runCoot({ command: "set_make_backups", commandArgs: [makeBackups], returnType: "status" }, false, options);
-    }
+    // Coot's undo, redo and set_make_backups have no method here: undo and redo are Moorhen's own
+    // (InstanceManager/StructureHistory.ts), and Coot is built to make no backup of a molecule
+    // (patches/coot-no-backups.patch), which set_make_backups never turned off.
 
     /**
      * Convert a small-molecule CIF to an mmCIF model and its dictionary. Journalled by default.
@@ -857,6 +862,7 @@ export class WorkerWrapper extends WorkerQueue {
                 command: "change_chain_id",
                 commandArgs: [imol, fromChainId, toChainId, useResnoRange, startResNo, endResNo],
                 returnType: "pair_int_str",
+                changesMolecules: [imol],
             },
             false,
             options
@@ -865,7 +871,7 @@ export class WorkerWrapper extends WorkerQueue {
 
     /** Move the molecule so that its centre is at (x, y, z); 1 on success */
     async move_molecule_to_new_centre(imol: number, x: number, y: number, z: number, options?: WorkerCommandOptions): Promise<number> {
-        return this.runCoot({ command: "move_molecule_to_new_centre", commandArgs: [imol, x, y, z], returnType: "int" }, false, options);
+        return this.runCoot({ command: "move_molecule_to_new_centre", commandArgs: [imol, x, y, z], returnType: "int", changesMolecules: [imol] }, false, options);
     }
 
     /**
@@ -1013,6 +1019,27 @@ export class WorkerWrapper extends WorkerQueue {
         return this.runCoot({ command: "mutate", commandArgs: [imol, cid, newResType], returnType: "status", changesMolecules: [imol] }, true, options);
     }
 
+    /**
+     * Mutate a nucleotide base, keeping the sugar-phosphate backbone. Journalled by default.
+     * @param newBaseType - "A", "C", "G", "T", "U" (or "DA" ...); for DNA "C" becomes "DC".
+     * @returns 1 on success, 0 on failure.
+     */
+    async mutate_base(imol: number, cid: string, newBaseType: string, options?: WorkerCommandOptions): Promise<number> {
+        return this.runCoot({ command: "mutate_base", commandArgs: [imol, cid, newBaseType], returnType: "status", changesMolecules: [imol] }, true, options);
+    }
+
+    /**
+     * Change the type of a residue (e.g. "TYR" to "PTR"), using the dictionary of the new type. Journalled by default.
+     * @returns 1 on success, 0 on failure (e.g. no dictionary for the current or the new type).
+     */
+    async replace_residue(imol: number, cid: string, newResType: string, imolEnc: number, options?: WorkerCommandOptions): Promise<number> {
+        return this.runCoot(
+            { command: "replace_residue", commandArgs: [imol, cid, newResType, imolEnc], returnType: "status", changesMolecules: [imol] },
+            true,
+            options
+        );
+    }
+
     /** Add the atoms a residue misses (from its dictionary). Journalled by default. */
     async fill_partial_residue(imol: number, chainId: string, resNo: number, insCode: string, options?: WorkerCommandOptions): Promise<number> {
         return this.runCoot(
@@ -1038,27 +1065,27 @@ export class WorkerWrapper extends WorkerQueue {
 
     /** Move a residue to its next rotamer */
     async change_to_next_rotamer(imol: number, residueCid: string, altConf: string, options?: WorkerCommandOptions): Promise<libcootApi.RotamerInfoJS> {
-        return this.runCoot({ command: "change_to_next_rotamer", commandArgs: [imol, residueCid, altConf], returnType: "rotamer_info_t" }, false, options);
+        return this.runCoot({ command: "change_to_next_rotamer", commandArgs: [imol, residueCid, altConf], returnType: "rotamer_info_t", changesMolecules: [imol] }, false, options);
     }
 
     /** Move a residue to its previous rotamer */
     async change_to_previous_rotamer(imol: number, residueCid: string, altConf: string, options?: WorkerCommandOptions): Promise<libcootApi.RotamerInfoJS> {
-        return this.runCoot({ command: "change_to_previous_rotamer", commandArgs: [imol, residueCid, altConf], returnType: "rotamer_info_t" }, false, options);
+        return this.runCoot({ command: "change_to_previous_rotamer", commandArgs: [imol, residueCid, altConf], returnType: "rotamer_info_t", changesMolecules: [imol] }, false, options);
     }
 
     /** Move a residue to its first (most likely) rotamer */
     async change_to_first_rotamer(imol: number, residueCid: string, altConf: string, options?: WorkerCommandOptions): Promise<libcootApi.RotamerInfoJS> {
-        return this.runCoot({ command: "change_to_first_rotamer", commandArgs: [imol, residueCid, altConf], returnType: "rotamer_info_t" }, false, options);
+        return this.runCoot({ command: "change_to_first_rotamer", commandArgs: [imol, residueCid, altConf], returnType: "rotamer_info_t", changesMolecules: [imol] }, false, options);
     }
 
     /** Set the occupancy of the atoms of a selection */
     async set_occupancy(imol: number, cid: string, occupancy: number, options?: WorkerCommandOptions): Promise<void> {
-        return this.runCoot({ command: "set_occupancy", commandArgs: [imol, cid, occupancy], returnType: "status" }, false, options);
+        return this.runCoot({ command: "set_occupancy", commandArgs: [imol, cid, occupancy], returnType: "status", changesMolecules: [imol] }, false, options);
     }
 
     /** Multiply the B-factors of the atoms of a selection by `factor` */
     async multiply_residue_temperature_factors(imol: number, cid: string, factor: number, options?: WorkerCommandOptions): Promise<void> {
-        return this.runCoot({ command: "multiply_residue_temperature_factors", commandArgs: [imol, cid, factor], returnType: "status" }, false, options);
+        return this.runCoot({ command: "multiply_residue_temperature_factors", commandArgs: [imol, cid, factor], returnType: "status", changesMolecules: [imol] }, false, options);
     }
 
     /** Move atoms of residues to new positions (e.g. after dragging). Journalled by default. */
@@ -1068,16 +1095,6 @@ export class WorkerWrapper extends WorkerQueue {
             true,
             options
         );
-    }
-
-    /** Undo the last change Coot backed up for a molecule. Journalled by default. */
-    async undo(imol: number, options?: WorkerCommandOptions): Promise<number> {
-        return this.runCoot({ command: "undo", commandArgs: [imol], returnType: "status", changesMolecules: [imol] }, true, options);
-    }
-
-    /** Redo a molecule's last undone change. Journalled by default. */
-    async redo(imol: number, options?: WorkerCommandOptions): Promise<number> {
-        return this.runCoot({ command: "redo", commandArgs: [imol], returnType: "status", changesMolecules: [imol] }, true, options);
     }
 
     // ---- Fitting and refinement ----
@@ -1151,7 +1168,7 @@ export class WorkerWrapper extends WorkerQueue {
 
     /** Run `nCycles` cycles of the refinement started on a molecule; status -2 means it has not converged yet */
     async refine(imol: number, nCycles: number, options?: WorkerCommandOptions): Promise<StatusInstancedMeshPair> {
-        return this.runCoot({ command: "refine", commandArgs: [imol, nCycles], returnType: "status_instanced_mesh_pair" }, false, options);
+        return this.runCoot({ command: "refine", commandArgs: [imol, nCycles], returnType: "status_instanced_mesh_pair", changesMolecules: [imol] }, false, options);
     }
 
     /** Stop the refinement of a molecule */
@@ -1178,6 +1195,7 @@ export class WorkerWrapper extends WorkerQueue {
                 command: "add_target_position_restraint_and_refine",
                 commandArgs: [imol, atomCid, x, y, z, nCycles],
                 returnType: "instanced_mesh",
+                changesMolecules: [imol],
             },
             false,
             options
@@ -1209,6 +1227,7 @@ export class WorkerWrapper extends WorkerQueue {
                 command: "minimize_energy",
                 commandArgs: [imol, cid, nCycles, useRamaRestraints, ramaWeight, useTorsionRestraints, torsionWeight, quiet],
                 returnType: "status_instanced_mesh_pair",
+                changesMolecules: [imol],
             },
             false,
             options
@@ -1231,7 +1250,7 @@ export class WorkerWrapper extends WorkerQueue {
 
     /** Refine the B-factors of a molecule against a map (shift-field); true on success */
     async shift_field_b_factor_refinement(imol: number, imolMap: number, options?: WorkerCommandOptions): Promise<boolean> {
-        return this.runCoot({ command: "shift_field_b_factor_refinement", commandArgs: [imol, imolMap], returnType: "status" }, false, options);
+        return this.runCoot({ command: "shift_field_b_factor_refinement", commandArgs: [imol, imolMap], returnType: "status", changesMolecules: [imol] }, false, options);
     }
 
     /** R-factors after the last map update (for maps from reflection data) */
@@ -1330,7 +1349,7 @@ export class WorkerWrapper extends WorkerQueue {
 
     /** Superpose molecule `imolMoving` onto `imolReference` using the matches added; false if too few atoms matched */
     async lsq_superpose(imolReference: number, imolMoving: number, options?: WorkerCommandOptions): Promise<boolean> {
-        return this.runCoot({ command: "lsq_superpose", commandArgs: [imolReference, imolMoving], returnType: "status" }, false, options);
+        return this.runCoot({ command: "lsq_superpose", commandArgs: [imolReference, imolMoving], returnType: "status", changesMolecules: [imolMoving] }, false, options);
     }
 
     // ---- Ligands, monomers and dictionaries ----
@@ -1454,7 +1473,7 @@ export class WorkerWrapper extends WorkerQueue {
     /** Move and twist the ligand of molecule `imolMoving` to match the ligand `cid` of `imolReference`; true on success */
     async match_ligand_torsions_and_position_using_cid(imolMoving: number, imolReference: number, cid: string, options?: WorkerCommandOptions): Promise<boolean> {
         return this.runCoot(
-            { command: "match_ligand_torsions_and_position_using_cid", commandArgs: [imolMoving, imolReference, cid], returnType: "boolean" },
+            { command: "match_ligand_torsions_and_position_using_cid", commandArgs: [imolMoving, imolReference, cid], returnType: "boolean", changesMolecules: [imolMoving] },
             false,
             options
         );
@@ -1750,6 +1769,7 @@ export class WorkerWrapper extends WorkerQueue {
                 command: "fit_to_map_by_random_jiggle_with_blur_using_cid",
                 commandArgs: [imol, imolMap, cid, bFactor, nTrials, translationScaleFactor],
                 returnType: "status",
+                changesMolecules: [imol],
             },
             false,
             options

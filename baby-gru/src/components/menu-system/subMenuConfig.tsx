@@ -3,7 +3,6 @@ import React from "react";
 import type { ModalKey } from "@/components/interface-base/ModalBase/ModalsContainer";
 import { setSceneSelectorOpen, setShownControl } from "@/store";
 import { RootState } from "../../store/MoorhenReduxStore";
-import { setMakeBackups } from "../../store/backupSettingsSlice";
 import { setDefaultExpandDisplayCards, setDevMode, setTransparentModalsOnMouseOut } from "../../store/generalStatesSlice";
 import { setEnableAtomHovering, setHoveredAtom } from "../../store/hoveringStatesSlice";
 import { setAtomLabelDepthMode } from "../../store/labelSettingsSlice";
@@ -725,13 +724,6 @@ export const subMenuMap: SubMenuMap = {
                 type: "preferenceSwitch",
                 action: setShowShortcutToast,
                 selector: (state: RootState) => state.shortcutSettings.showShortcutToast,
-            },
-            {
-                id: "make-backups",
-                label: "Enable molecule undo/redo backups",
-                type: "preferenceSwitch",
-                action: setMakeBackups,
-                selector: (state: RootState) => state.backupSettings.makeBackups,
             },
             {
                 id: "shortcut-hovered-atom",

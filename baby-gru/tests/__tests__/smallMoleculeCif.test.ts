@@ -1,13 +1,16 @@
 /*
  * Small-molecule CIFs (coreCIF, as the COD and the CSD give them: fractional coordinates in a unit
- * cell, no residues). Coot cannot read one as it is: it is made into an mmCIF of one residue, named
- * after the file's data block, with a dictionary derived from its geometry. Whichever way it is
+ * cell, no residues). Coot cannot read one as it is: it is made into an mmCIF of a residue per
+ * molecule, named after the file's data block, with a dictionary derived from its geometry. Whichever way it is
  * loaded: files.loadFiles (MoorhenMolecule.loadToCootFromString) or files.batchLoadLigands.
  *
  * Two real entries of the Crystallography Open Database are in tests/test_data, as downloaded (their
  * headers say where from): cod_2300455.cif, paracetamol, one molecule of 20 atoms, every coordinate
- * with its uncertainty ("0.07012(43)"); and cod_2103462.cif, paracetamol hemi-dioxane, 61 atoms in
- * several molecules, one of them disordered over two positions with partial occupancies.
+ * with its uncertainty ("0.07012(43)"); and cod_2103462.cif, paracetamol hemi-dioxane, 61 atoms:
+ * two paracetamols and two half dioxanes (each on an inversion centre), one of the halves
+ * disordered over two positions with partial occupancies. Each molecule of the asymmetric unit is a
+ * residue of its own: copies of one compound share its name (the entry's, with a letter when there
+ * are several compounds) and its dictionary.
  *
  * The other files are made at run time from ligands of tests/test_data: glucose (BGC of 5a3h.pdb) and
  * nitrobenzene (LIG of 5a3h-nitrobenzene.pdb), each written as fractional coordinates in a cubic cell
@@ -80,33 +83,39 @@ test("loadFiles loads a small-molecule CIF as a ligand with its dictionary", asy
     expect(loadedDictionaries()).toEqual(expect.arrayContaining([expect.objectContaining({ compId: "glucose" })]));
 });
 
-/** The entries of the Crystallography Open Database in the test data: [file, atoms in it] */
-const COD_ENTRIES: [string, number][] = [
-    ["cod_2300455.cif", 20],
-    ["cod_2103462.cif", 61],
+/**
+ * The entries of the Crystallography Open Database in the test data: [file, atoms in it, its
+ * residues' names in order, and for each compound the single bonds its dictionary should list at
+ * least]. 2103462: both paracetamols are A, and the three half dioxanes B (7 atoms, 6 single bonds) -
+ * the minor disorder position too, whole, though one of its hydrogens sits nearer the major one.
+ */
+const COD_ENTRIES: [string, number, string[], Record<string, number>][] = [
+    ["cod_2300455.cif", 20, ["2300455"], { "2300455": 12 }],
+    ["cod_2103462.cif", 61, ["2103462A", "2103462A", "2103462B", "2103462B", "2103462B"], { "2103462A": 12, "2103462B": 6 }],
 ];
 
 /** The bonds a dictionary lists (the rows of its _chem_comp_bond loop) */
 const bondCount = (dictionary: string, compId: string) =>
     dictionary.split("\n").filter(line => new RegExp(`^${compId}\\s+\\S+\\s+\\S+\\s+SINGLE\\b`).test(line.trim())).length;
 
-test.each(COD_ENTRIES)("loadFiles loads the COD entry %s", async (fileName, atomCount) => {
-    const compId = fileName.replace(/^cod_|\.cif$/g, "");
+test.each(COD_ENTRIES)("loadFiles loads the COD entry %s", async (fileName, atomCount, residueNames, minBonds) => {
     const text = readTestData(fileName) as string;
     expect(MoorhenMolecule.isSmallMoleculeCif(text)).toBe(true);
     const result = await cloud.instance.files.loadFiles(new File([text], fileName));
     await flush();
     expect(result).toHaveLength(1);
     const molecule = cloud.instance.getMolecule(result[0].uniqueID);
-    // One residue named after the entry, with every atom of the file
+    // A residue per molecule, with every atom of the file
     expect(molecule.atomCount).toBe(atomCount);
     expect(molecule.isLigandOnly()).toBe(true);
-    expect(molecule.ligands.map(ligand => ligand.resName)).toEqual([compId]);
+    expect(molecule.ligands.map(ligand => ligand.resName)).toEqual(residueNames);
     expect(await missingDictionaries(molecule.molNo)).toEqual([]);
-    // Its dictionary has bonds: about one per atom for these molecules
-    const dictionary = loadedDictionaries().find(item => item.compId === compId);
-    expect(dictionary).toBeDefined();
-    expect(bondCount(dictionary.content, compId)).toBeGreaterThanOrEqual(atomCount - 8);
+    // A dictionary per compound, with its bonds
+    for (const [compId, bonds] of Object.entries(minBonds)) {
+        const dictionary = loadedDictionaries().find(item => item.compId === compId);
+        expect(dictionary).toBeDefined();
+        expect(bondCount(dictionary.content, compId)).toBeGreaterThanOrEqual(bonds);
+    }
     expect(molecule.representations.some(representation => representation.visible)).toBe(true);
 });
 
@@ -116,13 +125,15 @@ test("batchLoadLigands loads the COD entries", async () => {
     await flush();
     expect(failed).toEqual([]);
     expect(loaded.map(entry => entry.fileName)).toEqual(COD_ENTRIES.map(([fileName]) => fileName));
-    for (const [i, [fileName, atomCount]] of COD_ENTRIES.entries()) {
-        const compId = fileName.replace(/^cod_|\.cif$/g, "");
+    for (const [i, [, atomCount, residueNames, minBonds]] of COD_ENTRIES.entries()) {
         const molecule = cloud.instance.getMolecule(loaded[i].uniqueID);
         expect(molecule.atomCount).toBe(atomCount);
         expect(molecule.isLigandOnly()).toBe(true);
+        expect(molecule.ligands.map(ligand => ligand.resName)).toEqual(residueNames);
         expect(await missingDictionaries(molecule.molNo)).toEqual([]);
-        expect(bondCount(molecule.getDict(compId), compId)).toBeGreaterThanOrEqual(atomCount - 8);
+        for (const [compId, bonds] of Object.entries(minBonds)) {
+            expect(bondCount(molecule.getDict(compId), compId)).toBeGreaterThanOrEqual(bonds);
+        }
         expect(molecule.representations.some(representation => representation.visible)).toBe(true);
     }
 });

@@ -14,6 +14,7 @@ import { setHoveredAtom } from "../../../store/hoveringStatesSlice";
 import { triggerUpdate } from "../../../store/moleculeMapUpdateSlice";
 import { addMolecule, removeMolecule } from "../../../store/moleculesSlice";
 import { moorhen } from "../../../types/moorhen";
+import { refineResidueSelection } from "../../../utils/refineResidueSelection";
 import { cidToSpec } from "../../../utils/utils";
 import { MoorhenButton, MoorhenPopoverButton } from "../../inputs";
 import { MoorhenCidInputForm } from "../../inputs/Cid/MoorhenCidInputForm";
@@ -108,45 +109,7 @@ export const ResidueSelectionControls = () => {
 
     const handleRefinement = useCallback(async () => {
         molecules.forEach(molecule => molecule.clearBuffersOfStyle("residueSelection"));
-        if (residueSelection.isMultiCid && Array.isArray(residueSelection.cid)) {
-            if (animateRefine) {
-                await residueSelection.molecule.refineResiduesUsingAtomCidAnimated(residueSelection.cid.join("||"), activeMap, -1);
-            } else {
-                await residueSelection.molecule.refineResiduesUsingAtomCid(residueSelection.cid.join("||"), "LITERAL");
-            }
-        } else if (residueSelection.molecule && residueSelection.cid) {
-            const startResSpec = cidToSpec(residueSelection.first);
-            const stopResSpec = cidToSpec(residueSelection.second);
-            const sortedResNums = [startResSpec.res_no, stopResSpec.res_no].sort(function (a, b) {
-                return a - b;
-            });
-            if (animateRefine) {
-                await residueSelection.molecule.refineResiduesUsingAtomCidAnimated(
-                    `/${startResSpec.mol_no}/${startResSpec.chain_id}/${sortedResNums[0]}-${sortedResNums[1]}`,
-                    activeMap,
-                    -1
-                );
-            } else {
-                await residueSelection.molecule.refineResidueRange(startResSpec.chain_id, sortedResNums[0], sortedResNums[1], 5000, true);
-            }
-        } else if (residueSelection.molecule && residueSelection.first) {
-            const startResSpec = cidToSpec(residueSelection.first);
-            if (animateRefine) {
-                await residueSelection.molecule.refineResiduesUsingAtomCidAnimated(
-                    `/${startResSpec.mol_no}/${startResSpec.chain_id}/${startResSpec.res_no}-${startResSpec.res_no}`,
-                    activeMap,
-                    -1
-                );
-            } else {
-                await residueSelection.molecule.refineResidueRange(
-                    startResSpec.chain_id,
-                    startResSpec.res_no,
-                    startResSpec.res_no,
-                    5000,
-                    true
-                );
-            }
-        }
+        await refineResidueSelection(residueSelection, animateRefine, activeMap);
         dispatch(triggerUpdate(residueSelection.molecule.molNo));
         dispatch(clearResidueSelection());
     }, [residueSelection, animateRefine, activeMap]);

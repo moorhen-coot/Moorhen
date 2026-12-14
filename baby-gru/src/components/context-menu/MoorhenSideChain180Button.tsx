@@ -1,9 +1,7 @@
 import { moorhen } from "../../types/moorhen";
 import { MoorhenContextButtonBase, ContextButtonProps } from "./MoorhenContextButtonBase";
-import { useMoorhenInstance } from "@/hooks";
 
 export const MoorhenSideChain180Button = (props: ContextButtonProps) => {
-    const moorhenInstance = useMoorhenInstance();
     const editCommand = (selectedMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
         return selectedMolecule.moorhenInstance.workerCommand.side_chain_180(selectedMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}/${chosenAtom.atom_name}${chosenAtom.alt_conf === "" ? "" : ":" + chosenAtom.alt_conf}`);
     };
@@ -19,7 +17,6 @@ export const MoorhenSideChain180Button = (props: ContextButtonProps) => {
             }
             toolTipLabel="Rotate side-chain 180 degrees"
             editCommand={editCommand}
-            onExit={() => moorhenInstance.triggerMoleculeChanged(props.selectedMolecule.uniqueId, "modify")}
             {...props}
         />
     );

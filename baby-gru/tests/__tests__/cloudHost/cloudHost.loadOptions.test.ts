@@ -346,15 +346,15 @@ describe("replace", () => {
     test("a molecule takes new coordinates and keeps its unique ID and name", async () => {
         const [loaded] = await cloud.instance.files.loadFiles({ url: jobUrl("5a3h.pdb"), name: "model" });
         const molecule = cloud.instance.getMolecule(loaded.uniqueID);
-        const changed: [string, string][] = [];
-        cloud.instance.newMoleculeChangedCallback((uid, action) => changed.push([uid, action]));
+        const changed: string[] = [];
+        cloud.instance.newMoleculeChangedCallback(uid => changed.push(uid));
 
         const noLigand = readTestData("5a3h_no_ligand.pdb") as string;
         await cloud.instance.files.replace(loaded.uniqueID, noLigand);
 
         expect(cloud.instance.getMolecule(loaded.uniqueID)).toBe(molecule);
         expect(molecule.name).toBe("model");
-        expect(changed).toContainEqual([loaded.uniqueID, "modify"]);
+        expect(changed).toEqual([loaded.uniqueID]);
         await molecule.updateAtoms();
         expect(molecule.ligands.map(ligand => ligand.resName)).not.toContain("BGC");
     });

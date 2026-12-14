@@ -211,7 +211,17 @@ export class CommandCentre {
     }
 
     /**
-     * Run a coot command in the worker. Bypasses the command queue: use `moorhenInstance.workerCommand` instead.
+     * Run a coot command in the worker. Bypasses the command queue: use `moorhenInstance.workerCommand` instead
+     * (its typed methods, or `workerCommand.command(kwargs)` for a command that has none). The queue is what sends
+     * commands through here.
+     *
+     * What a caller that comes here directly goes without:
+     *  - the command is not ordered with the queued ones;
+     *  - a molecule edited on the main thread (MoorhenMolecule.editStructureRecord) is not sent to the worker first;
+     *  - atoms the command changes are not recorded, `changesMolecules` or not: the molecule's revision is not
+     *    raised, so its backups, sessions and saved files are written without the change. Call
+     *    `molecule.markAtomsChanged()` after the command. The backup that journaling this command makes
+     *    (`doJournal`) is written before the caller can do that, and does not have the change.
      * @param onReplied - Called as soon as the worker has replied, before journaling and the exit callbacks (the
      * queue sends its next command then, see WorkerQueue.ts).
      */
@@ -267,7 +277,8 @@ export class CommandCentre {
 
     /**
      * Run several commands in one message to the worker; the reply's `data.resultList` holds one
-     * result per command, in order.
+     * result per command, in order. Bypasses the command queue as {@link cootCommand} does, with the same
+     * consequences: use `moorhenInstance.workerCommand.commandList` instead.
      * @param asOneJob - Report the list to onCommandStart / onCommandExit once instead of once per
      * command (each report is a store update, which adds up for long lists).
      * @param onReplied - Called as soon as the worker has replied, before journaling (see {@link cootCommand}).
