@@ -1725,18 +1725,18 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Several molecules as one file, without merging them in Moorhen: the molecules are left as they are, and
+     * This molecule and others as one file, without merging them in Moorhen: the molecules are left as they are, and
      * the merge is made in gemmi from their structures ({@link mergeGemmiStructures}), not in Coot.
      *
-     * The file is the first molecule (cell, space group, header) with the chains of the others, renamed where
+     * The file is this molecule (cell, space group, header) with the chains of the others, renamed where
      * their names are taken. As mmCIF it is written by gemmi from the merged structure, not from the document any
      * of them was read from, and the dictionaries of all their residue types follow; as PDB it is the atoms.
-     * @param molecules - The molecules, the first being the one the others are added to
+     * @param others - The molecules whose chains are added to this one's, in that order
      * @param format - "mmcif" or "pdb"
      * @param options.dictionaries - false for the structure alone (mmCIF)
      */
-    static async writeMerged(molecules: MoorhenMolecule[], format: "mmcif" | "pdb", options: { dictionaries?: boolean } = {}): Promise<string> {
-        if (molecules.length === 0) throw new Error("No molecule to write");
+    async writeMergedWith(others: MoorhenMolecule[], format: "mmcif" | "pdb", options: { dictionaries?: boolean } = {}): Promise<string> {
+        const molecules: MoorhenMolecule[] = [this, ...others];
         for (const molecule of molecules) {
             if (molecule.gemmiStructureStale && typeof molecule.molNo === "number" && molecule.molNo >= 0) await molecule.updateAtoms();
             if (!molecule.gemmiStructure || molecule.gemmiStructure.isDeleted()) {
@@ -1748,7 +1748,7 @@ export class MoorhenMolecule {
         try {
             if (format === "pdb") return window.gemmiModule.get_pdb_string_from_gemmi_struct(merged);
             if (options.dictionaries !== false) {
-                // The writer takes the first of each type: the first molecule's own come first
+                // The writer takes the first of each type: this molecule's own come first
                 const texts = new Set(molecules.flatMap(molecule => molecule.dictionariesToWrite()));
                 texts.forEach(text => dictionaries.push_back(text));
             }

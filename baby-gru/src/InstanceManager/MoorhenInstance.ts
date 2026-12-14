@@ -22,7 +22,7 @@ import { setCootInitialized, toggleCootCommandExit, toggleCootCommandStart } fro
 import { setBusy, setGlobalInstanceReady } from "@/store/globalUISlice";
 import { ThreeDObject, addObject, emptyObjects, removeObjectById, removeObjectsByTag, updateObject } from "@/store/threeDObjectsSlice";
 import { MoorhenVector, addVector, emptyVectors, removeVectorById, removeVectorsByTag } from "@/store/vectorsSlice";
-import { MoorhenMap, MoorhenMolecule } from "@/utils";
+import type { MoorhenMap, MoorhenMolecule } from "@/utils";
 import { batchLoadLigands } from "@/utils/BatchLigandLoading";
 import type { BatchLigandSource, BatchLoadLigandsOptions, BatchLoadLigandsResult } from "@/utils/BatchLigandLoading";
 import { autoOpenFiles } from "@/utils/FileLoading";
@@ -848,7 +848,7 @@ export class MoorhenInstance extends StoreExtension {
                                 if (!molecule) throw new Error(`No molecule with uniqueID ${id}: only molecules are saved as one file`);
                                 return molecule;
                             });
-                            return MoorhenMolecule.writeMerged(molecules, format ?? "mmcif");
+                            return molecules[0].writeMergedWith(molecules.slice(1), format ?? "mmcif");
                         }
                         uniqueID = uniqueID[0];
                     }

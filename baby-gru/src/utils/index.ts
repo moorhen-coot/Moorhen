@@ -1,3 +1,3 @@
 export { MoorhenMolecule } from "./MoorhenMolecule";
 export { MoorhenMap } from "./MoorhenMap";
-export { MoleculeRepresentation, RepresentationStyles } from "./Representation/MoorhenMoleculeRepresentation";
+export { MoleculeRepresentation, type RepresentationStyles } from "./Representation/MoorhenMoleculeRepresentation";
