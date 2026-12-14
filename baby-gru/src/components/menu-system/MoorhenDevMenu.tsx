@@ -14,7 +14,7 @@ import {
 } from "../../WebGLgComponents/mgWebGLParts/renderStats";
 import { checkerboardTexture, registerTexture } from "../../WebGLgComponents/textureRegistry";
 import { webGPUAdapterSummary, webGPUUnavailableReason } from "../../WebGPUComponents/gpu";
-import { applyGpuMapContours, gpuMapContourSetting } from "../../WebGPUComponents/mapContour/setting";
+import { applyGpuMapContours, gpuMapContourSetting, mapContourTiming } from "../../WebGPUComponents/mapContour/setting";
 import { gpuMetaBallsSetting } from "../../WebGPUComponents/metaballs";
 import { shadingDebug } from "../../WebGPUComponents/previewScene";
 import { setUseGemmi } from "../../store/generalStatesSlice";
@@ -33,7 +33,6 @@ import { setPeelOpaqueSeparately, setUseWebGPU } from "../../store/sceneSettings
 import { centreOfObject } from "../../store/threeDObjectsSlice";
 import { MoorhenVector, addVectors, removeVectors, removeVectorsByTag } from "../../store/vectorsSlice";
 import { moorhen } from "../../types/moorhen";
-import type { MoorhenMap } from "../../utils/MoorhenMap";
 import type { MoorhenMolecule } from "../../utils/MoorhenMolecule";
 import { devLoadLibraryLigands, devLogLigandContacts } from "../../utils/devLigands";
 import { M2T_SURFACE_REPRESENTATIONS, modalKeys } from "../../utils/enums";
@@ -239,6 +238,7 @@ export const MoorhenDevMenu = () => {
                 .forEach(representation => representation.redraw());
         });
     };
+    const [timingMapContours, setTimingMapContours] = useState<boolean>(mapContourTiming.enabled);
     // Why there is no WebGPU here, or null: no navigator.gpu at once, no adapter once asked. Then
     // every WebGPU switch shows off and cannot be changed, whatever it is set to.
     const [noWebGPU, setNoWebGPU] = useState<string | null>(webGPUUnavailableReason());
@@ -636,10 +636,7 @@ export const MoorhenDevMenu = () => {
                             gpuMapContourSetting.wanted = wanted;
                             setGpuMapContours(wanted);
                             // Move the maps to the GPU now, or give them back to Coot.
-                            applyGpuMapContours(
-                                store.getState().maps as unknown as MoorhenMap[],
-                                store.getState().mapContourSettings.visibleMaps
-                            );
+                            applyGpuMapContours();
                         }}
                     />
                 </MoorhenStack>
@@ -834,6 +831,24 @@ export const MoorhenDevMenu = () => {
             </MoorhenAccordion>
             <MoorhenAccordion title="Draw diagnostics">
                 <MoorhenStack>
+                    <MoorhenMenuItem
+                        onClick={() => {
+                            dispatch(showModal({ key: modalKeys.WORKER_QUEUE }));
+                            document.body.click();
+                        }}
+                    >
+                        Worker command queue
+                    </MoorhenMenuItem>
+                    <MoorhenToggle
+                        type="switch"
+                        checked={timingMapContours}
+                        label="Log map contour times"
+                        tooltip="Log how long each map contouring takes to the console: Coot's on the CPU, and the GPU's (timestamp queries, where the device offers them)."
+                        onChange={() => {
+                            mapContourTiming.enabled = !timingMapContours;
+                            setTimingMapContours(!timingMapContours);
+                        }}
+                    />
                     <MoorhenToggle
                         type="switch"
                         checked={countingDraws}

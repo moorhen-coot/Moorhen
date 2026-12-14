@@ -13,6 +13,7 @@
  * whole chain, not the wording - that the specific reason arrives, and that the generic fallback
  * is used only when there is genuinely nothing specific to say.
  */
+import { WorkerWrapper } from "@/InstanceManager/CommandCentre/WorkerWrapper";
 import { loadGltfFile } from "../../src/utils/FileLoading";
 import type { MoorhenInstance } from "../../src/InstanceManager/MoorhenInstance";
 import { createDracoDecode } from "../../src/utils/gltfDracoDecoder";
@@ -45,12 +46,16 @@ const gltfNeeding = (uri: string): ArrayBuffer => {
     return text.buffer.slice(text.byteOffset, text.byteOffset + text.byteLength) as ArrayBuffer;
 };
 
+/** Give a mock instance the worker command queue over its mock command centre, as setCommandCentre does */
+const withWorker = <T extends { commandCentre: { cootCommand: unknown } }>(instance: T): T =>
+    Object.assign(instance, { workerCommand: new WorkerWrapper(instance.commandCentre as never) });
+
 /** Where the loader looks for the decoder; real instances always carry these. */
 const paths = { urlPrefix: "/MoorhenAssets", monomerLibraryPath: "" };
 
 /** An instance whose worker returns one prepared reply. */
 const instanceReturning = (result: unknown): MoorhenInstance =>
-    ({
+    withWorker({
         paths,
         commandCentre: {
             cootCommand: async () => ({ data: { result: { status: "Completed", result } } }),
@@ -60,7 +65,7 @@ const instanceReturning = (result: unknown): MoorhenInstance =>
 /** An instance that records what it was asked, and reports a trivial failure. */
 const recordingInstance = () => {
     const calls: unknown[][] = [];
-    const instance = {
+    const instance = withWorker({
         paths,
         commandCentre: {
             cootCommand: async (command: { commandArgs: unknown[] }) => {
@@ -68,7 +73,7 @@ const recordingInstance = () => {
                 return { data: { result: { status: "Completed", result: { status: 0, name: "" } } } };
             },
         },
-    } as unknown as MoorhenInstance;
+    }) as unknown as MoorhenInstance;
     return { instance, calls };
 };
 
@@ -146,13 +151,13 @@ describe("a refused glTF import", () => {
     });
 
     it("still reports a worker exception by its console message", async () => {
-        const instance = {
+        const instance = withWorker({
             commandCentre: {
                 cootCommand: async () => ({
-                    data: { result: { status: "Exception", consoleMessage: "worker fell over" } },
+                    data: { result: { status: "Exception" }, consoleMessage: "worker fell over" },
                 }),
             },
-        } as unknown as MoorhenInstance;
+        }) as unknown as MoorhenInstance;
 
         await expect(loadGltfFile(fakeFile("boom.glb"), instance)).rejects.toContain(
             "worker fell over"
@@ -265,7 +270,7 @@ describe("a glTF with several materials", () => {
     const instanceCapturing = (result: unknown, textures: Map<number, string> = new Map(),
                                materials?: Map<number, GltfMaterial>) => {
         const created: unknown[][] = [];
-        const instance = {
+        const instance = withWorker({
             paths,
             commandCentre: {
                 cootCommand: async () => ({ data: { result: { status: "Completed", result } } }),
@@ -275,7 +280,7 @@ describe("a glTF with several materials", () => {
                 get: () => undefined,
             },
             centerOnCoordinate: () => undefined,
-        } as unknown as MoorhenInstance;
+        }) as unknown as MoorhenInstance;
         mockedGltfMaterials.mockResolvedValue(
             materials ?? new Map([...textures].map(([m, id]) => [m, { baseColour: id }])));
         return { instance, created };

@@ -1,29 +1,19 @@
 import { useDispatch } from "react-redux";
-import { useCommandCentre } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
+import type { WorkerCommandOptions } from "../../InstanceManager/CommandCentre/WorkerQueue";
 import { setOrigin } from "../../store";
 import { libcootApi } from "../../types/libcoot";
-import { moorhen } from "../../types/moorhen";
 import { MoorhenButton } from "../inputs";
 import { MoorhenStack } from "../interface-base";
 import { MoorhenValidationListWidgetBase } from "./MoorhenValidationListWidgetBase";
 
 export const MoorhenUnmodelledBlobs = () => {
     const dispatch = useDispatch();
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
 
     //FIXME - RMSD cutoff should be user settable.
-    async function fetchCardData(selectedModel: number, selectedMap: number): Promise<libcootApi.InterestingPlaceDataJS[]> {
-        const inputData = {
-            message: "coot_command",
-            command: "unmodelled_blobs",
-            returnType: "interesting_places_data",
-            commandArgs: [selectedModel, selectedMap, 1.4],
-        };
-        const response = (await commandCentre.current.cootCommand(inputData, false)) as moorhen.WorkerResponse<
-            libcootApi.InterestingPlaceDataJS[]
-        >;
-        const blobs = response.data.result.result;
-        return blobs;
+    async function fetchCardData(selectedModel: number, selectedMap: number, options?: WorkerCommandOptions): Promise<libcootApi.InterestingPlaceDataJS[]> {
+        return moorhenInstance.workerCommand.unmodelled_blobs(selectedModel, selectedMap, 1.4, options);
     }
 
     const getCards = (selectedModel: number, selectedMap: number, blobs: libcootApi.InterestingPlaceDataJS[]) => {

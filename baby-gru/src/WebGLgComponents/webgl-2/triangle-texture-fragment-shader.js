@@ -44,7 +44,9 @@ ${anaglyph_colour_snippet}
       vec4 color = texture(colorMap,vec2(edge, 0.5) );
       //vec4 color = vec4(edge,edge,edge,1.0);
 
-      fragColor = mix(anaglyphColour(color), fogColour, fogFactor );
+      fragColor = fogMix(anaglyphColour(color), fogColour, fogFactor);
+      // Last: with a see-through background, the fog fades the alpha (anaglyph-colour-snippet.js).
+      fragColor = fadeWithFog(fragColor, fogFactor);
     }
 `;
 

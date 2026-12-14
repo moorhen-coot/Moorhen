@@ -5,10 +5,11 @@ import {
     addUserScene,
     addUserSnapshot,
     addVectors,
+    applySceneSettingsSnapshot,
+    closeSnackbarByTag,
     emptyAnnotations,
     emptyObjects,
     emptyVectors,
-    applySceneSettingsSnapshot,
     enqueueSnackbar,
     removeCustomRepresentation,
     removeUserScene,
@@ -22,8 +23,9 @@ import {
     setUserSceneState,
     setZoom,
 } from "../store";
-import { setMoleculesVisible } from "../store/moleculesSlice";
 import type { RootState } from "../store";
+import { replaceMapRepresentationsOfMaps } from "../store/mapRepresentationsSlice";
+import { setMoleculesVisible } from "../store/moleculesSlice";
 import {
     type SceneSettingsSnapshot,
     getPerSceneSettings,
@@ -36,16 +38,18 @@ import {
     type SceneContent,
     type SceneSections,
     USER_SCENE_FORMAT_VERSION,
+    type UserSceneFileEntry,
     type UserSceneState,
     emptyContent,
+    fromFileEntry,
     readSceneList,
     toFileEntry,
 } from "../store/userSceneFormat";
 import {
     BUILT_IN_SCENE_IDS,
     type BuiltInSceneId,
-    type UserScene,
     MOVIE_SCENE_ID,
+    type UserScene,
     builtInSceneDefaults,
     isBuiltInScene,
     sceneShown,
@@ -54,12 +58,19 @@ import {
 import { ColourRule, type ColourRuleData } from "../utils/MoorhenColourRule";
 import type { MoorhenMolecule } from "../utils/MoorhenMolecule";
 import type { MoleculeRepresentation } from "../utils/Representation/MoorhenMoleculeRepresentation";
-import { drawDefaultRepresentation } from "../utils/Representation/defaultRepresentation";
 import type { RepresentationBackup } from "../utils/Representation/RepresentationBuilder";
+import { drawDefaultRepresentation } from "../utils/Representation/defaultRepresentation";
 // Type only: MoorhenInstance imports this module, a value import would be undefined while it loads
 import type { MoorhenInstance } from "./MoorhenInstance";
 
 const isSnapshot = (sceneId: string) => sceneId.startsWith("snapshot-");
+
+/** An object with fields (not null, not an array): what a scene and its sections are */
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Tag of the "snapshot loaded" message, which stays until the next scene switch */
+const SNAPSHOT_LOADED_SNACKBAR_TAG = "user-scene-snapshot-loaded";
 
 /** Next free number for ids like "custom-N" or "snapshot-N" (highest existing + 1, so ids never collide) */
 const nextNumber = (scenes: UserScene[], prefix: string) =>
@@ -85,14 +96,19 @@ const replaceContent = (
         molecules: SceneContent["objects"]["molecules"];
         /** The molecules' default colour rules go with the representations that use them */
         moleculeDefaults: MoleculeDefaults | undefined;
+        /** The maps' representations, when they are copied too (a reset leaves them as they are) */
+        maps?: { records: SceneSections["maps"]; names: SceneContent["objects"]["maps"] };
     }
 ): SceneContent => ({
     ...content,
-    objects: representations ? { ...content.objects, molecules: representations.molecules } : content.objects,
+    objects: representations
+        ? { ...content.objects, molecules: representations.molecules, ...(representations.maps && { maps: representations.maps.names }) }
+        : content.objects,
     sections: {
         ...content.sections,
         sceneSettings,
         ...(representations && { representations: representations.representations, moleculeDefaults: representations.moleculeDefaults }),
+        ...(representations?.maps && { maps: representations.maps.records }),
     },
 });
 
@@ -184,7 +200,7 @@ export class MoorhenUserSceneManager {
      * @example
      * await moorhenInstance.userScene.setStartupScene("Model Building");
      */
-    public async setStartupScene(sceneId: string): Promise<boolean> {
+    public async setStartupScene(sceneId: "General" | "Model Building"): Promise<boolean> {
         if (!isBuiltInScene(sceneId)) {
             console.warn(`setStartupScene: "${sceneId}" is not a built-in scene (${BUILT_IN_SCENE_IDS.join(", ")})`);
             return false;
@@ -201,7 +217,7 @@ export class MoorhenUserSceneManager {
      * @private
      * @param sceneId - The start-up scene the container was given, if any (else the one set by API).
      */
-    public async showStartupScene(sceneId?: string): Promise<void> {
+    public async showStartupScene(sceneId?: "General" | "Model Building"): Promise<void> {
         if (sceneId !== undefined) await this.setStartupScene(sceneId);
         this.hasStarted = true;
         if (this.selected !== this._startupScene) await this.select(this._startupScene);
@@ -274,7 +290,10 @@ export class MoorhenUserSceneManager {
         const inputs = [state.userScenes.selectedScene === sceneId ? state.sceneSettings : findScene(state, sceneId)?.content, saved];
         const cached = this.unsavedChangesCache.get(sceneId);
         if (cached && cached.inputs.every((input, i) => input === inputs[i])) return cached.result;
-        const result = !isSamePerSceneSettings(getPerSceneSettings(this.sceneSettingsOf(sceneId, state), builtInSceneDefaults(sceneId)), saved);
+        const result = !isSamePerSceneSettings(
+            getPerSceneSettings(this.sceneSettingsOf(sceneId, state), builtInSceneDefaults(sceneId)),
+            saved
+        );
         this.unsavedChangesCache.set(sceneId, { inputs, result });
         return result;
     }
@@ -362,6 +381,7 @@ export class MoorhenUserSceneManager {
     public async select(sceneId: string, saveCurrentScene: boolean = true): Promise<boolean> {
         // Selecting the shown snapshot again re-applies it, undoing any change made since
         if ((sceneId === this.selected && !isSnapshot(sceneId)) || !this.canChange) return false;
+        this.instance.dispatch(closeSnackbarByTag({ tag: SNAPSHOT_LOADED_SNACKBAR_TAG }));
         await this.runSwitch(async () => {
             try {
                 await this.changeScene(sceneId, saveCurrentScene);
@@ -375,6 +395,9 @@ export class MoorhenUserSceneManager {
                     message: `${this.nameOf(sceneId)} Loaded
                     Snapshots are immutable: representation changes made while it is shown are not saved unless you create a new scene or a new snapshot`,
                     variant: "info",
+                    // Stays while the snapshot is shown: closed by the user or by the next switch
+                    autoHide: false,
+                    tag: SNAPSHOT_LOADED_SNACKBAR_TAG,
                 })
             );
         }
@@ -458,6 +481,8 @@ export class MoorhenUserSceneManager {
                   representations: source.sections.representations,
                   molecules: source.objects.molecules,
                   moleculeDefaults: source.sections.moleculeDefaults,
+                  // Map representations are representations too (a source saved before maps were in scenes has none)
+                  maps: source.sections.maps ? { records: source.sections.maps, names: source.objects.maps ?? {} } : undefined,
               }
             : undefined;
         const content = replaceContent(this.workingContent(targetId), source.sections.sceneSettings, representations);
@@ -483,7 +508,8 @@ export class MoorhenUserSceneManager {
         if (!this.canChange || isSnapshot(sceneId) || !this.find(sceneId)) return false;
         let sceneSettings: SceneSettingsSnapshot = {};
         if (isBuiltInScene(sceneId)) {
-            sceneSettings = to === "saved" ? this.instance.store.getState().userScenes.savedSceneSettings[sceneId] : builtInSceneDefaults(sceneId);
+            sceneSettings =
+                to === "saved" ? this.instance.store.getState().userScenes.savedSceneSettings[sceneId] : builtInSceneDefaults(sceneId);
         } else if (to === "saved") {
             return false;
         }
@@ -525,6 +551,82 @@ export class MoorhenUserSceneManager {
     public rename(sceneId: string, name: string): void {
         this.instance.dispatch(renameUserScene({ id: sceneId, name }));
         this.recordInHistory();
+    }
+
+    /**
+     * Everything a scene shows, as session files save it: its settings (lighting, background, fog and
+     * clipping, perspective, effects...), representations, maps, vectors, shapes and annotations, each in a
+     * section of {@link UserSceneFileEntry}.
+     *
+     * For the shown scene, what is on screen now, with the camera: `camera.origin` is the view centre negated
+     * (as the store and session files hold it), `zoom` and `quat` the zoom and rotation. Another scene is given
+     * as it is kept, without a camera: only snapshots keep one.
+     *
+     * A host saves it, and gives it back to {@link setScene}.
+     * @param sceneId - The id of the scene or snapshot; the shown one by default.
+     * @returns A copy of the scene, or null if there is no such scene.
+     * @example
+     * const view = moorhenInstance.userScene.getScene();
+     * localStorage.setItem("view", JSON.stringify(view));
+     */
+    public getScene(sceneId: string = this.selected): UserSceneFileEntry | null {
+        const scene = this.find(sceneId);
+        if (!scene) return null;
+        // Mid-switch, what is shown is half built: the scene as last recorded instead
+        const shownNow = sceneId === this.selected && !this.isChanging;
+        const content = shownNow ? this.capture() : this.workingContent(sceneId);
+        if (shownNow) {
+            const { sceneSettings, glRef } = this.instance.store.getState();
+            content.camera = { origin: [...sceneSettings.origin], zoom: sceneSettings.zoom, quat: [...glRef.quat] };
+        }
+        return structuredClone(toFileEntry({ ...scene, content }));
+    }
+
+    /**
+     * Give a scene what another one, or {@link getScene}, holds: each section given replaces the scene's,
+     * and a section that is not given is kept. So the view alone is set with `{ camera, sections: { sceneSettings } }`,
+     * and a whole scene with what `getScene` returned. Sections are as session files save them; malformed entries
+     * are dropped. `sceneSettings` is the whole settings section: a setting it does not name takes its default.
+     *
+     * The camera is applied if the scene is shown, and not kept with the scene (only snapshots keep one). The scene
+     * is shown again at once if it is shown, else on its next visit. The `id` and `name` of the given scene are
+     * ignored: the scene keeps its own. A built-in scene's saved preferences are not changed.
+     * @param scene - The sections, objects and camera to give the scene.
+     * @param sceneId - The id of the scene to change; the shown one by default. Snapshots cannot be changed.
+     * @returns True if the scene changed, false if there is no such scene, it is a snapshot, a switch is running
+     * or a movie is playing.
+     * @example
+     * // The view CCP4 Cloud saved, back on screen
+     * await moorhenInstance.userScene.setScene(JSON.parse(localStorage.getItem("view")));
+     */
+    public async setScene(scene: Partial<UserSceneFileEntry>, sceneId: string = this.selected): Promise<boolean> {
+        if (!this.canChange || isSnapshot(sceneId) || !this.find(sceneId)) return false;
+        const given = isPlainObject(scene) ? scene : {};
+        const givenSections = isPlainObject(given.sections) ? given.sections : {};
+        // Read as a scene from a session file: what is malformed is dropped
+        const read = fromFileEntry({
+            id: sceneId,
+            name: "",
+            objects: given.objects,
+            sections: givenSections,
+            camera: given.camera,
+        }).content;
+        const content = structuredClone(this.workingContent(sceneId));
+        delete content.camera;
+        for (const section of Object.keys(givenSections)) content.sections[section] = read.sections[section];
+        if (isPlainObject(given.objects?.molecules)) content.objects.molecules = read.objects.molecules;
+        if (isPlainObject(given.objects?.maps) && read.objects.maps) content.objects.maps = read.objects.maps;
+        if (given.camera !== undefined && !read.camera)
+            console.warn("setScene: the camera is not { origin: [x, y, z], zoom, quat: [x, y, z, w] }, ignored");
+        if (sceneId === this.selected && read.camera) {
+            // Before the scene settings: automatic fog and clipping follow the zoom
+            this.instance.dispatch(setOrigin([...read.camera.origin]));
+            this.instance.dispatch(setZoom(read.camera.zoom));
+            this.instance.dispatch(setQuat([...read.camera.quat]));
+        }
+        const rebuild = Object.keys(givenSections).some(section => section !== "sceneSettings") || given.objects !== undefined;
+        await this.replaceScene(sceneId, content, rebuild);
+        return true;
     }
 
     /** Neither a scene switch running nor a movie playing (the scene must not change under it) */
@@ -649,6 +751,14 @@ export class MoorhenUserSceneManager {
         content.sections.vectors = structuredClone(vectors.vectorsList);
         content.sections.annotations = structuredClone(annotations.annotationsList);
         content.sections.threeDObjects = structuredClone(threeDObjects.objects);
+        // The map representation records (map-display.md), of the maps loaded now
+        const maps = this.instance.getMapList();
+        content.objects.maps = Object.fromEntries(maps.map(map => [map.uniqueId, map.name]));
+        content.sections.maps = structuredClone(
+            Object.values(this.instance.store.getState().mapRepresentations.representations).filter(record =>
+                Object.hasOwn(content.objects.maps, record.mapUid)
+            )
+        );
         content.sections.moleculeDefaults = {};
         for (const molecule of this.instance.getMoleculeList()) {
             content.objects.molecules[molecule.uniqueId] = molecule.name;
@@ -716,6 +826,7 @@ export class MoorhenUserSceneManager {
         }
         this.applySceneSettings(content);
         this.showAnnotations(content);
+        this.showMaps(content);
         for (const { moleculeUniqueId, params, kept } of wanted) {
             if (kept) {
                 // As a rebuilt one: unfaded (a movie fade is not part of the scene), shown or hidden
@@ -740,7 +851,7 @@ export class MoorhenUserSceneManager {
             }
         }
         this.syncMoleculeVisibility();
-        this.reportMissingMolecules(sceneId, content);
+        this.reportMissingObjects(sceneId, content);
         this.instance.dispatch(sceneShown());
     }
 
@@ -790,8 +901,32 @@ export class MoorhenUserSceneManager {
             structuredClone(sceneObjects).forEach(object => this.instance.dispatch(addObject(object)));
             // The selected shape (its handles) may not be in this scene
             const selected = generalStates.selectedThreeDObjectId;
-            if (selected && !sceneObjects.some(object => object.uniqueId === selected)) this.instance.dispatch(setSelectedThreeDObject(null));
+            if (selected && !sceneObjects.some(object => object.uniqueId === selected))
+                this.instance.dispatch(setSelectedThreeDObject(null));
         }
+    }
+
+    /**
+     * Show the scene's maps as it does (its map representation records, map-display.md), if it has them: an older
+     * scene keeps the shown ones. Maps loaded after the scene was saved keep theirs; maps it shows as they already
+     * are are left alone (not redrawn). One dispatch.
+     */
+    private showMaps(content: SceneContent) {
+        const sceneRecords = content.sections.maps;
+        if (!sceneRecords) return;
+        const sceneMaps = content.objects.maps ?? {};
+        const mapUids = this.instance
+            .getMapList()
+            .map(map => map.uniqueId)
+            .filter(uniqueId => Object.hasOwn(sceneMaps, uniqueId));
+        if (mapUids.length === 0) return;
+        const shown = Object.values(this.instance.store.getState().mapRepresentations.representations).filter(record =>
+            mapUids.includes(record.mapUid)
+        );
+        const wanted = sceneRecords.filter(record => mapUids.includes(record.mapUid));
+        if (JSON.stringify(shown) === JSON.stringify(wanted)) return;
+        // Copies: the scene's are frozen in the store, the shown ones change
+        this.instance.dispatch(replaceMapRepresentationsOfMaps({ mapUids, records: structuredClone(wanted) }));
     }
 
     /**
@@ -834,14 +969,22 @@ export class MoorhenUserSceneManager {
     }
 
     /** Warn about molecules the scene was saved with that are not loaded any more */
-    private reportMissingMolecules(sceneId: string, content: SceneContent) {
-        const missing = Object.entries(content.objects.molecules)
+    private reportMissingObjects(sceneId: string, content: SceneContent) {
+        const missingMolecules = Object.entries(content.objects.molecules)
             .filter(([uniqueId]) => !this.instance.getMolecule(uniqueId))
             .map(([, name]) => name);
+        const loadedMaps = new Set(this.instance.getMapList().map(map => map.uniqueId));
+        const missingMaps = Object.entries(content.objects.maps ?? {})
+            .filter(([uniqueId]) => !loadedMaps.has(uniqueId))
+            .map(([, name]) => name);
+        const missing = [
+            missingMolecules.length > 0 && `molecules that are not loaded: ${missingMolecules.join(", ")}`,
+            missingMaps.length > 0 && `maps that are not loaded: ${missingMaps.join(", ")}`,
+        ].filter(Boolean);
         if (missing.length === 0) return;
         this.instance.dispatch(
             enqueueSnackbar({
-                message: `"${this.nameOf(sceneId)}" uses molecules that are not loaded: ${missing.join(", ")}`,
+                message: `"${this.nameOf(sceneId)}" uses ${missing.join("; and ")}`,
                 variant: "warning",
             })
         );

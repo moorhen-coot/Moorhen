@@ -12,8 +12,8 @@ jest.setTimeout(40000);
 const fs = require('fs');
 const path = require('path');
 const { ungzip } = require('node-gzip');
-const createCootModule = require('../../public/MoorhenAssets/wasm/moorhen');
-const createGemmiModule = require('../../public/MoorhenAssets/wasm/gemmi')
+const { createCootModule } = require('../wasmModules.cjs');
+const { createGemmiModule } = require('../wasmModules.cjs')
 
 
 let cootModule: any;
@@ -258,19 +258,6 @@ describe('Testing MoorhenMap', () => {
         expect(histogramData.base).toBeCloseTo(-1.01, 1);
         expect(histogramData.bin_width).toBeCloseTo(0.023, 2);
         expect(histogramData.counts).toHaveLength(200);
-    });
-
-    test.skip('doCootContour', async () => {
-        const fileUrl = path.join(__dirname, '..', 'test_data', '5a3h_sigmaa.mtz');
-        const map = new MoorhenMap(mockInstance);
-        await map.loadToCootFromMtzURL(fileUrl, 'map-test', { F: 'FWT', PHI: 'PHWT', isDifference: false, useWeight: false, calcStructFact: false });
-        const f_1 = jest.spyOn(glRef.current, 'buildBuffers');
-        const f_2 = jest.spyOn(glRef.current, 'drawScene');
-        await map.doCootContour(55, 10, 10, 30, 0.48, "solid");
-        expect(f_1).toHaveBeenCalledTimes(1);
-        expect(f_2).toHaveBeenCalledTimes(1);
-        expect(glRef.current.buffers).toHaveLength(1);
-        expect(glRef.current.buffers[0].vert_tri[0][0]).toHaveLength(1174200);
     });
 
 });

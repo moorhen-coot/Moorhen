@@ -1,0 +1,55 @@
+/* A Privateer glycan drawing made clickable by glycanTree.ts */
+
+.moorhen__glyco-tree [data-glyco-target] {
+    cursor: pointer;
+    outline: none;
+}
+
+/* Hovered sugar or attachment residue: a glow round the symbol */
+.moorhen__glyco-tree use.moorhen__glyco-hover,
+.moorhen__glyco-tree g[id="glycan_root"].moorhen__glyco-hover {
+    filter: url(#moorhen-glyco-hover-glow);
+}
+
+.moorhen__glyco-tree .moorhen__glyco-glow-flood {
+    flood-color: var(--moorhen-focus, #86b7fe);
+    flood-opacity: 0.9;
+}
+
+/* The wide line added under each bond: invisible, but it takes the pointer and shows the hover */
+.moorhen__glyco-tree .moorhen__glyco-hitline {
+    stroke: transparent;
+    stroke-width: 26;
+    stroke-linecap: butt;
+    pointer-events: stroke;
+}
+
+.moorhen__glyco-tree .moorhen__glyco-hitline.moorhen__glyco-hover {
+    stroke: var(--moorhen-focus, #86b7fe);
+    stroke-opacity: 0.6;
+}
+
+/*
+ * What is under the pointer, under the drawing. Every description the card can show is laid in the
+ * same grid cell, all but the current one hidden, so the readout is as tall as the tallest of them
+ * at whatever width the panel has, and doesn't change height as the pointer moves over the tree
+ */
+.moorhen__glyco-readout {
+    display: grid;
+    margin: 0.25rem 0 0.5rem;
+    font-size: 0.85rem;
+    line-height: 1.3em;
+}
+
+.moorhen__glyco-readout > * {
+    grid-area: 1 / 1;
+    visibility: hidden;
+}
+
+.moorhen__glyco-readout > [data-shown] {
+    visibility: visible;
+}
+
+.moorhen__glyco-readout-hint {
+    opacity: 0.6;
+}

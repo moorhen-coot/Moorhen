@@ -16,7 +16,7 @@ import type {
     Overlay2DPolygon,
     Overlay2DTextFrac,
 } from "../store/overlaysSlice";
-import { fracPathPairs } from "../store/overlaysSlice";
+import { fracPathPairs, overlaysInDrawOrder } from "../store/overlaysSlice";
 
 export type Vec2 = [number, number];
 export type Box = [number, number, number, number];
@@ -425,33 +425,12 @@ export const hitsObject = (obj: Overlay2DObject, frame: Frame | null, point: Vec
 /**
  * The objects in the order a click should try them: the topmost first.
  *
- * The reverse of how drawOn2DContext paints them: by depth (zIndex) and, within a depth, text,
- * SVG paths, images, fractional paths and then shapes, each in list order.
+ * The reverse of the draw order: those in front of the 3D scene, top first, and then those behind
+ * it. (A click does not know whether the scene covers a point, so an object behind the scene can
+ * be picked wherever it is.)
  */
-export const pickOrder = (lists: {
-    textOverlayList: Overlay2DObject[];
-    svgPathOverlayList: Overlay2DObject[];
-    imageOverlayList: Overlay2DObject[];
-    fracPathOverlayList: Overlay2DObject[];
-    shapeOverlayList: Overlay2DObject[];
-}): Overlay2DObject[] => {
-    // LaTeX text is painted typeset, after the image overlays (see drawOn2DContext), not with the
-    // plain text.
-    const isLatex = (o: Overlay2DObject) => "latex" in o && !!o.latex;
-    const painted = [
-        ...lists.textOverlayList.filter(o => !isLatex(o)),
-        ...lists.svgPathOverlayList,
-        ...lists.imageOverlayList,
-        ...lists.textOverlayList.filter(isLatex),
-        ...lists.fracPathOverlayList,
-        ...lists.shapeOverlayList,
-    ];
-    const depth = (o: Overlay2DObject) => o.zIndex ?? 0;
-    // A stable sort by depth keeps the painting order within each depth.
-    return painted
-        .map((o, i) => ({ o, i }))
-        .sort((a, b) => depth(a.o) - depth(b.o) || a.i - b.i)
-        .map(({ o }) => o)
-        .reverse();
+export const pickOrder = (overlays: Parameters<typeof overlaysInDrawOrder>[0]): Overlay2DObject[] => {
+    const { behind, front } = overlaysInDrawOrder(overlays);
+    return [...behind, ...front].reverse();
 };
 

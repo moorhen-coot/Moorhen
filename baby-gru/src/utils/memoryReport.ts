@@ -97,7 +97,7 @@ function add(groups: Map<string, { bytes: number; count: number }>, name: string
 }
 
 /** The GPU part, from the meter's entries: no device is made to report it. */
-export function gpuMemoryReport(instance: Pick<MoorhenInstance, "store">): { report: GpuMemoryReport | null; reason?: string } {
+export function gpuMemoryReport(instance: Pick<MoorhenInstance, "store" | "mapDisplay">): { report: GpuMemoryReport | null; reason?: string } {
     const context = currentGpuContext();
     if (!context) return { report: null, reason: "no WebGPU device in use" };
     const meter = gpuMemoryOf(context.device);
@@ -109,7 +109,7 @@ export function gpuMemoryReport(instance: Pick<MoorhenInstance, "store">): { rep
     const ownerName = (owner: object) => {
         let name = owners.get(owner);
         if (name === undefined) {
-            name = displayBufferOwner(instance as { store: never }, owner as DisplayBuffer);
+            name = displayBufferOwner(instance as unknown as Parameters<typeof displayBufferOwner>[0], owner as DisplayBuffer);
             owners.set(owner, name);
         }
         return name;
@@ -173,7 +173,7 @@ export async function workerMemoryReport(instance: Pick<MoorhenInstance, "comman
 }
 
 /** Everything but the worker, at once: cheap, for a refresh every second. */
-export function localMemoryReport(instance: Pick<MoorhenInstance, "store">): Omit<MemoryReport, "worker" | "workerReason"> {
+export function localMemoryReport(instance: Pick<MoorhenInstance, "store" | "mapDisplay">): Omit<MemoryReport, "worker" | "workerReason"> {
     const gpu = gpuMemoryReport(instance);
     const deviceMemory = (navigator as unknown as { deviceMemory?: number }).deviceMemory;
     return {

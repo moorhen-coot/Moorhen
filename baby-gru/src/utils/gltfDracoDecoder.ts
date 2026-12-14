@@ -37,6 +37,7 @@
  */
 import type { DecoderModule } from "draco3d";
 import type { DracoDecode, DracoDecoded } from "./gltfDraco";
+import { versionedAssetUrl } from "./versionedUrl";
 
 /** The files the build step copies out of node_modules, beside Moorhen's other wasm. */
 const GLUE_FILE = "draco_decoder_gltf.js";
@@ -64,7 +65,7 @@ let loading: Promise<DecoderModule> | null = null;
  */
 const assetUrl = (urlPrefix: string, file: string): string => {
     const prefix = urlPrefix && urlPrefix.length > 0 ? urlPrefix : "MoorhenAssets";
-    return new URL(`${prefix}/wasm/${file}`, window.location.href).href;
+    return versionedAssetUrl(new URL(`${prefix}/wasm/${file}`, window.location.href).href);
 };
 
 const missing = (url: string, detail: string) =>

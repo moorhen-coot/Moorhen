@@ -21,11 +21,15 @@ import { MoorhenRotateTranslateZoneButton } from "./MoorhenRotateTranslateZoneBu
 import { MoorhenDragAtomsButton } from "./MoorhenDragAtomsButton";
 import { MoorhenRigidBodyFitButton } from "./MoorhenRigidBodyFitButton";
 import { MoorhenMenuItem } from "../interface-base/MenuItems/MenuItem";
-import { MoorhenMenuItemPopover, MoorhenPopover } from "../interface-base";
+import { MoorhenMenuItemPopover, MoorhenPopover, MoorhenStack } from "../interface-base";
 import { MoorhenClickAwayListener } from "../interface-base/utils/ClickAwayListener";
+import "./context-menu.css";
+import { DNA_MUTATE_TYPES, PROTEIN_MUTATE_TYPES, RNA_MUTATE_TYPES } from "../../utils/residueKinds";
 
 export type ActionButtonSettings = {
-    mutate:"ALA"| "CYS" | "ASP"| "GLU" | "PHE" | "GLY"| "HIS"| "ILE" | "LYS" | "LEU" | "MET" | "ASN" | "PRO" | "GLN" | "ARG" | "SER" | "THR" | "VAL" | "TRP" | "TYR";
+    mutate: (typeof PROTEIN_MUTATE_TYPES)[number];
+    mutateDNA: (typeof DNA_MUTATE_TYPES)[number];
+    mutateRNA: (typeof RNA_MUTATE_TYPES)[number];
     refine: "SINGLE" | "TRIPLE" | "QUINTUPLE" | "HEPTUPLE" | "SPHERE" | "BIG_SPHERE" | "CHAIN" | "ALL";
     delete: "ATOM"  | "RESIDUE" | "RESIDUE HYDROGENS" | "RESIDUE SIDE-CHAIN" | "CHAIN" | "CHAIN HYDROGENS" | "MOLECULE HYDROGENS";
     rotateTranslate: "ATOM" | "RESIDUE" | "CHAIN" | "MOLECULE";
@@ -92,15 +96,15 @@ export const MoorhenContextMenu = (props: {
         chosenAtom = atomInfoToResSpec(props.showContextMenu.atom);
     }
 
-    // Do not show context menu unless clicked on atom. We might to revert this in the future...
-    if (!chosenAtom) {
+    // Editing actions need an atom; the view-only menu acts on the scene, so it opens anywhere.
+    if (!chosenAtom && !props.viewOnly) {
         return null;
     }
 
     let top = props.showContextMenu ? props.showContextMenu.pageY : null;
     let left = props.showContextMenu ? props.showContextMenu.pageX : null;
-    const menuWidth = selectedMolecule && chosenAtom ? convertRemToPx(19) : convertRemToPx(7);
-    const menuHeight = selectedMolecule && chosenAtom ? convertRemToPx(19) : convertRemToPx(7);
+    const menuWidth = props.viewOnly ? convertRemToPx(14) : selectedMolecule && chosenAtom ? convertRemToPx(19) : convertRemToPx(7);
+    const menuHeight = props.viewOnly ? convertRemToPx(5) : selectedMolecule && chosenAtom ? convertRemToPx(19) : convertRemToPx(7);
 
     if (width - left < menuWidth) {
         left -= menuWidth;
@@ -146,8 +150,11 @@ export const MoorhenContextMenu = (props: {
                     <MoorhenClickAwayListener onClickAway={() => !showOverlay && props.setShowContextMenu(false)}>
 
                             {props.viewOnly ? (
-                                <MoorhenMenuItemPopover menuItemText="Background Color..."><BackgroundColor /></MoorhenMenuItemPopover>
-                                
+                                <MoorhenStack direction="column" className="moorhen__context-menu-stack">
+                                    <MoorhenMenuItemPopover menuItemText="Background Color..." popoverPlacement={placement}>
+                                        <BackgroundColor />
+                                    </MoorhenMenuItemPopover>
+                                </MoorhenStack>
                             ) : (
                                 selectedMolecule &&
                                 chosenAtom && (

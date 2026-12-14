@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { useSelector } from "react-redux";
-import { useMoorhenInstance } from "@/hooks"; 
 import { getTooltipShortcutLabel } from "../../utils/utils";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenContextButtonBase, ContextButtonProps } from "./MoorhenContextButtonBase";
@@ -9,7 +8,6 @@ export const MoorhenAutofitRotamerButton = (props: ContextButtonProps) => {
     const [toolTipLabel, setToolTipLabel] = useState<string>("Auto-fit Rotamer");
     const shortCuts = useSelector((state: moorhen.State) => state.shortcutSettings.shortCuts);
     const activeMap = useSelector((state: moorhen.State) => state.generalStates.activeMap);
-    const moorhenInstance = useMoorhenInstance();
 
     // Only fill a residue that is actually partial: fill_partial_residue rebuilds the side chain
     // without alt conf, so on a complete residue with alt confs it adds a third copy of the side chain.
@@ -17,15 +15,7 @@ export const MoorhenAutofitRotamerButton = (props: ContextButtonProps) => {
     const fillOrAutoFit = async (selectedMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
         const { chain_id, res_no, ins_code, alt_conf } = chosenAtom;
         if (await selectedMolecule.residueHasMissingAtoms(chain_id, res_no, ins_code)) {
-            return selectedMolecule.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "fill_partial_residue",
-                    commandArgs: [selectedMolecule.molNo, chain_id, res_no, ins_code],
-                    changesMolecules: [selectedMolecule.molNo],
-                },
-                true
-            );
+            return selectedMolecule.moorhenInstance.workerCommand.fill_partial_residue(selectedMolecule.molNo, chain_id, res_no, ins_code);
         }
         return selectedMolecule.autoFitRotamer(chain_id, res_no, ins_code, alt_conf, activeMap);
     };
@@ -49,7 +39,6 @@ export const MoorhenAutofitRotamerButton = (props: ContextButtonProps) => {
             needsMapData={true}
             toolTipLabel={toolTipLabel}
             editCommand={fillOrAutoFit}
-            onExit={() => moorhenInstance.triggerMoleculeChanged(props.selectedMolecule.uniqueId, "refine")}
             {...props}
         />
     );

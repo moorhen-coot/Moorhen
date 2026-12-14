@@ -1,6 +1,7 @@
 import fetch from 'node-fetch'
 import { MoorhenMolecule } from "../../src/utils/MoorhenMolecule"
 import { MockMoorhenCommandCentre } from "../__mocks__/mockMoorhenCommandCentre"
+import { WorkerWrapper } from "../../src/InstanceManager/CommandCentre/WorkerWrapper"
 import { _MoorhenReduxStore as MoorhenReduxStore} from "../../src/store/MoorhenReduxStore"
 import { MockWebGL } from "../__mocks__/mockWebGL"
 import { parseAtomInfoLabel } from "../../src/utils/utils"
@@ -11,8 +12,8 @@ jest.setTimeout(60000)
 const fs = require('fs')
 const path = require('path')
 const {gzip, ungzip} = require('node-gzip');
-const createCootModule = require('../../public/MoorhenAssets/wasm/moorhen')
-const createGemmiModule = require('../../public/MoorhenAssets/wasm/gemmi')
+const { createCootModule } = require('../wasmModules.cjs')
+const { createGemmiModule } = require('../wasmModules.cjs')
 
 let cootModule;
 
@@ -24,8 +25,8 @@ let cootModule;
             },
             commandCentre: new MockMoorhenCommandCentre(),
             triggerMoleculeChanged: jest.fn()
-
         }
+        mockMoorhenInstance.workerCommand = new WorkerWrapper(mockMoorhenInstance.commandCentre)
 
 global.fetch = (url) => {
     if (url.includes(mockMoorhenInstance.paths.monomerLibraryPath)) {
@@ -248,6 +249,18 @@ describe("Testing MoorhenMolecule", () => {
         expect(molecule.ligands).toEqual([{"chainName": "B", "cid": "/1/B/1(LZA)", "modelName": "1", "resName": "LZA", "resNum": "1", "covalent": false}])
     })
 
+    test("addLigandOfType HOH adds a water without hydrogens", async () => {
+        const fileUrl_1 = path.join(__dirname, '..', 'test_data', '5a3h_no_ligand.pdb')
+        const molecule = new MoorhenMolecule(mockMoorhenInstance)
+        await molecule.loadToCootFromURL(fileUrl_1, 'mol-test')
+        const atom_count_1 = molecules_container.get_number_of_atoms(molecule.molNo)
+        const h_count_1 = molecules_container.get_number_of_hydrogen_atoms(molecule.molNo)
+
+        await molecule.addLigandOfType('HOH')
+        expect(molecules_container.get_number_of_atoms(molecule.molNo)).toBe(atom_count_1 + 1)
+        expect(molecules_container.get_number_of_hydrogen_atoms(molecule.molNo)).toBe(h_count_1)
+    })
+
     test("loadMissingMonomers", async () => {
         const fileUrl_1 = path.join(__dirname, '..', 'test_data', '5a3h.pdb')
         const molecule = new MoorhenMolecule(mockMoorhenInstance)
@@ -264,7 +277,7 @@ describe("Testing MoorhenMolecule", () => {
         const molecule = new MoorhenMolecule(mockMoorhenInstance)
         const f = jest.spyOn(molecule, 'updateAtoms')
         await molecule.loadToCootFromURL(fileUrl_1, 'mol-test')
-        molecule.setAtomsDirty(true)
+        molecule.markAtomsChanged()
         const gemmiAtoms = await molecule.gemmiAtomsForCid('//A/30-31/CA')
         expect(f).toHaveBeenCalled()
         expect(gemmiAtoms).toHaveLength(2)
@@ -277,7 +290,7 @@ describe("Testing MoorhenMolecule", () => {
         const molecule = new MoorhenMolecule(mockMoorhenInstance)
         const f = jest.spyOn(molecule, 'updateAtoms')
         await molecule.loadToCootFromURL(fileUrl_1, 'mol-test')
-        molecule.setAtomsDirty(true)
+        molecule.markAtomsChanged()
         const gemmiAtoms = await molecule.gemmiAtomsForCid('//A/30-31/CA')
         expect(f).toHaveBeenCalled()
         expect(gemmiAtoms).toHaveLength(2)
@@ -290,7 +303,7 @@ describe("Testing MoorhenMolecule", () => {
         const molecule = new MoorhenMolecule(mockMoorhenInstance)
         const f = jest.spyOn(molecule, 'updateAtoms')
         await molecule.loadToCootFromURL(fileUrl_1, 'mol-test')
-        molecule.setAtomsDirty(true)
+        molecule.markAtomsChanged()
         await molecule.hideCid("/*/A/29-30/*")
         const gemmiAtoms = await molecule.gemmiAtomsForCid('//A/30-31/CA', true)
         expect(f).toHaveBeenCalled()
@@ -318,7 +331,7 @@ describe("Testing MoorhenMolecule", () => {
         const molecule = new MoorhenMolecule(mockMoorhenInstance)
         const f = jest.spyOn(molecule, 'updateAtoms')
         await molecule.loadToCootFromURL(fileUrl_1, 'mol-test')
-        molecule.setAtomsDirty(true)
+        molecule.markAtomsChanged()
         await molecule.hideCid("/*/A/29-30/*")
         const gemmiAtoms = await molecule.gemmiAtomsForCid('//A/30-31/CA', true)
         expect(f).toHaveBeenCalled()
@@ -346,7 +359,7 @@ describe("Testing MoorhenMolecule", () => {
         const molecule = new MoorhenMolecule(mockMoorhenInstance)
         const f = jest.spyOn(molecule, 'updateAtoms')
         await molecule.loadToCootFromURL(fileUrl_1, 'mol-test')
-        molecule.setAtomsDirty(true)
+        molecule.markAtomsChanged()
         const gemmiAtoms = await molecule.gemmiAtomsForCid('//A/30-31/CA||//A/60-61/CA')
         expect(f).toHaveBeenCalled()
         expect(gemmiAtoms).toHaveLength(4)
@@ -359,7 +372,7 @@ describe("Testing MoorhenMolecule", () => {
         const molecule = new MoorhenMolecule(mockMoorhenInstance)
         const f = jest.spyOn(molecule, 'updateAtoms')
         await molecule.loadToCootFromURL(fileUrl_1, 'mol-test')
-        molecule.setAtomsDirty(true)
+        molecule.markAtomsChanged()
         await molecule.hideCid("/*/A/29-30/*")
         await molecule.hideCid("/*/A/59-60/*")
         const gemmiAtoms = await molecule.gemmiAtomsForCid('//A/30-31/CA||//A/60-61/CA', true)
@@ -408,7 +421,7 @@ describe("Testing MoorhenMolecule", () => {
         const molecule = new MoorhenMolecule(mockMoorhenInstance)
         const f = jest.spyOn(molecule, 'updateAtoms')
         await molecule.loadToCootFromURL(fileUrl_1, 'mol-test')
-        molecule.setAtomsDirty(true)
+        molecule.markAtomsChanged()
         const gemmiAtoms = await molecule.gemmiAtomsForCid('//A/30-31/CA||//B')
         expect(f).toHaveBeenCalled()
         expect(gemmiAtoms).toHaveLength(25)
@@ -445,7 +458,7 @@ describe("Testing MoorhenMolecule", () => {
         const fileUrl_1 = path.join(__dirname, '..', 'test_data', '5a3h.pdb')
         const molecule = new MoorhenMolecule(mockMoorhenInstance)
         await molecule.loadToCootFromURL(fileUrl_1, 'mol-test')
-        molecule.setAtomsDirty(true)
+        molecule.markAtomsChanged()
         await molecule.updateAtoms()
         const result = molecule.getNonSelectedCids("//A")
         expect(result).toEqual(["/1/B/"])
@@ -455,7 +468,7 @@ describe("Testing MoorhenMolecule", () => {
         const fileUrl_1 = path.join(__dirname, '..', 'test_data', '5a3h.pdb')
         const molecule = new MoorhenMolecule(mockMoorhenInstance)
         await molecule.loadToCootFromURL(fileUrl_1, 'mol-test')
-        molecule.setAtomsDirty(true)
+        molecule.markAtomsChanged()
         await molecule.updateAtoms()
         const result = molecule.getNonSelectedCids("//A||//B/1")
         expect(result).toEqual(["/1/B/2-2"])
@@ -466,7 +479,7 @@ describe("Testing MoorhenMolecule", () => {
 
         const molecule = new MoorhenMolecule(mockMoorhenInstance)
         await molecule.loadToCootFromURL(fileUrl_1, 'mol-test')
-        molecule.setAtomsDirty(true)
+        molecule.markAtomsChanged()
         await molecule.updateAtoms()
         const result = molecule.getNonSelectedCids("//A/4-100")
         expect(result).toEqual(["/1/A/101-303", "/1/A/901-1248", "/1/B/"])
@@ -477,7 +490,7 @@ describe("Testing MoorhenMolecule", () => {
 
         const molecule = new MoorhenMolecule(mockMoorhenInstance)
         await molecule.loadToCootFromURL(fileUrl_1, 'mol-test')
-        molecule.setAtomsDirty(true)
+        molecule.markAtomsChanged()
         await molecule.updateAtoms()
         const result = molecule.getNonSelectedCids("//B||//A/4-100||//A/103-303")
         expect(result).toEqual(["/1/A/101-102", "/1/A/901-1248"])
@@ -488,7 +501,7 @@ describe("Testing MoorhenMolecule", () => {
 
         const molecule = new MoorhenMolecule(mockMoorhenInstance)
         await molecule.loadToCootFromURL(fileUrl_1, 'mol-test')
-        molecule.setAtomsDirty(true)
+        molecule.markAtomsChanged()
         await molecule.updateAtoms()
         const result = molecule.getNonSelectedCids("//B/1")
         expect(result).toEqual(["/1/A/", "/1/B/2-2"])
@@ -656,7 +669,7 @@ describe("Testing MoorhenMolecule", () => {
         const result_cid = molecules_container.delete_using_cid(molecule.molNo, "//A", "LITERAL")
         expect(result_cid.first).toBe(1)
 
-        molecule.setAtomsDirty(true)
+        molecule.markAtomsChanged()
         await molecule.updateAtoms()
         expect(molecule.isLigand).toBeTruthy()
         const isLigand = molecule.checkIsLigand()
@@ -672,7 +685,7 @@ describe("Testing MoorhenMolecule", () => {
         const result_cid = molecules_container.delete_using_cid(molecule.molNo, "//A", "LITERAL")
         expect(result_cid.first).toBe(1)
 
-        molecule.setAtomsDirty(true)
+        molecule.markAtomsChanged()
         await molecule.updateAtoms()
         expect(molecule.isLigand).toBeTruthy()
         const isLigand = molecule.checkIsLigand()

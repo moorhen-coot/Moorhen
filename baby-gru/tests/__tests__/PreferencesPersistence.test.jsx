@@ -5,6 +5,7 @@ import { setMouseSensitivity } from "../../src/store/mouseSettings";
 import { setDoSSAO } from "../../src/store/sceneSettingsSlice";
 import { builtInSceneDefaults, saveSceneSettings } from "../../src/store/userScenesSlice";
 import { Preferences } from "../../src/InstanceManager/Preferences/MoorhenPreferences";
+import { DEFAULT_SHORTCUTS } from "../../src/InstanceManager/Preferences/DefaultShortcuts";
 
 const makeStore = () => createMoorhenStore();
 const makePreferences = (name) => new Preferences(name);
@@ -64,6 +65,32 @@ describe("initPreferencePersistence", () => {
         await waitMounted(store);
         await waitFor(() => expect(store.getState().mouseSettings.mouseSensitivity).toBe(0.8));
         await waitFor(async () => expect(await getStored(prefs, "mouseSensitivity")).toEqual({ version: 1, value: 0.8 }));
+        unsubscribe();
+    });
+
+    it("adds shortcuts that are new in the defaults to a stored shortcut set", async () => {
+        const prefs = makePreferences("pp-4b");
+        const { add_water, ...oldShortcuts } = DEFAULT_SHORTCUTS;
+        oldShortcuts.clear_labels = { ...oldShortcuts.clear_labels, keyPress: "x" };
+        await prefs.localStorageInstance.setItem("shortCuts", { version: 1, value: JSON.stringify(oldShortcuts) });
+        const { store, unsubscribe } = init(prefs);
+        await waitMounted(store);
+        const restored = JSON.parse(store.getState().shortcutSettings.shortCuts);
+        expect(restored.clear_labels.keyPress).toBe("x");
+        expect(restored.add_water).toEqual(add_water);
+        unsubscribe();
+    });
+
+    it("adds a new default shortcut unbound when the user has already used its key", async () => {
+        const prefs = makePreferences("pp-4c");
+        const { add_water, ...oldShortcuts } = DEFAULT_SHORTCUTS;
+        oldShortcuts.clear_labels = { ...oldShortcuts.clear_labels, keyPress: "w" };
+        await prefs.localStorageInstance.setItem("shortCuts", { version: 1, value: JSON.stringify(oldShortcuts) });
+        const { store, unsubscribe } = init(prefs);
+        await waitMounted(store);
+        const restored = JSON.parse(store.getState().shortcutSettings.shortCuts);
+        expect(restored.clear_labels.keyPress).toBe("w");
+        expect(restored.add_water).toEqual({ ...add_water, keyPress: "" });
         unsubscribe();
     });
 

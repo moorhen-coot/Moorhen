@@ -1,9 +1,9 @@
-import type { CootContactAtom } from "@/InstanceManager/CommandCentre/CootCommandWrapper";
+import type { CootContactAtom } from "@/InstanceManager/CommandCentre/WorkerWrapper";
 import type { LigandInfo, MoorhenMolecule } from "./MoorhenMolecule";
 
 /**
  * The contacts of a ligand with another molecule, from Coot's single-molecule analyses run on a
- * temporary merge of the two (moorhenInstance.cootCommand: make_merged_molecule, then
+ * temporary merge of the two (moorhenInstance.workerCommand: make_merged_molecule, then
  * get_h_bonds_between, get_salt_bridges, detect_xhpi_interactions and the FLEV SVG on the merged
  * molecule, then delete_merged_molecule). The merged molecule's chains are mapped back, so every atom is named in
  * its own molecule.
@@ -91,7 +91,7 @@ export const getLigandContacts = async (
     ligandInfo: LigandInfo | undefined = ligand.ligands?.[0]
 ): Promise<LigandContactsResult> => {
     if (!ligandInfo) throw new Error("No ligand found in this molecule");
-    const coot = ligand.moorhenInstance.cootCommand;
+    const coot = ligand.moorhenInstance.workerCommand;
     const ligandDicts = ligand.ligandDicts ?? {};
 
     // In its own molecule: no merge, the ligand is one of its residues
@@ -143,7 +143,7 @@ const analyse = async (
     ligandDicts: Record<string, string>,
     options: { xhpi?: boolean; flev?: boolean }
 ): Promise<LigandContactsResult> => {
-    const coot = ligand.moorhenInstance.cootCommand;
+    const coot = ligand.moorhenInstance.workerCommand;
     const { imol, ligandSelection, partnerSelection, isLigand, sourceChain } = target;
     const side = (atom: CootContactAtom): ContactSide => ({
         chainId: sourceChain(atom.chainId),

@@ -152,8 +152,7 @@ const STORE_SYNCS: StoreSync<unknown>[] = [
     sync({
         name: "map sampling rate",
         selector: state => state.mapContourSettings.defaultMapSamplingRate,
-        apply: (instance, rate) =>
-            instance.commandCentre?.cootCommand({ command: "set_map_sampling_rate", commandArgs: [rate], returnType: "status" }, false),
+        apply: (instance, rate) => instance.workerCommand?.set_map_sampling_rate(rate),
     }),
     sync({
         // Every surface on screen drawn again, smooth or M2T as the preference now says; hidden

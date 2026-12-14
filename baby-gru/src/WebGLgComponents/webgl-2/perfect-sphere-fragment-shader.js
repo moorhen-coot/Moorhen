@@ -288,14 +288,14 @@ ${anaglyph_colour_snippet}
           color *= edge;
       }
       color.a = vColor.a;
-      fragColor = mix(anaglyphColour(color), fogColour, fogFactor );
+      fragColor = fogMix(anaglyphColour(color), fogColour, fogFactor);
       //fragColor = vec4(occ,occ,occ, vColor.a);
 
       //if(doSSAO) fragColor = texture(SSAOMap, vec2(gl_FragCoord.x*xSSAOScaling,gl_FragCoord.y*ySSAOScaling) );
 
       if(clipCap){
         if(clipd<0.0){
-            fragColor = mix(anaglyphColour(vColor), fogColour, fogFactor );
+            fragColor = fogMix(anaglyphColour(vColor), fogColour, fogFactor);
         }
         // Discard only where the whole chord through the sphere is in front of the plane. The
         // cap is then the plane's whole cut through the sphere, meeting the lit surface exactly
@@ -311,6 +311,8 @@ ${anaglyph_colour_snippet}
 
       // Last, and after the clip cap's own assignment, so a capped sphere fades with the rest.
       fragColor.a *= alphaMultiplier;
+      // Last: with a see-through background, the fog fades the alpha (anaglyph-colour-snippet.js).
+      fragColor = fadeWithFog(fragColor, fogFactor);
     }
 `;
 

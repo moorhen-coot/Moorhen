@@ -7,7 +7,7 @@ import { setJobProgress, setLigandBatchLoading } from "@/store/generalStatesSlic
 import { setBusy } from "@/store/globalUISlice";
 import { MoorhenMolecule } from "./MoorhenMolecule";
 import { fetchMonomerDictionary } from "./monomerLibrary";
-import { flushDictionaryRecords, holdDictionaryRecords, readDictionary as readDictionaryIntoCoot } from "./dictionaries";
+import { findLoadedDictionary, flushDictionaryRecords, holdDictionaryRecords, readDictionary as readDictionaryIntoCoot } from "./dictionaries";
 import { flushMoleculeRecords, holdMoleculeRecords } from "./moleculeRecords";
 import { moleculeNameFromFileName } from "./utils";
 import { MoleculeRepresentation } from "./Representation/MoorhenMoleculeRepresentation";
@@ -171,7 +171,7 @@ export const batchLoadLigands = async (
     /** Run commands in one worker message, without journaling, reported as one job. */
     const runList = async (commands: cootCommandKwargs[]) => {
         if (commands.length === 0) return [];
-        const reply = (await commandCentre.cootCommandList(commands, false, true)) as WorkerResponse & {
+        const reply = (await instance.workerCommand.commandList(commands, false, true)) as WorkerResponse & {
             data: { resultList: { result: { status: string; result: any } }[] };
         };
         return reply.data.resultList;
@@ -200,12 +200,15 @@ export const batchLoadLigands = async (
     );
     const getDictionary = (compId: string): Promise<string | undefined> => {
         if (!dictionaries.has(compId)) {
+            // The instance's own dictionaries first (one read for some molecule only, which the batch
+            // does not have yet), then the monomer libraries; read for every molecule either way
+            const known = findLoadedDictionary(instance.store, compId);
             dictionaries.set(
                 compId,
-                fetchMonomerDictionary(compId, instance.paths.monomerLibraryPath)
+                (known ? Promise.resolve(known.content) : fetchMonomerDictionary(compId, instance.paths.monomerLibraryPath))
                     .then(async text => {
                         if (text) {
-                            await readDictionary(text);
+                            await (known ? readDictionaryIntoCoot(instance, text, null, known.source) : readDictionary(text));
                             newlyReadCompIds.add(compId);
                         }
                         return text;
@@ -279,11 +282,19 @@ export const batchLoadLigands = async (
             molecule.metadata = sourceMetadata(sources[index]);
             try {
                 await molecule.updateGemmiStructure(text);
-                molecule.atomsDirty = false;
+                molecule.markGemmiStructureCurrent();
             } catch {
                 fail(index, fileName, "could not be parsed as coordinates");
                 await discard([molecule]);
                 continue;
+            }
+            // The dictionaries a file saved by Moorhen carries, before Coot reads its coordinates. One that cannot
+            // be read is no reason to leave the ligand out: its coordinates are good, and it is then looked for
+            // like any other without a dictionary
+            try {
+                await molecule.readDictionariesOfFile();
+            } catch (err) {
+                console.warn(`The dictionaries in ${fileName} could not be read: its coordinates are read without them`, err);
             }
             items.push({ index, fileName, text, molecule, missingCompIds: [], ownDictionary: converted.get(index)?.dictionary || undefined });
         }

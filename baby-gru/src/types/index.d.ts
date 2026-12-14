@@ -11,7 +11,7 @@ declare global {
         _mathJaxLoading: boolean;
         CCP4Module: libcootApi.CCP4ModuleType;
         cootModule: libcootApi.CCP4ModuleType;
-        gemmiModule: any; //FIXME !!!
+        gemmiModule: import("./gemmi-standalone").GemmiModule;
         MathJax: any;
     }
     declare module "*.svg" {

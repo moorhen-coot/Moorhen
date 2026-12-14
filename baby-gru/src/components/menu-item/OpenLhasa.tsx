@@ -1,8 +1,9 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useRef, useState, useEffect } from "react";
 import { enqueueSnackbar } from "@/store";
-import { useCommandCentre, useMoorhenInstance, usePaths } from "../../InstanceManager";
+import { useMoorhenInstance, usePaths } from "../../InstanceManager";
 import { readDictionary } from "../../utils/dictionaries";
+import { CootCommandError } from "@/InstanceManager/CommandCentre/CootCommandError";
 import { addRdkitMoleculePickle } from "../../store/lhasaSlice";
 import { showModal } from "../../store/modalsSlice";
 import { moorhen } from "../../types/moorhen";
@@ -15,7 +16,6 @@ import { windowCootCCP4Loader } from "../../utils/windowCootCCP4Loader";
 
 export const OpenLhasa = () => {
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
-    const commandCentre = useCommandCentre();
     const moorhenInstance = useMoorhenInstance();
     const monomerLibraryPath = usePaths().monomerLibraryPath;
     const [selectedCoordMolNo, setSelectedCoordMolNo] = useState<number>(molecules[0]?.molNo ?? null);
@@ -52,29 +52,28 @@ export const OpenLhasa = () => {
 
     const fetchAndAddRdkitPickle = useCallback(
         async (resName: string, molNo: number, cid: string = null) => {
-            const result = (await commandCentre.current.cootCommand(
-                {
-                    returnType: "string",
-                    command: "get_rdkit_mol_pickle_base64",
-                    commandArgs: [resName, molNo],
-                },
-                false
-            )) as moorhen.WorkerResponse<string>;
-            if (result.data.result.result) {
+            let pickle: string | null = null;
+            try {
+                pickle = await moorhenInstance.workerCommand.get_rdkit_mol_pickle_base64(resName, molNo);
+            } catch (err) {
+                if (!(err instanceof CootCommandError)) throw err;
+                console.warn(err);
+            }
+            if (pickle) {
                 dispatch(
                     addRdkitMoleculePickle({
                         ligandName: resName,
                         cid: cid,
                         moleculeMolNo: molNo,
                         id: `${resName}_${molNo}`,
-                        pickle: result.data.result.result,
+                        pickle: pickle,
                     })
                 );
             } else {
                 dispatch(enqueueSnackbar({ message: "Error getting monomer. Missing dictionary?", variant: "warning" }));
             }
         },
-        [commandCentre]
+        [moorhenInstance]
     );
 
     const onCompleted = useCallback(async () => {

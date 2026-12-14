@@ -95,4 +95,38 @@ describe("MoorhenColourPicker", () => {
         const swatch = container.querySelector('[style*="border-radius: 8px"]') as HTMLElement;
         expect(swatch.style.opacity).toBe("0.5");
     });
+
+    describe("showOpacity", () => {
+        const render = (colour: [number, number, number, number]) =>
+            renderWithinInstance(
+                <MoorhenInstanceProvider menuSystem={mockMenuSystem}>
+                    <MoorhenColourPicker colour={colour} useAlpha showOpacity />
+                </MoorhenInstanceProvider>
+            );
+
+        test("the note sits beside the swatch, inside one element", () => {
+            const { container } = render([255, 0, 0, 0.53]);
+            const note = screen.getByText("(Opacity 0.53)");
+            const swatch = container.querySelector('[style*="border-radius: 8px"]') as HTMLElement;
+            // One item for whatever lays the picker out: an input grid gives it one cell.
+            expect(note.parentElement).toBe(container.querySelector(".moorhen__colour-picker-with-opacity"));
+            expect(note.parentElement.contains(swatch)).toBe(true);
+            expect(note).toHaveStyle({ visibility: "visible" });
+        });
+
+        test("opaque, the note keeps its place but is hidden, so nothing moves as the alpha reaches 1", () => {
+            render([255, 0, 0, 1]);
+            const note = screen.getByText("(Opacity 1.00)");
+            expect(note).toHaveStyle({ visibility: "hidden" });
+        });
+
+        test("off by default", () => {
+            renderWithinInstance(
+                <MoorhenInstanceProvider menuSystem={mockMenuSystem}>
+                    <MoorhenColourPicker colour={[255, 0, 0, 0.5]} useAlpha />
+                </MoorhenInstanceProvider>
+            );
+            expect(screen.queryByText(/Opacity/)).toBeNull();
+        });
+    });
 });

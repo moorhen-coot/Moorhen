@@ -140,8 +140,23 @@ export type Motion =
     | { kind: "hold" }
     /** Whole turns about an axis, ending where it began. */
     | { kind: "spin"; turns?: number; axis?: "x" | "y" | "z" }
-    /** Swing back and forth by `degrees` either side, completing a cycle every `periodSeconds`. */
-    | { kind: "rock"; degrees?: number; periodSeconds?: number; axis?: "x" | "y" | "z" };
+    /**
+     * Swing out by `degrees` one way, the same the other, and back - `cycles` times over the
+     * segment, however long the segment is.
+     *
+     * A whole number of swings, not a rate. It used to be a rate: a period in seconds, which meant
+     * the rock ended wherever its last part-swing had got to. Three seconds against a two second
+     * period is one and a half swings, and the only reason that landed back on the held view was
+     * that a half swing happens to end in the middle; two and a half seconds would have ended
+     * twenty degrees away from the keyframe, and the movie would have jumped there. Counting
+     * swings instead means a rock always finishes where it started, and nobody has to think about
+     * periods to get that.
+     *
+     * @param periodSeconds  the old rate, still read so that a movie written before this plays.
+     *                       Converted to the nearest whole number of swings, which is what it
+     *                       would have been if the author had been able to say so.
+     */
+    | { kind: "rock"; degrees?: number; cycles?: number; periodSeconds?: number; axis?: "x" | "y" | "z" };
 
 export interface Segment {
     seconds: number;
@@ -170,7 +185,66 @@ export interface MovieSample {
 }
 
 const SPIN_DEFAULTS = { turns: 1, axis: "y" as const };
-const ROCK_DEFAULTS = { degrees: 20, periodSeconds: 2, axis: "y" as const };
+const ROCK_DEFAULTS = { degrees: 20, cycles: 1, axis: "y" as const };
+
+/**
+ * How many whole swings a rock makes, from whatever the segment says.
+ *
+ * Whole, and at least one, because that is what makes a rock end on the held view: the sine is
+ * zero at every multiple of a full turn and nowhere else that matters. A fractional count would
+ * put the camera somewhere out on the swing when the next segment began, which is the jump this
+ * replaced.
+ */
+const rockCycles = (motion: { cycles?: number; periodSeconds?: number }, seconds: number): number => {
+    const asked = motion.cycles
+        // An older movie's rate, read as the number of swings it was trying to describe.
+        ?? (motion.periodSeconds && motion.periodSeconds > 0 ? seconds / motion.periodSeconds : undefined)
+        ?? ROCK_DEFAULTS.cycles;
+    return Number.isFinite(asked) ? Math.max(1, Math.round(asked)) : ROCK_DEFAULTS.cycles;
+};
+
+/**
+ * How much of a rock is spent getting into and out of the swing.
+ *
+ * An eighth at each end, so three quarters of it runs at an even rate. Small on purpose: this is
+ * the whole difference between a rock that sets off and one that dithers.
+ */
+const ROCK_RAMP = 0.125;
+
+/**
+ * A clock that starts and stops smoothly but runs evenly in between.
+ *
+ * `easeInOut` is wrong for a rock, and it took a movie to see why. It has no even stretch at all -
+ * it is slowest at both ends and fastest in the middle, always - so it does not merely soften the
+ * entry, it redistributes the whole segment. A rock's three legs should take a quarter, a half and
+ * a quarter of the time: twenty degrees out, forty across, twenty back, all at one speed. Eased
+ * that way they take about a third each, so the middle sweep has to cover twice the angle in the
+ * same time while the two outer legs crawl. Measured off an exported movie, the middle third of a
+ * rock carried twice the motion of the outer thirds and twice the peak speed. The crawl at the
+ * start is what reads as a wiggle before the swing gets going.
+ *
+ * So: ramp the rate up over the first `ramp` of the segment, hold it, ramp it down over the last.
+ * The ends still arrive at rest - the rate is zero there - and everything between them keeps the
+ * rhythm the motion is supposed to have. A spin has no rhythm to protect and keeps `easeInOut`.
+ *
+ * The returned value is a fraction of the way through the swing, not of the way through time, and
+ * it reaches exactly 1: the area under the rate profile is what divides out, so a rock still ends
+ * on a whole number of swings and therefore on its own keyframe.
+ */
+export const rampedClock = (u: number, ramp = ROCK_RAMP): number => {
+    const t = Math.min(1, Math.max(0, u));
+    const r = Math.min(0.5, Math.max(0, ramp));
+    // No ramp at all is an even rate throughout, which is the honest answer rather than a
+    // division by zero.
+    if (r === 0) return t;
+    // The area under one smoothstep ramp is half its width, so the whole profile covers 1 - r.
+    const total = 1 - r;
+    // Travelled during a ramp of width r, at distance x through it: the integral of smoothstep.
+    const ramped = (x: number) => r * (x * x * x - (x * x * x * x) / 2);
+    if (t <= r) return ramped(t / r) / total;
+    if (t >= 1 - r) return (total - ramped((1 - t) / r)) / total;
+    return (r / 2 + (t - r)) / total;
+};
 
 /** Catmull-Rom's exponent: 0 uniform, 0.5 centripetal, 1 chordal. */
 const CENTRIPETAL = 0.5;
@@ -417,11 +491,30 @@ export function sampleMovie(movie: Movie, seconds: number): MovieSample {
         }
 
         case "rock": {
-            const { degrees, periodSeconds, axis } = { ...ROCK_DEFAULTS, ...segment.motion };
+            const { degrees, axis } = { ...ROCK_DEFAULTS, ...segment.motion };
             // A sine rather than a triangle: it is already smooth at the turning points, which is
             // the whole character of a rock.
-            const cycles = periodSeconds > 0 ? (u * segment.seconds) / periodSeconds : 0;
-            return sampleOf(from, rotatedBy(from.quat, degrees * Math.sin(2 * Math.PI * cycles), axis));
+            //
+            // Counted over the segment rather than per second, so a swing fits the time it is
+            // given: out one way, out the other, and home - ending exactly on the held view
+            // whatever `seconds` is.
+            //
+            // AND ON A RAMPED CLOCK, WHICH IS WHAT STOPS THE JOLT
+            //
+            // Run at a constant rate, a sine is at its steepest exactly where it crosses zero -
+            // which is where a rock begins and ends. So the camera was thrown from rest into full
+            // swing speed at the first frame and stopped dead at the last, and both ends of every
+            // rock jolted. That is a property of the clock, not of the swing, which is why the
+            // answer is in the clock: see rampedClock, including why easeInOut is the wrong one.
+            //
+            // Zero at the ends is right because everything a rock can sit next to has also come to
+            // rest there. A rock breaks a run of moves, so the move before it eases to a stop and
+            // the move after eases away from one; a spin eases too, and a hold is still. If some
+            // later motion wants to hand over while moving, this is the line that has to learn
+            // about its neighbours - as the move segments already do through `runContaining`.
+            const cycles = rockCycles(segment.motion, segment.seconds);
+            const swing = degrees * Math.sin(2 * Math.PI * cycles * rampedClock(u));
+            return sampleOf(from, rotatedBy(from.quat, swing, axis));
         }
 
         case "move":

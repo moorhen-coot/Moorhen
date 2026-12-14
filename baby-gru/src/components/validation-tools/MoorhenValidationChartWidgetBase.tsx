@@ -1,7 +1,9 @@
 import { Chart, registerables } from "chart.js";
 import annotationPlugin from "chartjs-plugin-annotation";
 import { useSelector } from "react-redux";
-import { Fragment, forwardRef, useEffect, useRef, useState } from "react";
+import { Fragment, forwardRef, useEffect, useId, useRef, useState } from "react";
+import { LatestRun } from "../../InstanceManager/CommandCentre/LatestRun";
+import type { WorkerCommandOptions } from "../../InstanceManager/CommandCentre/WorkerQueue";
 import { usePersistentState } from "../../store/menusSlice";
 import { moorhen } from "../../types/moorhen";
 import { convertViewtoPx } from "../../utils/utils";
@@ -15,7 +17,11 @@ Chart.register(annotationPlugin);
 
 type ValidationChartProps = {
     filterMapFunction?: (arg0: moorhen.Map) => boolean;
-    fetchData: (arg0: number, arg1: number, arg2: string) => Promise<any>;
+    /**
+     * Pass `options` to the worker reads whose result is plotted: a newer fetch (selection changed) squashes them,
+     * and the older fetch then settles with the newer one's data, so plots are never drawn out of order.
+     */
+    fetchData: (arg0: number, arg1: number, arg2: string, options?: WorkerCommandOptions) => Promise<any>;
     /** The last argument is the chart's container element, for charts that size it to their data */
     getChart: (arg0: number, arg1: number, arg2: string, arg3: any, containerBody: HTMLDivElement | null) => any;
     extraControlForm?: React.JSX.Element;
@@ -43,6 +49,9 @@ export const MoorhenValidationChartWidgetBase = forwardRef<Chart, ValidationChar
     const containerBodyRef = useRef<null | HTMLDivElement>(null);
 
     const [plotData, setPlotData] = useState(null);
+    // Only the latest fetch is wanted: one LatestRun per widget instance
+    const instanceId = useId();
+    const [fetchRun] = useState(() => new LatestRun(`validation-chart:${instanceId}`));
 
     const [selectedModel, setSelectedModel] = usePersistentState<number | null>(chartId, "selectedModel", -99999, true);
     const [selectedMap, setSelectedMap] = usePersistentState<number | null>(chartId, "selectedMap", -99999, true);
@@ -91,8 +100,11 @@ export const MoorhenValidationChartWidgetBase = forwardRef<Chart, ValidationChar
     }, [maps.length]);
 
     const fetchData = async () => {
-        const newPlotData = await props.fetchData(selectedModel, selectedMap, enableChainSelect ? chainSelectRef.current.value : null);
-        setPlotData(newPlotData);
+        const selectedChainNow = enableChainSelect ? chainSelectRef.current.value : null;
+        await fetchRun.run(async options => {
+            const newPlotData = await props.fetchData(selectedModel, selectedMap, selectedChainNow, options);
+            setPlotData(newPlotData);
+        });
     };
 
     useEffect(() => {

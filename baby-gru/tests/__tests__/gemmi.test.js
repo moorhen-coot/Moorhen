@@ -5,7 +5,7 @@ const fs = require('fs')
 const path = require('path')
 const fetch = require('node-fetch')
 const {gzip, ungzip} = require('node-gzip');
-const createCootModule = require('../../public/MoorhenAssets/wasm/moorhen')
+const { createCootModule } = require('../wasmModules.cjs')
 
 let cootModule;
 let cleanUpVariables = []
@@ -66,12 +66,17 @@ describe("Testing gemmi", () => {
         const residue_seqId = residue.seqid
         expect(chains.size()).toBe(1)
         expect(chain.name).toBe('A')
-        expect(residues.size()).toBe(1)
+        // One residue per molecule of the asymmetric unit: the indium complex (128 atoms) and the
+        // toluene it crystallised with (C7 H8, 15 atoms)
+        expect(residues.size()).toBe(2)
         expect(residue_seqId.str()).toBe('1')
         const atoms = residue.atoms
-        expect(atoms.size()).toBe(143)
+        expect(atoms.size()).toBe(128)
+        const solvent = residues.get(1)
+        const solventAtoms = solvent.atoms
+        expect(solventAtoms.size()).toBe(15)
 
-        cleanUpVariables.push(st, model, chains, chain, residues, residue_seqId, residue, atoms)
+        cleanUpVariables.push(st, model, chains, chain, residues, residue_seqId, residue, atoms, solvent, solventAtoms)
 
     })
 
@@ -356,7 +361,7 @@ CORE DOMAIN AFTER LOSS OF THE CELLULOSE-BINDING DOMAIN(S).
         expect(chain.name).toBe('B')
 
         const ligands = chain.get_ligands_const()
-        expect(ligands.size()).toBe(2)
+        expect(Number(ligands.size())).toBe(2)
 
         const ligand = ligands.at(0)
         expect(ligand.name).toBe('G2F')
@@ -374,7 +379,7 @@ CORE DOMAIN AFTER LOSS OF THE CELLULOSE-BINDING DOMAIN(S).
         expect(chain.name).toBe('A')
 
         const waters = chain.get_waters_const()
-        expect(waters.size()).toBe(348)
+        expect(Number(waters.size())).toBe(348)
 
         const water = waters.at(0)
         expect(water.name).toBe('HOH')
@@ -463,7 +468,7 @@ CORE DOMAIN AFTER LOSS OF THE CELLULOSE-BINDING DOMAIN(S).
         expect(col_FP.label).toBe('FP')
         expect(col_FP.has_data()).toBeTruthy()
         expect(col_FP.size()).toBe(26363)
-        expect(col_FP.stride()).toBe(17)
+        expect(Number(col_FP.stride())).toBe(17)
 
         const col_FWT = columns.get(10)
         expect(col_FWT.label).toBe('FWT')
@@ -576,8 +581,8 @@ CORE DOMAIN AFTER LOSS OF THE CELLULOSE-BINDING DOMAIN(S).
         tags.push_back('_atom_site.label_atom_id')
         const table = block.find(tags)
         expect(table.ok()).toBeTruthy()
-        expect(table.length()).toBe(2765)
-        expect(table.width()).toBe(2)
+        expect(Number(table.length())).toBe(2765)
+        expect(Number(table.width())).toBe(2)
 
         cleanUpVariables.push(tags, doc)
     })
