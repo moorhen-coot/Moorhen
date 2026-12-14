@@ -815,10 +815,18 @@ export class MoorhenInstance extends StoreExtension {
              * A map is a CCP4/MRC map file (`format: "map"`), whatever it was read from: the map as Coot
              * holds it, not the reflection data of an MTZ.
              *
+             * Several molecules can be saved as one file, by giving their unique IDs in a list. They are merged
+             * for the file only: the molecules in Moorhen are left as they are, and nothing is added to the undo
+             * history. The file is the first molecule (its cell, space group and header) with the chains of the
+             * others, a chain whose name is taken being given a free one. As mmCIF it is written from the merged
+             * atoms, without what the files of the molecules said beside them, and with the dictionaries of all
+             * their ligands. A list of one molecule is that molecule, saved as above. Maps cannot be merged.
+             *
              * The format need not be given. Giving it says what is expected back, text or bytes, and the call
              * rejects if the object is not of that kind.
              *
-             * @param uniqueID - The unique ID of the molecule or map, as returned by `loadFiles`.
+             * @param uniqueID - The unique ID of the molecule or map, as returned by `loadFiles`, or a list of
+             * the unique IDs of molecules to save as one file.
              * @param options.format - `"mmcif"` (default for a molecule) or `"pdb"`; `"map"` for a map.
              * @returns A promise that resolves to the contents of the file, text for a molecule and bytes for a
              * map, and rejects if there is no such molecule or map, or if it cannot be saved in that format.
@@ -826,10 +834,24 @@ export class MoorhenInstance extends StoreExtension {
              * const mmcif = await instance.files.save(moleculeID, { format: "mmcif" });
              * await fetch(`${jobUrl}/model.mmcif`, { method: "PUT", body: mmcif });
              * const map = await instance.files.save(mapID, { format: "map" });
+             * const complex = await instance.files.save([proteinID, ligandID], { format: "pdb" });
              */
-            save: (async (uniqueID: string, options: { format?: SaveFormat } = {}): Promise<string | Uint8Array> => {
+            save: (async (uniqueID: string | string[], options: { format?: SaveFormat } = {}): Promise<string | Uint8Array> => {
                 return execWhenReady(async () => {
                     const { format } = options;
+                    if (Array.isArray(uniqueID)) {
+                        if (uniqueID.length === 0) throw new Error("No molecule to save");
+                        if (uniqueID.length > 1) {
+                            if (format === "map") throw new Error(`Molecules are saved as one file as "mmcif" or "pdb", not as "map"`);
+                            const molecules = uniqueID.map(id => {
+                                const molecule = moorhenInstance.getMolecule(id);
+                                if (!molecule) throw new Error(`No molecule with uniqueID ${id}: only molecules are saved as one file`);
+                                return molecule;
+                            });
+                            return MoorhenMolecule.writeMerged(molecules, format ?? "mmcif");
+                        }
+                        uniqueID = uniqueID[0];
+                    }
                     const molecule = moorhenInstance.getMolecule(uniqueID);
                     if (molecule) {
                         if (format === "pdb") return molecule.getAtoms("pdb");
@@ -844,9 +866,9 @@ export class MoorhenInstance extends StoreExtension {
                     throw new Error(`No molecule or map with uniqueID ${uniqueID}`);
                 });
             }) as {
-                (uniqueID: string, options: { format: "mmcif" | "pdb" }): Promise<string>;
+                (uniqueID: string | string[], options: { format: "mmcif" | "pdb" }): Promise<string>;
                 (uniqueID: string, options: { format: "map" }): Promise<Uint8Array>;
-                (uniqueID: string, options?: { format?: SaveFormat }): Promise<string | Uint8Array>;
+                (uniqueID: string | string[], options?: { format?: SaveFormat }): Promise<string | Uint8Array>;
             },
 
             /**

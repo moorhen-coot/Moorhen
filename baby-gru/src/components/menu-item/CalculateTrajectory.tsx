@@ -1,5 +1,5 @@
 import { useDispatch, useSelector } from "react-redux";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef } from "react";
 import { setShownControl } from "@/store/globalUISlice";
 import { RepresentationStyles } from "@/utils";
 import { moorhen } from "../../types/moorhen";
@@ -7,6 +7,7 @@ import { representationLabelMapping } from "../../utils/enums";
 import { MoorhenButton, MoorhenSelect } from "../inputs";
 import { MoorhenMoleculeSelect } from "../inputs";
 import { MoorhenStack } from "../interface-base";
+import { usePersistentState } from "@/hooks";
 
 const animationRepresentations = ["CBs", "CAs", "CRs", "gaussian", "MolecularSurface", "VdwSpheres"];
 
@@ -14,7 +15,7 @@ export const CalculateTrajectory = () => {
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
     const styleSelectRef = useRef<null | HTMLSelectElement>(null);
     const moleculeSelectRef = useRef<null | HTMLSelectElement>(null);
-    const [representationStyle, setRepresentationStyle] = useState<RepresentationStyles>("CBs");
+    const [representationStyle, setRepresentationStyle] = usePersistentState<RepresentationStyles>("calculate-trajectory", "representationStyle", "CBs");
 
     const dispatch = useDispatch();
 

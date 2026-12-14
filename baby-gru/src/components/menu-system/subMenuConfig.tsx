@@ -148,47 +148,6 @@ export const subMenuMap: SubMenuMap = {
                 type: "showModal",
                 modal: "query-seq",
             },
-                        {
-                id: "import-fsigf",
-                label: "Connect Molecule and Maps...",
-                type: "popover",
-                content: MenuItems.ConnectMoleculeToMaps,
-                keywords: ["refinement", "refine", "maps", "associate", "connect"],
-            },
-            {
-                type: "dispatch",
-                id: "screenshot-menu-item",
-                label: "Screenshot",
-                action: setShownControl({ name: "screenshot" }),
-            },
-            {
-                // "Record the screen" rather than "Record a video", because a movie is a video
-                // too: the two entries used to be told apart only by which synonym they chose,
-                // and they sat six items apart with the import block between them. This one
-                // captures what you do as you do it; the next builds a movie you did not perform.
-                id: "record-video",
-                label: "Record the screen...",
-                type: "dispatch",
-                action: setShownControl({ name: "videoRecorder" }),
-                // "video" is no longer in the label, so the search bar needs it back: someone
-                // looking for this will type the word they used to see.
-                keywords: ["video", "record", "screen", "capture", "webm"],
-            },
-            {
-                id: "movie",
-                label: "Movie editor...",
-                type: "showPanel",
-                panel: "movie",
-                keywords: ["movie", "video", "animation", "keyframe", "camera", "mp4", "export"],
-            },
-
-            // {
-            //     id: "auto-open-mtz",
-            //     label: "Auto open MTZ...",
-            //     type: "popover",
-            //     specialType: "upload",
-            //     content: MenuItems.AutoOpenMtz,
-            // },
             {
                 id: "import-submenu",
                 label: "Import...",
@@ -199,12 +158,20 @@ export const subMenuMap: SubMenuMap = {
                 // Its items are all uploads: hidden with them, rather than left as an empty submenu
                 specialType: "upload",
             },
-
             {
                 id: "load-tutorial-data",
                 label: "Load tutorial data...",
                 type: "popover",
                 content: MenuItems.LoadTutorialData,
+            },
+            { type: "separator" },
+            {
+                id: "save-file",
+                label: "Save file...",
+                type: "popover",
+                keywords: ["save", "download", "export", "write", "pdb", "mmcif", "cif", "mrc", "map", "merge"],
+                description: "Save a molecule, several molecules as one, or a map as a file",
+                content: MenuItems.SaveFile,
             },
             {
                 id: "export",
@@ -213,14 +180,6 @@ export const subMenuMap: SubMenuMap = {
                 content: MenuItems.ExportMenuItem,
                 keywords: ["gltf", "obj", "3mf", "export"],
             },
-                        {
-                id: "associate-reflections-to-map",
-                label: "Associate reflections to map...",
-                type: "popover",
-                specialType: "upload",
-                content: MenuItems.AssociateReflectionsToMap,
-            },
-
             { type: "separator" },
             {
                 id: "delete-everything",
@@ -228,6 +187,13 @@ export const subMenuMap: SubMenuMap = {
                 type: "popover",
                 content: MenuItems.DeleteEverything,
             },
+            // {
+            //     id: "auto-open-mtz",
+            //     label: "Auto open MTZ...",
+            //     type: "popover",
+            //     specialType: "upload",
+            //     content: MenuItems.AutoOpenMtz,
+            // },
             /*
             {
                 id: "load-NOE",
@@ -240,62 +206,17 @@ export const subMenuMap: SubMenuMap = {
             */
         ],
     },
-    calculate: {
-        label: "Calculate",
+    // Took the Calculate menu's place: what refines a model, and what refinement needs set up
+    refine: {
+        label: "Refine",
         items: [
             {
-                id: "add-waters",
-                label: "Add Water...",
+                id: "step-refinement",
+                label: "Step refinement...",
                 type: "popover",
-                keywords: ["water"],
-                description: "automatically add water in the map",
-                content: MenuItems.AddWaters,
-            },
-            {
-                id: "superpose",
-                label: "Superpose structures...",
-                type: "showModal",
-                modal: "superpose",
-            },
-            {
-                id: "multiply-bfactor",
-                label: "Multiply molecule B-factors...",
-                type: "popover",
-                keywords: ["B-factors", "B factors", "Multiply"],
-                description: "Multiply all B-factors by a set amount",
-                content: MenuItems.MultiplyBfactor,
-            },
-            {
-                id: "shift-field-bfactor",
-                label: "Shift field B-factor refinement...",
-                type: "popover",
-                keywords: ["B-factors", "B factors", "refinement"],
-                description: "Use Shift Field to refine B factors",
-                content: MenuItems.ShiftFieldBFactor,
-            },
-            {
-                id: "calculate-trajectory",
-                label: "Animate multi-model trajectory...",
-                type: "popover",
-                keywords: ["animate", "trajectory"],
-                description: "",
-                content: MenuItems.CalculateTrajectory,
-            },
-            {
-                id: "self-restraints",
-                label: "Generate self-restraints...",
-                type: "popover",
-                keywords: ["restraints", "self", "generate"],
-                description: "",
-                content: MenuItems.SelfRestraints,
-            },
-            {
-                id: "clear-self-restraints",
-                label: "Clear self-restraints...",
-                type: "popover",
-                keywords: ["animate", "trajectory"],
-                description: "",
-                content: MenuItems.ClearSelfRestraints,
+                keywords: ["step", "refinement"],
+                description: "Perform stepwise refinement",
+                content: MenuItems.StepRefinement,
             },
             {
                 id: "jiggle-fit",
@@ -314,26 +235,50 @@ export const subMenuMap: SubMenuMap = {
                 content: MenuItems.MinimizeEnergy,
             },
             {
-                id: "slice-n-dice",
-                label: "Slice-n-Dice...",
-                type: "showModal",
-                modal: "slice-n-dice",
-            },
-            {
-                id: "load-script",
-                label: "Load and execute script...",
+                id: "shift-field-bfactor",
+                label: "Shift field B-factor refinement...",
                 type: "popover",
-                keywords: ["script"],
+                keywords: ["B-factors", "B factors", "refinement"],
+                description: "Use Shift Field to refine B factors",
+                content: MenuItems.ShiftFieldBFactor,
+            },
+            { type: "separator" },
+            {
+                id: "self-restraints",
+                label: "Generate self-restraints...",
+                type: "popover",
+                keywords: ["restraints", "self", "generate"],
                 description: "",
-                content: MenuItems.LoadScript,
-                specialType: "script",
+                content: MenuItems.SelfRestraints,
             },
             {
-                id: "interactive-scripting",
-                label: "Interactive scripting...",
-                type: "showModal",
-                modal: "scripting",
-                specialType: "script",
+                id: "clear-self-restraints",
+                label: "Clear self-restraints...",
+                type: "popover",
+                keywords: ["restraints", "self", "clear"],
+                description: "",
+                content: MenuItems.ClearSelfRestraints,
+            },
+            { type: "separator" },
+            {
+                id: "import-fsigf",
+                label: "Connect Molecule and Maps...",
+                type: "popover",
+                content: MenuItems.ConnectMoleculeToMaps,
+                keywords: ["refinement", "refine", "maps", "associate", "connect"],
+            },
+            {
+                id: "associate-reflections-to-map",
+                label: "Associate reflections to map...",
+                type: "popover",
+                specialType: "upload",
+                content: MenuItems.AssociateReflectionsToMap,
+            },
+            {
+                id: "refinement-settings",
+                label: "Refinement settings...",
+                type: "popover",
+                content: MenuItems.RefinementSettings,
             },
         ],
     },
@@ -349,6 +294,14 @@ export const subMenuMap: SubMenuMap = {
                 content: MenuItems.AddSimple,
             },
             {
+                id: "add-waters",
+                label: "Add Water...",
+                type: "popover",
+                keywords: ["water"],
+                description: "automatically add water in the map",
+                content: MenuItems.AddWaters,
+            },
+            {
                 id: "add-remove-hydrogen",
                 label: "Add/Remove hydrogen atoms...",
                 type: "popover",
@@ -356,6 +309,13 @@ export const subMenuMap: SubMenuMap = {
                 description: "Add or remove hydrogen atoms",
                 content: MenuItems.AddRemoveHydrogenAtoms,
             },
+            {
+                id: "fill-partial-residues",
+                label: "Fill partial residues...",
+                type: "showModal",
+                modal: "fill-partial-residues",
+            },
+            { type: "separator" },
             {
                 id: "merge-molecules",
                 label: "Merge molecules...",
@@ -365,12 +325,32 @@ export const subMenuMap: SubMenuMap = {
                 content: MenuItems.MergeMolecules,
             },
             {
+                id: "split-models",
+                label: "Split models...",
+                type: "popover",
+                keywords: ["split", "models"],
+                description: "Split multi-model structure",
+                content: MenuItems.SplitModels,
+            },
+            {
+                id: "slice-n-dice",
+                label: "Slice-n-Dice...",
+                type: "showModal",
+                modal: "slice-n-dice",
+            },
+            {
                 id: "move-molecule",
                 label: "Move molecule here...",
                 type: "popover",
                 keywords: ["move", "translate"],
                 description: "Move molecule to current position",
                 content: MenuItems.MoveMoleculeHere,
+            },
+            {
+                id: "superpose",
+                label: "Superpose structures...",
+                type: "showModal",
+                modal: "superpose",
             },
             {
                 id: "change-chain-id",
@@ -388,30 +368,7 @@ export const subMenuMap: SubMenuMap = {
                 description: "Set atom occupancy",
                 content: MenuItems.SetOccupancy,
             },
-            {
-                id: "step-refinement",
-                label: "Step refinement...",
-                type: "popover",
-                keywords: ["step", "refinement"],
-                description: "Perform stepwise refinement",
-                content: MenuItems.StepRefinement,
-            },
-            {
-                id: "split-models",
-                label: "Split models...",
-                type: "popover",
-                keywords: ["split", "models"],
-                description: "Split multi-model structure",
-                content: MenuItems.SplitModels,
-            },
-            {
-                id: "delete-cid",
-                label: "Delete using CID...",
-                type: "popover",
-                keywords: ["delete", "remove", "cid"],
-                description: "Delete atoms using CID selection",
-                content: MenuItems.DeleteUsingCid,
-            },
+            { type: "separator" },
             {
                 id: "create-selection",
                 label: "Create selection...",
@@ -429,12 +386,12 @@ export const subMenuMap: SubMenuMap = {
                 content: MenuItems.CopyFragmentUsingCid,
             },
             {
-                id: "goto",
-                label: "Go to CID...",
+                id: "delete-cid",
+                label: "Delete using CID...",
                 type: "popover",
-                keywords: ["goto", "navigate", "cid"],
-                description: "Navigate to CID location",
-                content: MenuItems.GoTo,
+                keywords: ["delete", "remove", "cid"],
+                description: "Delete atoms using CID selection",
+                content: MenuItems.DeleteUsingCid,
             },
             {
                 id: "covalent-link",
@@ -448,12 +405,7 @@ export const subMenuMap: SubMenuMap = {
     validation: {
         label: "Validation",
         items: [
-            {
-                id: "diff-map-peaks",
-                label: "Difference map peaks...",
-                type: "showModal",
-                modal: "diff-map-peaks",
-            },
+            // The model's geometry
             {
                 id: "rama-plot",
                 label: "Ramachandran plot...",
@@ -461,34 +413,24 @@ export const subMenuMap: SubMenuMap = {
                 modal: "rama-plot",
             },
             {
-                id: "validation-plot",
-                label: "Validation plot...",
+                id: "water-validation",
+                label: "Water validation...",
                 type: "showModal",
-                modal: "validation-plot",
+                modal: "water-validation",
             },
+            { type: "separator" },
+            // The model against the map
             {
-                id: "lig-validation",
-                label: "Ligand validation...",
+                id: "diff-map-peaks",
+                label: "Difference map peaks...",
                 type: "showModal",
-                modal: "lig-validation",
-            },
-            {
-                id: "carb-validation",
-                label: "Carbohydrate validation...",
-                type: "showModal",
-                modal: "carb-validation",
+                modal: "diff-map-peaks",
             },
             {
                 id: "pepflips",
                 label: "Peptide flips using difference map...",
                 type: "showModal",
                 modal: "pepflips",
-            },
-            {
-                id: "fill-partial-residues",
-                label: "Fill partial residues...",
-                type: "showModal",
-                modal: "fill-partial-residues",
             },
             {
                 id: "unmodelled-blobs",
@@ -504,16 +446,18 @@ export const subMenuMap: SubMenuMap = {
             },
             {
                 id: "qscore",
-                label: "Calculate Q-Score",
+                label: "Calculate Q-Score...",
                 type: "showModal",
                 modal: "qscore",
             },
             {
-                id: "water-validation",
-                label: "Water validation...",
+                id: "fourier-shell-correlation",
+                label: "Fourier shell correlation...",
                 type: "showModal",
-                modal: "water-validation",
+                modal: "fourier-shell-correlation",
             },
+            { type: "separator" },
+            // Predictions and results from other programs
             {
                 id: "pae-plot",
                 label: "Alphafold PAE Plot...",
@@ -531,12 +475,6 @@ export const subMenuMap: SubMenuMap = {
                 label: "Interesting bits JSON validation...",
                 type: "showModal",
                 modal: "json-validation",
-            },
-            {
-                id: "fourier-shell-correlation",
-                label: "Fourier shell correlation...",
-                type: "showModal",
-                modal: "fourier-shell-correlation",
             },
         ],
     },
@@ -581,18 +519,11 @@ export const subMenuMap: SubMenuMap = {
                 type: "showModal",
                 modal: "colour-map-by-map",
             },
-            {
-                id: "dedust-map",
-                label: "De-dust map...",
-                type: "popover",
-                keywords: ["dedust", "dust", "map", "clean"],
-                description: "Remove dust from map",
-                content: MenuItems.DedustMap,
-            },
         ],
     },
+    // Shown as Draw; the key stays "view" for the hosts that add items to it by key
     view: {
-        label: "View",
+        label: "Draw",
         items: [
             {
                 id: "scene-preset",
@@ -616,14 +547,7 @@ export const subMenuMap: SubMenuMap = {
                 description: "Other scene settings",
                 menu: "other-scene-settings",
             },
-            {
-                id: "layout-settings",
-                label: "Layout settings...",
-                type: "popover",
-                keywords: ["layout", "settings"],
-                description: "Layout settings",
-                content: MenuItems.LayoutSettings,
-            },
+            { type: "separator" },
             {
                 id: "vectors",
                 label: "Vectors...",
@@ -648,12 +572,56 @@ export const subMenuMap: SubMenuMap = {
                 type: "showPanel",
                 panel: "annotations",
             },
+            { type: "separator" },
+            {
+                id: "goto",
+                label: "Go to CID...",
+                type: "popover",
+                keywords: ["goto", "navigate", "cid"],
+                description: "Navigate to CID location",
+                content: MenuItems.GoTo,
+            },
+            {
+                id: "calculate-trajectory",
+                label: "Animate multi-model trajectory...",
+                type: "popover",
+                keywords: ["animate", "trajectory"],
+                description: "",
+                content: MenuItems.CalculateTrajectory,
+            },
+            { type: "separator" },
+            {
+                type: "dispatch",
+                id: "screenshot-menu-item",
+                label: "Screenshot",
+                action: setShownControl({ name: "screenshot" }),
+            },
+            {
+                // "Record the screen" rather than "Record a video", because a movie is a video
+                // too: the two entries used to be told apart only by which synonym they chose,
+                // and they sat six items apart with the import block between them. This one
+                // captures what you do as you do it; the next builds a movie you did not perform.
+                id: "record-video",
+                label: "Record the screen...",
+                type: "dispatch",
+                action: setShownControl({ name: "videoRecorder" }),
+                // "video" is no longer in the label, so the search bar needs it back: someone
+                // looking for this will type the word they used to see.
+                keywords: ["video", "record", "screen", "capture", "webm"],
+            },
+            {
+                id: "movie",
+                label: "Movie editor...",
+                type: "showPanel",
+                panel: "movie",
+                keywords: ["movie", "video", "animation", "keyframe", "camera", "mp4", "export"],
+            },
         ],
     },
     ligand: {
         label: "Ligand",
         items: [
-                        {
+            {
                 id: "find-ligand",
                 label: "Fit ligand...",
                 type: "showModal",
@@ -691,7 +659,6 @@ export const subMenuMap: SubMenuMap = {
                 description: "Open ligand builder",
                 content: MenuItems.OpenLhasa,
             },
-
         ],
     },
     preferences: {
@@ -739,9 +706,7 @@ export const subMenuMap: SubMenuMap = {
                 action: setDevMode,
                 selector: (state: RootState) => state.generalStates.devMode,
             },
-            {
-                type: "separator",
-            },
+            { type: "separator" },
             {
                 id: "mouse-sensitivity",
                 label: "Mouse sensitivity...",
@@ -773,16 +738,18 @@ export const subMenuMap: SubMenuMap = {
                 content: MenuItems.ViewLayoutPreferences,
             },
             {
+                id: "layout-settings",
+                label: "Layout settings...",
+                type: "popover",
+                keywords: ["layout", "settings"],
+                description: "Layout settings",
+                content: MenuItems.LayoutSettings,
+            },
+            {
                 id: "map-contour",
                 label: "Map contour settings...",
                 type: "popover",
                 content: MenuItems.MapContourSettings,
-            },
-            {
-                id: "refinement-settings",
-                label: "Refinement settings...",
-                type: "popover",
-                content: MenuItems.RefinementSettings,
             },
             {
                 id: "configure-shortcuts",

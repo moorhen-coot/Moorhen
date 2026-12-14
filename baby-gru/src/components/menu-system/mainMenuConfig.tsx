@@ -12,6 +12,7 @@ export type MainMenuEntrySubMenu = {
     label: string;
     ariaLabel?: string;
     menu: string;
+    /** @deprecated Ignored: an open menu is placed by measuring the button that opened it */
     align?: number;
 } & Icon;
 
@@ -36,6 +37,7 @@ export type MainMenuEntryJSX = {
     ariaLabel?: string;
     component: React.JSX.Element;
     props?: {};
+    /** @deprecated Ignored: an open menu is placed by measuring the button that opened it */
     align?: number;
 } & Icon;
 
@@ -60,7 +62,6 @@ export const MainMenu: MainMenuMap = {
         ariaLabel: "File Menu",
         icon: `MatSymFileOpen`,
         menu: "file",
-        align: -2,
     },
     2: {
         type: "sub-menu",
@@ -68,69 +69,63 @@ export const MainMenu: MainMenuMap = {
         ariaLabel: "Edit Menu",
         icon: `MatSymEdit`,
         menu: "edit",
-        align: 2,
     },
-    // The changes made to the molecules' atoms, to undo and redo (InstanceManager/StructureHistory.ts)
     3: {
-        type: "jsx",
-        label: "History",
-        ariaLabel: "History Menu",
-        icon: `MatSymHistory`,
-        component: <MoorhenStructureHistoryMenu />,
-        align: 3,
+        type: "sub-menu",
+        ariaLabel: "Refine Menu",
+        label: "Refine",
+        icon: `MatSymTune`,
+        menu: "refine",
     },
     4: {
         type: "sub-menu",
-        ariaLabel: "Calculate Menu",
-        label: "Calculate",
-        icon: `MatSymCalculate`,
-        menu: "calculate",
-        align: 3,
-    },
-    5: {
-        type: "sub-menu",
-        ariaLabel: "View Menu",
-        label: "View",
+        ariaLabel: "Draw Menu",
+        label: "Draw",
         icon: `MatSymVisibility`,
         menu: "view",
-        align: 6,
     },
-    6: {
+    5: {
         type: "sub-menu",
         ariaLabel: "Validation Menu",
         label: "Validation",
         icon: `MatSymFactCheck`,
         menu: "validation",
-        align: 3,
     },
     // The ligand menu's items are at the top of the Ligands panel (and still in the "ligand" submenu)
-    7: {
+    6: {
         type: "panel",
         label: "Ligands",
         ariaLabel: "Open Ligands Panel",
         icon: `ligand`,
         panel: "ligands",
     },
-    8: {
+    7: {
         type: "panel",
         label: "Models",
         ariaLabel: "Open Models Panel",
         icon: `menuModels`,
         panel: "models",
     },
-    9: {
+    8: {
         type: "panel",
         label: "Maps",
         ariaLabel: "Open Maps Panel",
         icon: `menuMaps`,
         panel: "maps",
     },
-    10: {
+    9: {
         type: "sub-menu",
         label: "Map Tools",
         icon: `MatSymConstruction`,
         menu: "map-tools",
-        align: 12,
+    },
+    // The changes made to the molecules' atoms, to undo and redo (InstanceManager/StructureHistory.ts)
+    10: {
+        type: "jsx",
+        label: "History",
+        ariaLabel: "History Menu",
+        icon: `MatSymHistory`,
+        component: <MoorhenStructureHistoryMenu />,
     },
     11: {
         type: "sub-menu",
@@ -138,7 +133,6 @@ export const MainMenu: MainMenuMap = {
         label: "Preferences",
         icon: `MatSymSettings`,
         menu: "preferences",
-        align: -2,
     },
     12: {
         type: "sub-menu",
@@ -146,7 +140,6 @@ export const MainMenu: MainMenuMap = {
         label: "Help",
         icon: `MatSymHelp`,
         menu: "help",
-        align: 17,
     },
     13: {
         type: "jsx",
@@ -154,6 +147,5 @@ export const MainMenu: MainMenuMap = {
         ariaLabel: "Developer Tools Menu",
         icon: `MatSymExperiment`,
         component: <MoorhenDevMenu />,
-        align: 1,
     },
 } as const;

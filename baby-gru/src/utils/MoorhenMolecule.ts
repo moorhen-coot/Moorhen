@@ -62,6 +62,7 @@ import {
     readGemmiStructure,
     restrictCidToAltConf,
 } from "./utils";
+import { mergeGemmiStructures } from "./mergeStructures";
 
 export type ResidueInfo = {
     resCode: string;
@@ -1720,6 +1721,41 @@ export class MoorhenMolecule {
             return window.gemmiModule.write_structure(this.gemmiStructure, document, changed, "Moorhen", moorhenVersion, dictionaries);
         } finally {
             dictionaries.delete();
+        }
+    }
+
+    /**
+     * Several molecules as one file, without merging them in Moorhen: the molecules are left as they are, and
+     * the merge is made in gemmi from their structures ({@link mergeGemmiStructures}), not in Coot.
+     *
+     * The file is the first molecule (cell, space group, header) with the chains of the others, renamed where
+     * their names are taken. As mmCIF it is written by gemmi from the merged structure, not from the document any
+     * of them was read from, and the dictionaries of all their residue types follow; as PDB it is the atoms.
+     * @param molecules - The molecules, the first being the one the others are added to
+     * @param format - "mmcif" or "pdb"
+     * @param options.dictionaries - false for the structure alone (mmCIF)
+     */
+    static async writeMerged(molecules: MoorhenMolecule[], format: "mmcif" | "pdb", options: { dictionaries?: boolean } = {}): Promise<string> {
+        if (molecules.length === 0) throw new Error("No molecule to write");
+        for (const molecule of molecules) {
+            if (molecule.gemmiStructureStale && typeof molecule.molNo === "number" && molecule.molNo >= 0) await molecule.updateAtoms();
+            if (!molecule.gemmiStructure || molecule.gemmiStructure.isDeleted()) {
+                throw new Error(`Molecule ${molecule.name} has no structure to write`);
+            }
+        }
+        const merged = mergeGemmiStructures(molecules.map(molecule => molecule.gemmiStructure));
+        const dictionaries = new window.gemmiModule.VectorString();
+        try {
+            if (format === "pdb") return window.gemmiModule.get_pdb_string_from_gemmi_struct(merged);
+            if (options.dictionaries !== false) {
+                // The writer takes the first of each type: the first molecule's own come first
+                const texts = new Set(molecules.flatMap(molecule => molecule.dictionariesToWrite()));
+                texts.forEach(text => dictionaries.push_back(text));
+            }
+            return window.gemmiModule.write_structure(merged, null, true, "Moorhen", moorhenVersion, dictionaries);
+        } finally {
+            dictionaries.delete();
+            merged.delete();
         }
     }
 

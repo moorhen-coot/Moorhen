@@ -41,9 +41,10 @@ const renderMenu = (steps: StructureHistoryStep[]) => {
 
 afterEach(() => jest.restoreAllMocks());
 
-test("the main menu has a History entry, after Edit", () => {
+test("the main menu has a History entry, just above Preferences", () => {
     const labels = Object.values(new MoorhenMenuSystem().mainMenuMap).map(entry => entry.label);
-    expect(labels.slice(0, 4)).toEqual(["File", "Edit", "History", "Calculate"]);
+    expect(labels.slice(0, 3)).toEqual(["File", "Edit", "Refine"]);
+    expect(labels.indexOf("History")).toBe(labels.indexOf("Preferences") - 1);
 });
 
 test("with no change made, there is nothing to undo or redo", () => {

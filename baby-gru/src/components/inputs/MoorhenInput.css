@@ -96,6 +96,13 @@
     padding: 0;
 }
 
+/* A select and a text input take the browser's own font unless told otherwise (13.33px, system
+   family): they inherit here, to read the same as the Open Files row above and the Fetch button */
+.moorhen__input-fetch-online-select,
+.moorhen__input-fetch-online-text-input {
+    font: inherit;
+}
+
 .moorhen__input-fetch-online-text-input {
     width: 100%;
     border: none;

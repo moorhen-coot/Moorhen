@@ -1,17 +1,18 @@
 import { useDispatch, useSelector } from "react-redux";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { enqueueSnackbar } from "@/store";
 import { moorhen } from "../../types/moorhen";
 import { cidToSpec } from "../../utils/utils";
 import { MoorhenButton, MoorhenTextInput } from "../inputs";
 import { MoorhenMoleculeSelect } from "../inputs";
 import { MoorhenStack } from "../interface-base";
+import { usePersistentState } from "@/hooks";
 
 export const GoTo = () => {
     const cidRef = useRef<HTMLInputElement>(null!);
     const moleculeSelectRef = useRef<null | HTMLSelectElement>(null);
 
-    const [cid, setCid] = useState<string>("");
+    const [cid, setCid] = usePersistentState<string>("goto", "cid", "");
 
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
     const dispatch = useDispatch();

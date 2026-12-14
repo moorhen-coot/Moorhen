@@ -12,6 +12,7 @@ import { MoorhenStack } from "@/components/interface-base";
 import { addGeneralRepresentation, triggerUpdate } from "@/store";
 import { moorhen } from "@/types/moorhen";
 import { MoleculeRepresentation } from "@/utils/Representation/MoorhenMoleculeRepresentation";
+import { usePersistentState } from "@/hooks";
 
 export const SelfRestraints = () => {
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
@@ -22,10 +23,10 @@ export const SelfRestraints = () => {
     const chainSelectRef = useRef<HTMLSelectElement | null>(null);
     const cidSelectRef = useRef<HTMLInputElement | null>(null);
 
-    const [selectedMode, setSelectedMode] = useState<string>("Molecule");
+    const [selectedMode, setSelectedMode] = usePersistentState<string>("self-restraints", "selectedMode", "Molecule");
     const [selectedMolNo, setSelectedMolNo] = useState<null | number>(null);
     const [selectedChain, setSelectedChain] = useState<string>("");
-    const [maxDist, setMaxDist] = useState<number>(4.5);
+    const [maxDist, setMaxDist] = usePersistentState<number>("self-restraints", "maxDist", 4.5);
     const [cid, setCid] = useState<string>("");
 
     const dispatch = useDispatch();
@@ -100,7 +101,7 @@ export const SelfRestraints = () => {
                 <MoorhenSelect
                     label="Selection"
                     ref={modeTypeSelectRef}
-                    defaultValue={"Molecule"}
+                    defaultValue={selectedMode}
                     onChange={evt => setSelectedMode(evt.target.value)}
                 >
                     {modes.map(type => {
