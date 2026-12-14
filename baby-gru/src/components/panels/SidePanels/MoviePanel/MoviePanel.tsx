@@ -53,7 +53,7 @@ import { MoorhenStack } from "@/components/interface-base";
 import { MoorhenButton, MoorhenCheckList, MoorhenPopoverButton, MoorhenSelect, MoorhenTextInput } from "@/components/inputs";
 import { MoorhenNumberInput } from "@/components/inputs";
 import { RootState } from "@/store";
-import { MOVIE_SCENE_ID } from "@/store/userScenesSlice";
+import { MOVIE_SCENE_ID, MOVIE_SCENE_NAME } from "@/store/userScenesSlice";
 import {
     clearTrailingMotion, duplicateKeyframe, movieList, removeKeyframe, reorderKeyframe, setMovieName,
     updateKeyframe, updateMovieOutput, updateSegment,
@@ -488,13 +488,13 @@ export const MoviePanel = () => {
                 <MoorhenStack direction="row" align="center" gap="0.25rem" flex={0}>
                     <div style={{ flex: 1, fontSize: "0.95rem" }}>
                         {keyframes.length > 0
-                            ? `Scene: ${movieScene?.name ?? "the movie's"}, built from the keyframes' snapshots`
-                            : "Scene: created with the first keyframe"}
+                            ? `Scene: ${MOVIE_SCENE_NAME}, built from the keyframes`
+                            : `Scene: ${MOVIE_SCENE_NAME}`}
                     </div>
                     <MoorhenButton
-                        onClick={() => void movie.showKeyframe(selected ?? 0)}
-                        disabled={keyframes.length === 0 || (!!movieScene && selectedScene === movieScene.id) || busy || playing}
-                        tooltip="Show the movie's scene, at the selected keyframe"
+                        onClick={() => void movie.goToStage()}
+                        disabled={(!!movieScene && selectedScene === movieScene.id) || busy || playing}
+                        tooltip="Show the movie stage, at the selected keyframe"
                     >
                         Go to scene
                     </MoorhenButton>

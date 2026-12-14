@@ -9,11 +9,12 @@ import {
     setMovieBusy,
     setMoviePlaying,
     setMovieStatus,
+    setShownSidePanel,
     updateKeyframe,
 } from "../store";
 import type { RootState } from "../store";
 import { centreOfObject, extentOfObject } from "../store/threeDObjectsSlice";
-import { MOVIE_SCENE_ID } from "../store/userScenesSlice";
+import { MOVIE_SCENE_ID, MOVIE_SCENE_NAME } from "../store/userScenesSlice";
 import { rebuildsSettled } from "../utils/bufferRebuilds";
 import { SNAPSHOT_KEYFRAME_PAUSE, keyframePause, withPause } from "../utils/cameraPath";
 import type { Keyframe, Movie, MovieSample, Vec3 } from "../utils/cameraPath";
@@ -286,8 +287,26 @@ export class MovieManager {
         );
     }
 
+    /** The movie scene is the stage of every movie of the session: not named after one of them */
     private get movieSceneName(): string {
-        return `Movie: ${this.document.name}`;
+        return MOVIE_SCENE_NAME;
+    }
+
+    /**
+     * Go to the movie stage from another scene, with the movie panel open: what choosing "Movie
+     * stage" in the scene selector does. It shows the selected keyframe of the movie being worked
+     * on, or its first. A movie without a keyframe has nothing to show yet: the stage then starts
+     * as a copy of the scene shown, as a custom scene does, to set up the first keyframe in.
+     * @returns False if the scene could not be shown (a scene switch already running, or a movie playing).
+     * @example
+     * await moorhenInstance.movie.goToStage();
+     */
+    public async goToStage(): Promise<boolean> {
+        if (this.state.userScenes.selectedScene === MOVIE_SCENE_ID) return true;
+        if (!this.canEdit || this.instance.userScene.isBusy) return false;
+        this.instance.dispatch(setShownSidePanel("movie"));
+        if (this.document.path.keyframes.length > 0) return this.showKeyframe(this.state.movie.selected ?? 0);
+        return (await this.instance.userScene.createMovieScene(MOVIE_SCENE_NAME)) !== null;
     }
 
     /**

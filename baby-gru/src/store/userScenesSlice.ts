@@ -34,6 +34,12 @@ export type BuiltInSceneId = (typeof BUILT_IN_SCENE_IDS)[number];
  */
 export const MOVIE_SCENE_ID = "movie";
 
+/**
+ * What the movie scene is called, whatever movie is being worked on: the session's movies share it
+ * (the movie panel's selector says which), and it is where their keyframes are shown and set up.
+ */
+export const MOVIE_SCENE_NAME = "Movie stage";
+
 export const isBuiltInScene = (sceneId: string): sceneId is BuiltInSceneId => (BUILT_IN_SCENE_IDS as readonly string[]).includes(sceneId);
 
 const { fogClipOffset } = sceneSettingsInitialState;

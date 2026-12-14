@@ -4,7 +4,7 @@ import { MoorhenIcon } from "@/components/icons";
 import { MoorhenButton, MoorhenPopoverButton, MoorhenTextInput } from "@/components/inputs";
 import { useMoorhenInstance } from "@/hooks";
 import { RootState, setSceneSelectorOpen, setShownSidePanel } from "@/store";
-import { MOVIE_SCENE_ID, UserScene, isBuiltInScene } from "@/store/userScenesSlice";
+import { MOVIE_SCENE_ID, MOVIE_SCENE_NAME, UserScene, isBuiltInScene } from "@/store/userScenesSlice";
 import { MoorhenInfoCard, MoorhenMenuItem, MoorhenPopover, MoorhenStack, MoorhenTooltip } from "../../interface-base";
 import { CopySceneButton } from "./CopySceneButton";
 import { ResetSceneButton } from "./ResetSceneButton";
@@ -32,7 +32,8 @@ const scenesInfo = (
         <br />
         <b>Movie</b>
         <br />
-        The scene the movie plays in: its settings are the movie&apos;s.
+        The movie stage is where the keyframes of a movie are shown, set up and played. It is always there, whichever movie is being
+        worked on; going to it opens the movie panel.
         <br />
         <br />
         <b>Snapshots</b>
@@ -51,7 +52,6 @@ export const UserSceneSelector = () => {
     const selectedScene = useSelector((state: RootState) => state.userScenes.selectedScene);
     const isSceneChanging = useSelector((state: RootState) => state.userScenes.isSceneChanging);
     const isMoviePlaying = useSelector((state: RootState) => state.movie.isPlaying);
-    const hasMovieKeyframes = useSelector((state: RootState) => state.movie.document.path.keyframes.length > 0);
     // Switching scene deletes the representations a movie fades, and a snapshot moves its camera
     const isLocked = isSceneChanging || isMoviePlaying;
     // In the store so the View menu can open it too
@@ -81,6 +81,8 @@ export const UserSceneSelector = () => {
     };
 
     const isMovieScene = (id: string) => id === MOVIE_SCENE_ID;
+    // Not until it has been gone to, or a keyframe shown: there is then nothing to copy settings into
+    const hasMovieScene = userScenes.some(userScene => isMovieScene(userScene.id));
     const isSnapshotShown = selectedScene.startsWith("snapshot-");
     const sceneName = [...userScenes, ...userSnapshots].find(userScene => userScene.id === selectedScene)?.name ?? selectedScene;
     const sceneCustomNumber = selectedScene.startsWith("custom-") || isSnapshotShown ? parseInt(selectedScene.split("-")[1]) : null;
@@ -130,6 +132,8 @@ export const UserSceneSelector = () => {
     };
 
     const extraControls = (id: string) => {
+        // The movie stage is always there, under its one name: neither deleted nor renamed
+        if (isMovieScene(id)) return <CopySceneButton sceneId={id} />;
         if (!isBuiltInScene(id)) {
             const kind = id.startsWith("snapshot-") ? "Snapshot" : "Scene";
             const name = [...userScenes, ...userSnapshots].find(userScene => userScene.id === id)?.name ?? id;
@@ -146,8 +150,7 @@ export const UserSceneSelector = () => {
                             onClick={() => moorhenInstance.userScene.recallView(id)}
                         />
                     )}
-                    {/* The movie plays in its scene: it cannot be deleted while the movie has keyframes */}
-                    {!(isMovieScene(id) && hasMovieKeyframes) && (
+                    {
                         <MoorhenPopoverButton
                             type="icon-only"
                             icon="MatSymDelete"
@@ -167,7 +170,7 @@ export const UserSceneSelector = () => {
                                 Delete This {kind}
                             </MoorhenButton>
                         </MoorhenPopoverButton>
-                    )}
+                    }
                     {/* One rename popover is open at a time, so they share one input */}
                     <MoorhenPopoverButton
                         type="icon-only"
@@ -265,12 +268,29 @@ export const UserSceneSelector = () => {
                         type="icon-only"
                         icon="MatSymAdd"
                     />
-                    {userScenes.some(userScene => isMovieScene(userScene.id)) && (
-                        <>
-                            <div className="moorhen__submenu-title">Movie</div>
-                            {userScenes.filter(userScene => isMovieScene(userScene.id)).map(sceneItem)}
-                        </>
-                    )}
+                    {/* Always there, before the movie has a keyframe too: it is how the movie editor is
+                        reached from the scenes. From another scene it opens the movie panel
+                        (MovieManager.goToStage). */}
+                    <div className="moorhen__submenu-title">Movie</div>
+                    <MoorhenStack direction="line">
+                        <MoorhenMenuItem
+                            disabled={isLocked}
+                            selected={isMovieScene(selectedScene)}
+                            ariaCurrent={isMovieScene(selectedScene)}
+                            style={{ flex: 1 }}
+                            onClick={() => {
+                                void moorhenInstance.movie.goToStage();
+                                setIsShown(false);
+                            }}
+                        >
+                            {/* The icon the selector's button has while it is shown */}
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
+                                <MoorhenIcon moorhenSVG="clapperboard" size="small" />
+                                {MOVIE_SCENE_NAME}
+                            </span>
+                        </MoorhenMenuItem>
+                        {hasMovieScene && extraControls(MOVIE_SCENE_ID)}
+                    </MoorhenStack>
                     <div className="moorhen__submenu-title">Snapshots</div>
                     {userSnapshots.map(sceneItem)}
                     <MoorhenButton

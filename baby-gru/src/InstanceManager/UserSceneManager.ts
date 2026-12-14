@@ -52,6 +52,7 @@ import {
     BUILT_IN_SCENE_IDS,
     type BuiltInSceneId,
     MOVIE_SCENE_ID,
+    MOVIE_SCENE_NAME,
     type UserScene,
     builtInSceneDefaults,
     isBuiltInScene,
@@ -316,9 +317,10 @@ export class MoorhenUserSceneManager {
         // start from their saved settings if the file has none
         const fromFile = readSceneList(state.scenes, id => !isSnapshot(id));
         const withContent = new Set(fromFile.filter(scene => scene.content).map(scene => scene.id));
-        const scenes = fromFile.map(scene =>
-            isBuiltInScene(scene.id) && !scene.content ? this.savedBuiltInScene(scene.id, scene.name) : scene
-        );
+        const scenes = fromFile
+            .map(scene => (isBuiltInScene(scene.id) && !scene.content ? this.savedBuiltInScene(scene.id, scene.name) : scene))
+            // The movie scene has one name (a session saved when it was named after its movie: "Movie: Tour")
+            .map(scene => (scene.id === MOVIE_SCENE_ID && scene.name !== MOVIE_SCENE_NAME ? { ...scene, name: MOVIE_SCENE_NAME } : scene));
         const missingBuiltIns = BUILT_IN_SCENE_IDS.filter(sceneId => !scenes.some(scene => scene.id === sceneId));
         scenes.unshift(...missingBuiltIns.map(sceneId => this.savedBuiltInScene(sceneId)));
         const snapshots = readSceneList(state.snapshots, isSnapshot);
@@ -408,9 +410,9 @@ export class MoorhenUserSceneManager {
      * the current one. There is only one (id "movie"): if it already exists it is shown, unchanged. It
      * cannot be deleted while the movie has keyframes.
      *
-     * **Internal use only.** Not called by Moorhen now: the movie manager creates the movie scene with the first
-     * keyframe it shows (`showMovieStage`). It is how a session saved before keyframes held looks came by its
-     * movie scene.
+     * **Internal use only.** Called by the movie manager when the movie stage is gone to before the movie has a
+     * keyframe (`MovieManager.goToStage`); with keyframes, the movie scene is created with the first one shown
+     * (`showMovieStage`). It is also how a session saved before keyframes held looks came by its movie scene.
      * @private
      * @param name - Display name, numbered "Name (2)"... if already used.
      * @returns The id of the new scene, or null if it could not be shown (the scene is then not added).

@@ -1291,6 +1291,59 @@ test.describe("a movie with keyframes from snapshots", () => {
         expect(state.stageSize, "the keyframe shows the movie scene as it was, alone").toBe(sceneSize);
     });
 
+    test("the scene selector always has the movie stage, under that name; going to it from another scene opens the movie panel", async ({
+        page,
+    }) => {
+        test.setTimeout(240_000);
+
+        const moorhen = await startAndGetInstance(page);
+        await moorhen.loadFiles([{ url: "/tests/test_data/5a3h.pdb", filename: "5a3h.pdb" }]);
+        const scenes = () =>
+            page.evaluate(async targetId => {
+                const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+                const state = instance.store.getState();
+                return {
+                    selected: state.userScenes.selectedScene,
+                    movieScene: state.userScenes.scenes.find((scene: any) => scene.id === "movie")?.name ?? null,
+                    panel: state.globalUI.shownSidePanel,
+                    keyframe: state.movie.selected,
+                };
+            }, moorhen.elementId);
+        const stage = page.getByRole("dialog", { name: "Scenes" }).getByText("Movie stage", { exact: true });
+        const openSelector = () => page.getByRole("button", { name: /^Scene selector/ }).click();
+
+        // There before anything of a movie exists
+        expect(await scenes()).toMatchObject({ selected: "General", movieScene: null });
+        await openSelector();
+        await expect(stage).toBeVisible();
+        await stage.click();
+        // The stage starts as a copy of the scene shown, and the movie panel is open on an empty movie
+        await expect.poll(scenes).toMatchObject({ selected: "movie", movieScene: "Movie stage", panel: "movie" });
+        await expect(page.getByText("No keyframes yet. Set up a view and add one.")).toBeVisible();
+
+        // With keyframes, from another scene and the panel closed: the selected keyframe is shown, the panel opens
+        const addKeyframe = page.getByRole("button", { name: "Keyframe from current view", exact: true });
+        await addKeyframe.click();
+        await addKeyframe.click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual([true, true]);
+        await page.getByRole("textbox", { name: "Name" }).fill("Tour");
+        await page.getByText("Keyframe 1", { exact: true }).click();
+        await expect.poll(async () => (await scenes()).keyframe).toBe(0);
+        await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            await instance.userScene.select("General");
+            instance.dispatch({ type: "globalUI/setShownSidePanel", payload: null });
+        }, moorhen.elementId);
+        await expect.poll(scenes).toMatchObject({ selected: "General", panel: null });
+        await openSelector();
+        // Not named after the movie, and neither deleted nor renamed from here
+        await expect(stage).toBeVisible();
+        await expect(page.getByRole("dialog", { name: "Scenes" }).getByText(/Tour/)).toHaveCount(0);
+        await expect(page.getByRole("button", { name: /(Delete|Rename) scene "Movie stage"/ })).toHaveCount(0);
+        await stage.click();
+        await expect.poll(scenes).toMatchObject({ selected: "movie", movieScene: "Movie stage", panel: "movie", keyframe: 0 });
+    });
+
     test("a spin can be followed by a move to the next keyframe, with no keyframe added for it; the last keyframe's row says end", async ({
         page,
     }) => {
