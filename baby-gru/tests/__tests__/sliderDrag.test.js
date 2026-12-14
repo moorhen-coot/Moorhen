@@ -299,4 +299,41 @@ describe("dragging a slider", () => {
             molecule.excludedSelections.length = 0
         }
     })
+
+    // Coot keeps one set of colour rules per molecule, so a representation takes its turn with them
+    // (MoorhenMolecule.withCootColourState) while it sets its rules and gets its mesh. Moorhen's own ribbons set
+    // nothing there and skip it - else every slider value would hold up the molecule's other representations while
+    // the ribbon worker builds - but take it if they fall back to Coot's. The turn is not re-entrant: a ribbon that
+    // already has it (coloured by electrostatics, so not Moorhen's own) must not ask again, or it waits on itself.
+    test("Moorhen's ribbons skip the molecule's turn with its colour rules in Coot, unless Coot draws them", async () => {
+        const molecule = await load('5a3h.pdb')
+        const turns = []
+        const take = molecule.withCootColourState.bind(molecule)
+        molecule.withCootColourState = work => {
+            turns.push(1)
+            return take(work)
+        }
+        const within = (promise, ms = 20000) => Promise.race([promise, sleep(ms).then(() => { throw new Error("waited on itself") })])
+
+        const ribbons = representationOf(molecule, "CRs")
+        await within(ribbons.redraw())
+        expect(turns.length).toBe(0)
+
+        const bonds = representationOf(molecule, "CBs")
+        await within(bonds.redraw())
+        expect(turns.length).toBe(1)
+
+        // Coot draws the ribbon after all (as when the header's secondary structure cannot be had): one turn
+        turns.length = 0
+        ribbons.getRibbonBuffers = async () => null
+        await within(ribbons.redraw())
+        expect(turns.length).toBe(1)
+        expect(ribbons.builds).toBeGreaterThan(1)
+
+        // Not Moorhen's own, so drawn with the turn already taken: no second one
+        turns.length = 0
+        ribbons.drawsOwnRibbons = () => false
+        await within(ribbons.redraw())
+        expect(turns.length).toBe(1)
+    })
 })
