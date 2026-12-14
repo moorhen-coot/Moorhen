@@ -98,6 +98,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
     const ssaoRadius = useSelector((state: moorhen.State) => state.sceneSettings.ssaoRadius)
     const ssaoBias = useSelector((state: moorhen.State) => state.sceneSettings.ssaoBias)
     const autoFog = useSelector((state: RootState) => state.sceneSettings.autoFog)
+    const moviePlaying = useSelector((state: RootState) => state.movie.isPlaying)
     const autoClip = useSelector((state: RootState) => state.sceneSettings.autoClip)
     const doFog = useSelector((state: RootState) => state.sceneSettings.doFog)
     const doClip = useSelector((state: RootState) => state.sceneSettings.doClip)
@@ -827,6 +828,10 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
      * scripting API - stands until the next zoom, as it always did.
      */
     useEffect(() => {
+        // Not under a movie, which holds the slab itself (holdCameraForMovie) and reaches keyframes
+        // that turn these on: the camera would take the planes back from it for the rest of the
+        // movie. Done when the movie ends, with whatever it left them at.
+        if (moviePlaying) return
         if (glRef !== null && typeof glRef !== 'function' && glRef.current) {
             glRef.current.cameraController.slabPolicy = autoFog || autoClip
                 ? { kind: "auto", fieldDepthFront: FIELD_DEPTH_FRONT, fieldDepthBack: FIELD_DEPTH_BACK, fog: autoFog, clip: autoClip }
@@ -834,7 +839,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
             glRef.current.cameraController.reapplySlab()
             glRef.current.drawScene()
         }
-    }, [autoFog, autoClip, glRef])
+    }, [autoFog, autoClip, moviePlaying, glRef])
 
     // Fog and clipping on or off: applySlabToRenderer reads them on every frame, so a frame is enough
     useEffect(() => {

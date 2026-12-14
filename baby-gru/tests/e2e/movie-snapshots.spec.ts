@@ -673,6 +673,156 @@ test.describe("a movie with keyframes from snapshots", () => {
         expect(shownFor, `and gone on leaving (${shownFor.toFixed(2)}s)`).toBeLessThan(2.6);
     });
 
+    test("slides the clip planes and the fog in from a keyframe that has them off, and has them follow the zoom where they are on auto", async ({
+        page,
+    }) => {
+        test.setTimeout(240_000);
+
+        const moorhen = await startAndGetInstance(page);
+        await moorhen.loadFiles([{ url: "/tests/test_data/5a3h.pdb", filename: "5a3h.pdb" }]);
+
+        // Three snapshots: neither clipping nor fog; closer in, clipping where it was set by hand and fog on auto;
+        // farther out, both on auto
+        const set = (actions: [string, unknown][], name: string) =>
+            page.evaluate(
+                async ([targetId, actions, name]) => {
+                    const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+                    for (const [type, payload] of actions) instance.dispatch({ type: `sceneSettings/${type}`, payload });
+                    // What follows the store has reached the camera
+                    await new Promise(resolve => setTimeout(resolve, 500));
+                    instance.userScene.takeSnapshot(name);
+                    return instance.store.getState().sceneSettings.zoom as number;
+                },
+                [moorhen.elementId, actions, name] as const
+            );
+        const zoom = await set(
+            [
+                ["setDoClip", false],
+                ["setDoFog", false],
+            ],
+            "Open"
+        );
+        await set(
+            [
+                ["setDoClip", true],
+                ["setDoFog", true],
+                ["setAutoClip", false],
+                ["setClipStart", 6],
+                ["setClipEnd", 9],
+                ["setZoom", zoom * 0.5],
+            ],
+            "Slab"
+        );
+        await set(
+            [
+                ["setAutoClip", true],
+                ["setZoom", zoom * 1.5],
+            ],
+            "Auto"
+        );
+        await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            instance.dispatch({ type: "globalUI/setShownSidePanel", payload: "movie" });
+        }, moorhen.elementId);
+
+        const fromSnapshot = page.getByLabel("Add keyframe from snapshot");
+        for (const [count, label] of [
+            [1, "Open"],
+            [2, "Slab"],
+            [3, "Auto"],
+        ] as const) {
+            await fromSnapshot.selectOption({ label });
+            await expect.poll(async () => (await movieState(page, moorhen.elementId)).thumbnails).toEqual(Array(count).fill(true));
+        }
+        await clearPauses(page, moorhen.elementId);
+
+        // Two seconds each way, and every frame from now on: where the camera has the planes, and what the
+        // renderer was given to draw with
+        await page.evaluate(async targetId => {
+            const instance = await (document.getElementById(targetId) as any).getMoorhenInstance();
+            instance.dispatch({ type: "movie/updateSegment", payload: { index: 0, change: { seconds: 2 } } });
+            instance.dispatch({ type: "movie/updateSegment", payload: { index: 1, change: { seconds: 2 } } });
+            const gl = instance.getVideoRecorderRef().current.glRef.current;
+            const log: Record<string, number | boolean>[] = [];
+            (window as any).__slabLog = log;
+            const frame = () => {
+                const camera = gl.cameraController.liveState;
+                log.push({
+                    at: performance.now(),
+                    playing: instance.store.getState().movie.isPlaying,
+                    zoom: camera.zoom,
+                    clipFront: camera.clipFront,
+                    clipBack: camera.clipBack,
+                    fogFront: camera.fogFront,
+                    fogBack: camera.fogBack,
+                    clipPlane: gl.gl_clipPlane0[3],
+                    fogStart: gl.gl_fog_start,
+                });
+                requestAnimationFrame(frame);
+            };
+            requestAnimationFrame(frame);
+        }, moorhen.elementId);
+        await expect(page.getByText(/3 keyframes · 4\.0s/)).toBeVisible();
+
+        // On the first keyframe neither is at work
+        await page.getByText("Keyframe 1", { exact: true }).click();
+        await expect
+            .poll(() => page.evaluate(() => (window as any).__slabLog.at(-1)), { message: "neither clipping nor fog on the first keyframe" })
+            .toMatchObject({ clipPlane: 1e4, fogStart: 1e4 });
+
+        await page.getByRole("button", { name: "Play", exact: true }).click();
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).playing).toBe(true);
+        await expect.poll(async () => (await movieState(page, moorhen.elementId)).playing, { timeout: 30_000 }).toBe(false);
+
+        type Frame = { at: number; playing: boolean; zoom: number; clipFront: number; clipBack: number; fogFront: number; fogBack: number; clipPlane: number; fogStart: number };
+        const log: Frame[] = await page.evaluate(() => (window as any).__slabLog);
+        const playing = log.filter(frame => frame.playing);
+        const started = playing[0].at;
+        const between = (from: number, to: number) => playing.filter(frame => frame.at - started > from * 1000 && frame.at - started < to * 1000);
+
+        // To the second keyframe: both at work from the start of the move, coming in from clear of the molecule
+        const first = between(0.3, 1.7);
+        expect(first.length, "frames of the first move").toBeGreaterThan(10);
+        for (const frame of first) {
+            expect(frame.clipPlane, "clipping is at work through the move").toBeLessThan(1e4);
+            expect(frame.fogStart, "and the fog").toBeLessThan(1e4);
+            expect(frame.clipFront).toBeGreaterThan(6);
+            expect(frame.clipBack).toBeGreaterThan(9);
+        }
+        // 5a3h reaches some 35 A from its middle: the planes start beyond that, and come in a little each frame
+        expect(first[0].clipFront, "the front plane starts clear of the molecule").toBeGreaterThan(25);
+        expect(-first[0].fogFront, "the fog starts behind it").toBeGreaterThan(10);
+        const steps = (frames: Frame[], field: "clipFront" | "clipBack" | "fogFront" | "fogBack") =>
+            frames.slice(1).map((frame, index) => frame[field] - frames[index][field]);
+        const range = first[0].clipFront - 6;
+        for (const step of steps(first, "clipFront")) {
+            expect(step, "the front plane comes in all along").toBeLessThan(0);
+            expect(-step, "and never in one go").toBeLessThan(range * 0.2);
+        }
+        for (const step of steps(first, "fogFront")) expect(step, "the fog comes forward all along").toBeGreaterThan(0);
+
+        // To the third: the fog, on auto at both, is where the zoom of each frame puts it; the clip planes go from
+        // where they were set to where the zoom puts them
+        const second = between(2.3, 3.7);
+        expect(second.length, "frames of the second move").toBeGreaterThan(10);
+        for (const frame of second) {
+            expect(frame.fogFront, "the fog follows the zoom").toBeCloseTo(frame.zoom * 8, 6);
+            expect(frame.fogBack).toBeCloseTo(frame.zoom * 21, 6);
+            // Between where it was set and where this frame's zoom would put it, whichever is the nearer in
+            expect(frame.clipFront).toBeGreaterThan(Math.min(6, frame.zoom * 8) - 1e-6);
+            expect(frame.clipFront).toBeLessThan(Math.max(6, frame.zoom * 8) + 1e-6);
+        }
+        const out = zoom * 1.5 * 8 - 6;
+        for (const step of steps(second, "clipFront")) expect(Math.abs(step), "the front plane never goes in one go").toBeLessThan(Math.abs(out) * 0.2);
+
+        // And there on the last keyframe, as its snapshot has them
+        const last = log.at(-1);
+        expect(last.zoom).toBeCloseTo(zoom * 1.5, 6);
+        expect(last.clipFront).toBeCloseTo(zoom * 1.5 * 8, 6);
+        expect(last.clipBack).toBeCloseTo(zoom * 1.5 * 21, 6);
+        expect(last.clipPlane).toBeLessThan(1e4);
+    });
+
     test("pauses on a keyframe: arrives, stays with the keyframe's look, and goes on", async ({ page }) => {
         test.setTimeout(240_000);
 

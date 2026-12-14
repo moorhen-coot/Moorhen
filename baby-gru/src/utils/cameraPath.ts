@@ -49,8 +49,26 @@
 import * as quat4 from "gl-matrix/quat";
 // Type only: what a look is made of is the scenes' business, this module only carries it
 import type { SceneContent } from "../store/userSceneFormat";
+import { slabForZoom } from "../WebGLgComponents/slab";
 
 export type Vec3 = [number, number, number];
+
+/**
+ * How a keyframe holds its clip planes, or its fog.
+ *
+ *  - "set": where the keyframe's four slab fields say. A run of these is splined, like the zoom.
+ *  - "auto": where the zoom puts them (slabForZoom). On the way to or from such a keyframe they
+ *    follow the zoom of each frame, not a line between two values worked out at the ends: the zoom
+ *    is splined, and a slab that kept to a straight line beside it would not be the auto one
+ *    anywhere but on the keyframes.
+ *  - "off": not clipping, or not fogging. Its fields are where the planes wait: far enough out to
+ *    do nothing (movieCompile, withOpenSlab), so that they slide in from there, and out to there.
+ *
+ * Between two keyframes that are not both "set", the planes go straight from the one's to the
+ * other's as the move does. No spline through an "off": its planes are an order of magnitude
+ * farther out than any other's, and a curve through one overshoots on the far side of the next.
+ */
+export type SlabMode = "set" | "auto" | "off";
 
 /** Where the camera is, and how solid the things it looks at are. */
 export interface Keyframe {
@@ -69,6 +87,13 @@ export interface Keyframe {
     clipBack: number;
     fogFront: number;
     fogBack: number;
+    /**
+     * How the clip planes, and the fog, are held at this keyframe (see SlabMode). Absent: "set".
+     *
+     * Not saved with a movie: movieCompile works it out from the keyframe's look, where the modes
+     * are (Auto clip, Auto fog, and clipping or fog turned off).
+     */
+    slabMode?: { clip?: SlabMode; fog?: SlabMode };
     /**
      * How solid each object is at this keyframe, by unique id, from 0 to 1.
      *
@@ -647,6 +672,26 @@ export function sampleMovie(movie: Movie, seconds: number): MovieSample {
                     after ? pick(after) : reflect(pick(to), pick(from)),
                     eased);
 
+            const zoom = spline(k => k.zoom);
+            // The slab: see SlabMode
+            const auto = slabForZoom(zoom);
+            const modeOf = (keyframe: Keyframe | null, part: "clip" | "fog"): SlabMode => keyframe?.slabMode?.[part] ?? "set";
+            const slab = (part: "clip" | "fog", field: "clipFront" | "clipBack" | "fogFront" | "fogBack"): number => {
+                const leaving = modeOf(from, part);
+                const reaching = modeOf(to, part);
+                if (leaving === "set" && reaching === "set") {
+                    // Splined, through the neighbours that are set too
+                    return catmullRom(
+                        before && modeOf(before, part) === "set" ? before[field] : reflect(from[field], to[field]),
+                        from[field], to[field],
+                        after && modeOf(after, part) === "set" ? after[field] : reflect(to[field], from[field]),
+                        eased);
+                }
+                const start = leaving === "auto" ? auto[field] : from[field];
+                const end = reaching === "auto" ? auto[field] : to[field];
+                return start + (end - start) * eased;
+            };
+
             return {
                 // There, not nearly there: the cut belongs to the arrival
                 keyframe: u >= 1 && index + 1 < movie.keyframes.length ? index + 1 : index,
@@ -658,11 +703,11 @@ export function sampleMovie(movie: Movie, seconds: number): MovieSample {
                     spline(k => k.origin[1]),
                     spline(k => k.origin[2]),
                 ],
-                zoom: spline(k => k.zoom),
-                clipFront: spline(k => k.clipFront),
-                clipBack: spline(k => k.clipBack),
-                fogFront: spline(k => k.fogFront),
-                fogBack: spline(k => k.fogBack),
+                zoom,
+                clipFront: slab("clip", "clipFront"),
+                clipBack: slab("clip", "clipBack"),
+                fogFront: slab("fog", "fogFront"),
+                fogBack: slab("fog", "fogBack"),
                 // Eased like the rest of the move, so a fade keeps step with the camera, but
                 // blended straight rather than splined. See blendOpacity.
                 opacity: blendOpacity(from, to, eased),

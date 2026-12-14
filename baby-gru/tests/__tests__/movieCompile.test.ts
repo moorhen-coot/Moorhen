@@ -28,7 +28,10 @@ import {
     stageAt,
     withLook,
     lookLeaving,
+    slabModeOf,
+    withOpenSlab,
 } from "../../src/utils/movieCompile";
+import { slabForZoom } from "../../src/WebGLgComponents/slab";
 import { emptyMovie } from "../../src/utils/movieDocument";
 import type { MovieDocument } from "../../src/utils/movieDocument";
 import { addKeyframe } from "../../src/utils/movieEditing";
@@ -685,11 +688,78 @@ describe("a look once a move has left its keyframe for the next", () => {
         expect(lookLeaving(older, here).sections.vectors).toBeUndefined();
     });
 
+    it("has clipping and fog on when the next keyframe has: its planes are to be seen sliding in", () => {
+        const here = withLists([], [], [], { doClip: false, doFog: false, doShadow: true });
+        const clipping = withLists([], [], [], { doFog: false });
+        expect(lookLeaving(here, clipping).sections.sceneSettings).toEqual({ doClip: true, doFog: false, doShadow: true });
+        // Both are on unless a look says otherwise
+        expect(lookLeaving(here, withLists([], [], [])).sections.sceneSettings).toEqual({ doClip: true, doFog: true, doShadow: true });
+        // Towards a keyframe that turns them off they stay on: they slide out, and are off on arriving
+        expect(lookLeaving(clipping, here).sections.sceneSettings).toBe(clipping.sections.sceneSettings);
+    });
+
     it("changes neither look", () => {
         const here = withLists([item("arrow")], [], []);
         const next = withLists([], [], []);
         const before = JSON.stringify([here, next]);
         lookLeaving(here, next);
         expect(JSON.stringify([here, next])).toBe(before);
+    });
+});
+
+describe("how a keyframe holds its clip planes and its fog", () => {
+    const settings = (sceneSettings: Record<string, unknown>) =>
+        look([representation("a", "CRs")], { sceneSettings } as unknown as Partial<SceneContent["sections"]>);
+    const manual = { autoClip: false, clipStart: 5, clipEnd: 30, autoFog: false, fogStart: 240, fogEnd: 300 };
+
+    it("is on auto where its look is, and then where its zoom puts them whatever it was captured with", () => {
+        const captured = { ...cameraOnly(2), look: settings({ autoFog: false, fogStart: 240, fogEnd: 300 }) };
+        const [compiled] = compileMovie(movieOf(captured)).movie.keyframes;
+        expect(compiled.slabMode).toEqual({ clip: "auto", fog: "set" });
+        expect([compiled.clipFront, compiled.clipBack]).toEqual([slabForZoom(2).clipFront, slabForZoom(2).clipBack]);
+        // Set by hand: as the keyframe has it
+        expect([compiled.fogFront, compiled.fogBack]).toEqual([captured.fogFront, captured.fogBack]);
+    });
+
+    it("is as it was set where the look sets them", () => {
+        const keyframe = keyframeFromSnapshot(snapshot(settings(manual), 2));
+        const [compiled] = compileMovie(movieOf(keyframe)).movie.keyframes;
+        expect(compiled.slabMode).toEqual({ clip: "set", fog: "set" });
+        expect([compiled.clipFront, compiled.clipBack]).toEqual([5, 30]);
+    });
+
+    it("is off where the look in force turns them off, its own or the one it keeps", () => {
+        const off = keyframeFromSnapshot(snapshot(settings({ doClip: false }), 1));
+        const compiled = compileMovie(movieOf(off, cameraOnly(1))).movie.keyframes;
+        expect(compiled.map(keyframe => keyframe.slabMode)).toEqual([
+            { clip: "off", fog: "auto" },
+            // A view alone: off as the look it keeps is, and its fog the one it was captured with
+            { clip: "off", fog: "set" },
+        ]);
+        expect(compiled[1].fogFront).toBe(cameraOnly(1).fogFront);
+        expect(slabModeOf(cameraOnly(1), null)).toEqual({ clip: "set", fog: "set" });
+    });
+
+    it("puts the planes that are off just clear of everything drawn, from where the keyframe looks", () => {
+        const off = keyframeFromSnapshot(snapshot(settings({ doClip: false, doFog: false }), 1));
+        const on = keyframeFromSnapshot(snapshot(settings(manual), 1));
+        const { movie } = compileMovie(movieOf(off, on));
+        const origins: number[][] = [];
+        const open = withOpenSlab(movie, origin => (origins.push(origin), 100));
+        const [waiting, clipping] = open.keyframes;
+        // Asked of the keyframes that need it only
+        expect(origins).toEqual([[1, 2, 3]]);
+        expect(waiting.clipFront).toBeGreaterThan(100);
+        expect(waiting.clipBack).toBe(waiting.clipFront);
+        // The fog starts behind all of it: nothing is in it
+        expect(-waiting.fogFront).toBeGreaterThan(100);
+        expect(waiting.fogBack).toBeGreaterThan(-waiting.fogFront);
+        expect(clipping).toBe(movie.keyframes[1]);
+        expect(movie.keyframes[0].clipFront).not.toBe(waiting.clipFront);
+    });
+
+    it("is the movie itself where no keyframe is off", () => {
+        const { movie } = compileMovie(movieOf(keyframeFromSnapshot(snapshot(settings(manual), 1))));
+        expect(withOpenSlab(movie, () => 100)).toBe(movie);
     });
 });

@@ -8,6 +8,7 @@
  */
 import { describe, expect, it } from "@jest/globals";
 import * as quat4 from "gl-matrix/quat";
+import { slabForZoom } from "../../src/WebGLgComponents/slab";
 import {
     Keyframe, Movie, Vec3, easeInOut, keyframePause, movieDuration, rampedClock, sampleMovie, withPause,
 } from "../../src/utils/cameraPath";
@@ -614,5 +615,81 @@ describe("a movie that mixes motions", () => {
             sample.quat.forEach(value => expect(Number.isFinite(value)).toBe(true));
             expect(quat4.length(sample.quat)).toBeCloseTo(1, 6);
         }
+    });
+});
+
+describe("the clip planes and the fog", () => {
+    const move = { seconds: 2, motion: { kind: "move" } } as const;
+    const held = (zoom: number, slab: number, slabMode?: Keyframe["slabMode"]): Keyframe => ({
+        ...keyframe([0, 0, 0], zoom),
+        clipFront: slab,
+        clipBack: slab,
+        fogFront: slab,
+        fogBack: slab,
+        slabMode,
+    });
+    const auto = (zoom: number): Keyframe => ({ ...keyframe([0, 0, 0], zoom), ...slabForZoom(zoom), slabMode: { clip: "auto", fog: "auto" } });
+    const times = [0.25, 0.5, 1, 1.5, 1.75];
+
+    it("follow the zoom of each frame between two keyframes that are on auto", () => {
+        // Three keyframes: the zoom is splined through the middle one, and is not on a line between the ends
+        const movie: Movie = { keyframes: [auto(1), auto(4), auto(2)], segments: [move, move] };
+        for (const seconds of [...times, 2.5, 3, 3.5]) {
+            const sample = sampleMovie(movie, seconds);
+            const wanted = slabForZoom(sample.zoom);
+            expect(sample.clipFront).toBeCloseTo(wanted.clipFront, 9);
+            expect(sample.clipBack).toBeCloseTo(wanted.clipBack, 9);
+            expect(sample.fogFront).toBeCloseTo(wanted.fogFront, 9);
+            expect(sample.fogBack).toBeCloseTo(wanted.fogBack, 9);
+        }
+    });
+
+    it("follow it for the one of the two that is on auto, the other as its keyframe has it", () => {
+        const movie: Movie = {
+            keyframes: [{ ...auto(1), slabMode: { clip: "auto", fog: "set" } }, { ...auto(3), slabMode: { clip: "auto", fog: "set" } }],
+            segments: [move],
+        };
+        const sample = sampleMovie(movie, 1);
+        expect(sample.clipBack).toBeCloseTo(slabForZoom(sample.zoom).clipBack, 9);
+        // Halfway between the two it was set to
+        expect(sample.fogBack).toBeCloseTo((slabForZoom(1).fogBack + slabForZoom(3).fogBack) / 2, 9);
+    });
+
+    it("go from where they were set to where the zoom puts them, with no jump at either end", () => {
+        const movie: Movie = { keyframes: [held(1, 50), auto(3)], segments: [move] };
+        expect(sampleMovie(movie, 0).clipFront).toBeCloseTo(50, 9);
+        expect(sampleMovie(movie, 2).clipFront).toBeCloseTo(slabForZoom(3).clipFront, 9);
+        const fronts = [0, ...times, 2].map(seconds => sampleMovie(movie, seconds).clipFront);
+        // One way all along: 50 down to 24
+        fronts.slice(1).forEach((front, index) => expect(front).toBeLessThan(fronts[index]));
+        // And just off a keyframe, just off its value
+        expect(sampleMovie(movie, 0.01).clipFront).toBeCloseTo(50, 1);
+        expect(sampleMovie(movie, 1.99).clipFront).toBeCloseTo(slabForZoom(3).clipFront, 1);
+    });
+
+    it("slide in from where a keyframe that is off left them, evenly across the move", () => {
+        const movie: Movie = { keyframes: [held(1, 200, { clip: "off", fog: "off" }), held(1, 20)], segments: [move] };
+        // Halfway there in time is halfway there: nothing waits for the end of the move
+        expect(sampleMovie(movie, 1).clipFront).toBeCloseTo(110, 9);
+        expect(sampleMovie(movie, 1).fogBack).toBeCloseTo(110, 9);
+        expect(sampleMovie(movie, 2).clipFront).toBeCloseTo(20, 9);
+    });
+
+    it("do not swing past where they are set after coming in from far out", () => {
+        // A spline through the far-out planes of the keyframe that is off would dip under 20 on the way from the
+        // second keyframe to the third
+        const movie: Movie = { keyframes: [held(1, 200, { clip: "off", fog: "off" }), held(1, 20), held(1, 20)], segments: [move, move] };
+        for (const seconds of [2.25, 2.5, 3, 3.5]) expect(sampleMovie(movie, seconds).clipFront).toBeCloseTo(20, 9);
+    });
+
+    it("are splined between keyframes that set them, as they were", () => {
+        const movie: Movie = { keyframes: [held(1, 10), held(1, 30), held(1, 20)], segments: [move, move] };
+        const plain: Movie = { ...movie, keyframes: movie.keyframes.map(({ slabMode: _slabMode, ...rest }) => rest) };
+        const explicit: Movie = { ...movie, keyframes: movie.keyframes.map(k => ({ ...k, slabMode: { clip: "set", fog: "set" } })) };
+        for (const seconds of [0.5, 1.5, 2.5, 3.5]) {
+            expect(sampleMovie(explicit, seconds).clipFront).toBe(sampleMovie(plain, seconds).clipFront);
+        }
+        // Round the corner at the middle keyframe: over 30 just after it, where a straight line would not be
+        expect(sampleMovie(plain, 2.2).clipFront).toBeGreaterThan(29.5);
     });
 });

@@ -33,7 +33,7 @@ import type { MoleculeDefaults, SceneContent, SceneSections } from "../store/use
 import type { ColourRuleData } from "./MoorhenColourRule";
 import type { RepresentationBackup } from "./Representation/RepresentationBuilder";
 import { type MapRepresentationData, mapDrawnKey } from "./Representation/mapRepresentationData";
-import type { Keyframe, Movie, SceneKeyframe, Vec3, Vec4 } from "./cameraPath";
+import type { Keyframe, Movie, SceneKeyframe, SlabMode, Vec3, Vec4 } from "./cameraPath";
 import type { MovieDocument } from "./movieDocument";
 
 type StageRepresentation = SceneSections["representations"][number];
@@ -132,6 +132,60 @@ export const slabOfLook = (look: SceneContent, zoom: number): Pick<CameraState, 
         : { fogFront: eyeDistance - setting(settings, "fogStart"), fogBack: setting(settings, "fogEnd") - eyeDistance };
     return { ...clip, ...fog };
 };
+
+type Slab = Pick<CameraState, "clipFront" | "clipBack" | "fogFront" | "fogBack">;
+const clipOf = ({ clipFront, clipBack }: Slab) => ({ clipFront, clipBack });
+const fogOf = ({ fogFront, fogBack }: Slab) => ({ fogFront, fogBack });
+
+/**
+ * How a keyframe holds its clip planes and its fog (cameraPath, SlabMode).
+ *
+ * Off is the look's in force at the keyframe, its own or the one it keeps from a keyframe before:
+ * that is the look whose modes are applied when the movie reaches it. Auto is its own look's only.
+ * A keyframe that is a view alone was captured with a slab and nothing says how it was held: it is
+ * the one the keyframe has.
+ * @param keyframe - The keyframe, as the document has it.
+ * @param inForce - The look shown at the keyframe (`looksInForce`).
+ */
+export const slabModeOf = (keyframe: Keyframe, inForce: SceneContent | null): { clip: SlabMode; fog: SlabMode } => {
+    const mode = (doing: "doClip" | "doFog", following: "autoClip" | "autoFog"): SlabMode => {
+        if (inForce && !setting(inForce.sections.sceneSettings ?? {}, doing)) return "off";
+        return keyframe.look && setting(keyframe.look.sections.sceneSettings ?? {}, following) ? "auto" : "set";
+    };
+    return { clip: mode("doClip", "autoClip"), fog: mode("doFog", "autoFog") };
+};
+
+/** Clear of everything by this much, in angstroms: an atom's position is its centre, and it is drawn with a radius */
+const OPEN_SLAB_MARGIN = 5;
+
+/**
+ * The movie with the planes of each keyframe that does not clip, or does not fog, where they do
+ * nothing: the clip planes just in front of and just behind everything drawn, the fog starting
+ * just behind it.
+ *
+ * That is where they slide in from when the next keyframe clips or fogs, and out to when the one
+ * before did - at an even pace across the move, as nothing would be seen of planes coming in from
+ * a fixed "far away" until the last moments of it. Not `compileMovie`'s to do: it takes knowing
+ * what is drawn, and how far it reaches from where the keyframe looks.
+ * @param movie - The compiled movie (`CompiledMovie.movie`).
+ * @param reachFrom - How far anything drawn reaches from a view centre, in angstroms. Given the
+ * keyframe's origin, which is the view centre negated.
+ */
+export function withOpenSlab(movie: Movie, reachFrom: (origin: Vec3) => number): Movie {
+    if (!movie.keyframes.some(({ slabMode }) => slabMode?.clip === "off" || slabMode?.fog === "off")) return movie;
+    const keyframes = movie.keyframes.map(keyframe => {
+        const { slabMode } = keyframe;
+        if (slabMode?.clip !== "off" && slabMode?.fog !== "off") return keyframe;
+        const reach = reachFrom(keyframe.origin) + OPEN_SLAB_MARGIN;
+        return {
+            ...keyframe,
+            ...(slabMode.clip === "off" && { clipFront: reach, clipBack: reach }),
+            // From just behind everything, and as deep again: nothing drawn is in it
+            ...(slabMode.fog === "off" && { fogFront: -reach, fogBack: 2 * reach }),
+        };
+    });
+    return { ...movie, keyframes };
+}
 
 /**
  * A keyframe that is a snapshot: its camera, and a copy of everything it shows as the keyframe's
@@ -413,7 +467,17 @@ export function compileMovie(document: MovieDocument): CompiledMovie {
     const compiled: Keyframe[] = keyframes.map((keyframe, index) => {
         // Neither the look nor the picture: the sampler reads neither, and they are the bulk of a keyframe
         const { look: _look, lookName: _lookName, thumbnail: _thumbnail, ...camera } = keyframe;
-        return { ...camera, opacity: { ...(keyframe.opacity ?? {}), ...fades[index] }, scene: quantitiesOfLook(looks[index]) };
+        const slabMode = slabModeOf(keyframe, looks[index]);
+        return {
+            ...camera,
+            // Where the zoom puts them, whatever the keyframe was captured with: what the move to
+            // it ends on, and the move from it starts on
+            ...(slabMode.clip === "auto" && clipOf(slabForZoom(keyframe.zoom))),
+            ...(slabMode.fog === "auto" && fogOf(slabForZoom(keyframe.zoom))),
+            slabMode,
+            opacity: { ...(keyframe.opacity ?? {}), ...fades[index] },
+            scene: quantitiesOfLook(looks[index]),
+        };
     });
 
     return { stage, movie: { keyframes: compiled, segments }, looks: played, fades };
@@ -510,8 +574,13 @@ const CUT_LISTS = ["vectors", "annotations", "threeDObjects"] as const;
  * keyframe has changed (moved, hidden, reworded) changes on arriving there, with what is new.
  * Matched by id, which a vector or an object keeps from one snapshot of a scene to the next.
  *
- * The modes and the maps are this look's until the next keyframe is reached. A list the next look
- * says nothing about (saved before the list was in scenes) is kept whole, as showing that look would.
+ * The modes and the maps are this look's until the next keyframe is reached - but for clipping and
+ * fog, which are on for the whole move when the next keyframe has them on: its planes slide in
+ * from where they do nothing (`withOpenSlab`), and have to be at work to be seen doing it. One
+ * that turns them off needs nothing here: they slide out, and are off on arriving.
+ *
+ * A list the next look says nothing about (saved before the list was in scenes) is kept whole, as
+ * showing that look would.
  */
 export function lookLeaving(look: SceneContent, next: SceneContent): SceneContent {
     const sections: SceneSections = { ...look.sections };
@@ -524,6 +593,10 @@ export function lookLeaving(look: SceneContent, next: SceneContent): SceneConten
         // The list itself where nothing goes: what shows it sees no change, and rebuilds nothing
         if (staying.length !== shown.length) (sections as Record<string, unknown>)[list] = staying;
     }
+    const settings = look.sections.sceneSettings ?? {};
+    const coming = next.sections.sceneSettings ?? {};
+    const turnedOn = (["doClip", "doFog"] as const).filter(mode => !setting(settings, mode) && setting(coming, mode));
+    if (turnedOn.length > 0) sections.sceneSettings = { ...settings, ...Object.fromEntries(turnedOn.map(mode => [mode, true])) };
     return { ...look, sections };
 }
 

@@ -18,7 +18,7 @@
  */
 import { appendOtherData, buildBuffers } from "../../WebGLgComponents/buildBuffers";
 import type { DisplayBuffer } from "../../WebGLgComponents/displayBuffer";
-import { clampFade, isFaded } from "../../WebGLgComponents/objectFade";
+import { clampFade, isFaded, isInvisible } from "../../WebGLgComponents/objectFade";
 import { setDisplayBuffers, setRequestDrawScene } from "../../store";
 import { selectMapRepresentation } from "../../store/mapRepresentationsSlice";
 import type { MoorhenInstance } from "../../InstanceManager/MoorhenInstance";
@@ -220,12 +220,20 @@ export class MapRepresentation {
      * Contour around `centre` (world coordinates) rather than the view in the store, and resolve once drawn: for a
      * movie export, where the store's view is deliberately behind the camera. Does nothing for what does not follow
      * the view (hidden, locked, a slice) or is not Coot's to draw (GPU contours).
+     *
+     * Nor for one a movie has faded right out: it is not drawn (objectFade.isInvisible), so nothing of it is in the
+     * frame. A movie's stage holds every map representation any keyframe shows, each faded out wherever it is not
+     * shown, and contouring them all for every frame is most of an export's time for nothing seen. The export sets
+     * a frame's fades before it asks for its contours, so one that fades in is contoured for the first frame it
+     * is in; and its last contour, about wherever it was then, is replaced like any that is not about the view
+     * (`update`) when the movie hands the view back.
      */
     contourAround(centre: Vec3): Promise<void> {
         const data = this.data;
         if (!data?.visible || data.style === "slice" || !drawnByCoot(data) || (data.originLock && this.fastRadius === null)) {
             return Promise.resolve();
         }
+        if (isInvisible(this.liveFade)) return Promise.resolve();
         return this.contour({ ...this.contourKey(data), centre: [...centre] as Vec3 }).catch(err => {
             console.error(`Map representation ${this.id}: contour failed`, err);
         });

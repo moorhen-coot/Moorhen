@@ -9,11 +9,12 @@ import {
     updateKeyframe,
 } from "../store";
 import type { RootState } from "../store";
+import { centreOfObject, extentOfObject } from "../store/threeDObjectsSlice";
 import { MOVIE_SCENE_ID } from "../store/userScenesSlice";
 import { moorhensession } from "../protobuf/MoorhenSession";
 import { rebuildsSettled } from "../utils/bufferRebuilds";
 import { SNAPSHOT_KEYFRAME_PAUSE, keyframePause, withPause } from "../utils/cameraPath";
-import type { Keyframe, MovieSample } from "../utils/cameraPath";
+import type { Keyframe, Movie, MovieSample, Vec3 } from "../utils/cameraPath";
 import { drawThenCapture } from "../utils/keyframeThumbnail";
 import {
     type CompiledMovie,
@@ -27,6 +28,7 @@ import {
     quantitiesOfLook,
     stageAt,
     withLook,
+    withOpenSlab,
 } from "../utils/movieCompile";
 import { MOVIE_EXTENSION, packMovie } from "../utils/movieContainer";
 import { type MovieDocument, movieProblems } from "../utils/movieDocument";
@@ -41,6 +43,8 @@ import {
     writeSceneToRenderer,
 } from "../utils/sceneHostAdapter";
 import { applySample, captureKeyframe } from "../utils/sceneKeyframe";
+import { EMPTY_SCENE_SPAN, type Sphere, boundsOfPoints, reachFrom, sphereOfPoints } from "../utils/sceneExtent";
+import { currentRadius } from "../utils/Representation/mapRepresentationData";
 import { doDownload } from "../utils/utils";
 import { DEFAULT_QUALITY } from "../utils/videoBitrate";
 // Type only: MoorhenInstance imports this module, a value import would be undefined while it loads
@@ -162,6 +166,40 @@ export class MovieManager {
                 },
             ];
         });
+    }
+
+    /**
+     * How far what is drawn reaches from a view centre, given as a keyframe's origin (the centre
+     * negated): where the planes of a keyframe that does not clip or fog wait (`withOpenSlab`).
+     *
+     * Measured once, of the stage as it is shown: everything any keyframe draws. A molecule is the
+     * ball its atoms are in, a 3D object its extent, and a map the ball it is contoured in, about
+     * where it is locked or else about the view centre, with which it moves.
+     */
+    private reachOfStage(): (origin: Vec3) => number {
+        const state = this.state;
+        function* atoms(): Generator<Vec3> {
+            for (const buffer of state.glRef.displayBuffers) for (const atom of buffer.atoms ?? []) yield [atom.x, atom.y, atom.z];
+        }
+        const spheres: (Sphere | null)[] = [sphereOfPoints(atoms(), boundsOfPoints(atoms()))];
+        for (const object of state.threeDObjects.objects) spheres.push({ centre: centreOfObject(object), radius: extentOfObject(object) });
+        const following: number[] = [];
+        for (const record of Object.values(state.mapRepresentations.representations)) {
+            const radius = currentRadius(record);
+            if (!record.visible || record.style === "slice" || !Number.isFinite(radius)) continue;
+            if (record.originLock) spheres.push({ centre: [...record.originLock.centre] as Vec3, radius });
+            else following.push(radius);
+        }
+        return origin => {
+            const reach = Math.max(reachFrom([-origin[0], -origin[1], -origin[2]], spheres), ...following);
+            // Nothing that can be measured: roughly a small protein, rather than planes on the view centre
+            return reach > 0 ? reach : EMPTY_SCENE_SPAN;
+        };
+    }
+
+    /** The compiled movie as it is played: with the planes that are off where they do nothing to what is on the stage */
+    private played(compiled: CompiledMovie): Movie {
+        return withOpenSlab(compiled.movie, this.reachOfStage());
     }
 
     /** The scene as the store has it now, in the shape a keyframe is captured from and a sample applied to */
@@ -519,7 +557,7 @@ export class MovieManager {
         const compiled = this.compiled();
         let endedOn: number | null = null;
         try {
-            const handle = previewMovie(glRef, compiled.movie, {
+            const handle = previewMovie(glRef, this.played(compiled), {
                 onSample: this.playbackApplier(),
                 onStep: (index, towards) => this.step(compiled, index, towards),
                 // Stay where the movie ends: snapping back to wherever it was started from reads as
@@ -657,7 +695,7 @@ export class MovieManager {
             await rebuildsSettled(store);
             this.instance.dispatch(setMoviePlaying(true));
             try {
-                const result = await recordMovieToMp4(glRef, compiled.movie, {
+                const result = await recordMovieToMp4(glRef, this.played(compiled), {
                     onSample: this.playbackApplier(),
                     // Awaited by the export: no frame is drawn before the keyframe's objects are
                     onStep: async (index, towards) => {

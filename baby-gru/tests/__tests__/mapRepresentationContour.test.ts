@@ -231,6 +231,36 @@ describe("a map representation's contour", () => {
         expect((representation.displayBuffers[0] as unknown as { transparent: boolean }).transparent).toBe(true);
     });
 
+    it("is not contoured for a movie's frame while it is faded right out, and is for the first frame it is seen in", async () => {
+        const { representation, requests, settle, drawnFade } = setUp();
+        representation.update();
+        requests[0].finish();
+        await settle();
+
+        // Faded out by the movie: on its stage for a later keyframe, in no frame yet
+        representation.setFade(0);
+        let framesDrawn = 0;
+        for (const x of [1, 2, 3]) void representation.contourAround([x, 0, 0]).then(() => framesDrawn++);
+        await settle();
+        // Nothing was asked of the worker, and the frames did not wait
+        expect(requests.length).toBe(1);
+        expect(framesDrawn).toBe(3);
+
+        // The export sets a frame's fades before it asks for its contours: the frame it fades in on is contoured
+        representation.setFade(0.05);
+        void representation.contourAround([4, 0, 0]).then(() => framesDrawn++);
+        expect(requests.length).toBe(2);
+        requests[1].finish();
+        await settle();
+        expect(framesDrawn).toBe(4);
+        expect(drawnFade()).toBe(0.05);
+
+        // And every frame from then on, as before
+        representation.setFade(1);
+        void representation.contourAround([5, 0, 0]);
+        expect(requests.length).toBe(3);
+    });
+
     it("resumes a squashed contour's awaiter only once the newer contour that replaced it is drawn", async () => {
         const { representation, requests, change, settle, drawnLevel } = setUp();
         representation.update();
