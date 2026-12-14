@@ -300,6 +300,7 @@ export {
     setDefaultExpandDisplayCards,
     setTransparentModalsOnMouseOut,
     setUseGemmi,
+    setUseSmoothSurface,
     setShowHoverInfo,
     setAllowScripting,
     setAllowAddNewFittedLigand,
