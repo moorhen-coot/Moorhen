@@ -94,7 +94,9 @@ describe("the picture wizard with nucleic acids", () => {
         // for every residue, which 3L1P (no ligand with a sugar) cannot tell apart
         const instances = async selection => {
             const rep = await molecule.addRepresentation("CBs", selection)
-            return (await rep.getBufferObjects()).find(object => object.instance_origins).instance_origins.flat(2).length / 3
+            // By geometry, Coot's as arrays and Moorhen's own bonds' as typed arrays (which flat() leaves whole)
+            const origins = (await rep.getBufferObjects()).find(object => object.instance_origins).instance_origins
+            return origins.flat(1).filter(Boolean).reduce((n, list) => n + list.length, 0) / 3
         }
         const drawn = await instances(cid)
         expect(drawn).toBeGreaterThan(1000)

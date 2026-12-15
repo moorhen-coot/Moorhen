@@ -3162,7 +3162,8 @@ export class MoleculeRepresentation {
      * @returns {ArrayBuffer} - The contents of the obj file
      */
     async exportAsObj(): Promise<ArrayBuffer> {
-        await this.applyColourRules();
+        // Coot makes the file, so it needs the colour rules even where Moorhen draws (its own bonds)
+        await this.applyColourRules(undefined, true);
         if (OWN_RIBBON_STYLES.includes(this.style) && ribbonSettings.enabled) {
             const built = await this.buildRibbons(this.style, this.cid);
             if (built) return exportRibbonMesh(built.mesh, "obj");
@@ -3190,7 +3191,8 @@ export class MoleculeRepresentation {
      * @returns {ArrayBuffer} - The contents of the gltf binary file
      */
     async exportAsMeshFile(fileType: string): Promise<ArrayBuffer> {
-        await this.applyColourRules();
+        // Coot makes the file, so it needs the colour rules even where Moorhen draws (its own bonds)
+        await this.applyColourRules(undefined, true);
 
         let gltfData: ArrayBuffer;
         /**
