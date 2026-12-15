@@ -33,6 +33,9 @@ import { addMolecule } from "@/store/moleculesSlice";
 import { libcootApi } from "../../../types/libcoot";
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import type { RootState } from "@/store/MoorhenReduxStore";
+import type { ChainRamaData } from "@/utils/torsionAnalysis";
+import { WorkerResponse } from "@/InstanceManager/CommandCentre";
+
 interface ConformationalChangeCardProps {
     molecule: MoorhenMolecule
 }
@@ -601,6 +604,37 @@ export function ConformationalChangeCard(
                 convertAtomInfo(atom, modelB.modelNumber)
             );
 
+            const getRamaData = async (
+                molecule: typeof moleculeA,
+                atoms: typeof atomsA
+            ): Promise<ChainRamaData[]> => {
+                const chainIds = [...new Set(atoms.map(atom => atom.chainId))];
+
+                return Promise.all(chainIds.map(async chainId => {
+                    const inputData = {
+                        message: "coot_command",
+                        command: "ramachandran_validation",
+                        returnType: "ramachandran_data",
+                        commandArgs: [molecule.molNo],
+                        chainID: chainId,
+                    };
+
+                    const response = await molecule.commandCentre.cootCommand(
+                        inputData,
+                        false
+                    ) as WorkerResponse<libcootApi.RamaDataJS[]>;
+
+                    return {
+                        chainId,
+                        data: response.data.result.result,
+                    };
+                }));
+            };
+
+            const [ramaDataA, ramaDataB] = await Promise.all([
+                getRamaData(moleculeA, atomsA),
+                getRamaData(moleculeB, atomsB),
+            ]);
             const alignmentAtomsA = await getSelectionAtoms(
                 moleculeA, modelA.modelNumber, alignmentConfig, "A"
             );
@@ -720,19 +754,21 @@ export function ConformationalChangeCard(
                 atomsB,
                 moleculeA.name,
                 moleculeB.name,
-                {
-                    alignmentMode,
-                    referenceAtoms: atomsA,
-                    comparisonAtoms: atomsB,
-                    alignmentCorrespondenceAtomsA,
-                    alignmentCorrespondenceAtomsB,
-                    alignmentChainPairs: manualAlignmentPair,
-                    ...(alignmentMode === "region" ? {
-                        alignmentAtomKeys: alignmentAtomsA.map(getAtomKey),
-                        alignmentAtomKeysB: alignmentAtomsB.map(getAtomKey)
-                    } : {})
-                }
-            );
+            {
+                alignmentMode,
+                referenceAtoms: atomsA,
+                comparisonAtoms: atomsB,
+                ramaDataA,
+                ramaDataB,
+                alignmentCorrespondenceAtomsA,
+                alignmentCorrespondenceAtomsB,
+                alignmentChainPairs: manualAlignmentPair,
+                ...(alignmentMode === "region" ? {
+                    alignmentAtomKeys: alignmentAtomsA.map(getAtomKey),
+                    alignmentAtomKeysB: alignmentAtomsB.map(getAtomKey)
+                } : {})
+            }
+        );
 
             dispatch(addTransformation({
                 transformation: result,

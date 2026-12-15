@@ -41,7 +41,7 @@ import { MoorhenNOERestraints } from "../../modal/MoorhenNOERestraints";
 import { MoorhenCheckListTestModal } from "../../modal/MoorhenCheckListTestModal";
 import { MoorhenClashAnalysisModal } from "../../modal/MoorhenClashAnalysisModal";
 import { MoorhenLoadConformationalChangeModal } from "../../modal/MoorhenLoadConformationalChangeModal";
-
+import { MoorhenConformationalChangeValidationModal } from "../../modal/MoorhenConformationalChangeValidationModal";
 
 export type BuiltInModalKey =
     | "acedrg"
@@ -79,7 +79,8 @@ export type BuiltInModalKey =
     | "check-list-test"
     | "clash-analysis"
     | "load-conformational-change"
-    | "worker-queue";
+    | "worker-queue"
+    | "conformational-change-validation";
 
     
 /** A built-in modal, or the id of one added through `instance.uiExtensions`. */
@@ -127,6 +128,7 @@ const modalsMap: Record<BuiltInModalKey, React.FC<ModalComponentProps>> = {
     "check-list-test": MoorhenCheckListTestModal,
     "clash-analysis": MoorhenClashAnalysisModal,
     "load-conformational-change": MoorhenLoadConformationalChangeModal,
+    "conformational-change-validation": MoorhenConformationalChangeValidationModal,
 };
 
 export type ExtraDraggableModals = React.JSX.Element[];

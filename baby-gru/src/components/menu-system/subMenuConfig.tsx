@@ -474,6 +474,12 @@ export const subMenuMap: SubMenuMap = {
                 modal: "clash-analysis",
             },
             {
+                id: "conformational-change-validation",
+                label: "Torsion angle change...",
+                type: "showModal",
+                modal: "conformational-change-validation"
+            },
+            {
                 id: "lig-validation",
                 label: "Ligand validation...",
                 type: "showModal",

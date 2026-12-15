@@ -10,6 +10,7 @@ export const modalKeys = Object.freeze({
     DIFF_MAP_PEAKS: "diff-map-peaks",
     VALIDATION_PLOT: "validation-plot",
     CLASH_ANALYSIS: "clash-analysis",
+    CONFORMATIONAL_CHANGE_VALIDATION: "conformational-change-validation",
     MMRRCC: "mmrrcc",
     WATER_VALIDATION: "water-validation",
     LIGAND_VALIDATION: "lig-validation",

@@ -1,4 +1,11 @@
 import { moorhen } from "@/types/moorhen";
+import {
+    calculateResidueTorsions,
+    compareResidueTorsions,
+    type TorsionAtom,
+    type TorsionResiduePair,
+    type ChainRamaData,
+} from "@/utils/torsionAnalysis";
 /**
  * Utilities for calculating conformational changes between
  * two models in a Moorhen molecule.
@@ -130,7 +137,13 @@ export interface AtomDisplacement {
     referencePosition: Vector3;
     displacement: Vector3;
 }
-
+export interface TorsionChange {
+    referenceResidue: ResidueKey;
+    comparisonResidue: ResidueKey;
+    phi: number | null;
+    psi: number | null;
+    omega: number | null;
+}
 /**
  * Complete conformational change from A to B.
  */
@@ -163,6 +176,7 @@ export interface ConformationalChange {
     // Atoms used to calculate the original alignment.
     alignmentAtomKeys: ConformationalAtomKey[];
     alignmentComparisonAtomKeys?: ConformationalAtomKey[];
+    torsionChanges: TorsionChange[];
 }
 
 /**
@@ -177,6 +191,8 @@ export interface ConformationalChangeOptions {
     name?: string;
     alignmentMode: AlignmentMode;
 
+    ramaDataA: ChainRamaData[];
+    ramaDataB: ChainRamaData[];
     // Atom keys from the reference structure (A).
     alignmentAtomKeys?: string[];
 
@@ -1215,7 +1231,74 @@ export function createConformationalChange(
     });
 
 
- 
+    // ---------------------------------------------------------
+    // 5. Calculate backbone torsion changes.
+    // ---------------------------------------------------------
+
+    const toTorsionAtoms = (
+            atoms: ConformationalAtom[]
+        ): TorsionAtom[] => atoms.map(atom => ({
+            modelNumber: atom.modelNumber,
+            chainId: atom.chainId,
+            residueId: atom.residueId,
+            residueName: atom.residueName,
+            atomName: atom.atomName,
+            altLoc: atom.altLoc,
+            x: atom.position[0],
+            y: atom.position[1],
+            z: atom.position[2],
+        }));
+
+        const referenceTorsions = calculateResidueTorsions(
+            toTorsionAtoms(referenceAtoms),
+            options.ramaDataA
+        );
+
+        const comparisonTorsions = calculateResidueTorsions(
+            toTorsionAtoms(alignedAtoms),
+            options.ramaDataB
+        );
+
+        const torsionResiduePairs: TorsionResiduePair[] =
+            transformationCorrespondence.residueCorrespondences.map(
+                ({ referenceResidue, comparisonResidue }) => ({
+                    referenceResidue: {
+                        chainId: referenceResidue.chainId,
+                        residueId: referenceResidue.residueId,
+                        residueName: referenceResidue.residueName,
+                    },
+                    comparisonResidue: {
+                        chainId: comparisonResidue.chainId,
+                        residueId: comparisonResidue.residueId,
+                        residueName: comparisonResidue.residueName,
+                    },
+                })
+            );
+
+        const torsionDifferences = compareResidueTorsions(
+            referenceTorsions,
+            comparisonTorsions,
+            torsionResiduePairs
+        );
+
+        const torsionChanges: TorsionChange[] = torsionDifferences.map(
+            difference => ({
+                referenceResidue: {
+                    chainId: difference.reference.chainId,
+                    residueId: difference.reference.residueId,
+                    residueName: difference.reference.residueName,
+                },
+                comparisonResidue: {
+                    chainId: difference.comparison.chainId,
+                    residueId: difference.comparison.residueId,
+                    residueName: difference.comparison.residueName,
+                },
+                phi: difference.phi,
+                psi: difference.psi,
+                omega: difference.omega,
+            })
+        );
+
 
     // ---------------------------------------------------------
     // 6. Return the saved transformation.
@@ -1245,6 +1328,7 @@ export function createConformationalChange(
 
         referenceAtoms,
         alignedAtoms,
+        torsionChanges,
 
         // These keys describe the actual alignment selection.
         // They are used when reproducing the alignment against
@@ -1451,7 +1535,6 @@ export function analyseConformationalChange(
     return {
         overallRmsd,
         matchedAtomCount: displacements.length,
-        displacements,
         selectionRmsds,
 
         residueCorrespondences:
