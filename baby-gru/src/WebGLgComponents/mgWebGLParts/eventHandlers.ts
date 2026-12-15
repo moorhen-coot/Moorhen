@@ -639,6 +639,14 @@ export function doMouseMove(self: MGWebGL, event) {
         requestAnimationFrame(self.mouseMoveAnimateTrack.bind(self, true, 20))
 
     updateCursorPosition(self, event)
+    // A press whose release went somewhere else left the canvas thinking a button is still held,
+    // and nothing is hovered while it thinks so - until the next click. The radial menu does this:
+    // it opens on the right press, and the release lands on it. A move with no button held says
+    // the press is over. (Not for a move that does not say, as the touch gestures' may not.)
+    if (self.mouseDown && event.buttons === 0) {
+        self.mouseDown = false
+        self.mouseDownButton = -1
+    }
     if (!self.mouseDown) {
         self.init_x = event.pageX;
         self.init_y = event.pageY;

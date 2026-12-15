@@ -30,7 +30,7 @@ import { cidToSpec, residueCidForRefinement } from "@/utils/utils";
 import { ResidueCodePanel } from "../panels";
 import type { RadialEnv, RadialGroup, RadialIcon, RadialItem, RadialMenuModel, ResidueTarget } from "../types";
 import { runResidueEdit } from "./residueEdit";
-import { sideChainsCid, sideChainsItem } from "./sideChains";
+import { sideChainsItem } from "./sideChains";
 
 /** A variant of a parent item: shares its icon, and names both when shown away from it. */
 const variant = (
@@ -545,14 +545,7 @@ const drawnResidueModel = (target: ResidueTarget, state: RootState): RadialMenuM
     const look: RadialItem[] = [colourItem(target)];
     // A side chain to show: an amino acid with more than its backbone
     if (target.drawnAs === "ribbon" && residueClass === "protein" && spec.res_name !== "GLY") {
-        look.push(
-            sideChainsItem(
-                molecule,
-                sideChainsCid([{ chain: spec.chain_id, from: spec.res_no, to: spec.res_no }]),
-                `${spec.res_name} ${spec.res_no}`,
-                false
-            )
-        );
+        look.push(sideChainsItem(molecule, [{ chain: spec.chain_id, resNo: spec.res_no }], `${spec.res_name} ${spec.res_no}`));
     }
     const groups: RadialGroup[] = [
         {

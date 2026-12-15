@@ -139,6 +139,11 @@ message Representation {
      */
     bool surfaceExcludeBondedLigands = 20;
     bool surfaceExcludeFreeLigands = 21;
+    /**
+     * What made it (MoleculeRepresentation.tag), for the code that made it to find it again: the
+     * radial menu's side chains. Absent for one made by hand, and in older sessions.
+     */
+    optional string tag = 22;
 }
 
 message MoleculeSessionData {

@@ -360,6 +360,11 @@
 .moorhen__radial-panel {
     position: absolute;
     transform: translate(-50%, -50%);
+    /* Never bigger than the view: placed to fit it (MoorhenRadialMenu), scrolling if need be */
+    max-width: calc(100% - 16px);
+    max-height: calc(100% - 16px);
+    overflow: auto;
+    box-sizing: border-box;
     padding: 0.75rem;
     border-radius: 1rem;
     border: 1px solid var(--moorhen-border);

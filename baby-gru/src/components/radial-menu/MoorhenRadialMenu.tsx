@@ -207,6 +207,33 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
         setCentre({ x: fit(pressX - rect.left, rect.width), y: fit(pressY - rect.top, rect.height) });
     }, [pressX, pressY, reach, outerOut]);
 
+    // A panel is centred where the wheel was, moved only as far as it takes to be all on screen:
+    // the colour rules card is taller than the wheel, and from a wheel near an edge it went over it
+    // (the user, 2026-12-15). Again whenever it changes size - a rule added lengthens the card.
+    // Taller than the view, it scrolls (radial-menu.css).
+    const panelRef = useRef<HTMLDivElement>(null);
+    const [panelPlace, setPanelPlace] = useState<{ x: number; y: number } | null>(null);
+    useLayoutEffect(() => {
+        const element = panelRef.current;
+        const backdrop = backdropRef.current;
+        if (!panel || !centre || !element || !backdrop) {
+            setPanelPlace(null);
+            return;
+        }
+        const place = () => {
+            const room = backdrop.getBoundingClientRect();
+            const margin = 8;
+            const fit = (position: number, size: number, space: number): number =>
+                size + 2 * margin >= space ? space / 2 : Math.max(margin + size / 2, Math.min(space - margin - size / 2, position));
+            setPanelPlace({ x: fit(centre.x, element.offsetWidth, room.width), y: fit(centre.y, element.offsetHeight, room.height) });
+        };
+        place();
+        const observer = new ResizeObserver(place);
+        observer.observe(element);
+        observer.observe(backdrop);
+        return () => observer.disconnect();
+    }, [panel, centre]);
+
     /* ---------------------------------------------------------------- choosing */
 
     const placeAt = (clientX: number, clientY: number): PointerPlace => {
@@ -595,7 +622,11 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
                 </div>
             )}
             {centre && panel && (
-                <div className="moorhen__radial-panel" style={{ left: centre.x, top: centre.y }}>
+                <div
+                    ref={panelRef}
+                    className="moorhen__radial-panel"
+                    style={{ left: panelPlace?.x ?? centre.x, top: panelPlace?.y ?? centre.y }}
+                >
                     {panel}
                 </div>
             )}

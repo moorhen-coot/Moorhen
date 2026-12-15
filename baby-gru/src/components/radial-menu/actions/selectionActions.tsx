@@ -26,7 +26,7 @@ import { refineResidueSelection } from "@/utils/refineResidueSelection";
 import { residueRangeOfCid, selectionCid, selectionCids } from "@/utils/residueSelectionCids";
 import { CidPanel } from "../panels";
 import type { RadialEnv, RadialGroup, RadialItem, RadialMenuModel, SelectionTarget } from "../types";
-import { sideChainsCid, sideChainsItem } from "./sideChains";
+import { residuesOfRuns, sideChainsItem } from "./sideChains";
 
 /** How much of a long label (an inverted selection's lists every piece) the hub shows. */
 const HUB_LABEL = 18;
@@ -199,8 +199,7 @@ export const selectionModel = (target: SelectionTarget, state: RootState): Radia
         const look: RadialItem[] = [colour];
         const runs = selectionCids(selection).map(residueRangeOfCid);
         if (target.drawnAs === "ribbon" && runs.every(run => run !== null)) {
-            const plural = runs.length > 1 || runs[0].from !== runs[0].to;
-            look.push(sideChainsItem(molecule, sideChainsCid(runs), "the selection", plural));
+            look.push(sideChainsItem(molecule, residuesOfRuns(runs), "the selection"));
         }
         return {
             ...hub,

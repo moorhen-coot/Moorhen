@@ -135,6 +135,8 @@ export type moleculeSessionData = {
         neighboursDistance: number;
         /** The molecule neighboursCid is in, if not this one (a pocket around a docked ligand); absent in older sessions */
         neighboursMoleculeUid?: string;
+        /** What made it (MoleculeRepresentation.tag); absent for none, and in older sessions */
+        tag?: string | null;
     }[];
     defaultBondOptions: moorhen.cootBondOptions;
     defaultM2tParams: m2tParameters;
@@ -556,6 +558,7 @@ export class MoorhenTimeCapsule {
                             hbondedTo: item.hbondedTo,
                             neighboursDistance: item.neighboursDistance,
                             neighboursMoleculeUid: item.neighboursMoleculeUid,
+                            tag: item.tag ?? null,
                         };
                     }),
                 defaultColourRules: molecule.defaultColourRules.map(item => item.objectify()),
@@ -1186,6 +1189,8 @@ export class MoorhenTimeCapsule {
                         item.uniqueId, representationIdsTaken, representation.uniqueId,
                     );
                     representationIdsTaken.add(representation.uniqueId);
+                    // A .pb session decodes an absent string as ""
+                    representation.tag = item.tag || null;
 
                     // After the representation exists rather than through addRepresentation,
                     // which takes its arguments positionally and is long enough already. It is a
