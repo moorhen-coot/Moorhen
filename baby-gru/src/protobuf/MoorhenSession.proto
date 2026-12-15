@@ -25,6 +25,11 @@ message M2tParameters {
   string nucleotideRibbonStyle = 12;
   int32 dishStyleAngularSampling = 13;
   int32 ssUsageScheme = 14;
+  string ribbonStyleHelixShape = 15;
+  string ribbonStyleStrandShape = 16;
+  string ribbonStyleHelixInsideColour = 17;
+  string ribbonStyleHelixEdgeColour = 18;
+  string ribbonStyleStrandEdgeColour = 19;
 }
 
 message residueEnvironmentOptions {

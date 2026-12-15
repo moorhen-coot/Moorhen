@@ -6,6 +6,8 @@ import checker from "vite-plugin-checker";
 import crossOriginIsolation from "vite-plugin-cross-origin-isolation";
 // import { VitePWA } from "vite-plugin-pwa";
 import svgr from "vite-plugin-svgr";
+// @ts-ignore - a plain .mjs script
+import { ribbonWorkerVitePlugin } from "./scripts/build-ribbon-worker.mjs";
 
 
 const enableTypeCheck = process.env.MOORHEN_TYPECHECK === "1";
@@ -54,6 +56,8 @@ export default defineConfig({
         // Set MOORHEN_COMPILER_DIAGNOSTICS=1 to log recoverable compiler warnings.
         react({ compiler: { logDiagnostics: enableCompilerDiagnostics } }),
         crossOriginIsolation(),
+        // Keeps MoorhenAssets/wasm/RibbonWorker.js built from the current ribbon code while serving
+        ribbonWorkerVitePlugin(),
         ...(enableTypeCheck
             ? [
                   checker({
