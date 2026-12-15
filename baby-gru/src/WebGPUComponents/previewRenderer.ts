@@ -1173,6 +1173,18 @@ export class WebGPUPreviewRenderer {
                 if (labelsInScene.length) labels += this.textLayer.draw(scene, labelsInScene, camera.zoom, view.height, allText);
                 scene.end();
             }
+            // The hovered residue's outline (hoverOutline.ts) in this view: against the view's depth, and kept to it
+            const outlineRuns = this.outlineRuns(items);
+            if (outlineRuns.length > 0) {
+                this.hoverOutline.encodeMask(encoder, frameGroup, depthView, target.colour.width, target.colour.height, outlineRuns, background, rect);
+                const outlined = encoder.beginRenderPass({
+                    label: "hover outline (view)",
+                    colorAttachments: [{ view: target.colour.createView(), loadOp: "load", storeOp: "store" }],
+                    depthStencilAttachment: { view: depthView, depthLoadOp: "load", depthStoreOp: "store" },
+                });
+                this.hoverOutline.composite(outlined, rect);
+                outlined.end();
+            }
             this.device.queue.submit([encoder.finish()]);
             drawn.push({ uniforms, rect, view, part, camera: viewCamera });
             first = false;

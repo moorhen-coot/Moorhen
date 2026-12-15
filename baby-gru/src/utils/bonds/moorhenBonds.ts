@@ -15,6 +15,9 @@ import { MOORHEN_MESH_RESIDUE_TAG_KIND } from "../enums"
 
 export const bondsSettings = { enabled: true }
 
+/** Å: about half a bond's length, so that a pointer on a stick is on one of its atoms (OwnBondsPickInfo.pick_radius) */
+const BOND_PICK_RADIUS = 0.8
+
 /** The styles drawn as Moorhen's own bonds when they are switched on */
 export const OWN_BONDS_STYLES = ["CBs", "ligands", "CAs"]
 
@@ -47,6 +50,12 @@ export type OwnBondsPickInfo = {
     /** Each pick point's residue CID */
     pick_point_tags: string[]
     pick_tag_kind: string
+    /**
+     * How near the pointer's ray a pick point is for the ray to be on it: then it is a hit, at its depth, and the
+     * nearer of it and a mesh the ray also hits (a ribbon behind) wins (getAtomFomMouseXY). Enough to take in the
+     * sticks: every point of a bond is within half its length of an atom.
+     */
+    pick_radius: number
     /** Each section's (residue's) CID: what the sequence viewer finds a residue by (HoverSection.tsx) */
     section_tags: string[]
     /** As InstancedBondsMesh.instance_level_ranges: [level][geometry], 2 a residue */
@@ -99,6 +108,7 @@ export const drawOwnBonds = async (request: OwnBondsRequest): Promise<OwnBonds> 
             pick_point_sections,
             pick_point_tags,
             pick_tag_kind: MOORHEN_MESH_RESIDUE_TAG_KIND,
+            pick_radius: Math.max(BOND_PICK_RADIUS, bondWidth * Math.max(1, atomRadiusBondRatio)),
             section_tags: owners,
             instance_level_ranges: mesh.instance_level_ranges,
         },

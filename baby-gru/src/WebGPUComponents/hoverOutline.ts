@@ -18,6 +18,9 @@ import { hoverOutlineSettings } from '../WebGLgComponents/hoverOutline';
 const MAX_REACH = 32;
 const DISTANCE_RANGE = 64;
 
+/** Part of the target: one of a divided canvas's views */
+export interface OutlineRect { x: number; y: number; width: number; height: number }
+
 /** A run of one instanced sub-buffer's instances, and what it is drawn from (previewRenderer's resources) */
 export interface OutlineRun {
     chunks: readonly { position: GPUBuffer; index: GPUBuffer; indexCount: number; baseVertex: number }[];
@@ -217,10 +220,11 @@ export class HoverOutlineLayer {
 
     /**
      * Draw the runs into the mask, against `depth` (the frame's multisampled depth, as drawn), and find each
-     * pixel's distance to them along its row. Before composite, in the same frame; nothing for no runs.
+     * pixel's distance to them along its row. Before composite, in the same frame; nothing for no runs. `view`:
+     * the part of the target a divided canvas's view is drawn in, for which `frameGroup`'s camera is.
      */
     encodeMask(encoder: GPUCommandEncoder, frameGroup: GPUBindGroup, depth: GPUTextureView, width: number, height: number,
-               runs: readonly OutlineRun[], background: ArrayLike<number> | undefined): void {
+               runs: readonly OutlineRun[], background: ArrayLike<number> | undefined, view?: OutlineRect): void {
         this.pending = runs.length > 0 && hoverOutlineSettings.enabled;
         if (!this.pending) return;
         const t = this.ensure(width, height);
@@ -237,6 +241,10 @@ export class HoverOutlineLayer {
                                  clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "discard" }],
             depthStencilAttachment: { view: depth, depthLoadOp: "load", depthStoreOp: "store" },
         });
+        if (view) {
+            mask.setViewport(view.x, view.y, view.width, view.height, 0, 1);
+            mask.setScissorRect(view.x, view.y, view.width, view.height);
+        }
         mask.setPipeline(hoverOutlineSettings.honourDepth ? this.maskPipelines.depth : this.maskPipelines.through);
         mask.setBindGroup(0, frameGroup);
         for (const run of runs) {
@@ -261,10 +269,14 @@ export class HoverOutlineLayer {
         rows.end();
     }
 
-    /** The outline over what `pass` (the frame's overlays: its colour and depth) has, if encodeMask found any */
-    composite(pass: GPURenderPassEncoder): void {
+    /**
+     * The outline over what `pass` (the frame's overlays: its colour and depth) has, if encodeMask found any. `view`:
+     * kept to a divided canvas's view, so that a glow does not reach into the next (the scissor stays set in `pass`).
+     */
+    composite(pass: GPURenderPassEncoder, view?: OutlineRect): void {
         if (!this.pending || !this.targets) return;
         this.pending = false;
+        if (view) pass.setScissorRect(view.x, view.y, view.width, view.height);
         pass.setPipeline(this.outlinePipeline);
         pass.setBindGroup(0, this.targets.outlineGroup);
         pass.draw(3);
