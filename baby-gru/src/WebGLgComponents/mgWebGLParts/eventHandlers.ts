@@ -9,6 +9,7 @@ import { getDeviceScale } from '../webGLUtils';
 import { influenceOf } from '../glResources';
 import { centreOnMesh, coarseSectionPosition, meshCentringSetting, pickedMeshPosition } from '../meshCentre';
 import { getOffsetRect, MGWebGL } from '../mgWebGL';
+import { pickHalfExtents } from './projection';
 import type { moorhen } from '../../types/moorhen';
 import { webGL } from '../../types/mgWebGL';
 
@@ -28,18 +29,60 @@ import { webGL } from '../../types/mgWebGL';
  * instance (type-only-ish import; getOffsetRect is a real runtime import).
  */
 
+/**
+ * What a right click reports: where it was and everything the renderer found there, uninterpreted.
+ *
+ * The atom and its buffer are what the event always carried. The rest is for a listener that
+ * wants to know what ELSE was under the pointer - the radial menu, which offers different things
+ * for an atom, a 3D object and a vector:
+ *
+ *  - `picked` is the label of the instance under the pointer, as a click reports it (meshClicked),
+ *    with `onMesh` saying the pointer is genuinely on that mesh rather than near one of its
+ *    pick points;
+ *  - `ray` is the pointer as a line through the scene, front of the slab to back, for a listener
+ *    to test against things the renderer does not pick itself; `worldPerPixel` is how far apart
+ *    two rays a pixel apart are at the view centre, so a tolerance can be stated in pixels.
+ *
+ * `buttons` lets a listener tell a press that is still held - which can go on to become a drag -
+ * from one already over.
+ */
+export type RightClickDetail = moorhen.AtomRightClickEventInfo & {
+    clientX: number;
+    clientY: number;
+    /** The buttons held as the event was made: 2 while the right button is still down. */
+    buttons: number;
+    picked: { tag: string; kind: string; bufferId: string } | null;
+    onMesh: boolean;
+    ray: { front: [number, number, number]; back: [number, number, number]; worldPerPixel: number };
+};
+
 export function doRightClick(self: MGWebGL, event) {
     const displayBuffers = self.store.getState().glRef.displayBuffers
     if (self.activeMolecule === null) {
 
-        const [minidx, minj, mindist, minsym, minx, miny, minz, minidx_pi,minj_pi,mindist_pi,minsym_pi,minx_pi,miny_pi,minz_pi] = self.getAtomFomMouseXY(event, self);
-        const rightClick: moorhen.AtomRightClickEvent = new CustomEvent("rightClick", {
+        const [minidx, minj, mindist, minsym, minx, miny, minz, minidx_pi,minj_pi,mindist_pi,minsym_pi,minx_pi,miny_pi,minz_pi, onMesh] = self.getAtomFomMouseXY(event, self);
+        // The ray is built from the renderer's own record of where the pointer is, which a press
+        // that came without a move before it (a long press on a touch screen) has not updated.
+        updateCursorPosition(self, event)
+        const [front, back] = self.getFrontAndBackPos(event)
+        const { halfHeight } = pickHalfExtents(self.fogClipOffset, self.zoom, 1, self.doPerspectiveProjection, self.fogClipOffset)
+        const rightClick: CustomEvent<RightClickDetail> = new CustomEvent("rightClick", {
         "detail": {
             atom: minidx > -1 ? displayBuffers[minidx].atoms[minj] : null,
             buffer: minidx > -1 ? displayBuffers[minidx] : null,
             coords: "",
             pageX: event.pageX,
             pageY: event.pageY,
+            clientX: event.clientX,
+            clientY: event.clientY,
+            buttons: event.buttons ?? 0,
+            picked: pickedInstanceTag(displayBuffers, minidx_pi, minj_pi),
+            onMesh: !!onMesh,
+            ray: {
+                front: [front[0], front[1], front[2]],
+                back: [back[0], back[1], back[2]],
+                worldPerPixel: 2 * halfHeight * getDeviceScale() / self.gl.viewportHeight,
+            },
         }
         });
         document.dispatchEvent(rightClick);

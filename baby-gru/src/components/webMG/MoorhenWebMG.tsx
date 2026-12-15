@@ -1,4 +1,4 @@
-import { useEffect, useCallback, forwardRef, useState, useReducer, useRef } from 'react';
+import { useEffect, useCallback, forwardRef, useState, useRef } from 'react';
 import { useDispatch, useSelector, useStore } from 'react-redux';
 import * as quat4 from 'gl-matrix/quat';
 import { FIELD_DEPTH_FRONT, FIELD_DEPTH_BACK } from '../../WebGLgComponents/slab';
@@ -10,9 +10,8 @@ import { getAnnotationLabels } from '../../WebGLgComponents/annotationsDraw'
 import { getThreeDObjectsBuffers } from '../../WebGLgComponents/threeDObjectsDraw'
 import { getGizmoBuffers } from '../../WebGLgComponents/gizmoDraw'
 import { currentRadius } from '../../utils/Representation/mapRepresentationData'
-import { MoorhenContextMenu } from "../context-menu/MoorhenContextMenu"
-import type { ActionButtonSettings } from '../context-menu/MoorhenContextMenu';
-import { useCommandCentre, useMoorhenInstance } from '../../InstanceManager';
+import { MoorhenRadialMenu } from "../radial-menu/MoorhenRadialMenu"
+import { useMoorhenInstance } from '../../InstanceManager';
 import { cidToSpec } from '../../utils/utils';
 import { goToBlob } from '../../utils/goToBlob';
 import { moorhen } from "../../types/moorhen";
@@ -44,22 +43,6 @@ interface MoorhenWebMGPropsInterface {
     onSectionHovered?: (identifier: { buffer: { id: string; }; kind: string; tag: string; }) => void;
 }
 
-const intialDefaultActionButtonSettings: ActionButtonSettings = {
-    mutate: 'ALA',
-    mutateDNA: 'DA',
-    mutateRNA: 'A',
-    refine: 'TRIPLE',
-    delete: 'RESIDUE',
-    rotateTranslate: 'RESIDUE',
-    drag: 'TRIPLE',
-    rigidBodyFit: 'CHAIN',
-}
-
-const actionButtonSettingsReducer = (defaultSettings: ActionButtonSettings, change: {key: string; value: string}) => {
-    defaultSettings[change.key] = change.value
-    return defaultSettings
-}
-
 export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface>((props, OldglRef) => {
 
     const glRef = OldglRef as React.Ref<MGWebGL>
@@ -69,8 +52,6 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
 
 
     const [innerMapLineWidth, setInnerMapLineWidth] = useState<number>(0.75)
-    const [showContextMenu, setShowContextMenu] = useState<false | moorhen.AtomRightClickEventInfo>(false)
-    const [defaultActionButtonSettings, setDefaultActionButtonSettings] = useReducer(actionButtonSettingsReducer, intialDefaultActionButtonSettings)
     const moorhenGlobalInstance = useMoorhenInstance();
     const videoRecorderRef = moorhenGlobalInstance.getVideoRecorderRef();
     const moorhenInstance = useMoorhenInstance();
@@ -330,7 +311,6 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
         return () => { superseded = true }
     }, [selectedThreeDObjectId, threeDObjects, movingMapSlice, movingSlice, movingSliceShown, movingSliceRadius, zoom, backgroundColor, glRef, store, buildDisplayBuffers, publishDisplayBuffers])
 
-    const commandCentre = useCommandCentre()
 
     /**
      * The camera re-derives the slab itself now, under its slab policy, so this no longer has to
@@ -643,12 +623,6 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
         }
     }, [glRef, width, height])
 
-    const handleRightClick = useCallback((e: moorhen.AtomRightClickEvent) => {
-        if (!isRotatingAtoms && !isChangingRotamers && !isDraggingAtoms && !residueSelection.molecule) {
-            setShowContextMenu({ ...e.detail })
-        }
-    }, [isRotatingAtoms, isChangingRotamers, isDraggingAtoms, residueSelection])
-
     useEffect(() => {
         if (glRef !== null && typeof glRef !== 'function') {
             glRef.current.setAmbientLightNoUpdate(ambient[0],ambient[1],ambient[2])
@@ -747,14 +721,6 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
             window.removeEventListener('resize', handleWindowResized)
         }
     }, [handleWindowResized])
-
-    useEffect(() => {
-        document.addEventListener("rightClick", handleRightClick);
-        return () => {
-            document.removeEventListener("rightClick", handleRightClick);
-        };
-
-    }, [handleRightClick]);
 
     useEffect(() => {
         if (glRef !== null && typeof glRef !== 'function' && glRef.current) {
@@ -1051,19 +1017,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
                     <Moorhen2DOverlay urlPrefix={props.urlPrefix} drawQuat={drawQuat}/>
                     <Overlay2DHandles />
                 </figure>
-                {showContextMenu &&
-                <MoorhenContextMenu
-                    glRef={glRef as React.RefObject<webGL.MGWebGL>}
-                    monomerLibraryPath={props.monomerLibraryPath}
-                    viewOnly={props.viewOnly}
-                    urlPrefix={props.urlPrefix}
-                    commandCentre={commandCentre}
-                    timeCapsuleRef={props.timeCapsuleRef}
-                    showContextMenu={showContextMenu}
-                    setShowContextMenu={setShowContextMenu}
-                    defaultActionButtonSettings={defaultActionButtonSettings}
-                    setDefaultActionButtonSettings={setDefaultActionButtonSettings}
-                />}
+                <MoorhenRadialMenu glRef={glRef as React.RefObject<MGWebGL>} viewOnly={props.viewOnly} />
                 <DrawHoverAtom />
                 <HighlightHoveredSection />
                 <DragHandles />
