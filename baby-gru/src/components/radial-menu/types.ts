@@ -71,12 +71,6 @@ export type SceneTarget = { kind: "scene" };
 
 export type MenuTarget = ResidueTarget | BlobTarget | VectorTarget | ThreeDObjectTarget | SceneTarget;
 
-/**
- * Which set of quick slots (the inner ring) a target uses. A protein residue and a ligand share
- * almost no actions, so each kind of target keeps its own four.
- */
-export type SlotSet = "protein" | "nucleotide" | "water" | "ligand" | "blob" | "vector" | "threeDObject" | "scene";
-
 /** Where a group of items sits on the outer ring. */
 export type Direction = "top" | "right" | "bottom" | "left";
 
@@ -96,8 +90,8 @@ export type RadialEnv = {
 
 export type RadialItem = {
     /**
-     * Stable name, the same whatever the target: "refine.SPHERE", "delete.RESIDUE". The quick
-     * slots remember items by it.
+     * Stable name, the same whatever the target: "refine.SPHERE", "delete.RESIDUE". The variant an
+     * item last ran is remembered by it (lastVariants.ts).
      */
     id: string;
     label: string;
@@ -127,8 +121,8 @@ export type RadialItem = {
 };
 
 /**
- * Something wrong with the target, said above the wheel (warnings.ts): `label` names the
- * problem, `hint` what a click on it does about it, `run` does it.
+ * Something wrong with the target, said above the wheel and signed in its open centre
+ * (warnings.ts): `label` names the problem, `hint` what a click on it does about it, `run` does it.
  */
 export type RadialWarning = Required<Pick<RadialItem, "id" | "label" | "hint" | "run">>;
 
@@ -144,8 +138,5 @@ export type RadialMenuModel = {
     /** Two short lines for the hub: what was clicked. */
     title: string;
     subtitle: string;
-    slotSet: SlotSet;
     groups: RadialGroup[];
-    /** Item ids the quick slots start with, before anything has been used. */
-    defaultSlots: string[];
 };

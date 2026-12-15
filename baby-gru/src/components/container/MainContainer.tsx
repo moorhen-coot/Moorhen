@@ -18,7 +18,6 @@ import { setRequestDrawScene } from "../../store/glRefSlice";
 import {  setHoveredAtom } from "../../store/hoveringStatesSlice";
 import { MOORHEN_ATOM_TAG_KIND, MOORHEN_MESH_RESIDUE_TAG_KIND } from "../../utils/enums";
 import { addAvailableFontList, emptyAvailableFonts } from "../../store/labelSettingsSlice";
-import { setRefinementSelection } from "../../store/refinementSettingsSlice";
 import {
     setGlViewportHeight,
     setGlViewportWidth,
@@ -481,11 +480,6 @@ export const MoorhenContainer = (props: ContainerProps) => {
         }
         if (activeMap && commandCentre.current) {
             activeMap.setActive(true);
-            if (activeMap.isEM) {
-                dispatch(setRefinementSelection("SPHERE"));
-            } else {
-                dispatch(setRefinementSelection("TRIPLE"));
-            }
         }
     }, [activeMap]);
 

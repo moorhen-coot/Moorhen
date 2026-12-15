@@ -139,14 +139,12 @@ export const vectorModel = (vector: MoorhenVector): RadialMenuModel => {
     return {
         title: "Vector",
         subtitle: vector.labelMode !== "none" && vector.labelText ? vector.labelText : vector.locked ? "locked" : "",
-        slotSet: "vector",
         groups: [
             { direction: "top" as const, label: "Style", items: style },
             { direction: "left" as const, label: "Look", items: look },
             { direction: "right" as const, label: "Edit", items: [edit] },
             { direction: "bottom" as const, label: "Delete", items: [remove] },
         ].filter(group => group.items.length > 0),
-        defaultSlots: [],
     };
 };
 
@@ -221,54 +219,55 @@ export const threeDObjectModel = (object: ThreeDObject): RadialMenuModel => {
     return {
         title: objectName(object),
         subtitle: object.locked ? "3D object · locked" : "3D object",
-        slotSet: "threeDObject",
         groups: [
             { direction: "top" as const, label: "Place", items: place },
             { direction: "left" as const, label: "Look", items: look },
             { direction: "right" as const, label: "Edit", items: [edit] },
             { direction: "bottom" as const, label: "Delete", items: [remove] },
         ].filter(group => group.items.length > 0),
-        defaultSlots: [],
     };
 };
 
 /* ------------------------------------------------------------------ nothing clicked */
 
-/** How many looks the quick slots start with, on a wheel big enough to have slots. */
-const QUICK_LOOKS = 4;
-
 /**
- * The ready-made looks of the scene settings panel (store/sceneLooks.ts), one item each: the look
- * the scene has is marked. None while the scene cannot be changed (a scene switch under way, a
- * movie playing), as in the panel.
+ * The ready-made looks of the scene settings panel (store/sceneLooks.ts), as one item whose fan
+ * holds them: the look the scene has is marked. None while the scene cannot be changed (a scene
+ * switch under way, a movie playing), as in the panel.
  */
-const lookItems = (state: RootState): RadialItem[] => {
-    if (state.userScenes.isSceneChanging || state.movie.isPlaying) return [];
-    const current = currentLook(state.sceneSettings)?.id;
-    return SCENE_LOOKS.map(look => ({
-        id: `look.${look.id}`,
-        label: look.label,
-        hint: look.id === current ? `${look.label} (the current look): ${look.description}` : `${look.label}: ${look.description}`,
-        icon: { svg: "MatSymAutoAwesome" },
-        active: look.id === current,
-        run: env => {
-            env.dispatch(applySceneSettingsSnapshot(withLook(env.store.getState().sceneSettings, look)));
-        },
-    }));
+const lookItem = (state: RootState): RadialItem | null => {
+    if (state.userScenes.isSceneChanging || state.movie.isPlaying) return null;
+    const current = currentLook(state.sceneSettings);
+    const icon: RadialIcon = { svg: "MatSymAutoAwesome" };
+    return {
+        id: "look",
+        label: "Look",
+        hint: current ? `Look: ${current.label}` : "Look",
+        icon,
+        children: SCENE_LOOKS.map(look => ({
+            id: `look.${look.id}`,
+            label: look.label,
+            hint: look.id === current?.id ? `${look.label} (the current look): ${look.description}` : `${look.label}: ${look.description}`,
+            icon,
+            active: look.id === current?.id,
+            run: env => {
+                env.dispatch(applySceneSettingsSnapshot(withLook(env.store.getState().sceneSettings, look)));
+            },
+        })),
+    };
 };
 
 export const sceneModel = (state: RootState): RadialMenuModel => {
-    const looks = lookItems(state);
+    const look = lookItem(state);
     return {
         title: "Scene",
         subtitle: "",
-        slotSet: "scene",
         groups: [
-            { direction: "top" as const, label: "Look", items: looks },
             {
-                direction: "bottom" as const,
-                label: "Scene",
+                direction: "top" as const,
+                label: "Look",
                 items: [
+                    ...(look ? [look] : []),
                     {
                         id: "backgroundColour",
                         label: "Background",
@@ -279,7 +278,21 @@ export const sceneModel = (state: RootState): RadialMenuModel => {
                     },
                 ],
             },
-        ].filter(group => group.items.length > 0),
-        defaultSlots: looks.slice(0, QUICK_LOOKS).map(look => look.id),
+            {
+                direction: "bottom" as const,
+                label: "Scene",
+                items: [
+                    {
+                        id: "sceneSettings",
+                        label: "Settings…",
+                        hint: "Open the scene settings panel",
+                        icon: { svg: "MatSymTune" as const },
+                        run: (env: RadialEnv) => {
+                            env.dispatch(setShownSidePanel("sceneSettings"));
+                        },
+                    },
+                ],
+            },
+        ],
     };
 };

@@ -43,7 +43,6 @@ export {
     setEnableRefineAfterMod,
     setUseRamaRefinementRestraints,
     setuseTorsionRefinementRestraints,
-    setRefinementSelection,
     resetRefinementSettings,
 }  from "./refinementSettingsSlice";
 export { setIsInSharedSession, setSharedSessionToken, setShowSharedSessionManager, resetSharedSession }  from "./sharedSessionSlice";
@@ -326,13 +325,7 @@ export {
     setAllowMergeFittedLigand,
     setDisableFileUpload,
 }  from "./generalStatesSlice";
-export {
-    linkMap,
-    unlinkMap,
-    setMapLinks,
-    setMapScroll,
-    setScrollMaps,
-}  from "./mapLinksSlice";
+export { linkMap, unlinkMap, setMapLinks, setMapScroll, setScrollMaps }  from "./mapLinksSlice";
 
 // Export store configuration and types
 export { reducers, type MoorhenReduxStoreType, type RootState, type AppDispatch } from "./MoorhenReduxStore";

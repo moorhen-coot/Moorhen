@@ -15,14 +15,12 @@ import type { Direction, RadialGroup, RadialItem } from "./types";
 /**
  * The size of everything, in pixels. Change a number and the wheel follows.
  *
- * From the centre outwards: the hub (what was clicked; a dead zone under the pointer), the
- * inner ring (the four quick slots), the outer ring (everything, by group) and the fan (the
- * variants of the item the pointer is on).
+ * From the centre outwards: the hub (what was clicked; a dead zone under the pointer), open
+ * space, the ring of items (everything, by group; "outer", from when there was an inner ring of
+ * quick slots) and the fan (the variants of the item the pointer is on).
  */
 export const WHEEL = {
     hub: 36,
-    innerIn: 42,
-    innerOut: 102,
     outerIn: 108,
     outerOut: 186,
     /** The first row of a fan. Further rows are the same depth, `fanRowGap` apart. */
@@ -37,11 +35,10 @@ export const WHEEL = {
     groupGap: 7,
     /** The widest an outer wedge gets, however few there are. */
     maxItemAngle: 32,
-    /**
-     * A wheel with this many items or fewer is a small one: no quick slots (with so few, every
-     * item is one move away already), and the items in a ring right round the hub.
-     */
+    /** A wheel with this many items or fewer is a small one: the items in a ring right round the hub. */
     compactMax: 9,
+    /** On a small wheel: the inner edge of the ring at its nearest, the hub growing to meet it. */
+    compactIn: 42,
     /** On a small wheel: the widest a wedge gets, and the narrowest along its arc, in pixels. */
     compactMaxItemAngle: 64,
     compactItemArc: 66,
@@ -49,6 +46,8 @@ export const WHEEL = {
     fanItemArc: 66,
     fanCodeArc: 44,
     fanSwatchArc: 36,
+    /** Diameter of a warning's sign in the open centre (centreSignRadius). */
+    warningSign: 30,
     /** How far past the outermost ring still counts as on it, so a flick need not be exact. */
     overshoot: 26,
     /** How far the pointer must travel from the press for a release to choose something. */
@@ -63,16 +62,12 @@ export const WHEEL = {
 const toRadians = (degrees: number): number => (degrees * Math.PI) / 180;
 
 /**
- * The radii of one wheel. A wheel with many items is the full one (WHEEL as it stands). A small
- * one has no inner ring: its items are where the quick slots would be, pushed out only as far as
- * it takes for each to be wide enough, and the hub grows to meet them.
+ * The radii of one wheel. A wheel with many items is the full one (WHEEL as it stands), open
+ * between the hub and the ring. A small one has its ring right round the hub, pushed out only as
+ * far as it takes for each item to be wide enough, and the hub grows to meet it.
  */
 export type Rings = {
     hub: number;
-    /** Whether there is an inner ring of quick slots. */
-    slots: boolean;
-    innerIn: number;
-    innerOut: number;
     outerIn: number;
     outerOut: number;
     fanIn: number;
@@ -82,9 +77,6 @@ export type Rings = {
 
 export const FULL_RINGS: Rings = {
     hub: WHEEL.hub,
-    slots: true,
-    innerIn: WHEEL.innerIn,
-    innerOut: WHEEL.innerOut,
     outerIn: WHEEL.outerIn,
     outerOut: WHEEL.outerOut,
     fanIn: WHEEL.fanIn,
@@ -92,22 +84,19 @@ export const FULL_RINGS: Rings = {
     maxItemAngle: WHEEL.maxItemAngle,
 };
 
-/** The radii for a wheel of these groups. `wantsSlots`: the target has quick slots at all. */
-export const ringsFor = (groups: RadialGroup[], wantsSlots: boolean): Rings => {
+/** The radii for a wheel of these groups. */
+export const ringsFor = (groups: RadialGroup[]): Rings => {
     const present = groups.filter(group => group.items.length > 0);
     const count = present.reduce((total, group) => total + group.items.length, 0);
-    if (count > WHEEL.compactMax) return { ...FULL_RINGS, slots: wantsSlots };
+    if (count > WHEEL.compactMax) return FULL_RINGS;
     const depth = WHEEL.outerOut - WHEEL.outerIn;
     const itemAngle = Math.min(WHEEL.compactMaxItemAngle, (360 - present.length * WHEEL.groupGap) / Math.max(1, count));
     // The ring as near the hub as it goes, further out when its wedges would be too narrow there
-    const middle = Math.max(WHEEL.innerIn + depth / 2, WHEEL.compactItemArc / toRadians(itemAngle));
+    const middle = Math.max(WHEEL.compactIn + depth / 2, WHEEL.compactItemArc / toRadians(itemAngle));
     const outerIn = middle - depth / 2;
     const outerOut = middle + depth / 2;
     return {
-        hub: outerIn - (WHEEL.innerIn - WHEEL.hub),
-        slots: false,
-        innerIn: outerIn,
-        innerOut: outerIn,
+        hub: outerIn - (WHEEL.compactIn - WHEEL.hub),
         outerIn,
         outerOut,
         fanIn: outerOut + (WHEEL.fanIn - WHEEL.outerOut),
@@ -116,7 +105,14 @@ export const ringsFor = (groups: RadialGroup[], wantsSlots: boolean): Rings => {
     };
 };
 
-export type Ring = "inner" | "outer" | "fan";
+/**
+ * How far from the centre the warnings' signs go: halfway across the open space between the hub
+ * and the ring, near where the pointer starts. Null on a wheel with no room there (a small one).
+ */
+export const centreSignRadius = (rings: Rings): number | null =>
+    rings.outerIn - rings.hub >= WHEEL.warningSign + 2 * WHEEL.gap ? (rings.hub + rings.outerIn) / 2 : null;
+
+export type Ring = "outer" | "fan";
 
 export type Wedge = {
     ring: Ring;
@@ -143,7 +139,8 @@ export const polar = (angle: number, radius: number): { x: number; y: number } =
 });
 
 /** The middle of a wedge, where its icon and label go. */
-export const wedgeCentre = (wedge: Wedge): { x: number; y: number } => polar((wedge.start + wedge.end) / 2, (wedge.r0 + wedge.r1) / 2);
+export const wedgeCentre = (wedge: Pick<Wedge, "start" | "end" | "r0" | "r1">): { x: number; y: number } =>
+    polar((wedge.start + wedge.end) / 2, (wedge.r0 + wedge.r1) / 2);
 
 /**
  * The outer ring: each group centred on its direction, all wedges the same width.
@@ -201,25 +198,6 @@ export const layoutOuter = (groups: RadialGroup[], rings: Rings = FULL_RINGS): W
             direction: group.direction,
         }))
     );
-};
-
-/** Where a quick slot is: a quarter turn each, top, right, bottom, left. */
-export const slotSpan = (index: number, rings: Rings = FULL_RINGS): Pick<Wedge, "start" | "end" | "r0" | "r1"> => ({
-    start: index * 90 - 45,
-    end: index * 90 + 45,
-    r0: rings.innerIn,
-    r1: rings.innerOut,
-});
-
-/** The inner ring: the four quick slots. An empty slot has no wedge. */
-export const layoutInner = (slots: (RadialItem | null)[], rings: Rings = FULL_RINGS): Wedge[] =>
-    rings.slots ? slots.flatMap((item, index): Wedge[] => (item ? [{ ring: "inner", item, ...slotSpan(index, rings) }] : [])) : [];
-
-/** The quick slot at a position, empty or not: 0 to 3, or null when the position is not on the inner ring. */
-export const slotAt = (dx: number, dy: number, rings: Rings = FULL_RINGS): number | null => {
-    const radius = Math.hypot(dx, dy);
-    if (!rings.slots || radius < rings.hub || radius >= (rings.innerOut + rings.outerIn) / 2) return null;
-    return Math.round(normaliseAngle((Math.atan2(dx, -dy) * 180) / Math.PI) / 90) % 4;
 };
 
 /**
@@ -285,7 +263,7 @@ export type PointerPlace =
     | { where: "hub" }
     /** On a wedge. */
     | { where: "wedge"; wedge: Wedge }
-    /** Among the rings but on no wedge: a gap, an empty slot. */
+    /** Among the rings but on no wedge: the open space inside the ring, a gap. */
     | { where: "between" }
     /** Beyond the wheel altogether. */
     | { where: "outside" };
@@ -300,7 +278,6 @@ export type PointerPlace =
 export const placeOf = (
     dx: number,
     dy: number,
-    inner: Wedge[],
     outer: Wedge[],
     fan: Wedge[],
     fanParent: Wedge | null,
@@ -311,10 +288,8 @@ export const placeOf = (
     const angle = normaliseAngle((Math.atan2(dx, -dy) * 180) / Math.PI);
     const find = (wedges: Wedge[]) => wedges.find(wedge => spans(wedge, angle));
 
-    if (radius < (rings.innerOut + rings.outerIn) / 2) {
-        const wedge = find(inner);
-        return wedge ? { where: "wedge", wedge } : { where: "between" };
-    }
+    // Inside the ring, short of its edge: open (the full wheel), or the hub's edge (a small one)
+    if (radius < rings.outerIn - WHEEL.gap / 2) return { where: "between" };
     const hasFan = fan.length > 0;
     const outerEdge = hasFan ? (rings.outerOut + rings.fanIn) / 2 : rings.outerOut + WHEEL.overshoot;
     if (radius < outerEdge) {

@@ -420,8 +420,8 @@ const deleteItem = (target: ResidueTarget): RadialItem => {
     });
 
     // A water or an ion is one atom: Delete deletes it, with no fan. (A fan offered its chain,
-    // which for a water in the protein's chain is the whole protein.) Same id as the variant, so
-    // the quick slot and the shortcut still name it.
+    // which for a water in the protein's chain is the whole protein.) It keeps the variant's
+    // shortcut.
     if (target.residueClass === "water" || target.residueClass === "ion") {
         return { ...whole, label: parent.label, hint: `Delete this ${selfLabel(target).toLowerCase()}` };
     }
@@ -557,18 +557,6 @@ export const residueModel = (target: ResidueTarget, state: RootState): RadialMen
     return {
         title: `${spec.res_name} ${spec.res_no}`,
         subtitle: `${spec.chain_id}${altConf} · ${CLASS_NAMES[residueClass]}`,
-        slotSet: protein
-            ? "protein"
-            : residueClass === "dna" || residueClass === "rna"
-              ? "nucleotide"
-              : residueClass === "water" || residueClass === "ion"
-                ? "water"
-                : "ligand",
         groups: groups.filter(group => group.items.length > 0),
-        defaultSlots: protein
-            ? ["refine.TRIPLE", "flipPeptide", "delete.RESIDUE", "autoFitRotamer"]
-            : ligand
-              ? ["refine.SINGLE", "rotateTranslate.RESIDUE", "delete.RESIDUE", "eigenFlip"]
-              : ["refine.SPHERE", "rotateTranslate.RESIDUE", "delete.RESIDUE", "refine.SINGLE"],
     };
 };

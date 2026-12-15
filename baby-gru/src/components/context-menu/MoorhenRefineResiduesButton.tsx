@@ -11,7 +11,6 @@ export const MoorhenRefineResiduesButton = (props: ContextButtonProps) => {
     const shortCuts = useSelector((state: moorhen.State) => state.shortcutSettings.shortCuts);
     const activeMap = useSelector((state: moorhen.State) => state.generalStates.activeMap);
     const animateRefine = useSelector((state: moorhen.State) => state.refinementSettings.animateRefine);
-    const refinementSelection = useSelector((state: moorhen.State) => state.refinementSettings.refinementSelection);
 
     const [toolTipLabel, setToolTipLabel] = useState<string>("Refine Residues");
 
@@ -28,14 +27,13 @@ export const MoorhenRefineResiduesButton = (props: ContextButtonProps) => {
             props.setShowContextMenu(false);
             const cid = residueCidForRefinement(chosenAtom);
             if (animateRefine) {
-                const dist = refinementSelection === "SPHERE" ? 6 : refinementSelection === "TRIPLE" ? 2 : -1;
-                await molecule.refineResiduesUsingAtomCidAnimated(cid, activeMap, dist);
+                await molecule.refineResiduesUsingAtomCidAnimated(cid, activeMap, 2);
             } else {
-                await molecule.refineResiduesUsingAtomCid(cid, refinementSelection, 4000);
+                await molecule.refineResiduesUsingAtomCid(cid, "TRIPLE", 4000);
             }
             dispatch(triggerUpdate(molecule.molNo));
         },
-        [animateRefine, refinementSelection, activeMap]
+        [animateRefine, activeMap]
     );
 
     return (

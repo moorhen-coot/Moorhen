@@ -84,9 +84,7 @@ export const blobModel = (target: BlobTarget): RadialMenuModel => {
         return {
             title: target.sign === -1 ? "Negative density" : "Density",
             subtitle,
-            slotSet: "blob",
             groups: [{ direction: "top", label: "View", items: [centre] }],
-            defaultSlots: [],
         };
     }
 
@@ -144,8 +142,6 @@ export const blobModel = (target: BlobTarget): RadialMenuModel => {
     return {
         title: "Density",
         subtitle,
-        slotSet: "blob",
         groups,
-        defaultSlots: ["fitLigand", "addSimple.HOH", "blobCentre"],
     };
 };

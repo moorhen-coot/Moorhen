@@ -1,6 +1,7 @@
 /**
  * What is wrong with what was right-clicked, said above the wheel: each warning names a problem
- * and, clicked, fixes it.
+ * and, clicked, fixes it. A sign for each also goes in the wheel's open centre, near where the
+ * pointer starts, as there is no room there for the words.
  *
  * The checks run once the wheel is up (MoorhenRadialMenu), so a slow one never holds it back: a
  * warning shows when its check is done. A check is a function from the target to a warning or

@@ -18,7 +18,6 @@
 
     /* The look, in one place */
     --radial-face: color-mix(in srgb, var(--moorhen-background) 96%, transparent);
-    --radial-face-slot: color-mix(in srgb, var(--moorhen-background-header) 97%, transparent);
     --radial-edge: color-mix(in srgb, var(--moorhen-border) 55%, transparent);
     --radial-text: var(--moorhen-primary);
     --radial-lit: var(--moorhen-button-background);
@@ -64,10 +63,6 @@
         stroke 70ms linear;
 }
 
-.moorhen__radial-wedge.inner {
-    fill: var(--radial-face-slot);
-}
-
 /* The item whose fan is open: marked, but less than the one the pointer is on */
 .moorhen__radial-wedge.open {
     fill: color-mix(in srgb, var(--radial-lit) 28%, var(--moorhen-background));
@@ -100,26 +95,6 @@
 .moorhen__radial-wedge.danger.open {
     fill: color-mix(in srgb, var(--radial-danger) 28%, var(--moorhen-background));
     stroke: var(--radial-danger);
-}
-
-/* Choosing a quick slot for an item (Ctrl + click): the four slots are what there is to click, the rest steps back */
-.moorhen__radial-slot {
-    fill: color-mix(in srgb, var(--radial-lit) 16%, transparent);
-    stroke: var(--radial-lit);
-    stroke-width: 2;
-    stroke-dasharray: 5 4;
-    stroke-linejoin: round;
-}
-
-.moorhen__radial-slot.hovered {
-    fill: color-mix(in srgb, var(--radial-lit) 55%, transparent);
-    stroke-dasharray: none;
-}
-
-.moorhen__radial-wheel.assigning .moorhen__radial-wedge.outer,
-.moorhen__radial-wheel.assigning .moorhen__radial-content.outer,
-.moorhen__radial-wheel.assigning .moorhen__radial-fan {
-    opacity: 0.45;
 }
 
 .moorhen__radial-fan {
@@ -161,11 +136,6 @@
     width: 30px;
     height: 30px;
     flex: none;
-}
-
-.moorhen__radial-content.inner .moorhen__radial-icon {
-    width: 22px;
-    height: 22px;
 }
 
 .moorhen__radial-label {
@@ -310,7 +280,8 @@
     transition: background 70ms linear;
 }
 
-.moorhen__radial-warning:hover {
+.moorhen__radial-warning:hover,
+.moorhen__radial-warning.lit {
     background: color-mix(in srgb, var(--moorhen-warning) 60%, var(--moorhen-background));
 }
 
@@ -326,6 +297,28 @@
     height: 20px;
     flex: none;
     color: var(--moorhen-warning);
+}
+
+/* The same warnings as signs in the open centre (geometry.ts centreSignRadius), lit with their words */
+.moorhen__radial-warning-sign {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border-radius: 50%;
+    border: 1.5px solid var(--moorhen-warning);
+    background: color-mix(in srgb, var(--moorhen-warning) 22%, var(--moorhen-background));
+    cursor: pointer;
+    pointer-events: auto;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+    transition: background 70ms linear;
+}
+
+.moorhen__radial-warning-sign:hover,
+.moorhen__radial-warning-sign.lit {
+    background: color-mix(in srgb, var(--moorhen-warning) 60%, var(--moorhen-background));
 }
 
 .moorhen__radial-panel {
