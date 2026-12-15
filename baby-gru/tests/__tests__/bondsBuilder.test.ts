@@ -3,6 +3,7 @@
  * belongs to, Coot's sizes, and templates that face outwards and land where they should.
  */
 import { buildBonds, bondsTemplates } from "../../src/utils/bonds/bondsBuilder"
+import { instanceRunToLight } from "../../src/WebGLgComponents/instanceRuns"
 import { BondColour, bondIndexColour, bondsAtomColours, cootAtomColour } from "../../src/utils/bonds/bondColours"
 import { type BondsTopology, ATOM_NO_DICTIONARY, BALL_HYDROGEN, BALL_WATER, LINE_THIN, LineClass, chainIndices, residueOwners } from "../../src/utils/bonds/bondsTopology"
 
@@ -99,7 +100,7 @@ describe("Moorhen's bonds", () => {
     })
 
     test("Coot's sizes: thin and Kekule inner bonds, balls by scale, waters capped, long bonds left out", () => {
-        const atoms = [...twoResidues, { x: 5, y: 5, z: 5, resName: "HOH" }, { x: 9, y: 9, z: 9 }]
+        const atoms = [...twoResidues, { x: 5, y: 5, z: 5, resNo: 3, resName: "HOH" }, { x: 9, y: 9, z: 9, resNo: 4 }]
         const t = topology(atoms, [
             { s: [0, 0, 0], e: [0.75, 0, 0], atoms: [0, 1], flags: LineClass.SINGLE | LINE_THIN },
             { s: [0.75, 0, 0], e: [1.5, 0, 0], atoms: [0, 1], flags: LineClass.KEK_DOUBLE_BOND_INNER_BOND },
@@ -180,5 +181,35 @@ describe("Moorhen's bonds", () => {
         // Atoms no rule selects: Coot's own
         const unruled = await bondsAtomColours(t, [], true, 0, false, none)
         expectClose(rgb(unruled.bond, 0), cootAtomColour({ element: "C", noDictionary: false, chainIndex: 0 }, 0, false, "bond"))
+    })
+
+    test("Instances in order of chain and residue, each residue's run lighting it, its chain's, or all", () => {
+        // Atoms met in an order that interleaves chains: residues B1, A1, B2, A2
+        const atoms = [
+            { x: 0, y: 0, z: 0, chain: "B", resNo: 1 },
+            { x: 3, y: 0, z: 0, chain: "A", resNo: 1 },
+            { x: 6, y: 0, z: 0, chain: "B", resNo: 2 },
+            { x: 9, y: 0, z: 0, chain: "A", resNo: 2 },
+        ]
+        const t = topology(atoms, [], atoms.map((_, atom) => ({ atom })))
+        const { owners, atomOwners, ownerChains } = residueOwners(t)
+        expect(owners).toEqual(["/1/B/1(ALA)", "/1/A/1(ALA)", "/1/B/2(ALA)", "/1/A/2(ALA)"])
+        expect(Array.from(ownerChains)).toEqual([0, 1, 0, 1])
+        const mesh = buildBonds(t, colours(atoms.map(() => [1, 1, 1, 1])), atomOwners, options, ownerChains)
+        // Chain B's residues, then chain A's
+        expect(Array.from(mesh.instance_atoms[0][0])).toEqual([0, 2, 1, 3])
+        const [residue, chain, everything] = mesh.instance_level_ranges.map((level) => Array.from(level[0]))
+        expect(residue).toEqual([0, 1, 2, 3, 1, 2, 3, 4])
+        expect(chain).toEqual([0, 2, 2, 4, 0, 2, 2, 4])
+        expect(everything).toEqual([0, 4, 0, 4, 0, 4, 0, 4])
+        // The renderer's reading: the pointer's pick point (an atom) by its residue, or a section asked for
+        const buffer = { id: "bonds", pick_info: { instance_level_ranges: mesh.instance_level_ranges, pick_point_sections: [0, 1, 2, 3] } }
+        expect(instanceRunToLight(buffer, 0, 0, 3, null)).toEqual([3, 4])
+        expect(instanceRunToLight(buffer, 0, 1, 3, null)).toEqual([2, 4])
+        expect(instanceRunToLight(buffer, 0, 2, 3, null)).toEqual([0, 4])
+        expect(instanceRunToLight(buffer, 0, 0, -1, { bufferId: "bonds", section: 2 })).toEqual([1, 2])
+        expect(instanceRunToLight(buffer, 0, 0, -1, { bufferId: "other", section: 2 })).toEqual([-1, -1])
+        // A sub-buffer with no instances of the residue lights none
+        expect(instanceRunToLight(buffer, 5, 0, 3, null)).toEqual([-1, -1])
     })
 })

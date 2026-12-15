@@ -73,6 +73,9 @@ struct Draw {
     highlight: vec4i,    // the hover (hoverHighlight.ts), for instanced meshes: x the instance lit
                          // whole, y and z the mesh vertices [y, z) lit (a section), -1 for none;
                          // w the mesh vertex this chunk's vertex 0 is (see MeshChunk)
+    instances: vec4i,    // x, y: the instances [x, y) lit, a residue of Moorhen's own bonds
+                         // (instanceRuns.ts), -1 for none; z: how much they are lightened, in
+                         // thousandths (hoverOutlineSettings.lighten: an outline marks them too)
 };
 
 fn ambientLight() -> vec4f {
@@ -330,7 +333,9 @@ fn instanceHighlight(instance: u32, vertex: u32) -> f32 {
     let id = i32(vertex) + h.w;
     let wholeInstance = h.x >= 0 && i32(instance) == h.x;
     let section = h.y >= 0 && id >= h.y && id < h.z;
-    return select(1.0, 2.0, wholeInstance || section);
+    let run = draw.instances.x >= 0 && i32(instance) >= draw.instances.x && i32(instance) < draw.instances.y;
+    let runLit = select(1.0, 1.0 + f32(draw.instances.z) / 1000.0, run);
+    return select(runLit, 2.0, wholeInstance || section);
 }
 
 // Used for both per-vertex and per-instance colours: the pipeline's step mode is the difference.

@@ -2684,7 +2684,7 @@ export class MoleculeRepresentation {
                 resolveCid: selection => this.parentMolecule.gemmiAtomsForCid(selection),
             });
             this.throwIfStale(options);
-            return [{ ...own, pick_info: {} }];
+            return [own];
         } catch (err) {
             if (!isMissingCootFunction(err)) throw err;
             console.warn("This Coot has no get_bonds_topology: Coot draws the bonds");

@@ -109,10 +109,21 @@ export const readBondsTopology = (raw: libcootApi.BondsTopologyJS): BondsTopolog
 export const residueCid = (model: number, chain: string, resNo: number, resName: string, insCode: string) =>
     `/${model}/${chain}/${resNo}(${resName})${insCode ? "." + insCode : ""}`
 
+export type ResidueOwners = {
+    /** One per residue, in the order first met: its CID, as the ribbons name their owners */
+    owners: string[]
+    /** Each atom's residue, an index into owners */
+    atomOwners: Int32Array
+    /** Each residue's chain (of its model), numbered in the order first met: what lights together a level up */
+    ownerChains: Int32Array
+}
+
 /** The residues of the topology's atoms, in the order first met, and each atom's place among them */
-export const residueOwners = (topology: BondsTopology): { owners: string[]; atomOwners: Int32Array } => {
+export const residueOwners = (topology: BondsTopology): ResidueOwners => {
     const owners: string[] = []
+    const chainOf: number[] = []
     const byCid = new Map<string, number>()
+    const chains = new Map<string, number>()
     const atomOwners = new Int32Array(topology.atomCount)
     for (let i = 0; i < topology.atomCount; i++) {
         const cid = residueCid(topology.model[i], topology.chain[i], topology.resNo[i], topology.resName[i], topology.insCode[i])
@@ -121,10 +132,17 @@ export const residueOwners = (topology: BondsTopology): { owners: string[]; atom
             owner = owners.length
             owners.push(cid)
             byCid.set(cid, owner)
+            const chainKey = `${topology.model[i]}/${topology.chain[i]}`
+            let chain = chains.get(chainKey)
+            if (chain === undefined) {
+                chain = chains.size
+                chains.set(chainKey, chain)
+            }
+            chainOf.push(chain)
         }
         atomOwners[i] = owner
     }
-    return { owners, atomOwners }
+    return { owners, atomOwners, ownerChains: Int32Array.from(chainOf) }
 }
 
 /** Each atom's chain index as Coot numbers chains for its colour wheel: the first model's chains, in order */

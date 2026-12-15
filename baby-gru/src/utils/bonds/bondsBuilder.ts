@@ -44,7 +44,15 @@ export type InstancedBondsMesh = libcootApi.InstancedMeshJS & {
     instance_atoms: Int32Array[][]
     /** By geometry: its name, as Coot names its own ("atoms", "cylinder-00" ...) */
     geometry_names: string[]
+    /**
+     * By pick level (residue, chain, everything) and geometry: for each residue, the range of instances
+     * [from, to) that light with it, 2 a residue; [0, 0) for none. Instances are in order of chain and residue
+     * (ResidueOwners.ownerChains), so each of these is one contiguous run.
+     */
+    instance_level_ranges: Int32Array[][]
 }
+
+export const PICK_LEVELS = 3
 
 type Template = { positions: Float32Array; normals: Float32Array; indices: Uint32Array }
 
@@ -213,7 +221,9 @@ export const buildBonds = (
     topology: BondsTopology,
     colours: BondsColours,
     atomOwners: Int32Array,
-    options: BondsBuildOptions
+    options: BondsBuildOptions,
+    /** Each residue's chain (ResidueOwners.ownerChains); without it each residue is a chain of its own */
+    ownerChains?: Int32Array
 ): InstancedBondsMesh => {
     const { ball, cylinders } = bondsTemplates(options.smoothness)
     const bondRadius = options.bondWidth
@@ -298,18 +308,77 @@ export const buildBonds = (
         if (sticks[caps].count) geometries.push({ name, template: cylinders[caps], instances: sticks[caps] })
     })
 
+    let ownerCount = 0
+    for (let a = 0; a < atomCount; a++) ownerCount = Math.max(ownerCount, atomOwners[a] + 1)
+    if (ownerChains) ownerCount = Math.max(ownerCount, ownerChains.length)
+    const chainOf = (owner: number) => (ownerChains && owner < ownerChains.length ? ownerChains[owner] : owner)
+    const sorted = geometries.map((g) => sortByOwner(g.instances, ownerCount, chainOf))
+
     return {
         prim_types: [geometries.map(() => "TRIANGLES")],
         idx_tri: [geometries.map((g) => g.template.indices)],
         vert_tri: [geometries.map((g) => g.template.positions)],
         norm_tri: [geometries.map((g) => g.template.normals)],
-        col_tri: [geometries.map((g) => Float32Array.from(g.instances.colours))],
+        col_tri: [sorted.map((g) => g.colours)],
         instance_use_colors: [geometries.map(() => true)],
-        instance_sizes: [geometries.map((g) => Float32Array.from(g.instances.sizes))],
-        instance_origins: [geometries.map((g) => Float32Array.from(g.instances.origins))],
-        instance_orientations: [geometries.map((g) => Float32Array.from(g.instances.orientations))],
-        instance_owners: [geometries.map((g) => Int32Array.from(g.instances.owners))],
-        instance_atoms: [geometries.map((g) => Int32Array.from(g.instances.atoms))],
+        instance_sizes: [sorted.map((g) => g.sizes)],
+        instance_origins: [sorted.map((g) => g.origins)],
+        instance_orientations: [sorted.map((g) => g.orientations)],
+        instance_owners: [sorted.map((g) => g.owners)],
+        instance_atoms: [sorted.map((g) => g.atoms)],
         geometry_names: geometries.map((g) => g.name),
+        instance_level_ranges: Array.from({ length: PICK_LEVELS }, (_, level) => sorted.map((g) => g.levelRanges[level])),
+    }
+}
+
+/**
+ * A geometry's instances in order of chain and residue (those with none last), as typed arrays, with each
+ * residue's run of them at each pick level: its own, its chain's, and all of them.
+ */
+const sortByOwner = (instances: Instances, ownerCount: number, chainOf: (owner: number) => number) => {
+    const n = instances.count
+    const key = new Float64Array(n)
+    for (let i = 0; i < n; i++) {
+        const owner = instances.owners[i]
+        key[i] = owner < 0 ? Number.MAX_VALUE : chainOf(owner) * ownerCount + owner
+    }
+    const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => key[a] - key[b] || a - b)
+    const pick = (values: number[], stride: number, Kind: Float32ArrayConstructor | Int32ArrayConstructor) => {
+        const out = new Kind(n * stride)
+        order.forEach((from, to) => {
+            for (let k = 0; k < stride; k++) out[to * stride + k] = values[from * stride + k]
+        })
+        return out
+    }
+    const owners = pick(instances.owners, 1, Int32Array) as Int32Array
+    const residue = new Int32Array(2 * ownerCount)
+    const chainRuns = new Map<number, [number, number]>()
+    for (let p = 0; p < n; p++) {
+        const owner = owners[p]
+        if (owner < 0) continue
+        if (residue[2 * owner + 1] === 0) residue[2 * owner] = p
+        residue[2 * owner + 1] = p + 1
+        const run = chainRuns.get(chainOf(owner))
+        if (run) run[1] = p + 1
+        else chainRuns.set(chainOf(owner), [p, p + 1])
+    }
+    const chain = new Int32Array(2 * ownerCount)
+    const everything = new Int32Array(2 * ownerCount)
+    for (let owner = 0; owner < ownerCount; owner++) {
+        const run = chainRuns.get(chainOf(owner))
+        if (run) {
+            chain[2 * owner] = run[0]
+            chain[2 * owner + 1] = run[1]
+        }
+        everything[2 * owner + 1] = n
+    }
+    return {
+        origins: pick(instances.origins, 3, Float32Array) as Float32Array,
+        sizes: pick(instances.sizes, 3, Float32Array) as Float32Array,
+        orientations: pick(instances.orientations, 16, Float32Array) as Float32Array,
+        colours: pick(instances.colours, 4, Float32Array) as Float32Array,
+        owners,
+        atoms: pick(instances.atoms, 1, Int32Array) as Int32Array,
+        levelRanges: [residue, chain, everything],
     }
 }

@@ -11,6 +11,7 @@ import { bondsAtomColours } from "./bondColours"
 import { type InstancedBondsMesh, buildBonds } from "./bondsBuilder"
 import { readBondsTopology, residueOwners } from "./bondsTopology"
 import type { libcootApi } from "../../types/libcoot"
+import { MOORHEN_MESH_RESIDUE_TAG_KIND } from "../enums"
 
 export const bondsSettings = { enabled: true }
 
@@ -38,9 +39,28 @@ export type OwnBondsRequest = {
     resolveCid: (cid: string) => Promise<readonly moorhen.AtomInfo[]>
 }
 
+export type OwnBondsPickInfo = {
+    /** One per atom drawn */
+    pick_points: number[][]
+    /** Each pick point's residue: the section of instance_level_ranges that lights with it */
+    pick_point_sections: number[]
+    /** Each pick point's residue CID */
+    pick_point_tags: string[]
+    pick_tag_kind: string
+    /** Each section's (residue's) CID: what the sequence viewer finds a residue by (HoverSection.tsx) */
+    section_tags: string[]
+    /** As InstancedBondsMesh.instance_level_ranges: [level][geometry], 2 a residue */
+    instance_level_ranges: Int32Array[][]
+}
+
 export type OwnBonds = InstancedBondsMesh & {
     /** One per residue drawn, in the ribbons' CID form: what instance_owners index */
     owners: string[]
+    /**
+     * What the renderer picks and lights by: a point at each atom drawn, belonging to its residue, whose
+     * instances light together (drawCore.ts, uHighlightInstanceFrom)
+     */
+    pick_info: OwnBondsPickInfo
 }
 
 /** A representation's bonds, drawn by Moorhen */
@@ -51,13 +71,36 @@ export const drawOwnBonds = async (request: OwnBondsRequest): Promise<OwnBonds> 
     // As Coot is told (set_bond_colours): the first rule says whether rules colour atoms other than carbon
     const applyColourToNonCarbonAtoms = !!request.rules[0]?.applyColourToNonCarbonAtoms
     const colours = await bondsAtomColours(topology, request.rules, applyColourToNonCarbonAtoms, request.imol, isDark, request.resolveCid)
-    const { owners, atomOwners } = residueOwners(topology)
+    const { owners, atomOwners, ownerChains } = residueOwners(topology)
     const mesh = buildBonds(topology, colours, atomOwners, {
         bondWidth,
         atomRadiusToBondWidthRatio: atomRadiusBondRatio,
         smoothness,
         // Coot draws CAs and ligands as sticks alone
         noBalls: mode === "CA+LIGANDS",
-    })
-    return { ...mesh, owners }
+    }, ownerChains)
+    const drawn = new Uint8Array(topology.atomCount)
+    for (const atoms of mesh.instance_atoms[0]) for (const atom of atoms) if (atom >= 0) drawn[atom] = 1
+    const pick_points: number[][] = []
+    const pick_point_sections: number[] = []
+    const pick_point_tags: string[] = []
+    const P = topology.atomPositions
+    for (let atom = 0; atom < topology.atomCount; atom++) {
+        if (!drawn[atom]) continue
+        pick_points.push([P[3 * atom], P[3 * atom + 1], P[3 * atom + 2]])
+        pick_point_sections.push(atomOwners[atom])
+        pick_point_tags.push(owners[atomOwners[atom]])
+    }
+    return {
+        ...mesh,
+        owners,
+        pick_info: {
+            pick_points,
+            pick_point_sections,
+            pick_point_tags,
+            pick_tag_kind: MOORHEN_MESH_RESIDUE_TAG_KIND,
+            section_tags: owners,
+            instance_level_ranges: mesh.instance_level_ranges,
+        },
+    }
 }

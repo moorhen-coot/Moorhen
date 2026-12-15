@@ -48,6 +48,8 @@ import { DepthBlur, depthBlurMargin } from './depthBlur';
 import { AnaglyphCombine, anaglyphUniforms } from './anaglyphCombine';
 import { type HoverHighlight, type HoverOverlay, NO_HIGHLIGHT, NO_HOVER, type SubBufferHighlight, hoverHighlight } from './hoverHighlight';
 import { HoverOverlayLayer } from './hoverOverlay';
+import { HoverOutlineLayer, type OutlineRun } from './hoverOutline';
+import { hoverOutlineSettings } from '../WebGLgComponents/hoverOutline';
 import {
     ColourSource, FRAME_FLOATS, MeshChunk, PreviewCameraSource, PreviewDraw, PreviewPlan, PreviewView, effectSettings, frameUniforms, hoverSphereRadius, interactiveGlow, interactiveModel, planMeshChunks, planFrame, previewViews, shadingDebug, symmetryCopyGrey, viewShows,
 } from './previewScene';
@@ -75,7 +77,7 @@ function pixelsPerAngstrom(frame: Float32Array, camera: PreviewCameraSource, wid
 
 const SAMPLE_COUNT = 4;
 /** Floats in a Draw uniform block (previewShaders.ts): colour, params, copyColour, model, ambient, output, highlight. */
-const DRAW_FLOATS = 40;
+const DRAW_FLOATS = 44;
 /** Bytes between one copy's Draw block and the next: the uniform offset alignment WebGPU guarantees. */
 const DRAW_STRIDE = 256;
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -100,6 +102,7 @@ function drawBlock(colour: ArrayLike<number>, alpha: number, halfWidth: number, 
     const ints = new Int32Array(out.buffer, out.byteOffset, out.length);
     const sectionKnown = firstVertex !== null && highlight.from >= 0;
     ints.set([highlight.instance, sectionKnown ? highlight.from : -1, sectionKnown ? highlight.to : -1, firstVertex ?? 0], offset + 36);
+    ints.set([highlight.runFrom, highlight.runTo, Math.round(hoverOutlineSettings.lighten * 1000), 0], offset + 40);
 }
 
 const DEPTH_FORMAT: GPUTextureFormat = "depth24plus";
@@ -387,6 +390,8 @@ export class WebGPUPreviewRenderer {
     private readonly fieldPipelineLayout: GPUPipelineLayout;
     /** The smooth mesh hover overlay (MetaBalls, surfaces): drawn after the scene. */
     private readonly hoverOverlay: HoverOverlayLayer;
+    /** The outline round a hovered residue of instances lit by residue (Moorhen's own bonds) */
+    private readonly hoverOutline: HoverOutlineLayer;
     /** What the hover lights in the frame being drawn (hoverHighlight.ts); set by drawFrame. */
     private hover: HoverHighlight = NO_HOVER;
     /** Whether the frame being drawn shades smooth surfaces per pixel from their fields, and colours them; set by drawFrame. */
@@ -513,6 +518,7 @@ export class WebGPUPreviewRenderer {
         });
         this.hoverOverlay = new HoverOverlayLayer(device, this.module, this.frameLayout, this.drawLayout,
             this.colourTargetState(true), DEPTH_FORMAT, SAMPLE_COUNT, maxBufferBytes);
+        this.hoverOutline = new HoverOutlineLayer(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
     }
 
     /**
@@ -810,6 +816,11 @@ export class WebGPUPreviewRenderer {
         const anyTransparent = plan.draws.some(item => item.transparent && !item.buffer.isHoverBuffer)
             || gpuDraws.some(item => item.transparent);
         const peelLayers = transparentLayers(camera, anyTransparent);
+        // The hovered residue's outline (hoverOutline.ts): drawn against the scene's depth once the scene is
+        // drawn, so the scene's pass ends there, keeping its colour and depth, and the overlays follow in a pass
+        // of their own, as with depth blur.
+        const outlineRuns = this.outlineRuns(plan.draws);
+        const outline = outlineRuns.length > 0;
         let pass: GPURenderPassEncoder | null = null;
         let peel: PeelTargets | null = null;
         if (peelLayers > 0) {
@@ -850,7 +861,7 @@ export class WebGPUPreviewRenderer {
             this.depthPeel.composite(composite, peel);
             composite.end();
 
-            if (!blur) {
+            if (!blur && !outline) {
                 // Overlays and text over the composite, against the opaque depth, and the resolve.
                 pass = encoder.beginRenderPass({
                     label: "overlays",
@@ -865,20 +876,21 @@ export class WebGPUPreviewRenderer {
             // With depth blur, resolved into the sharp picture, its depth kept for the blur; without,
             // the overlays follow in this pass and it resolves into the image.
             const scene = encoder.beginRenderPass({
-                label: blur ? "scene" : undefined,
-                timestampWrites: blur ? startTiming() : endTiming(),
+                label: blur || outline ? "scene" : undefined,
+                timestampWrites: blur || outline ? startTiming() : endTiming(),
                 colorAttachments: [{
                     view: target.colour.createView(),
-                    resolveTarget: blur?.sharpView ?? target.resolve,
+                    // With an outline and no blur, kept multisampled for the overlays' pass to resolve
+                    resolveTarget: blur?.sharpView ?? (outline ? undefined : target.resolve),
                     clearValue: clearColour,
                     loadOp: "clear",
-                    storeOp: "discard",
+                    storeOp: outline && !blur ? "store" : "discard",
                 }],
                 depthStencilAttachment: {
                     view: target.depth.createView(),
                     depthClearValue: 1.0,
                     depthLoadOp: "clear",
-                    depthStoreOp: blur ? "store" : "discard",
+                    depthStoreOp: blur || outline ? "store" : "discard",
                 },
             });
             scene.setBindGroup(0, frameGroup);
@@ -898,8 +910,12 @@ export class WebGPUPreviewRenderer {
             shapes = this.texturedShapes.draw(scene, camera.store?.getState().glRef?.texturedShapes ?? []);
             // The hover overlay last, as drawCore draws it after the scene (and so under the blur).
             this.drawHoverOverlay(scene, plan.draws);
-            if (blur) scene.end();
+            if (blur || outline) scene.end();
             else pass = scene;
+        }
+        if (outline) {
+            const depth = peel ? peel.opaqueDepthView : target.depth.createView();
+            this.hoverOutline.encodeMask(encoder, frameGroup, depth, target.colour.width, target.colour.height, outlineRuns, background);
         }
         if (blur && blurSettings) {
             // The blur and the mix into the multisampled colour, then the overlays over that, sharp,
@@ -916,10 +932,21 @@ export class WebGPUPreviewRenderer {
             });
             pass.setBindGroup(0, frameGroup);
         }
+        if (!pass && outline) {
+            pass = encoder.beginRenderPass({
+                label: "overlays",
+                timestampWrites: endTiming(),
+                colorAttachments: [{ view: target.colour.createView(), resolveTarget: target.resolve, loadOp: "load", storeOp: "discard" }],
+                depthStencilAttachment: { view: peel ? peel.opaqueDepthView : target.depth.createView(), depthLoadOp: "load", depthStoreOp: "discard" },
+            });
+            pass.setBindGroup(0, frameGroup);
+        }
         if (!pass) throw new Error("No pass for the overlays");
         // Peeled, the hover overlay goes over the composite, against the opaque depth: drawn with
         // the peel layers it would be composited under the transparent ones, or out of them.
         if (peel) this.drawHoverOverlay(pass, plan.draws);
+        // The outline round the hovered residue, over it all but the overlays and text
+        if (outline) this.hoverOutline.composite(pass);
         // Then the overlays, as drawCore ends its frame: the FPS meter and measuring lines, over
         // everything, then text - over everything, or (atomLabelDepthMode) depth-tested.
         const view = uniforms.slice(16, 32) as unknown as mat4.mat4;
@@ -1241,6 +1268,7 @@ export class WebGPUPreviewRenderer {
         this.surfaceTextures.destroy();
         this.fieldShading.destroy();
         this.hoverOverlay.destroy();
+        this.hoverOutline.destroy();
         this.effects.destroy();
         if (canvasOwners.get(this.context) === this) {
             this.context.unconfigure();
@@ -1357,7 +1385,7 @@ export class WebGPUPreviewRenderer {
         const glow = item.glow ? interactiveGlow(Date.now()) : null;
         // The hover lights instanced meshes in their draw (hoverHighlight.ts); the copies too, as
         // WebGL's uniforms stay set across them.
-        const highlight = item.instanced && item.primitive === "triangles" ? this.hover.forBuffer(item.buffer) : NO_HIGHLIGHT;
+        const highlight = item.instanced && item.primitive === "triangles" ? this.hover.forBuffer(item.buffer, item.index) : NO_HIGHLIGHT;
         chunks.forEach((chunk, c) => {
             const firstVertex = chunk ? chunk.firstVertex : 0;
             const at = (k: number) => (c * copies + k) * DRAW_STRIDE / 4;
@@ -1485,6 +1513,24 @@ export class WebGPUPreviewRenderer {
             this.hoverOverlay.draw(pass, overlay, sub.chunks, sub.chunks.map((_, c) => sub.bindGroups[c * copies]),
                 { transparent: item.transparent, field: !item.material ? this.fieldOf(item) : null });
         }
+    }
+
+    /**
+     * The runs of instances the hover lights a residue at a time (Moorhen's own bonds), with what they are drawn
+     * from: for the outline round them (hoverOutline.ts). None when the outline is off.
+     */
+    private outlineRuns(items: readonly PreviewDraw[]): OutlineRun[] {
+        if (!hoverOutlineSettings.enabled) return [];
+        const runs: OutlineRun[] = [];
+        for (const item of items) {
+            if (!item.instanced || item.primitive !== "triangles" || !item.buffer.pick_info?.instance_level_ranges) continue;
+            const { runFrom, runTo } = this.hover.forBuffer(item.buffer, item.index);
+            if (runFrom < 0 || runTo <= runFrom) continue;
+            const sub = this.resources.get(item.buffer)?.[item.index];
+            if (!sub?.instanceOrigin || !sub.instanceSize || !sub.instanceOrientation) continue;
+            runs.push({ chunks: sub.chunks, origin: sub.instanceOrigin, size: sub.instanceSize, orientation: sub.instanceOrientation, from: runFrom, to: runTo });
+        }
+        return runs;
     }
 
     /** The field `item` is shaded per pixel from in this frame (perPixel), or null: drawn per vertex. */

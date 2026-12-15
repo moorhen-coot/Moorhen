@@ -19,6 +19,8 @@ import { ensureDepthPeelResolveBuffer, resolveDepthPeelResolveBuffer } from './f
 import { SCREENSHOT_HARD_SHADOW_RADIUS_TEXELS, SCREENSHOT_SOFT_SHADOW_TARGET_TEXELS, SOFT_SHADOW_TARGET_TEXELS, fitShadowFrustum, lightAxes, radiusAbout, softShadowRegion } from '../shadowFrustum';
 import { anaglyphChannels } from '../anaglyph';
 import { leftOutOfPicture } from '../hoverSuppression';
+import { instanceRunToLight } from '../instanceRuns';
+import { type HoverOutlineSource, drawHoverOutline, hoverOutlineSettings } from '../hoverOutline';
 import { anyOverlayBehindScene } from '../../store/overlaysSlice';
 
 /**
@@ -576,6 +578,8 @@ export function drawPeel(self: MGWebGL, theShaders,doClear=true,ratioMult=1.0){
                         self.gl.drawElements(self.gl.TRIANGLES, 6, self.gl.UNSIGNED_SHORT, 0);
                     }
                 }
+                // The hover's outline over the layers put together (GLrender leaves it out of each layer)
+                drawHoverOutline(self as unknown as HoverOutlineSource);
             }
             self.gl.activeTexture(self.gl.TEXTURE0);
             self.gl.bindFramebuffer(self.gl.FRAMEBUFFER, null);
@@ -831,9 +835,13 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                     ?? displayBuffers[idx].pick_info?.section_ranges
                 const isHovered = idx === hoveridx && hoverPoint>-1
 
+                // Instances that light a residue at a time (Moorhen's own bonds): a pick point is an atom,
+                // not an instance, so the one-instance highlight below must not read it as one.
+                const instanceLevelRanges = displayBuffers[idx].pick_info?.instance_level_ranges
+
                 if(theShader.uHoveredInstance){
                     let hoveredInstance = -1
-                    if(!sectionRanges && isHovered && displayBuffers[idx].triangleInstanceOriginBuffer[j]){
+                    if(!sectionRanges && !instanceLevelRanges && isHovered && displayBuffers[idx].triangleInstanceOriginBuffer[j]){
                         const pickPointInstances = displayBuffers[idx].pick_info?.pick_point_instances
                         hoveredInstance = pickPointInstances ? pickPointInstances[hoverPoint] ?? -1 : hoverPoint
                     }
@@ -866,6 +874,17 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                     }
                     self.gl.uniform1i(theShader.uHighlightFrom, from);
                     self.gl.uniform1i(theShader.uHighlightTo, to);
+                }
+
+                // The run of this sub-buffer's instances that lights with the hovered residue, at the
+                // view's grain (its chain, or everything, further out). The pointer wins over a section
+                // something else asked for, as above.
+                if(theShader.uHighlightInstanceFrom && theShader.uHighlightInstanceTo){
+                    const [from, to] = instanceRunToLight(displayBuffers[idx], j, self.pickLevel,
+                        isHovered ? hoverPoint : -1, hoveredSection)
+                    self.gl.uniform1i(theShader.uHighlightInstanceFrom, from);
+                    self.gl.uniform1i(theShader.uHighlightInstanceTo, to);
+                    if(theShader.uHighlightInstanceBoost) self.gl.uniform1f(theShader.uHighlightInstanceBoost, hoverOutlineSettings.lighten);
                 }
 
                 if(theShader.uPointTex !== null){
@@ -3505,6 +3524,12 @@ export function GLrender(self: MGWebGL, calculatingShadowMap,doClear=true,ratioM
         } finally {
             if (self.fadeReplaceSolid) self.gl.enable(self.gl.BLEND);
             self.fadeReplaceSolid = false;
+        }
+
+        // The outline round the hovered residue, once the image is complete: here, unless this is one layer of
+        // a depth peel, when it is drawn after the layers are put together (drawPeel).
+        if(!calculatingShadowMap && !self.doDepthPeelPass){
+            drawHoverOutline(self as unknown as HoverOutlineSource);
         }
 
         if(!calculatingShadowMap){
