@@ -221,6 +221,10 @@ export class StoreExtension {
 {
         const dispatch = this.dispatch;
         return {
+            /** *
+            * The active map: the one refined against, and the one the mouse wheel changes the contour level of, with the
+            * maps linked to it as its children (`mapLinks`, which listens for this). To set the two apart:
+            * `setRefinementMap` and `setMapScroll`. */
             setActiveMap(value:MoorhenMap){
             dispatch(setActiveMap(value));
             },

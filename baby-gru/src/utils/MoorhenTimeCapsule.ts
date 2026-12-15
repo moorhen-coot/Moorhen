@@ -73,6 +73,8 @@ import { m2tParameters, residueEnvironmentOptions } from "./Representation/Moorh
 import type { wormOptions } from "./Representation/wormRadii";
 import { guid } from "./utils";
 import { representationIdForRestore } from "./sessionRepresentation";
+import { mapLinksFromSession, mapLinksToSession } from "./sessionMapLinks";
+import { linkMap, setScrollMaps } from "../store/mapLinksSlice";
 import { MoorhenInstance } from "@/InstanceManager";
 import { USER_SCENE_FORMAT_VERSION, type UserSceneState } from "@/store/userSceneFormat";
 import { Root } from "protobufjs";
@@ -180,6 +182,10 @@ export type mapDataSession = {
     selectedColumns: moorhen.selectedMtzColumns;
     hasReflectionData: boolean;
     associatedReflectionFileName: string;
+    /** The uniqueId of the map it belongs to (store mapLinks); absent with no parent, and in older sessions */
+    parentUniqueId?: string | null;
+    /** Whether the mouse wheel changes its contour level; absent in older sessions */
+    scroll?: boolean | null;
 };
 
 export type viewDataSession = {
@@ -604,6 +610,8 @@ export class MoorhenTimeCapsule {
                 selectedColumns: map.selectedColumns,
                 hasReflectionData: map.hasReflectionData,
                 associatedReflectionFileName: map.associatedReflectionFileName,
+                // Its family, and whether the wheel changes it (map-links.md)
+                ...mapLinksToSession(map.uniqueId, state.mapLinks),
             };
         });
 
@@ -1276,6 +1284,15 @@ export class MoorhenTimeCapsule {
         if (sessionData.activeMapIndex !== undefined && sessionData.activeMapIndex !== -1) {
             dispatch(setActiveMap(newMaps[sessionData.activeMapIndex]));
         }
+
+        // The maps' families, and which maps the wheel changes (map-links.md). After the active map, which sets
+        // the wheel on itself: a session that says which maps scroll has the last word.
+        const savedLinks = mapLinksFromSession(
+            sessionData.mapData,
+            newMaps.map(map => map.uniqueId)
+        );
+        savedLinks.links.forEach(link => dispatch(linkMap(link)));
+        if (savedLinks.scrollMapUids) dispatch(setScrollMaps(savedLinks.scrollMapUids));
 
         // A session saved before tags were a field has them written into the uniqueId instead,
         // so they are recovered on the way in. One-way, by design: nothing writes a tag into an

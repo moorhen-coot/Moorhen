@@ -515,10 +515,11 @@ export function doMiddleClick(self: MGWebGL, evt) {
 
 export function doDoubleClick(self: MGWebGL, event) {
     const frontAndBack = self.getFrontAndBackPos(event);
+    // The [0] end is the viewer's (checked under perspective: it is the one nearer the view axis)
     const goToBlobEvent = new CustomEvent("goToBlobDoubleClick", {
         "detail": {
-            back: [frontAndBack[0][0], frontAndBack[0][1], frontAndBack[0][2]],
-            front: [frontAndBack[1][0], frontAndBack[1][1], frontAndBack[1][2]],
+            front: [frontAndBack[0][0], frontAndBack[0][1], frontAndBack[0][2]],
+            back: [frontAndBack[1][0], frontAndBack[1][1], frontAndBack[1][2]],
             windowX: frontAndBack[2],
             windowY: frontAndBack[3],
             key: 'G'

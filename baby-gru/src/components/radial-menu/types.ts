@@ -17,6 +17,7 @@ import type { ThreeDObject } from "@/store/threeDObjectsSlice";
 import type { MoorhenVector } from "@/store/vectorsSlice";
 import type { MoorhenMap } from "@/utils/MoorhenMap";
 import type { MoorhenMolecule } from "@/utils/MoorhenMolecule";
+import type { UnbuiltDensity } from "@/utils/densityUnderPointer";
 import type { atomInfoToResSpec } from "@/utils/utils";
 import type { MoorhenSVG } from "../icons/moorhen_icons";
 
@@ -59,23 +60,9 @@ export type ResidueTarget = {
 
 /**
  * Density with no model in it: a blob of a displayed map, at the level it is drawn at, that the
- * pointer's line goes into (context.ts, utils/mapBlob.ts).
+ * pointer's line goes into (utils/densityUnderPointer.ts, utils/mapBlob.ts).
  */
-export type BlobTarget = {
-    kind: "blob";
-    map: MoorhenMap;
-    /**
-     * Where something put here goes, world coordinates: the centre of the blob, or for density
-     * that goes on past what was followed, its highest point along the pointer's line.
-     */
-    position: [number, number, number];
-    /** 1: density above the level. -1: a difference map's negative density. */
-    sign: 1 | -1;
-    /** Å³; null for density that goes on past what was followed (joined to a protein's, say). */
-    volume: number | null;
-    /** The model nearest it, which a water or a ligand placed here is added to; null with none loaded. */
-    molecule: MoorhenMolecule | null;
-};
+export type BlobTarget = { kind: "blob"; map: MoorhenMap } & UnbuiltDensity;
 
 export type VectorTarget = { kind: "vector"; vector: MoorhenVector };
 export type ThreeDObjectTarget = { kind: "threeDObject"; object: ThreeDObject };
@@ -129,6 +116,12 @@ export type RadialItem = {
     keepOpen?: boolean;
     /** Variants, fanned out beyond the outer ring. An item has `run` or `children`, not both. */
     children?: RadialItem[];
+    /**
+     * For an item with variants that is used over and over with the same one (Refine): the item
+     * itself can be clicked, and runs the variant used last - until one has been, the variant
+     * with this id (lastVariants.ts). Without it the item only opens its fan.
+     */
+    defaultVariant?: string;
 };
 
 /** The items of one direction of the outer ring. */

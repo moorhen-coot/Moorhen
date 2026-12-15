@@ -3,7 +3,11 @@
  *
  * From the centre out: a hub naming what was clicked, four quick slots, every action that
  * applies to the target grouped by direction, and - beyond the item the pointer is on - a fan
- * of that item's variants.
+ * of that item's variants. A target with few actions gets a small wheel: no quick slots, the
+ * actions right round the hub (ringsFor in geometry.ts).
+ *
+ * The quick slots are the user's: Ctrl + click an action, then click the slot it goes in.
+ * Refine and Drag atoms can be clicked themselves: they run the variant used last (lastVariants.ts).
  *
  * It can be used two ways with the same picture. Click, and the wheel stays up to be clicked.
  * Or press, drag to an item and let go: the wheel is up only for as long as the button is down,
@@ -23,10 +27,26 @@ import { usePaths } from "../../InstanceManager";
 import { MoorhenIcon } from "../icons";
 import { modelFor } from "./actions";
 import { resolveTarget } from "./context";
-import { WHEEL, fanReach, layoutFan, layoutInner, layoutOuter, placeOf, polar, wedgeCentre, wedgePath, wedgeWidth } from "./geometry";
+import {
+    FULL_RINGS,
+    WHEEL,
+    fanReach,
+    layoutFan,
+    layoutInner,
+    layoutOuter,
+    placeOf,
+    polar,
+    ringsFor,
+    slotAt,
+    slotSpan,
+    wedgeCentre,
+    wedgePath,
+    wedgeWidth,
+} from "./geometry";
 import type { PointerPlace, Wedge } from "./geometry";
+import { lastVariantId, noteVariantUsed, variantToRun } from "./lastVariants";
 import "./radial-menu.css";
-import { SLOT_COUNT, noteUsed, slotIds } from "./slots";
+import { SLOT_COUNT, setSlot, slotIds } from "./slots";
 import type { RadialEnv, RadialIcon, RadialItem, RadialMenuModel } from "./types";
 
 type OpenMenu = {
@@ -73,6 +93,12 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
     const [hover, setHover] = useState<{ ring: Wedge["ring"]; id: string } | null>(null);
     const [fanParentId, setFanParentId] = useState<string | null>(null);
     const [panel, setPanel] = useState<React.JSX.Element | null>(null);
+    /** An item on its way to a quick slot (Ctrl + click): the next click on a slot puts it there. */
+    const [assigning, setAssigning] = useState<{ id: string; name: string } | null>(null);
+    /** While assigning, the slot the pointer is on. */
+    const [assignSlot, setAssignSlot] = useState<number | null>(null);
+    /** Counts the changes made to the slots, so that the wheel is laid out again with them. */
+    const [slotsChanged, setSlotsChanged] = useState(0);
 
     const backdropRef = useRef<HTMLDivElement>(null);
     const lastRequest = useRef<{ x: number; y: number; at: number } | null>(null);
@@ -86,6 +112,8 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
         setHover(null);
         setFanParentId(null);
         setPanel(null);
+        setAssigning(null);
+        setAssignSlot(null);
     }, []);
 
     /* ---------------------------------------------------------------- opening */
@@ -111,6 +139,8 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
             setHover(null);
             setFanParentId(null);
             setPanel(null);
+            setAssigning(null);
+            setAssignSlot(null);
             setCentre(null);
             setMenu({ model, pressX: detail.clientX, pressY: detail.clientY, held: (detail.buttons & 2) !== 0 });
         };
@@ -123,26 +153,39 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
     const layout = useMemo(() => {
         if (!menu) return null;
         const { model } = menu;
-        const hasSlots = model.defaultSlots.length > 0;
-        const slotted = hasSlots
+        const rings = ringsFor(model.groups, model.defaultSlots.length > 0);
+        const slotted = rings.slots
             ? slotIds(model.slotSet, model.defaultSlots)
                   .slice(0, SLOT_COUNT)
                   .map(id => (id ? findLeaf(model, id) : null))
             : [];
-        const inner = layoutInner(slotted.map(found => found?.item ?? null));
-        const outer = layoutOuter(model.groups);
+        const inner = layoutInner(
+            slotted.map(found => found?.item ?? null),
+            rings
+        );
+        const outer = layoutOuter(model.groups, rings);
         const fanParent = outer.find(wedge => wedge.item.id === fanParentId && wedge.item.children) ?? null;
-        const fan = fanParent ? layoutFan(fanParent) : [];
+        const fan = fanParent ? layoutFan(fanParent, rings) : [];
         // What a slot says under its icon: a variant is named with what it is a variant of
         const slotParents = new Map(slotted.filter(Boolean).map(found => [found.item.id, found.parent]));
         // How far out the wheel can reach, with its biggest fan open
-        const reach = outer.reduce((furthest, wedge) => Math.max(furthest, fanReach(wedge)), WHEEL.outerOut);
-        return { inner, outer, fan, fanParent, slotParents, hasSlots, reach };
-    }, [menu, fanParentId]);
+        const reach = outer.reduce((furthest, wedge) => Math.max(furthest, fanReach(wedge, rings)), rings.outerOut);
+        // The variant each item that can be clicked itself would run: the one used last
+        const repeats = new Map<string, RadialItem>();
+        for (const { item } of outer) {
+            const variant = variantToRun(item, lastVariantId(item.id));
+            if (variant) repeats.set(item.id, variant);
+        }
+        return { rings, inner, outer, fan, fanParent, slotParents, repeats, reach };
+        // slotsChanged: the slots are read from the browser's storage, which React does not watch
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [menu, fanParentId, slotsChanged]);
 
     // Centred on the press, moved only as far as it takes to keep the whole wheel on screen -
     // fans included, when there is room for them
-    const reach = layout?.reach ?? WHEEL.outerOut;
+    const rings = layout?.rings ?? FULL_RINGS;
+    const reach = layout?.reach ?? rings.outerOut;
+    const outerOut = rings.outerOut;
     const pressX = menu?.pressX;
     const pressY = menu?.pressY;
     useLayoutEffect(() => {
@@ -150,12 +193,12 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
         const rect = backdropRef.current.getBoundingClientRect();
         const fit = (position: number, size: number): number => {
             const margin = 8;
-            const radius = size >= 2 * (reach + margin) ? reach : WHEEL.outerOut;
+            const radius = size >= 2 * (reach + margin) ? reach : outerOut;
             if (size < 2 * (radius + margin)) return size / 2;
             return Math.max(radius + margin, Math.min(size - radius - margin, position));
         };
         setCentre({ x: fit(pressX - rect.left, rect.width), y: fit(pressY - rect.top, rect.height) });
-    }, [pressX, pressY, reach]);
+    }, [pressX, pressY, reach, outerOut]);
 
     /* ---------------------------------------------------------------- choosing */
 
@@ -168,8 +211,16 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
             layout.inner,
             layout.outer,
             layout.fan,
-            layout.fanParent
+            layout.fanParent,
+            layout.rings
         );
+    };
+
+    /** The quick slot at a pointer position, empty or not. */
+    const slotAtPointer = (clientX: number, clientY: number): number | null => {
+        if (!layout || !centre || !backdropRef.current) return null;
+        const rect = backdropRef.current.getBoundingClientRect();
+        return slotAt(clientX - rect.left - centre.x, clientY - rect.top - centre.y, layout.rings);
     };
 
     /**
@@ -214,8 +265,9 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
 
     const choose = (item: RadialItem) => {
         if (!menu || !item.run) return;
-        const { model } = menu;
-        if (model.defaultSlots.length > 0) noteUsed(model.slotSet, item.id, model.defaultSlots);
+        // A variant of an item that repeats its last one: this is the one it repeats from now on
+        const parent = findLeaf(menu.model, item.id)?.parent;
+        if (parent?.defaultVariant !== undefined) noteVariantUsed(parent.id, item.id);
         const env: RadialEnv = {
             store,
             dispatch,
@@ -233,20 +285,49 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
             });
     };
 
-    /** Act on where the pointer is. `released`: this is the button that opened the menu coming up. */
-    const act = (place: PointerPlace, released: boolean) => {
+    /**
+     * Act on where the pointer is. `released`: this is the button that opened the menu coming up.
+     * `toSlot`: Ctrl (or Cmd) is down, which sends the item to a quick slot instead of running it.
+     */
+    const act = (place: PointerPlace, released: boolean, toSlot: boolean) => {
         if (place.where === "wedge") {
-            if (place.wedge.item.run) choose(place.wedge.item);
-            // An item with variants: its fan is already open, and stays
+            const { item } = place.wedge;
+            if (toSlot && item.run && layout?.rings.slots && menu) {
+                // A variant is named with what it is a variant of ("Refine: sphere")
+                const parent = findLeaf(menu.model, item.id)?.parent;
+                setAssigning({ id: item.id, name: parent ? `${parent.label}: ${item.label}` : item.label });
+                setAssignSlot(null);
+                setHover(null);
+            } else if (item.run) {
+                choose(item);
+            } else if (!toSlot && layout?.repeats.has(item.id)) {
+                choose(layout.repeats.get(item.id));
+            }
+            // Any other item with variants: its fan is already open, and stays
         } else if (place.where === "outside" || (place.where === "hub" && !released)) {
             close();
         }
+    };
+
+    /** While an item is on its way to a slot: a click on a slot puts it there, a click anywhere else lets it go. */
+    const assignAt = (clientX: number, clientY: number) => {
+        const slot = slotAtPointer(clientX, clientY);
+        if (slot !== null && menu && assigning) {
+            setSlot(menu.model.slotSet, slot, assigning.id, menu.model.defaultSlots);
+            setSlotsChanged(count => count + 1);
+        }
+        setAssigning(null);
+        setAssignSlot(null);
     };
 
     const onMouseMove = (event: React.MouseEvent) => {
         if (panel) return;
         // The button came up before the wheel was there to see it: this was a click, not a drag
         if (menu?.held && (event.buttons & 2) === 0) setMenu({ ...menu, held: false });
+        if (assigning) {
+            setAssignSlot(slotAtPointer(event.clientX, event.clientY));
+            return;
+        }
         follow(placeAt(event.clientX, event.clientY));
     };
 
@@ -269,15 +350,20 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
             if (event.target === backdropRef.current) close();
             return;
         }
+        if (assigning) {
+            assignAt(event.clientX, event.clientY);
+            return;
+        }
         const place = placeAt(event.clientX, event.clientY);
+        const toSlot = event.ctrlKey || event.metaKey;
         if (menu.held && event.button === 2) {
             setMenu({ ...menu, held: false });
             const travel = Math.hypot(event.clientX - menu.pressX, event.clientY - menu.pressY);
             // Let go where it was pressed: a click, and the wheel stays up to be clicked
-            if (travel >= WHEEL.gestureTravel) act(place, true);
+            if (travel >= WHEEL.gestureTravel) act(place, true, toSlot);
             return;
         }
-        act(place, false);
+        act(place, false, toSlot);
     };
 
     useEffect(() => {
@@ -285,18 +371,24 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key === "Escape") {
                 event.stopPropagation();
-                close();
+                // Out of choosing a slot first, then out of the menu
+                if (assigning) {
+                    setAssigning(null);
+                    setAssignSlot(null);
+                } else {
+                    close();
+                }
             }
         };
         document.addEventListener("keydown", onKeyDown, true);
         return () => document.removeEventListener("keydown", onKeyDown, true);
-    }, [menu, close]);
+    }, [menu, close, assigning]);
 
     /* ---------------------------------------------------------------- drawing */
 
     if (!menu || !layout) return null;
     const { model } = menu;
-    const { inner, outer, fan, fanParent, slotParents } = layout;
+    const { inner, outer, fan, fanParent, slotParents, repeats } = layout;
 
     const isHovered = (wedge: Wedge): boolean => hover?.ring === wedge.ring && hover.id === wedge.item.id;
     const hovered = [...inner, ...outer, ...fan].find(isHovered) ?? null;
@@ -313,6 +405,7 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
             wedge.ring,
             isHovered(wedge) ? "hovered" : "",
             fanParent === wedge ? "open" : "",
+            wedge.ring === "fan" && fanParent && repeats.get(fanParent.item.id) === wedge.item ? "current" : "",
             wedge.item.danger ? "danger" : "",
             wedge.item.children ? "parent" : "",
         ]
@@ -323,6 +416,8 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
         const position = wedgeCentre(wedge);
         const { item } = wedge;
         const parent = wedge.ring === "inner" ? slotParents.get(item.id) : null;
+        // An item that runs its last variant when clicked says which
+        const repeated = wedge.ring === "outer" ? repeats.get(item.id) : null;
         const bare = wedge.ring === "fan" && ("swatch" in item.icon || "text" in item.icon);
         return (
             <div
@@ -337,6 +432,11 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
                             <>
                                 {parent.shortLabel ?? parent.label}
                                 <small>{item.label}</small>
+                            </>
+                        ) : repeated ? (
+                            <>
+                                {item.shortLabel ?? item.label}
+                                <small>{repeated.shortLabel ?? repeated.label}</small>
                             </>
                         ) : (
                             (item.shortLabel ?? item.label)
@@ -359,7 +459,7 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
                   const middle = ((((start + end) / 2) % 360) + 360) % 360;
                   // Round the bottom the text is written the other way, so it is never upside down
                   const flipped = middle > 90 && middle < 270;
-                  const radius = WHEEL.outerOut + (flipped ? 15 : 7);
+                  const radius = rings.outerOut + (flipped ? 15 : 7);
                   const from = polar(flipped ? end : start, radius);
                   const to = polar(flipped ? start : end, radius);
                   const id = `${labelPathId}-${group.direction}`;
@@ -380,12 +480,21 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
               });
 
     const extent = layout.reach + WHEEL.overshoot;
-    const hint = hovered ? [hovered.item.hint ?? hovered.item.label, shortcutOf(hovered.item)].filter(Boolean).join("  ") : "";
+    const hoveredRepeat = hovered?.ring === "outer" ? repeats.get(hovered.item.id) : null;
+    const hint = assigning
+        ? `Click a quick slot for “${assigning.name}”`
+        : hovered
+          ? hoveredRepeat
+              ? [`${hovered.item.label}: ${hoveredRepeat.label}`, shortcutOf(hoveredRepeat)].filter(Boolean).join("  ")
+              : [hovered.item.hint ?? hovered.item.label, shortcutOf(hovered.item)].filter(Boolean).join("  ")
+          : "";
+    // What Ctrl + click would do here, said under the hint: the only way to find out that it does anything
+    const canPin = !assigning && rings.slots && Boolean(hovered?.item.run);
     // The hint goes on the side of the wheel away from the pointer - below, or above when the
     // bottom half is being worked - which is also the side an open fan is not on
     const hoveredAngle = hovered ? ((((hovered.start + hovered.end) / 2) % 360) + 360) % 360 : 0;
     const hintAbove = hovered && hoveredAngle > 90 && hoveredAngle < 270;
-    const hintOffset = WHEEL.outerOut + 24;
+    const hintOffset = rings.outerOut + (canPin ? 30 : 24);
 
     return (
         <div
@@ -399,7 +508,10 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
             onWheel={() => !panel && close()}
         >
             {centre && !panel && (
-                <div className={`moorhen__radial-wheel ${menu.held ? "held" : ""}`} style={{ left: centre.x, top: centre.y }}>
+                <div
+                    className={`moorhen__radial-wheel ${menu.held ? "held" : ""} ${assigning ? "assigning" : ""}`}
+                    style={{ left: centre.x, top: centre.y }}
+                >
                     <svg
                         className="moorhen__radial-svg"
                         width={2 * extent}
@@ -415,18 +527,28 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
                             ))}
                         </g>
                         {groupLabels}
+                        {assigning
+                            ? Array.from({ length: SLOT_COUNT }, (_, index) => (
+                                  <path
+                                      key={`slot:${index}`}
+                                      className={`moorhen__radial-slot ${assignSlot === index ? "hovered" : ""}`}
+                                      d={wedgePath(slotSpan(index, rings))}
+                                  />
+                              ))
+                            : null}
                     </svg>
                     {[...inner, ...outer].map(content)}
                     <div key={fanParent?.item.id ?? "no-fan"} className="moorhen__radial-fan">
                         {fan.map(content)}
                     </div>
-                    <div className="moorhen__radial-hub" style={{ width: 2 * WHEEL.hub, height: 2 * WHEEL.hub }}>
+                    <div className="moorhen__radial-hub" style={{ width: 2 * rings.hub, height: 2 * rings.hub }}>
                         <strong>{model.title}</strong>
                         {model.subtitle ? <span>{model.subtitle}</span> : null}
                     </div>
                     {hint ? (
                         <div className="moorhen__radial-hint" style={{ top: hintAbove ? -hintOffset : hintOffset }}>
                             {hint}
+                            {canPin ? <small>Ctrl + click: make it a quick action</small> : null}
                         </div>
                     ) : null}
                 </div>

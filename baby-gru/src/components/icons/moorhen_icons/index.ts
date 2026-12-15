@@ -96,6 +96,8 @@ import MatSymZoomIn from "./MatSymZoomIn.svg"
 import MatSymZoomOut from "./MatSymZoomOut.svg"
 import MatSymWallpaperSlideshow from "./MatSymWallpaperSlideshow.svg"
 import MatSymBuild from "./MatSymBuild.svg"
+import MatSymLink from "./MatSymLink.svg"
+import MatSymLinkOff from "./MatSymLinkOff.svg"
 
 export const moorhenSVGs = {"MatSymAdd": MatSymAdd,
  "MatSymAlbum": MatSymAlbum,
@@ -195,6 +197,8 @@ export const moorhenSVGs = {"MatSymAdd": MatSymAdd,
  "MatSymZoomOut": MatSymZoomOut,
  "MatSymWallpaperSlideshow": MatSymWallpaperSlideshow,
  "MatSymBuild": MatSymBuild,
+ "MatSymLink": MatSymLink,
+ "MatSymLinkOff": MatSymLinkOff,
  }
 
 export type MoorhenSVG = "MatSymAdd" |
@@ -294,4 +298,6 @@ export type MoorhenSVG = "MatSymAdd" |
  "MatSymZoomIn" |
  "MatSymZoomOut" |
  "MatSymWallpaperSlideshow" |
- "MatSymBuild"
+ "MatSymBuild" |
+ "MatSymLink" |
+ "MatSymLinkOff"

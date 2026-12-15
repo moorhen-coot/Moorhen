@@ -74,6 +74,12 @@
     stroke: var(--radial-lit);
 }
 
+/* In a fan: the variant its item runs when clicked itself (the one used last) */
+.moorhen__radial-wedge.current {
+    stroke: var(--radial-lit);
+    stroke-width: 2;
+}
+
 .moorhen__radial-wedge.hovered {
     fill: var(--radial-lit);
     stroke: var(--radial-lit);
@@ -87,6 +93,26 @@
 .moorhen__radial-wedge.danger.open {
     fill: color-mix(in srgb, var(--radial-danger) 28%, var(--moorhen-background));
     stroke: var(--radial-danger);
+}
+
+/* Choosing a quick slot for an item (Ctrl + click): the four slots are what there is to click, the rest steps back */
+.moorhen__radial-slot {
+    fill: color-mix(in srgb, var(--radial-lit) 16%, transparent);
+    stroke: var(--radial-lit);
+    stroke-width: 2;
+    stroke-dasharray: 5 4;
+    stroke-linejoin: round;
+}
+
+.moorhen__radial-slot.hovered {
+    fill: color-mix(in srgb, var(--radial-lit) 55%, transparent);
+    stroke-dasharray: none;
+}
+
+.moorhen__radial-wheel.assigning .moorhen__radial-wedge.outer,
+.moorhen__radial-wheel.assigning .moorhen__radial-content.outer,
+.moorhen__radial-wheel.assigning .moorhen__radial-fan {
+    opacity: 0.45;
 }
 
 .moorhen__radial-fan {
@@ -232,6 +258,13 @@
     white-space: pre;
     pointer-events: none;
     box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+    text-align: center;
+}
+
+.moorhen__radial-hint small {
+    display: block;
+    font-size: 0.6rem;
+    opacity: 0.7;
 }
 
 .moorhen__radial-panel {

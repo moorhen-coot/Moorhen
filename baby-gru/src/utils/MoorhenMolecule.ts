@@ -2833,6 +2833,9 @@ export class MoorhenMolecule {
                 // The dictionary monomer for water has its two hydrogens. Add hydrogens never
                 // puts hydrogens on waters, so a water placed by hand should be the oxygen alone.
                 await this.workerCommand.delete_hydrogen_atoms(monomerMolNo);
+                // Coot centred the monomer with its hydrogens, which leaves the oxygen 0.4 Å from
+                // the place asked for: the oxygen is the water, and goes there.
+                await this.workerCommand.move_molecule_to_new_centre(monomerMolNo, x, y, z);
             }
             const newMolecule = new MoorhenMolecule(this.moorhenInstance);
             newMolecule.molNo = monomerMolNo;

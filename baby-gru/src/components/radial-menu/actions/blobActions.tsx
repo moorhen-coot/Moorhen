@@ -1,8 +1,9 @@
 /**
  * What can be done at a blob of density with no model in it: put something there.
  *
- * Everything here acts at the blob (BlobTarget.position), not at the centre of the view as the
- * same actions do from the menus: a water goes in the middle of the density that was clicked.
+ * Everything here acts at the blob, not at the centre of the view as the same actions do from
+ * the menus. A single atom (a water, an ion) goes on the peak of density that was clicked; a
+ * molecule goes at the centre of the blob.
  *
  * The items do not move with the size of the blob - a direction learnt stays learnt - so a blob
  * the size of a water still offers a ligand. Its size is said in the hub instead.
@@ -13,7 +14,30 @@ import { ResidueCodePanel } from "../panels";
 import type { BlobTarget, RadialEnv, RadialGroup, RadialItem, RadialMenuModel } from "../types";
 
 /** What "Add simple" offers after water, most used first (menu-item/AddSimple.tsx). */
-const SIMPLE_TYPES = ["SO4", "PO4", "GOL", "EDO", "CIT", "NA", "K", "MG", "CA", "MN", "FE", "CO", "NI", "CU", "ZN", "CL", "BR", "IOD", "XE"];
+const SIMPLE_TYPES = [
+    "SO4",
+    "PO4",
+    "GOL",
+    "EDO",
+    "CIT",
+    "NA",
+    "K",
+    "MG",
+    "CA",
+    "MN",
+    "FE",
+    "CO",
+    "NI",
+    "CU",
+    "ZN",
+    "CL",
+    "BR",
+    "IOD",
+    "XE",
+];
+
+/** The codes above that are one atom: they go on the peak, not at the centre of the blob. */
+const SINGLE_ATOMS = new Set(["HOH", "NA", "K", "MG", "CA", "MN", "FE", "CO", "NI", "CU", "ZN", "CL", "BR", "IOD", "XE"]);
 
 const centreOn = (target: BlobTarget, env: RadialEnv) => {
     const [x, y, z] = target.position;
@@ -26,7 +50,7 @@ const addHere = async (target: BlobTarget, env: RadialEnv, code: string): Promis
     const molecule = target.molecule;
     if (!molecule) return;
     const atomsBefore = await molecule.getNumberOfAtoms();
-    await molecule.addLigandOfType(code, -999999, target.position);
+    await molecule.addLigandOfType(code, -999999, SINGLE_ATOMS.has(code) ? target.peak : target.position);
     env.dispatch(triggerUpdate(molecule.molNo));
     // addLigandOfType says nothing when Coot has no dictionary for the code and none is found
     if ((await molecule.getNumberOfAtoms()) === atomsBefore) {
@@ -51,7 +75,9 @@ export const blobModel = (target: BlobTarget): RadialMenuModel => {
         run: env => centreOn(target, env),
     };
 
-    const subtitle = target.volume === null ? "joined to more" : `${target.volume < 10 ? target.volume.toFixed(1) : target.volume.toFixed(0)} Å³`;
+    const volume = target.volume === null ? "unbuilt" : `${target.volume < 10 ? target.volume.toFixed(1) : target.volume.toFixed(0)} Å³`;
+    // Said after the volume: what the blob is a blob of, when it is not simply the contour clicked
+    const subtitle = target.differenceMap ? `${volume} · diff` : target.joined && target.volume !== null ? `${volume} · joined` : volume;
 
     // A difference map's negative density: nothing is missing here, there is only somewhere to look
     if (target.sign === -1 || !target.molecule) {
@@ -90,7 +116,14 @@ export const blobModel = (target: BlobTarget): RadialMenuModel => {
                 icon: { text: "…" },
                 keepOpen: true,
                 run: env => {
-                    env.openPanel(<ResidueCodePanel action="Add" placeholder="e.g. ACT" onSubmit={code => addHere(target, env, code)} close={env.close} />);
+                    env.openPanel(
+                        <ResidueCodePanel
+                            action="Add"
+                            placeholder="e.g. ACT"
+                            onSubmit={code => addHere(target, env, code)}
+                            close={env.close}
+                        />
+                    );
                 },
             },
         ],

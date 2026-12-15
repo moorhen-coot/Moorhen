@@ -112,7 +112,8 @@ const refineItem = (target: ResidueTarget): RadialItem => {
               variant(parent, "SPHERE", "Sphere", refine("SPHERE"), { shortcut: "sphere_refine" }),
               variant(parent, "BIG_SPHERE", "Big sphere", refine("BIG_SPHERE")),
           ];
-    return { ...parent, children };
+    // Clicked itself, it refines as it did last time
+    return { ...parent, children, defaultVariant: isPolymer(target) ? "refine.TRIPLE" : "refine.SINGLE" };
 };
 
 const dragItem = (target: ResidueTarget): RadialItem => {
@@ -144,7 +145,8 @@ const dragItem = (target: ResidueTarget): RadialItem => {
               variant(parent, "SPHERE", "Sphere", drag("SPHERE")),
           ]
         : [variant(parent, "SINGLE", selfLabel(target), drag("SINGLE")), variant(parent, "SPHERE", "Sphere", drag("SPHERE"))];
-    return { ...parent, children };
+    // Clicked itself, it drags what it did last time
+    return { ...parent, children, defaultVariant: isPolymer(target) ? "drag.TRIPLE" : "drag.SINGLE" };
 };
 
 /**

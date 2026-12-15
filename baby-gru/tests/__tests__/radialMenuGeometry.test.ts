@@ -1,5 +1,18 @@
 import { describe, expect, test } from "@jest/globals";
-import { WHEEL, layoutFan, layoutInner, layoutOuter, normaliseAngle, placeOf } from "../../src/components/radial-menu/geometry";
+import {
+    FULL_RINGS,
+    WHEEL,
+    layoutFan,
+    layoutInner,
+    layoutOuter,
+    normaliseAngle,
+    placeOf,
+    ringsFor,
+    slotAt,
+    wedgeWidth,
+} from "../../src/components/radial-menu/geometry";
+import { variantToRun } from "../../src/components/radial-menu/lastVariants";
+import { withSlotSet } from "../../src/components/radial-menu/slots";
 import type { Direction, RadialGroup, RadialItem } from "../../src/components/radial-menu/types";
 
 const leaf = (id: string): RadialItem => ({ id, label: id, icon: { text: id }, run: () => {} });
@@ -92,5 +105,94 @@ describe("radial menu geometry", () => {
             const found = placeOf(...at((wedge.start + wedge.end) / 2, (wedge.r0 + wedge.r1) / 2), [], outer, fan, outer[0]);
             expect(found.where === "wedge" && found.wedge.item.id).toBe(wedge.item.id);
         }
+    });
+
+    test("a wheel with many items is the full one, with or without quick slots", () => {
+        const groups = [group("top", 3), group("right", 4), group("bottom", 3)];
+        expect(ringsFor(groups, true)).toEqual(FULL_RINGS);
+        expect(ringsFor(groups, false)).toEqual({ ...FULL_RINGS, slots: false });
+    });
+
+    test("a wheel with few items is small: no quick slots, the items round the hub", () => {
+        const groups = [group("top", 1), group("right", 2), group("left", 1)];
+        const rings = ringsFor(groups, true);
+        expect(rings.slots).toBe(false);
+        expect(rings.outerIn).toBe(WHEEL.innerIn);
+        expect(rings.outerOut).toBeLessThan(WHEEL.outerOut - 50);
+        expect(rings.hub).toBe(WHEEL.hub);
+        // No inner ring, whatever is asked to be in it
+        expect(layoutInner([leaf("slot0"), null, null, null], rings)).toHaveLength(0);
+
+        const outer = layoutOuter(groups, rings);
+        expect(outer.map(wedge => [wedge.r0, wedge.r1])).toEqual(outer.map(() => [rings.outerIn, rings.outerOut]));
+        const place = (angle: number, radius: number) => placeOf(...at(angle, radius), [], outer, [], null, rings);
+        expect(place(0, rings.hub - 5).where).toBe("hub");
+        const top = place(0, (rings.outerIn + rings.outerOut) / 2);
+        expect(top.where === "wedge" && top.wedge.item.id).toBe("top0");
+        // Where the full wheel's outer ring would be is outside this one
+        expect(place(0, WHEEL.outerOut).where).toBe("outside");
+    });
+
+    test("a small wheel grows only as far as its items need to be wide enough", () => {
+        for (let count = 1; count <= WHEEL.compactMax; count++) {
+            const groups = [group("top", Math.ceil(count / 2)), group("bottom", Math.floor(count / 2))];
+            const rings = ringsFor(groups, true);
+            const outer = layoutOuter(groups, rings);
+            expect(outer).toHaveLength(count);
+            for (const wedge of outer) {
+                expect(wedgeWidth(wedge)).toBeGreaterThanOrEqual(WHEEL.compactItemArc - WHEEL.gap - 1e-6);
+            }
+            expect(rings.outerOut).toBeLessThan(WHEEL.outerOut);
+            // The hub meets the ring
+            expect(rings.outerIn - rings.hub).toBe(WHEEL.innerIn - WHEEL.hub);
+        }
+    });
+
+    test("a fan of a small wheel is beyond its ring and can be reached", () => {
+        const groups: RadialGroup[] = [{ direction: "top", label: "top", items: [parent("add", 6)] }, group("left", 1)];
+        const rings = ringsFor(groups, false);
+        const outer = layoutOuter(groups, rings);
+        const fan = layoutFan(outer[0], rings);
+        expect(fan).toHaveLength(6);
+        for (const wedge of fan) {
+            expect(wedge.r0).toBeGreaterThan(rings.outerOut);
+            const found = placeOf(...at((wedge.start + wedge.end) / 2, (wedge.r0 + wedge.r1) / 2), [], outer, fan, outer[0], rings);
+            expect(found.where === "wedge" && found.wedge.item.id).toBe(wedge.item.id);
+        }
+    });
+
+    test("a quick slot is found by where it is, empty or not", () => {
+        const middle = (WHEEL.innerIn + WHEEL.innerOut) / 2;
+        expect([0, 90, 180, 270].map(angle => slotAt(...at(angle, middle)))).toEqual([0, 1, 2, 3]);
+        expect(slotAt(...at(44, middle))).toBe(0);
+        expect(slotAt(...at(46, middle))).toBe(1);
+        expect(slotAt(...at(-44, middle))).toBe(0);
+        expect(slotAt(...at(0, WHEEL.hub - 2))).toBeNull();
+        expect(slotAt(...at(0, (WHEEL.outerIn + WHEEL.outerOut) / 2))).toBeNull();
+        // A small wheel has none
+        expect(slotAt(...at(0, middle), ringsFor([group("top", 2)], true))).toBeNull();
+    });
+
+    test("an item put in a quick slot changes places with what was there if it had a slot", () => {
+        expect(withSlotSet(["a", "b", "c", "d"], 0, "x")).toEqual(["x", "b", "c", "d"]);
+        expect(withSlotSet(["a", "b", "c", "d"], 0, "c")).toEqual(["c", "b", "a", "d"]);
+        expect(withSlotSet(["a", "b", "c", "d"], 2, "c")).toEqual(["a", "b", "c", "d"]);
+        // Fewer than four to start from: the rest are empty
+        expect(withSlotSet(["a", "b"], 3, "x")).toEqual(["a", "b", "", "x"]);
+        expect(withSlotSet(["a", "b"], 3, "a")).toEqual(["", "b", "", "a"]);
+        expect(withSlotSet(["a", "b", "c", "d"], 7, "x")).toEqual(["a", "b", "c", "d"]);
+    });
+
+    test("an item that can be clicked itself runs the variant used last, else its default", () => {
+        const refine: RadialItem = { ...parent("refine", 4), defaultVariant: "refine.1" };
+        expect(variantToRun(refine, null)?.id).toBe("refine.1");
+        expect(variantToRun(refine, "refine.3")?.id).toBe("refine.3");
+        // A variant this target does not have: the default
+        expect(variantToRun(refine, "refine.7")?.id).toBe("refine.1");
+        // A default it does not have either: the first
+        expect(variantToRun({ ...refine, defaultVariant: "refine.9" }, null)?.id).toBe("refine.0");
+        // An item that only opens its fan, and one with no variants
+        expect(variantToRun(parent("delete", 3), "delete.1")).toBeNull();
+        expect(variantToRun(leaf("flip"), null)).toBeNull();
     });
 });

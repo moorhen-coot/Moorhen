@@ -259,18 +259,12 @@ export const moorhenKeyPress = (
 
     else if (action === 'go_to_blob' && activeMap && !viewOnly) {
         if (showShortcutToast) dispatch(enqueueSnackbar({ message:"Go to blob",  variant: "info"}))
+        // The [0] end is the viewer's
         const frontAndBack: [number[], number[], number, number] = getFrontAndBackPos()
-        const goToBlobEvent = {
-            back: [frontAndBack[0][0], frontAndBack[0][1], frontAndBack[0][2]],
-            front: [frontAndBack[1][0], frontAndBack[1][1], frontAndBack[1][2]],
-            windowX: frontAndBack[2],
-            windowY: frontAndBack[3],
-        };
-
         void goToBlob(
             moorhenInstance,
-            [goToBlobEvent.front[0], goToBlobEvent.front[1], goToBlobEvent.front[2]],
-            [goToBlobEvent.back[0], goToBlobEvent.back[1], goToBlobEvent.back[2]]
+            [frontAndBack[0][0], frontAndBack[0][1], frontAndBack[0][2]],
+            [frontAndBack[1][0], frontAndBack[1][1], frontAndBack[1][2]]
         )
     }
 

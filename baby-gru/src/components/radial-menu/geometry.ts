@@ -37,6 +37,14 @@ export const WHEEL = {
     groupGap: 7,
     /** The widest an outer wedge gets, however few there are. */
     maxItemAngle: 32,
+    /**
+     * A wheel with this many items or fewer is a small one: no quick slots (with so few, every
+     * item is one move away already), and the items in a ring right round the hub.
+     */
+    compactMax: 9,
+    /** On a small wheel: the widest a wedge gets, and the narrowest along its arc, in pixels. */
+    compactMaxItemAngle: 64,
+    compactItemArc: 66,
     /** Width of a fan wedge along its arc: for a label, for a short code (ALA) and for a swatch. */
     fanItemArc: 66,
     fanCodeArc: 44,
@@ -50,6 +58,62 @@ export const WHEEL = {
      * milliseconds: the way to a fan's far end often crosses a neighbour.
      */
     fanDwell: 160,
+};
+
+const toRadians = (degrees: number): number => (degrees * Math.PI) / 180;
+
+/**
+ * The radii of one wheel. A wheel with many items is the full one (WHEEL as it stands). A small
+ * one has no inner ring: its items are where the quick slots would be, pushed out only as far as
+ * it takes for each to be wide enough, and the hub grows to meet them.
+ */
+export type Rings = {
+    hub: number;
+    /** Whether there is an inner ring of quick slots. */
+    slots: boolean;
+    innerIn: number;
+    innerOut: number;
+    outerIn: number;
+    outerOut: number;
+    fanIn: number;
+    fanOut: number;
+    maxItemAngle: number;
+};
+
+export const FULL_RINGS: Rings = {
+    hub: WHEEL.hub,
+    slots: true,
+    innerIn: WHEEL.innerIn,
+    innerOut: WHEEL.innerOut,
+    outerIn: WHEEL.outerIn,
+    outerOut: WHEEL.outerOut,
+    fanIn: WHEEL.fanIn,
+    fanOut: WHEEL.fanOut,
+    maxItemAngle: WHEEL.maxItemAngle,
+};
+
+/** The radii for a wheel of these groups. `wantsSlots`: the target has quick slots at all. */
+export const ringsFor = (groups: RadialGroup[], wantsSlots: boolean): Rings => {
+    const present = groups.filter(group => group.items.length > 0);
+    const count = present.reduce((total, group) => total + group.items.length, 0);
+    if (count > WHEEL.compactMax) return { ...FULL_RINGS, slots: wantsSlots };
+    const depth = WHEEL.outerOut - WHEEL.outerIn;
+    const itemAngle = Math.min(WHEEL.compactMaxItemAngle, (360 - present.length * WHEEL.groupGap) / Math.max(1, count));
+    // The ring as near the hub as it goes, further out when its wedges would be too narrow there
+    const middle = Math.max(WHEEL.innerIn + depth / 2, WHEEL.compactItemArc / toRadians(itemAngle));
+    const outerIn = middle - depth / 2;
+    const outerOut = middle + depth / 2;
+    return {
+        hub: outerIn - (WHEEL.innerIn - WHEEL.hub),
+        slots: false,
+        innerIn: outerIn,
+        innerOut: outerIn,
+        outerIn,
+        outerOut,
+        fanIn: outerOut + (WHEEL.fanIn - WHEEL.outerOut),
+        fanOut: outerOut + (WHEEL.fanOut - WHEEL.outerOut),
+        maxItemAngle: WHEEL.compactMaxItemAngle,
+    };
 };
 
 export type Ring = "inner" | "outer" | "fan";
@@ -68,8 +132,6 @@ export type Wedge = {
 
 const DIRECTION_ANGLE: Record<Direction, number> = { top: 0, right: 90, bottom: 180, left: 270 };
 const DIRECTION_ORDER: Direction[] = ["top", "right", "bottom", "left"];
-
-const toRadians = (degrees: number): number => (degrees * Math.PI) / 180;
 
 /** An angle brought into 0-360. */
 export const normaliseAngle = (degrees: number): number => ((degrees % 360) + 360) % 360;
@@ -91,14 +153,14 @@ export const wedgeCentre = (wedge: Wedge): { x: number; y: number } => polar((we
  * overlap, until none touch - so a direction drifts a little rather than a group being squeezed.
  * The top group is the exception: it stays put and its neighbours do all the moving.
  */
-export const layoutOuter = (groups: RadialGroup[]): Wedge[] => {
+export const layoutOuter = (groups: RadialGroup[], rings: Rings = FULL_RINGS): Wedge[] => {
     const present = DIRECTION_ORDER.map(direction => groups.find(group => group.direction === direction)).filter(
         (group): group is RadialGroup => Boolean(group) && group.items.length > 0
     );
     const count = present.reduce((total, group) => total + group.items.length, 0);
     if (count === 0) return [];
 
-    const itemAngle = Math.min(WHEEL.maxItemAngle, (360 - present.length * WHEEL.groupGap) / count);
+    const itemAngle = Math.min(rings.maxItemAngle, (360 - present.length * WHEEL.groupGap) / count);
     const spans = present.map(group => group.items.length * itemAngle);
     const starts = present.map((group, index) => DIRECTION_ANGLE[group.direction] - spans[index] / 2);
 
@@ -134,18 +196,31 @@ export const layoutOuter = (groups: RadialGroup[]): Wedge[] => {
             item,
             start: starts[groupIndex] + itemIndex * itemAngle,
             end: starts[groupIndex] + (itemIndex + 1) * itemAngle,
-            r0: WHEEL.outerIn,
-            r1: WHEEL.outerOut,
+            r0: rings.outerIn,
+            r1: rings.outerOut,
             direction: group.direction,
         }))
     );
 };
 
-/** The inner ring: four quarter-turn slots, top, right, bottom, left. An empty slot has no wedge. */
-export const layoutInner = (slots: (RadialItem | null)[]): Wedge[] =>
-    slots.flatMap((item, index): Wedge[] =>
-        item ? [{ ring: "inner", item, start: index * 90 - 45, end: index * 90 + 45, r0: WHEEL.innerIn, r1: WHEEL.innerOut }] : []
-    );
+/** Where a quick slot is: a quarter turn each, top, right, bottom, left. */
+export const slotSpan = (index: number, rings: Rings = FULL_RINGS): Pick<Wedge, "start" | "end" | "r0" | "r1"> => ({
+    start: index * 90 - 45,
+    end: index * 90 + 45,
+    r0: rings.innerIn,
+    r1: rings.innerOut,
+});
+
+/** The inner ring: the four quick slots. An empty slot has no wedge. */
+export const layoutInner = (slots: (RadialItem | null)[], rings: Rings = FULL_RINGS): Wedge[] =>
+    rings.slots ? slots.flatMap((item, index): Wedge[] => (item ? [{ ring: "inner", item, ...slotSpan(index, rings) }] : [])) : [];
+
+/** The quick slot at a position, empty or not: 0 to 3, or null when the position is not on the inner ring. */
+export const slotAt = (dx: number, dy: number, rings: Rings = FULL_RINGS): number | null => {
+    const radius = Math.hypot(dx, dy);
+    if (!rings.slots || radius < rings.hub || radius >= (rings.innerOut + rings.outerIn) / 2) return null;
+    return Math.round(normaliseAngle((Math.atan2(dx, -dy) * 180) / Math.PI) / 90) % 4;
+};
 
 /**
  * The fan: the variants of an outer wedge, beyond it and centred on it. Each wedge is as wide
@@ -153,15 +228,15 @@ export const layoutInner = (slots: (RadialItem | null)[]): Wedge[] =>
  * stays a short way out from its parent; variants that do not fit in one row go in a second
  * beyond the first.
  */
-export const layoutFan = (parent: Wedge): Wedge[] => {
+export const layoutFan = (parent: Wedge, rings: Rings = FULL_RINGS): Wedge[] => {
     const children = parent.item.children ?? [];
     if (children.length === 0) return [];
-    const depth = WHEEL.fanOut - WHEEL.fanIn;
+    const depth = rings.fanOut - rings.fanIn;
     const arcOf = (item: RadialItem): number =>
         "swatch" in item.icon ? WHEEL.fanSwatchArc : "text" in item.icon ? WHEEL.fanCodeArc : WHEEL.fanItemArc;
     const degreesAt = (item: RadialItem, radius: number): number => (arcOf(item) / radius) * (180 / Math.PI);
 
-    const firstRowRadius = (WHEEL.fanIn + WHEEL.fanOut) / 2;
+    const firstRowRadius = (rings.fanIn + rings.fanOut) / 2;
     const inOneRow = children.reduce((sum, item) => sum + degreesAt(item, firstRowRadius), 0);
     const rows = Math.max(1, Math.ceil(inOneRow / WHEEL.fanMaxSpan));
     const perRow = Math.ceil(children.length / rows);
@@ -170,7 +245,7 @@ export const layoutFan = (parent: Wedge): Wedge[] => {
     const wedges: Wedge[] = [];
     for (let row = 0; row < rows; row++) {
         const items = children.slice(row * perRow, (row + 1) * perRow);
-        const r0 = WHEEL.fanIn + row * (depth + WHEEL.fanRowGap);
+        const r0 = rings.fanIn + row * (depth + WHEEL.fanRowGap);
         const r1 = r0 + depth;
         const angles = items.map(item => degreesAt(item, (r0 + r1) / 2));
         let angle = centre - angles.reduce((sum, each) => sum + each, 0) / 2;
@@ -183,7 +258,8 @@ export const layoutFan = (parent: Wedge): Wedge[] => {
 };
 
 /** How far out the fan of an item would reach; the outer ring's edge for an item with none. */
-export const fanReach = (wedge: Wedge): number => layoutFan(wedge).reduce((reach, child) => Math.max(reach, child.r1), WHEEL.outerOut);
+export const fanReach = (wedge: Wedge, rings: Rings = FULL_RINGS): number =>
+    layoutFan(wedge, rings).reduce((reach, child) => Math.max(reach, child.r1), rings.outerOut);
 
 /** Whether an angle falls in a wedge's span. */
 const spans = (wedge: Wedge, angle: number): boolean => normaliseAngle(angle - wedge.start) < wedge.end - wedge.start;
@@ -205,18 +281,26 @@ export type PointerPlace =
  * that overruns still lands. While a fan is open the band between the outer ring and the fan
  * belongs to the fan's parent, so that crossing it does not close the fan.
  */
-export const placeOf = (dx: number, dy: number, inner: Wedge[], outer: Wedge[], fan: Wedge[], fanParent: Wedge | null): PointerPlace => {
+export const placeOf = (
+    dx: number,
+    dy: number,
+    inner: Wedge[],
+    outer: Wedge[],
+    fan: Wedge[],
+    fanParent: Wedge | null,
+    rings: Rings = FULL_RINGS
+): PointerPlace => {
     const radius = Math.hypot(dx, dy);
-    if (radius < WHEEL.hub) return { where: "hub" };
+    if (radius < rings.hub) return { where: "hub" };
     const angle = normaliseAngle((Math.atan2(dx, -dy) * 180) / Math.PI);
     const find = (wedges: Wedge[]) => wedges.find(wedge => spans(wedge, angle));
 
-    if (radius < (WHEEL.innerOut + WHEEL.outerIn) / 2) {
+    if (radius < (rings.innerOut + rings.outerIn) / 2) {
         const wedge = find(inner);
         return wedge ? { where: "wedge", wedge } : { where: "between" };
     }
     const hasFan = fan.length > 0;
-    const outerEdge = hasFan ? (WHEEL.outerOut + WHEEL.fanIn) / 2 : WHEEL.outerOut + WHEEL.overshoot;
+    const outerEdge = hasFan ? (rings.outerOut + rings.fanIn) / 2 : rings.outerOut + WHEEL.overshoot;
     if (radius < outerEdge) {
         const wedge = find(outer);
         return wedge ? { where: "wedge", wedge } : { where: "between" };
@@ -227,7 +311,7 @@ export const placeOf = (dx: number, dy: number, inner: Wedge[], outer: Wedge[], 
             // Each row of the fan owns the band from halfway to the row inside it to halfway to
             // the row outside; the first and last reach to the edges
             const wedge = fan.find(candidate => {
-                const from = candidate.r0 === WHEEL.fanIn ? outerEdge : candidate.r0 - WHEEL.fanRowGap / 2;
+                const from = candidate.r0 === rings.fanIn ? outerEdge : candidate.r0 - WHEEL.fanRowGap / 2;
                 const to = candidate.r1 === fanEdge ? fanEdge + WHEEL.overshoot : candidate.r1 + WHEEL.fanRowGap / 2;
                 return radius >= from && radius < to && spans(candidate, angle);
             });
@@ -244,7 +328,7 @@ export const placeOf = (dx: number, dy: number, inner: Wedge[], outer: Wedge[], 
  * by half the gap, measured along the arc at each radius so the gap between two wedges has
  * parallel sides instead of widening outwards.
  */
-export const wedgePath = (wedge: Wedge, inset: number = WHEEL.gap / 2): string => {
+export const wedgePath = (wedge: Pick<Wedge, "start" | "end" | "r0" | "r1">, inset: number = WHEEL.gap / 2): string => {
     const padAt = (radius: number): number => (Math.asin(Math.min(1, inset / radius)) * 180) / Math.PI;
     const full = wedge.end - wedge.start >= 359.9;
     const r0 = wedge.r0;

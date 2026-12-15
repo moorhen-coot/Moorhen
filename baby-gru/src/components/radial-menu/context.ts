@@ -11,15 +11,12 @@ import type { RightClickDetail } from "@/WebGLgComponents/mgWebGLParts/eventHand
 import { selectionCentroid } from "@/WebGLgComponents/vectorsDraw";
 import type { RootState } from "@/store";
 import type { MoorhenVector } from "@/store/vectorsSlice";
-import type { MoorhenMap } from "@/utils/MoorhenMap";
 import type { MoorhenMolecule } from "@/utils/MoorhenMolecule";
-import { currentRadius } from "@/utils/Representation/mapRepresentationData";
+import { densityUnderPointer } from "@/utils/densityUnderPointer";
 import { MOORHEN_3D_OBJECT_TAG_KIND } from "@/utils/enums";
-import { segmentInsideSphere } from "@/utils/goToBlob";
-import { type ContourCrossing, firstContourCrossing, floodBlob } from "@/utils/mapBlob";
 import { PROTEIN_MUTATE_TYPES, residueKindFromAtoms, residueKindFromName } from "@/utils/residueKinds";
 import { atomInfoToResSpec } from "@/utils/utils";
-import type { BlobTarget, MenuTarget, ResidueClass, ResidueSpec, ResidueTarget } from "./types";
+import type { MenuTarget, ResidueClass, ResidueSpec, ResidueTarget } from "./types";
 
 type Point = [number, number, number];
 
@@ -200,89 +197,6 @@ const residueTarget = async (molecule: MoorhenMolecule, spec: ResidueSpec): Prom
 };
 
 /**
- * How much of a blob is followed, Å³. Well past the largest ligand; density that runs on beyond
- * it is a protein's (everything joins up at a low level), and is not worth walking through.
- */
-const BLOB_MAX_VOLUME = 3000;
-
-/**
- * Density that goes on has no outline to look for atoms in: it counts as modelled where an atom
- * is this close to the point clicked, Å. Inside a modelled residue's density nothing is further
- * than this from an atom; in a ligand's, the protein around it is.
- */
-const MODELLED_DISTANCE = 2;
-
-/**
- * The density with no model in it that the pointer is on, if any.
- *
- * The pointer's line is followed through every map that is displayed as a contour, each inside
- * the sphere it is drawn in and at the level it is drawn at: what counts is the contour that is
- * seen. The first one the line goes into, from the front, is the one clicked. It is then a
- * target only if no atom is in that blob of density - the density of the model is not something
- * to fit a ligand into.
- *
- * Symmetry copies of the model are not looked at: their density counts as having no model.
- *
- * @returns The blob, and how far along the pointer's line (from its front end, Å) it is entered.
- */
-const blobUnderPointer = async (detail: RightClickDetail, state: RootState): Promise<{ target: BlobTarget; distance: number } | null> => {
-    const maps = state.maps as unknown as MoorhenMap[];
-    const origin = state.sceneSettings.origin;
-    const { front, back } = detail.ray;
-
-    let hit: { map: MoorhenMap; level: number; crossing: ContourCrossing; distance: number } | null = null;
-    for (const representation of Object.values(state.mapRepresentations.representations)) {
-        if (!representation.visible || representation.style === "slice") continue;
-        const map = maps.find(candidate => candidate.uniqueId === representation.mapUid);
-        if (!map) continue;
-        // The scene origin is the view centre negated; a lock centre is in world coordinates
-        const centre: Point = representation.originLock ? [...representation.originLock.centre] : [-origin[0], -origin[1], -origin[2]];
-        const ray = segmentInsideSphere(front, back, centre, currentRadius(representation));
-        if (!ray) continue;
-        const sampler = await map.getGridSampler();
-        if (!sampler) continue;
-        const crossing = firstContourCrossing(sampler, ray[0], ray[1], representation.contourLevel, map.isDifference);
-        if (!crossing) continue;
-        const toCrossing = subtract(crossing.point, front);
-        const distance = Math.sqrt(dot(toCrossing, toCrossing));
-        if (!hit || distance < hit.distance) hit = { map, level: representation.contourLevel, crossing, distance };
-    }
-    if (!hit) return null;
-
-    const { map, level, crossing } = hit;
-    const found = floodBlob(await map.getUnitCellGrid(), crossing.peak, level, crossing.sign, BLOB_MAX_VOLUME);
-    const blob = found?.complete ? found : null;
-    const position = blob ? blob.centre : crossing.peak;
-
-    // The model nearest the blob is what a water or a ligand placed here is added to. A ligand
-    // loaded on its own (to be fitted, say) is not a model to add to, but its atoms are atoms.
-    const molecules = state.molecules.moleculeList as unknown as MoorhenMolecule[];
-    let nearest: MoorhenMolecule | null = null;
-    let nearestDistance = Infinity;
-    for (const molecule of molecules) {
-        const atoms = await molecule.gemmiAtomsForCid("/*/*/*/*");
-        for (const atom of atoms) {
-            const distance = Math.hypot(atom.x - position[0], atom.y - position[1], atom.z - position[2]);
-            if (crossing.sign === 1) {
-                const modelled = blob
-                    ? blob.contains(atom.x, atom.y, atom.z)
-                    : Math.hypot(atom.x - crossing.peak[0], atom.y - crossing.peak[1], atom.z - crossing.peak[2]) < MODELLED_DISTANCE;
-                if (modelled) return null;
-            }
-            if (!molecule.isLigand && distance < nearestDistance) {
-                nearest = molecule;
-                nearestDistance = distance;
-            }
-        }
-    }
-
-    return {
-        target: { kind: "blob", map, position, sign: crossing.sign, volume: blob ? blob.volume : null, molecule: nearest },
-        distance: hit.distance,
-    };
-};
-
-/**
  * The target of a right click.
  *
  * A 3D object the pointer is genuinely on outranks an atom, by the rule a click uses (see
@@ -293,7 +207,13 @@ const blobUnderPointer = async (detail: RightClickDetail, state: RootState): Pro
  * Density with no model in it outranks an atom that is behind it, and yields to one in front:
  * whichever of the two is nearer the viewer along the pointer's line is what was clicked. (The
  * atom found is the one nearest that line at any depth, so behind a water's density there is
- * nearly always one.) Density with the model in it is never a target: there the atom is.
+ * nearly always one - and it may be one in front of the clip plane, which is not drawn: the line
+ * starts at that plane, and such an atom does not outrank density that is.)
+ *
+ * It yields as well to an atom that is in the density clicked (PointedDensity.covers): the atom under the
+ * pointer is the one highlighted, and with its density round it, it is what was aimed at -
+ * whatever else that density holds (a peak of the difference map beside a water, say, or an
+ * unbuilt group joined to the residue).
  */
 export const resolveTarget = async (detail: RightClickDetail, store: Store<RootState>): Promise<MenuTarget> => {
     const state = store.getState();
@@ -306,7 +226,9 @@ export const resolveTarget = async (detail: RightClickDetail, store: Store<RootS
     const vector = vectorUnderPointer(detail, state);
     if (vector) return { kind: "vector", vector };
 
-    const blob = await blobUnderPointer(detail, state);
+    // Density is a target where it has no model in it (utils/densityUnderPointer.ts)
+    const density = await densityUnderPointer(detail.ray, state);
+    const blob = density?.unbuilt ? density : null;
 
     if (detail.atom && detail.buffer) {
         const molecules = state.molecules.moleculeList as unknown as MoorhenMolecule[];
@@ -314,12 +236,14 @@ export const resolveTarget = async (detail: RightClickDetail, store: Store<RootS
         if (molecule) {
             const { front, back } = detail.ray;
             const along = subtract(back, front);
-            const atomDistance = dot(subtract([detail.atom.x, detail.atom.y, detail.atom.z], front), along) / Math.sqrt(dot(along, along));
-            if (!blob || atomDistance <= blob.distance) return residueTarget(molecule, atomInfoToResSpec(detail.atom));
+            const atom: Point = [detail.atom.x, detail.atom.y, detail.atom.z];
+            const atomDistance = dot(subtract(atom, front), along) / Math.sqrt(dot(along, along));
+            const atomIsClicked = !blob || (atomDistance >= 0 && (atomDistance <= blob.distance || blob.covers(atom)));
+            if (atomIsClicked) return residueTarget(molecule, atomInfoToResSpec(detail.atom));
         }
     }
 
-    if (blob) return blob.target;
+    if (blob) return { kind: "blob", map: blob.map, ...blob.unbuilt };
 
     return { kind: "scene" };
 };

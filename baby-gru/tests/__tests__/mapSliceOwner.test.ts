@@ -45,7 +45,7 @@ const mapWith = (...records: MapRepresentationData[]) => {
         defaultPositiveMapColour: { r: 0.4, g: 0.8, b: 0.4 },
         defaultNegativeMapColour: { r: 0.8, g: 0.4, b: 0.4 },
         // The grid never comes: what is checked is where the slice goes before it is asked for
-        getSliceSampler: async () => null,
+        getGridSampler: async () => null,
     });
     store.dispatch(addMap(map));
     records.forEach(item => store.dispatch(addMapRepresentation(item)));

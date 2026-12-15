@@ -159,7 +159,16 @@ const generalStatesSlice = createSlice({
             state.showHoverInfo = action.payload;
         },
         // API maps
+        /**
+         * The active map: the one refined against, and the one the mouse wheel changes the contour level of, with the
+         * maps linked to it as its children (`mapLinks`, which listens for this). To set the two apart:
+         * `setRefinementMap` and `setMapScroll`.
+         */
         setActiveMap: (state, action: PayloadAction<MoorhenMap>) => {
+            state.activeMap = action.payload as unknown as typeof state.activeMap;
+        },
+        /** The map refined against (`activeMap`), leaving the mouse wheel on the maps it is on */
+        setRefinementMap: (state, action: PayloadAction<MoorhenMap>) => {
             state.activeMap = action.payload as unknown as typeof state.activeMap;
         },
         setCootInitialized: (state, action: PayloadAction<boolean>) => {
@@ -271,6 +280,7 @@ export const {
     setEdit2DPoints,
     setMovingMapSlice,
     setActiveMap,
+    setRefinementMap,
     setMapMultiRepresentation,
     setViewOnly,
     setTheme,

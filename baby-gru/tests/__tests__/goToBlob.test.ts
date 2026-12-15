@@ -1,4 +1,4 @@
-import { segmentInsideSphere } from "../../src/utils/goToBlob";
+import { segmentInsideSphere } from "../../src/utils/mapBlob";
 
 describe("segmentInsideSphere", () => {
     test("cuts a ray 10,000 Å long down to the sphere, keeping its direction", () => {
