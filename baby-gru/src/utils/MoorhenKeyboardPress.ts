@@ -69,8 +69,10 @@ export const moorhenKeyPress = (
         const fracY = 1.0 * (y) / height
         const theX = minX + fracX * (maxX - minX);
         const theY = maxY - fracY * (maxY - minY);
-        const frontPos = vec3Create([theX, theY, -clipStart]); // Maybe should be -clipStart
-        const backPos = vec3Create([theX, theY, clipEnd]);
+        // Offsets from the view centre along the view axis, positive towards the viewer (as
+        // MGWebGL.getFrontAndBackPos): the front clip plane is clipStart in front of the centre
+        const frontPos = vec3Create([theX, theY, clipStart]);
+        const backPos = vec3Create([theX, theY, -clipEnd]);
         vec3.transformMat4(frontPos, frontPos, theMatrix);
         vec3.transformMat4(backPos, backPos, theMatrix);
         vec3.subtract(frontPos, frontPos, originState);

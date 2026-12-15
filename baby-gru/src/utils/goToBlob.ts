@@ -18,8 +18,7 @@ type Vec3 = [number, number, number];
  *    moves in depth only and what was pointed at stays under the pointer.
  *
  * Nothing is asked of the Coot worker. (Before, Coot's go_to_blob_array looked along the line in
- * the active map only, at a fixed level, and was given the far end of the line first: with
- * several blobs under the pointer the view went to the rearmost.)
+ * the active map only, at a fixed level.)
  *
  * @param front - The viewer's end of the pointer's line (world coordinates): getFrontAndBackPos()[0]
  * @param back - The far end: getFrontAndBackPos()[1]

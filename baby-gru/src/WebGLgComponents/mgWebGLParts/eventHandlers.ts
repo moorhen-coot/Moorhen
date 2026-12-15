@@ -515,7 +515,7 @@ export function doMiddleClick(self: MGWebGL, evt) {
 
 export function doDoubleClick(self: MGWebGL, event) {
     const frontAndBack = self.getFrontAndBackPos(event);
-    // The [0] end is the viewer's (checked under perspective: it is the one nearer the view axis)
+    // The [0] end is the viewer's, on the front clip plane (see getFrontAndBackPos)
     const goToBlobEvent = new CustomEvent("goToBlobDoubleClick", {
         "detail": {
             front: [frontAndBack[0][0], frontAndBack[0][1], frontAndBack[0][2]],
@@ -836,9 +836,8 @@ function updateCursorPosition(self: MGWebGL, event) {
 /**
  * The pointer as a ray through the scene.
  *
- * Named for what getFrontAndBackPos actually returns - front first, then back. The blob-fitting
- * double click labels the same two the other way round, which does no harm there and would do
- * none here either, both ends describing one line, but the honest names are cheaper to read.
+ * Named for what getFrontAndBackPos returns - front first, the viewer's end, on the front clip
+ * plane; then back, on the back one.
  */
 function pointerRay(self: MGWebGL, event) {
     // The ray is built from the recorded cursor position, so that has to be current first.

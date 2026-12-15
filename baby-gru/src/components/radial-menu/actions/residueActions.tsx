@@ -419,12 +419,15 @@ const deleteItem = (target: ResidueTarget): RadialItem => {
         hint: "Delete: every hydrogen in the molecule",
     });
 
+    // A water or an ion is one atom: Delete deletes it, with no fan. (A fan offered its chain,
+    // which for a water in the protein's chain is the whole protein.) Same id as the variant, so
+    // the quick slot and the shortcut still name it.
+    if (target.residueClass === "water" || target.residueClass === "ion") {
+        return { ...whole, label: parent.label, hint: `Delete this ${selfLabel(target).toLowerCase()}` };
+    }
+
     let children: RadialItem[];
     switch (target.residueClass) {
-        case "water":
-        case "ion":
-            children = [whole, chain];
-            break;
         case "ligand":
         case "boundLigand":
             children = [atom, whole, residueHydrogens, allHydrogens];

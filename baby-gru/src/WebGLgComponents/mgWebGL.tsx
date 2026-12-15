@@ -1959,9 +1959,18 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         const fracX = 1.0 * x / this.gl.viewportWidth;
         const fracY = 1.0 * (y) / this.gl.viewportHeight;
 
-        // The slab offsets of the two ends of the ray, measured from the view centre.
-        const frontZ = -this.gl_clipPlane0[3] - this.fogClipOffset;
-        const backZ = this.gl_clipPlane1[3] - this.fogClipOffset;
+        // The slab offsets of the two ends of the ray, measured from the view centre along the
+        // view axis, positive towards the viewer: the front clip plane is clipFront in front of
+        // the centre and the back one clipBack behind it (slab.ts).
+        //
+        // These were both negated, which put the "front" end behind the view centre and the
+        // "back" end in front of it: the slab mirrored about the centre. Nothing showed while the
+        // two ends were only ever used as a line (orthographic: the same line whichever way round)
+        // but a caller that walks the ray from the viewer started at the far end, over a stretch
+        // of the scene that was not the one drawn - and under perspective each end's extents,
+        // which are those of its true depth, were placed at the mirrored depth.
+        const frontZ = this.gl_clipPlane0[3] + this.fogClipOffset;
+        const backZ = this.fogClipOffset - this.gl_clipPlane1[3];
 
         // Where the cursor lands depends on how wide the view is at that depth, and under
         // perspective that is not the same at the two ends of the ray. This used to use one pair
@@ -1973,7 +1982,7 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         // depth it is given, which is exactly the two pairs of numbers that were here.
         const atDepth = (slabZ: number) => {
             const { halfWidth, halfHeight } =
-                pickHalfExtents(this.fogClipOffset + slabZ, this.zoom, ratio, this.doPerspectiveProjection,
+                pickHalfExtents(this.fogClipOffset - slabZ, this.zoom, ratio, this.doPerspectiveProjection,
                                 this.fogClipOffset);
             return [
                 -halfWidth + fracX * 2 * halfWidth,
