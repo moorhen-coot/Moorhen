@@ -2,7 +2,7 @@ import { enqueueSnackbar } from "@/store";
 import type { MoorhenMolecule } from "../MoorhenMolecule";
 import type { MoleculeRepresentation } from "./MoorhenMoleculeRepresentation";
 import { NUCLEOTIDE_NAMES } from "../residueKinds";
-import { SIDE_CHAIN_EXCLUDED_ATOMS, createRepresentation, type CreateRepresentationParams } from "./RepresentationBuilder";
+import { NUCLEOTIDE_SIDE_CHAIN_EXCLUDED_ATOMS, createRepresentation, type CreateRepresentationParams } from "./RepresentationBuilder";
 import { Dispatch } from "@reduxjs/toolkit";
 
 export type PictureWizardType =
@@ -52,12 +52,12 @@ const ribbonForBondedBasesStep = (molecule: MoorhenMolecule): WizardStep => ({
 
 /**
  * Bases: the bases of the nucleotides as sticks, from C1' (the nucleotide's "side chain": see
- * SIDE_CHAIN_EXCLUDED_ATOMS), and nothing of anything else.
+ * NUCLEOTIDE_SIDE_CHAIN_EXCLUDED_ATOMS), every alternate location, and nothing of anything else.
  */
 const basesStep = (): WizardStep => ({
     ruleType: "cid",
     representationStyle: "CBs",
-    cid: `/*/*/(${NUCLEOTIDE_NAMES.join(",")})/${SIDE_CHAIN_EXCLUDED_ATOMS}`,
+    cid: `/*/*/(${NUCLEOTIDE_NAMES.join(",")})/${NUCLEOTIDE_SIDE_CHAIN_EXCLUDED_ATOMS}:*`,
 });
 
 /** Side chains: every non-water side chain (backbone atoms excluded; a nucleotide's is its base) as sticks. */

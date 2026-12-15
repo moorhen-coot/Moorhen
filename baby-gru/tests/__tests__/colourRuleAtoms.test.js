@@ -149,6 +149,10 @@ describe("colour rules matched in TS", () => {
         if (inserted) {
             const plain = `//${inserted.chain_id}/${parseInt(inserted.res_no)}`
             rules.push({ cid: residueCid(inserted), rgba: colour(1) }, { cid: plain, rgba: colour(2) }, { cid: residueCid(inserted), rgba: colour(3) })
+            // And each on its own, and in ranges, over white: a number alone is not the inserted residue
+            const n = parseInt(inserted.res_no), ins = String(inserted.res_no).slice(-1), chain = inserted.chain_id
+            for (const cid of [plain, `//${chain}/${n}.*`, `//${chain}/${n - 1}-${n}`, `//${chain}/${n}-${n + 1}`, `//${chain}/${n}.${ins}-${n + 1}`])
+                await compare(molecule, [{ cid, rgba: colour(4) }], [])
         }
         const { tsMs, gemmiMs } = await compare(molecule, rules, [])
         console.log(`1ibm: ${records.length} atoms, ${rules.length} CIDs: TS ${tsMs.toFixed(0)} ms, gemmi per CID ${gemmiMs.toFixed(0)} ms`)

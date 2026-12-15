@@ -37,6 +37,13 @@ export class CommandSquashedError extends CootCommandError {
     }
 }
 
+/**
+ * Whether a command failed because this build of Coot has no such function (an older wasm): the worker reports
+ * "molecules_container[command] is not a function". Not any other failure of it.
+ */
+export const isMissingCootFunction = (err: unknown): boolean =>
+    err instanceof CootCommandError && /is not a function/.test(err.consoleMessage ?? err.message);
+
 /** The name to report for a command: the coot command, or else the worker message type. */
 export const commandName = (kwargs: cootCommandKwargs): string => kwargs?.command ?? kwargs?.message ?? "unknown";
 

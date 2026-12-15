@@ -24,14 +24,15 @@ export const ribbonTraceForAtoms = (atoms: TraceAtomInfo[]): RibbonTrace => {
 /** A residue as Coot's residue_specs come back from the worker. */
 export type RibbonResidueSpec = { resNum: number; insCode: string; modelNumber: number; chainId: string; intUserData: number };
 
-/** Runs a Coot command returning residue specs; null if it failed (or does not exist in this build). */
+/** Runs a Coot command returning residue specs; null if this build of Coot has no such command. Throws any other failure. */
 export type FetchResidueSpecs = (command: string, args: unknown[]) => Promise<RibbonResidueSpec[] | null>;
 
 const secondaryStructures = new WeakMap<object, Map<number, Promise<SecondaryStructureSource | null>>>();
 
 /**
  * Whether this build of Coot has get_ribbon_secondary_structure (wasm_src): unknown until asked.
- * Not asked again once it has failed, so a build without it does not log a failure every draw.
+ * Not asked again once it is known missing, so a build without it does not log a failure every draw. Any other
+ * failure is the draw's: thrown, not taken for a missing call, and asked again next time.
  */
 let ribbonSecondaryStructureCall: boolean | undefined;
 
@@ -64,7 +65,14 @@ export const ribbonSecondaryStructure = (
         found = (async (): Promise<SecondaryStructureSource | null> => {
             if (ssUsage === 1) return { kind: "none" };
             if (ribbonSecondaryStructureCall !== false) {
+                // Null only where this build of Coot has no such call (fetch throws any other failure): then not
+                // asked again this session, and said once.
                 const all = await fetch("get_ribbon_secondary_structure", [imol, ssUsage]);
+                if (!all && ribbonSecondaryStructureCall === undefined) {
+                    console.warn(
+                        "This build of Coot has no get_ribbon_secondary_structure (wasm_src): ribbons from the file's header records are drawn by Coot's M2T. Rebuild the wasm."
+                    );
+                }
                 ribbonSecondaryStructureCall = !!all;
                 if (all) return { kind: "codes", codes: codesFrom(all) };
             }
@@ -80,9 +88,12 @@ export const ribbonSecondaryStructure = (
         })();
         byUsage.set(ssUsage, found);
         // A failure is not kept: the next draw asks again.
-        found.then(result => {
-            if (!result) byUsage!.delete(ssUsage);
-        });
+        found.then(
+            result => {
+                if (!result) byUsage!.delete(ssUsage);
+            },
+            () => byUsage!.delete(ssUsage)
+        );
     }
     return found;
 };

@@ -215,6 +215,76 @@ describe("Moorhen's ribbons in Moorhen", () => {
         expect(await rep.recolour()).toBe(false)
     })
 
+    test("an adaptive draw's ribbon background leaves out its focus without touching the molecule's hidden residues", async () => {
+        const molecule = await load('5a3h.pdb')
+        molecule.excludedSelections = ["//A/200-210"]
+        // Every write to the molecule's list, while the adaptive draw runs
+        let list = molecule.excludedSelections
+        const writes = []
+        Object.defineProperty(molecule, "excludedSelections", { configurable: true, get: () => list, set: value => { writes.push(value); list = value } })
+        const adaptive = representation(molecule, "adaptativeBonds", "//A/100")
+        // Meanwhile, another ribbon of the molecule (it takes no colour-state turn, so nothing orders it after)
+        const other = representation(molecule)
+        const [objects, meanwhile] = await Promise.all([adaptive.getAdaptativeBondBuffers("//A/100", "CBs", "CRs"), other.buildRibbons("CRs", "/*/*/*/*")])
+        expect(writes).toEqual([])
+        // The background ribbon: none of the residues near A/100, the rest of the chain
+        const ribbon = objects.find(object => object.pick_info?.pick_point_tags)
+        const owners = ribbon.pick_info.pick_point_tags.join(" ")
+        expect(owners).not.toMatch(/\/A\/100\(/)
+        expect(owners).toMatch(/\/A\/50\(/)
+        // The other ribbon: the molecule's hidden residues left out, A/100 drawn
+        expect(meanwhile.owners.some(cid => cid.includes("/A/100("))).toBe(true)
+        expect(meanwhile.owners.some(cid => cid.includes("/A/205("))).toBe(false)
+    })
+
+    test("a representation given only some M2T parameters takes the rest from the molecule; the dish sampling rounds the dishes", async () => {
+        const molecule = await load('3L1P.pdb')
+        const partial = representation(molecule)
+        partial.setM2tParams({ ribbonStyleHelixWidth: 2 })
+        const full = representation(molecule)
+        full.setM2tParams({ ...molecule.defaultM2tParams, ribbonStyleHelixWidth: 2 })
+        expect(partial.getRibbonStyle("CRs")).toEqual(full.getRibbonStyle("CRs"))
+        expect(partial.getRibbonStyle("CRs").helixHalfWidth).toBe(2)
+        expect(partial.nucleotideRibbonStyle).toBe("StickBases")
+        const a = (await partial.buildRibbons("CRs", "/*/*/*/*")).mesh.positions
+        const b = (await full.buildRibbons("CRs", "/*/*/*/*")).mesh.positions
+        expect(a.length).toBeGreaterThan(1000)
+        expect(a.every(Number.isFinite)).toBe(true)
+        expect(Array.from(a)).toEqual(Array.from(b))
+        // A base style Coot would not know is Coot's default, sticks
+        partial.setM2tParams({ nucleotideRibbonStyle: "Bananas" })
+        expect(partial.nucleotideRibbonStyle).toBe("StickBases")
+        // The dishes' sides are the dish sampling's
+        const dishes = representation(molecule, "DishyBases")
+        const verticesWith = async sides => {
+            dishes.setM2tParams({ dishStyleAngularSampling: sides })
+            return (await dishes.buildRibbons("DishyBases", "/*/*/*/*")).mesh.positions.length / 3
+        }
+        const coarse = await verticesWith(12), fine = await verticesWith(48)
+        expect(fine).toBeGreaterThan(1.5 * coarse)
+    })
+
+    test("the whole molecule without its hidden atoms is neither taken from the whole-molecule cache nor kept as it", async () => {
+        const molecule = await load('5a3h.pdb')
+        molecule.excludedSelections = ["//A/200-210"]
+        molecule.cachedGemmiAtoms = null
+        const hidden = atoms => atoms.filter(atom => atom.chain_id === "A" && parseInt(atom.res_no) >= 200 && parseInt(atom.res_no) <= 210).length
+        for (const cid of ["/*/*/*/*", "//", "/*/*/*/*:*"]) {
+            const without = await molecule.gemmiAtomsForCid(cid, true)
+            expect(hidden(without)).toBe(0)
+            const whole = await molecule.gemmiAtomsForCid("/*/*/*/*")
+            expect(hidden(whole)).toBeGreaterThan(50)
+            // ... and the other way round, from a filled cache
+            expect(hidden(await molecule.gemmiAtomsForCid(cid, true))).toBe(0)
+        }
+        // An adaptive draw's own exclusions in place of the molecule's
+        expect(hidden(await molecule.gemmiAtomsForCid("/*/*/*/*", true, ["//A/100"]))).toBeGreaterThan(50)
+        expect((await molecule.gemmiAtomsForCid("/*/*/*/*", true, ["//A/100"])).some(atom => atom.res_no === "100")).toBe(false)
+        // Nothing hidden: the cache
+        molecule.excludedSelections = []
+        expect(await molecule.gemmiAtomsForCid("/*/*/*/*", true)).toBe(await molecule.gemmiAtomsForCid("/*/*/*/*"))
+    })
+
     test("draw helices and strands in each cross section and their own colours, which Coot is not sent", async () => {
         const molecule = await load('5a3h.pdb')
         const rep = representation(molecule)

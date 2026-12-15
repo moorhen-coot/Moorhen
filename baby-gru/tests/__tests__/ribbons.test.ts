@@ -571,6 +571,29 @@ describe("CIDs", () => {
         expect(m("//A/-5--1", { seqNum: -3 })).toBe(true);
         expect(m("//!B")).toBe(true);
     });
+    it("reads a number without an insertion code as the residue without one, as gemmi and MMDB do", () => {
+        // gemmi on 1ibm (129 and 129A in chain A): //A/129 -> 129; //A/129.* -> 129, 129A; //A/128-129 -> 128, 129;
+        // //A/129-130 -> 129, 129A, 130; //A/129.A-130 -> 129A, 130
+        const m = (cid: string, seqNum: number, insCode = "") => cidMatchesAtom(parseCid(cid)!, a({ seqNum, insCode }));
+        expect(m("//A/129", 129)).toBe(true);
+        expect(m("//A/129", 129, "A")).toBe(false);
+        expect(m("//A/129.*", 129, "A")).toBe(true);
+        expect(m("//A/129.*", 129)).toBe(true);
+        expect(m("//A/129.A", 129)).toBe(false);
+        expect(m("//A/128-129", 129)).toBe(true);
+        expect(m("//A/128-129", 129, "A")).toBe(false);
+        expect(m("//A/129-130", 129, "A")).toBe(true);
+        expect(m("//A/129-130", 130, "A")).toBe(false);
+        expect(m("//A/129.A-130", 129)).toBe(false);
+        expect(m("//A/129.A-130", 129, "B")).toBe(true);
+        expect(m("/1/A/129(ALA).A", 129, "A")).toBe(true);
+        expect(m("/1/A/129(ALA).A", 129)).toBe(false);
+    });
+    it("reads model 0 as every model, as gemmi does (the sequence viewer's /0/A/36-60)", () => {
+        expect(parseCid("/0/A/36-60")!.models).toBeNull();
+        expect(cidMatchesAtom(parseCid("/0/A/20-30")!, a({ model: "2" }))).toBe(true);
+        expect(cidMatchesAtom(parseCid("/2/A/20-30")!, a({ model: "1" }))).toBe(false);
+    });
 });
 
 describe("building ribbons from rules", () => {
@@ -700,6 +723,25 @@ describe("secondary structure from Coot", () => {
         expect(calls.filter(c => c.startsWith("get_ribbon")).length).toBe(1);
         expect(await ribbonSecondaryStructure({}, 3, 0, ["1"], fetch)).toBeNull();
         expect(await ribbonSecondaryStructure({}, 3, 1, ["1"], fetch)).toEqual({ kind: "none" });
+    });
+
+    it("a failure that is not a missing call fails that draw, keeps nothing, and leaves the call on", async () => {
+        resetRibbonSecondaryStructureCall();
+        let fail = true;
+        const calls: string[] = [];
+        const fetch = async (command: string) => {
+            calls.push(command);
+            if (fail) throw new Error("Coot command get_ribbon_secondary_structure failed: bad molecule");
+            return [{ resNum: 4, insCode: "", modelNumber: 1, chainId: "A", intUserData: 6 }];
+        };
+        const atoms = {};
+        await expect(ribbonSecondaryStructure(atoms, 3, 0, ["1"], fetch)).rejects.toThrow("bad molecule");
+        // Not GetSecondaryStructure or M2T in its place
+        expect(calls).toEqual(["get_ribbon_secondary_structure"]);
+        // Asked again next time, and then used
+        fail = false;
+        expect(await ribbonSecondaryStructure(atoms, 3, 0, ["1"], fetch)).toEqual({ kind: "codes", codes: new Map([["1/A/4", 6]]) });
+        expect(calls).toEqual(["get_ribbon_secondary_structure", "get_ribbon_secondary_structure"]);
     });
 });
 

@@ -6,7 +6,7 @@
 import fetch from 'node-fetch'
 import { MoorhenMolecule } from "../../src/utils/MoorhenMolecule"
 import { runPictureWizard } from "../../src/utils/Representation/PictureWizard"
-import { SIDE_CHAIN_EXCLUDED_ATOMS } from "../../src/utils/Representation/RepresentationBuilder"
+import { NUCLEOTIDE_SIDE_CHAIN_EXCLUDED_ATOMS, SIDE_CHAIN_EXCLUDED_ATOMS, buildCidSelection } from "../../src/utils/Representation/RepresentationBuilder"
 import { MockMoorhenCommandCentre } from "../__mocks__/mockMoorhenCommandCentre"
 import { WorkerWrapper } from "../../src/InstanceManager/CommandCentre/WorkerWrapper"
 import { _MoorhenReduxStore as MoorhenReduxStore } from "../../src/store/MoorhenReduxStore"
@@ -63,9 +63,22 @@ const atomNames = async (molecule, cid) => {
 const BACKBONE_AND_SUGAR = ["P", "OP1", "OP2", "O5'", "C5'", "C4'", "O4'", "C3'", "O3'", "C2'"]
 
 describe("the picture wizard with nucleic acids", () => {
+    /** Side chains only, as the representation builder writes it */
+    const sideChains = (molecule, extra = {}) =>
+        buildCidSelection({ ruleType: "molecule", representationStyle: "CBs", molecule, notHOH: true, notH: false, sideChainOnly: true, ...extra })
+
+    /** The names of the atoms a selection covers, by chain and residue name */
+    const byResidue = async (molecule, cid) => {
+        const out = {}
+        for (const atom of await molecule.gemmiAtomsForCid(cid)) (out[`${atom.chain_id}/${atom.res_name}`] ??= new Set()).add(atom.name)
+        return out
+    }
+
     test("a nucleotide's side chain is its base, from C1'; a protein's is as it was", async () => {
         const molecule = await load('3L1P.pdb')
-        const names = await atomNames(molecule, `/*/*/(!HOH)/${SIDE_CHAIN_EXCLUDED_ATOMS}`)
+        const cid = sideChains(molecule)
+        expect(cid).toContain("!O,C,N")
+        const names = await atomNames(molecule, cid)
         for (const chain of ["M", "N"]) {
             expect(names[chain].has("C1'")).toBe(true)
             expect(names[chain].has("N9")).toBe(true)
@@ -74,9 +87,52 @@ describe("the picture wizard with nucleic acids", () => {
         const before = await atomNames(molecule, "/*/*/(!HOH)/!O,C,N,H")
         expect([...names.A].sort()).toEqual([...before.A].sort())
         expect(names.A.has("CA")).toBe(true)
-        // With hydrogens left out too (the side chains option and "no hydrogens"), as the builder writes it
-        const noH = await atomNames(molecule, `/*/*/(!HOH)/${SIDE_CHAIN_EXCLUDED_ATOMS}[!H]`)
+        // With hydrogens left out too (the side chains option and "no hydrogens")
+        const noH = await atomNames(molecule, sideChains(molecule, { notH: true }))
         expect([...noH.M].sort()).toEqual([...names.M].filter(n => !n.startsWith("H")).sort())
+        // Coot reads it too (MMDB, the negated list of residue names included): the same bonds as yesterday's one list
+        // for every residue, which 3L1P (no ligand with a sugar) cannot tell apart
+        const instances = async selection => {
+            const rep = await molecule.addRepresentation("CBs", selection)
+            return (await rep.getBufferObjects()).find(object => object.instance_origins).instance_origins.flat(2).length / 3
+        }
+        const drawn = await instances(cid)
+        expect(drawn).toBeGreaterThan(1000)
+        expect(drawn).toBe(await instances(`/*/*/(!HOH)/${NUCLEOTIDE_SIDE_CHAIN_EXCLUDED_ATOMS}:*`))
+        // A protein with no nucleic acid: exactly the selection it always had
+        const protein = await load('5a3h.pdb')
+        expect(sideChains(protein)).toBe("/*/*/(!HOH)/!O,C,N,H:*")
+        expect(sideChains(protein, { ruleType: "chain", chainName: "A" })).toBe("//A/(!HOH)/!O,C,N,H:*")
+    })
+
+    test("only nucleotides lose their sugar and phosphate: ATP keeps its ribose, a phosphoserine its phosphate", async () => {
+        const molecule = await load('sideChainMix.pdb')
+        const check = names => {
+            expect([...names["A/ATP"]]).toContain("C4'")
+            expect([...names["A/ATP"]]).toContain("PA")
+            expect([...names["A/SEP"]]).toEqual(expect.arrayContaining(["CB", "OG", "P", "O1P"]))
+            expect([...names["A/SEP"]]).not.toContain("N")
+            expect([...names["A/ALA"]].sort()).toEqual(["CA", "CB"])
+            for (const da of ["A/DA", "B/DA"]) {
+                if (!names[da]) continue
+                expect(names[da].has("C1'")).toBe(true)
+                expect(names[da].has("N6")).toBe(true)
+                for (const name of BACKBONE_AND_SUGAR) expect(names[da].has(name)).toBe(false)
+            }
+        }
+        // The whole molecule, a chain, a residue range holding every kind, and the residues near a ligand
+        const whole = await byResidue(molecule, sideChains(molecule))
+        check(whole)
+        expect(whole["B/DA"]).toBeTruthy()
+        check(await byResidue(molecule, sideChains(molecule, { ruleType: "chain", chainName: "A" })))
+        const range = sideChains(molecule, { ruleType: "residue-range", chainName: "A", sequenceResidueRange: [1, 200] })
+        check(await byResidue(molecule, range))
+        const near = sideChains(molecule, { restrictToNeighbours: true, neighboursCid: "//A/101", neighboursDistance: 100, excludeNeighbours: false })
+        const nearNames = await byResidue(molecule, near)
+        check(nearNames)
+        expect(nearNames["A/DA"]).toBeTruthy()
+        // Every alternate location of a nucleotide's base
+        expect((await molecule.gemmiAtomsForCid(sideChains(molecule))).filter(atom => atom.res_no === "3" && atom.name === "N6").length).toBe(2)
     })
 
     test("Ribbons and side chains: bonds over a ribbon with ring fills, for nucleic acid; a plain ribbon for protein alone", async () => {
@@ -107,6 +163,8 @@ describe("the picture wizard with nucleic acids", () => {
         const bonds = reps.find(rep => rep.style === "CBs")
         const ribbon = reps.find(rep => rep.style === "CRs")
         expect(ribbon.m2tParams.nucleotideRibbonStyle).toBe("BaseFill")
+        // Every alternate location (MMDB takes only the blank one from an atom part without ":*")
+        expect(bonds.cid.endsWith(":*")).toBe(true)
         const names = await atomNames(molecule, bonds.cid)
         expect(Object.keys(names).sort()).toEqual(["M", "N"])
         expect(names.M.has("C1'")).toBe(true)

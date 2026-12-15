@@ -19,7 +19,7 @@ import { CommandCentre } from "@/InstanceManager/CommandCentre";
 import type { MeshFileType, WorkerWrapper } from "@/InstanceManager/CommandCentre/WorkerWrapper";
 import type { WorkerCommandOptions } from "@/InstanceManager/CommandCentre/WorkerQueue";
 import { LatestRun } from "@/InstanceManager/CommandCentre/LatestRun";
-import { CommandSquashedError } from "@/InstanceManager/CommandCentre/CootCommandError";
+import { CommandSquashedError, isMissingCootFunction } from "@/InstanceManager/CommandCentre/CootCommandError";
 import { wholeMeshPickInfo } from "../../WebGLgComponents/wholeMeshPick";
 import { type OwnedMeshPickInfo, type OwnerNumbering, newOwnerNumbering, ownedMeshPickInfo, ownedMeshPickInfoSliced } from "../../WebGLgComponents/ownedMeshPick";
 import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwners";
@@ -27,7 +27,7 @@ import { RibbonBuildOptions, RibbonBuildResult, atomKey, buildRibbonMesh, recolo
 import { RibbonWorkerSuperseded, buildRibbonMeshInBackground } from "../ribbons/ribbonWorkerClient";
 import { RibbonShape, RibbonStyle, defaultRibbonStyle } from "../ribbons/ribbonGeometry";
 import { exportRibbonMesh } from "../ribbons/ribbonExport";
-import type { NucleotideBaseStyle } from "../ribbons/ribbonBases";
+import { NUCLEOTIDE_BASE_STYLES, type NucleotideBaseStyle } from "../ribbons/ribbonBases";
 
 /** Styles drawn by Moorhen's own ribbons (utils/ribbons): the ribbon, the worm, and nucleotide bases on their own */
 const OWN_RIBBON_STYLES = ["CRs", "Worm", "DishyBases"];
@@ -43,7 +43,7 @@ import {
     smoothVertexColoursSliced, vertexNeighbours,
 } from "../smoothSurface";
 import { influenceListsFromSharesSliced } from "../../WebGLgComponents/ownedMeshPick";
-import { runSliced } from "../timeSlicing";
+import { runSliced, yieldToBrowser } from "../timeSlicing";
 import { surfaceAtomRadius } from "../m2tAtomRadii";
 import {
     GPU_SMOOTH_MAX_LINE, type GpuSmoothSurface, type SmoothBlurOptions, type SmoothUnblurredField, type SurfaceField, attachSurfaceColouring, checkGpuSurface,
@@ -66,10 +66,13 @@ const rethrowIfSquashed = (err: unknown): void => {
  * The options a draw passes down: its LatestRun's (squash key), and which draw of the representation it is, so that
  * the draw can stop where a newer one has started (see MoleculeRepresentation.throwIfStale).
  */
-type DrawOptions = WorkerCommandOptions & { drawGeneration?: number };
+/**
+ * `excludedSelections`: what this draw leaves out in place of the molecule's hidden residues (an adaptive draw's
+ * background leaves out its focus residues). Passed down, not set on the molecule, which other representations - drawn
+ * meanwhile, some without its colour-state turn - read too.
+ */
+type DrawOptions = WorkerCommandOptions & { drawGeneration?: number; excludedSelections?: string[] };
 
-/** Let the rest of what is waiting run first (e.g. a slider's next value, which starts a newer draw) */
-const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 /**
  * A bond representation has been drawn, shown, hidden, cleared or made more or less opaque, which
@@ -413,7 +416,9 @@ export class MoleculeRepresentation {
     /** Begin a draw: wait for anything already waiting to run (a newer draw), and stop if it was one */
     private async startDraw(options: WorkerCommandOptions): Promise<DrawOptions> {
         const run: DrawOptions = { ...options, drawGeneration: ++this.drawGeneration };
-        await nextTask();
+        // Let the rest of what is waiting run first (e.g. a slider's next value, or the other draws of a burst, which
+        // start newer draws). yieldToBrowser, not a timer: a hidden tab holds timers back to about one a second.
+        await yieldToBrowser();
         this.throwIfStale(run);
         return run;
     }
@@ -1466,23 +1471,21 @@ export class MoleculeRepresentation {
             }
         }
 
-        let originalExcludedSelections: string[];
+        // An M2T background (ribbons, surfaces) leaves out the focus residues in place of the molecule's hidden ones,
+        // through the draw's options: the molecule's own list is read meanwhile by its other representations.
+        const m2tBackground = M2T_REPRESENTATIONS.includes(backgroundRepresentation);
+        const backgroundOptions: DrawOptions = m2tBackground ? { ...options, excludedSelections: [...neighBoringResidues] } : options;
         let backgroundBufferObjects: PickableMesh[];
         try {
-            if (M2T_REPRESENTATIONS.includes(backgroundRepresentation)) {
-                originalExcludedSelections = [...this.parentMolecule.excludedSelections];
-                this.parentMolecule.excludedSelections = [...neighBoringResidues];
-            } else {
+            if (!m2tBackground) {
                 await Promise.all(
                     neighBoringResidues.map(i => this.workerCommand.add_to_non_drawn_bonds(this.parentMolecule.molNo, i))
                 );
             }
 
-            backgroundBufferObjects = await this.getBufferObjects(backgroundRepresentation, "/*/*/*/*", options);
+            backgroundBufferObjects = await this.getBufferObjects(backgroundRepresentation, "/*/*/*/*", backgroundOptions);
         } finally {
-            if (M2T_REPRESENTATIONS.includes(backgroundRepresentation)) {
-                if (originalExcludedSelections) this.parentMolecule.excludedSelections = [...originalExcludedSelections];
-            } else {
+            if (!m2tBackground) {
                 await this.workerCommand.clear_non_drawn_bonds(this.parentMolecule.molNo);
 
                 await Promise.all(
@@ -1676,7 +1679,7 @@ export class MoleculeRepresentation {
      * @param cidSelection - The CID selection of this representation
      * @returns {object} An object with the style name and CID selection to be passed as arguments to libcoot API
      */
-    getM2tArgs(style: string, cidSelection: string, restrictSelection?: string) {
+    getM2tArgs(style: string, cidSelection: string, restrictSelection?: string, excludedSelections: string[] = this.parentMolecule.excludedSelections) {
         let m2tStyle: string;
         let m2tSelection: string;
 
@@ -1741,8 +1744,8 @@ export class MoleculeRepresentation {
             }
         }
 
-        if (this.parentMolecule.excludedSelections.length > 0) {
-            m2tSelection = `{${m2tSelection} & !{${this.parentMolecule.excludedSelections.join(" | ")}}}`;
+        if (excludedSelections.length > 0) {
+            m2tSelection = `{${m2tSelection} & !{${excludedSelections.join(" | ")}}}`;
         }
 
         if (restrictSelection) {
@@ -1763,7 +1766,7 @@ export class MoleculeRepresentation {
      */
     getM2tSsUsageScheme(): number {
         if (this.style === "Worm") return 1;
-        return this.useDefaultM2tParams ? this.parentMolecule.defaultM2tParams.ssUsageScheme : this.m2tParams.ssUsageScheme;
+        return this.drawnM2tParams.ssUsageScheme;
     }
 
     /**
@@ -1772,7 +1775,7 @@ export class MoleculeRepresentation {
      */
     getWormResidueProperties(): string | null {
         if (this.style !== "Worm") return null;
-        const params = this.useDefaultM2tParams ? this.parentMolecule.defaultM2tParams : this.m2tParams;
+        const params = this.drawnM2tParams;
         const options = this.drawnWormOptions;
         const needsBFactors = options.radiusSource !== "custom" || !options.residueRadii?.length;
         const radii = wormResidueRadii(options, needsBFactors ? this.parentMolecule.getResidueBFactors() : []);
@@ -1861,8 +1864,26 @@ export class MoleculeRepresentation {
     }
 
     /** The style of a ribbon's nucleotide bases */
+    /** What a draw leaves out: its own exclusions (DrawOptions), or the molecule's hidden residues. */
+    private excludedFor(options?: DrawOptions): string[] {
+        return options?.excludedSelections ?? this.parentMolecule.excludedSelections;
+    }
+
+    /**
+     * The M2T parameters this representation is drawn with: the molecule's, or its own over the molecule's - a caller
+     * may give only some (setM2tParams({ ribbonStyleHelixWidth: 2 })), and the rest are the molecule's, not missing.
+     */
+    get drawnM2tParams(): m2tParameters {
+        const defaults = this.parentMolecule?.defaultM2tParams;
+        if (this.useDefaultM2tParams || !this.m2tParams) return defaults ?? this.m2tParams;
+        const own = Object.fromEntries(Object.entries(this.m2tParams).filter(([, value]) => value !== undefined && value !== null));
+        return { ...defaults, ...own } as m2tParameters;
+    }
+
+    /** The nucleotide base style, as M2T reads it: anything it does not know (or none) is sticks, Coot's default. */
     get nucleotideRibbonStyle(): NucleotideBaseStyle {
-        return this.useDefaultM2tParams ? this.parentMolecule.defaultM2tParams.nucleotideRibbonStyle : this.m2tParams.nucleotideRibbonStyle;
+        const style = this.drawnM2tParams?.nucleotideRibbonStyle;
+        return NUCLEOTIDE_BASE_STYLES.includes(style) ? style : "StickBases";
     }
 
     /**
@@ -1881,18 +1902,22 @@ export class MoleculeRepresentation {
      * parameters, or a worm's options.
      */
     getRibbonStyle(style: string): RibbonStyle {
-        const params = this.useDefaultM2tParams ? this.parentMolecule.defaultM2tParams : this.m2tParams;
+        const params = this.drawnM2tParams;
+        const defaults = defaultRibbonStyle();
+        // A number that is not one (a parameter missing everywhere) keeps the ribbon's own default, rather than
+        // making every vertex NaN and the ribbon vanish
+        const size = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback);
         const worm = style === "Worm" ? wormM2tIntParameters(this.drawnWormOptions) : null;
-        const axial = worm ? worm.ribbonStyleAxialSampling : params.ribbonStyleAxialSampling;
-        const angular = worm ? worm.cylindersStyleAngularSampling : params.cylindersStyleAngularSampling;
+        const axial = size(worm ? worm.ribbonStyleAxialSampling : params.ribbonStyleAxialSampling, 6);
+        const angular = size(worm ? worm.cylindersStyleAngularSampling : params.cylindersStyleAngularSampling, 6);
         return {
-            ...defaultRibbonStyle(),
-            coilRadius: params.ribbonStyleCoilThickness,
-            thickness: params.ribbonStyleCoilThickness,
-            helixHalfWidth: params.ribbonStyleHelixWidth,
-            strandHalfWidth: params.ribbonStyleStrandWidth,
-            arrowHalfWidth: params.ribbonStyleArrowWidth,
-            nucleicHalfWidth: params.ribbonStyleDNARNAWidth,
+            ...defaults,
+            coilRadius: size(params.ribbonStyleCoilThickness, defaults.coilRadius),
+            thickness: size(params.ribbonStyleCoilThickness, defaults.thickness),
+            helixHalfWidth: size(params.ribbonStyleHelixWidth, defaults.helixHalfWidth),
+            strandHalfWidth: size(params.ribbonStyleStrandWidth, defaults.strandHalfWidth),
+            arrowHalfWidth: size(params.ribbonStyleArrowWidth, defaults.arrowHalfWidth),
+            nucleicHalfWidth: size(params.ribbonStyleDNARNAWidth, defaults.nucleicHalfWidth),
             // Finer than M2T's defaults (6 and 6): a curved section needs more than 6 sides
             // to look round, and the box of a strand needs its corners. Only the tessellation
             // changes with these, never the shape.
@@ -1967,13 +1992,16 @@ export class MoleculeRepresentation {
         const atoms = await molecule.gemmiAtomsForCid("/*/*/*/*");
         const trace = ribbonTraceForAtoms(atoms);
         const ssUsage = this.getM2tSsUsageScheme();
-        // Through the queue, and not squashable: the answer is kept (moorhenRibbons.ts) for every later draw.
+        // Through the queue, and not squashable: the answer is kept (moorhenRibbons.ts) for every later draw. Null only
+        // where this build of Coot has no such call; any other failure fails the draw rather than drawing it otherwise.
         const fetchResidueSpecs = async (command: string, commandArgs: unknown[]) => {
             try {
                 const result = await this.workerCommand.command<libcootApi.ResidueSpecJS[]>({ returnType: "residue_specs", command, commandArgs }, false);
-                return Array.isArray(result) ? result : null;
-            } catch {
-                return null;
+                if (!Array.isArray(result)) throw new Error(`Coot command ${command} gave no residues`);
+                return result;
+            } catch (err) {
+                if (isMissingCootFunction(err)) return null;
+                throw err;
             }
         };
         const secondaryStructure = await ribbonSecondaryStructure(atoms, molecule.molNo, ssUsage, traceModels(trace), fetchResidueSpecs);
@@ -1993,7 +2021,9 @@ export class MoleculeRepresentation {
         // The bases: the ribbon's, in the ribbon's base style, or alone (the "Bases" style, dishes)
         const basesOnly = style === "DishyBases";
         const baseKind = basesOnly ? "DishyBases" : this.nucleotideRibbonStyle;
-        const bases = isWorm || baseKind === "None" ? null : { kind: baseKind, sides: ribbonStyle.profileVertices };
+        // Dishes round by the dish sampling (M2T's "Nucl. Dish Angular Sampling"), sticks and balls by the cylinders'
+        const dishSides = this.drawnM2tParams?.dishStyleAngularSampling;
+        const bases = isWorm || baseKind === "None" ? null : { kind: baseKind, sides: ribbonStyle.profileVertices, dishSides };
         const buildOptions: RibbonBuildOptions = {
             style: ribbonStyle,
             bases,
@@ -2001,7 +2031,7 @@ export class MoleculeRepresentation {
             secondaryStructure,
             secondaryStructureKey: `${ssUsage}`,
             selection: cidSelection || "/*/*/*/*",
-            excluded: molecule.excludedSelections,
+            excluded: this.excludedFor(options),
             restrict: restrictSelection ? restrictSelection : null,
             colourRules: colourRules.flatMap(rule => rule.getUserDefinedColours()),
             wormRadii,
@@ -2075,7 +2105,7 @@ export class MoleculeRepresentation {
         options?: WorkerCommandOptions,
         cootRibbons = false
     ): Promise<PickableMesh[]> {
-        const { m2tStyle, m2tSelection } = this.getM2tArgs(style, cidSelection, restrictSelection);
+        const { m2tStyle, m2tSelection } = this.getM2tArgs(style, cidSelection, restrictSelection, this.excludedFor(options));
 
         // Ribbons, worms and bases are Moorhen's own (utils/ribbons) unless that cannot be done here.
         if (OWN_RIBBON_STYLES.includes(style) && ribbonSettings.enabled && !cootRibbons) {
@@ -2106,7 +2136,7 @@ export class MoleculeRepresentation {
         // atoms. Not for a residue environment's restricted surface, which it does not cut down.
         const useSmoothSurface = this.parentMolecule.store.getState().generalStates.useSmoothSurface;
         const smoothInput = useSmoothSurface && M2T_SURFACE_REPRESENTATIONS.includes(m2tStyle) && !restrictSelection
-            ? await this.smoothSurfaceInput(m2tStyle, cidSelection).catch(err => {
+            ? await this.smoothSurfaceInput(m2tStyle, cidSelection, this.excludedFor(options)).catch(err => {
                 console.warn("Smooth surface: no atoms; drawing the M2T surface.", err);
                 return null;
             })
@@ -2218,11 +2248,11 @@ export class MoleculeRepresentation {
      * a molecular surface with no probe; the accessible surface is the same on atoms grown by the
      * probe radius.
      */
-    async smoothSurfaceInput(m2tStyle: string, cidSelection?: string): Promise<{ atoms: SurfaceAtom[]; probe: number; records: moorhen.AtomInfo[] }> {
-        const params = this.useDefaultM2tParams ? this.parentMolecule.defaultM2tParams : this.m2tParams;
+    async smoothSurfaceInput(m2tStyle: string, cidSelection?: string, excludedSelections?: string[]): Promise<{ atoms: SurfaceAtom[]; probe: number; records: moorhen.AtomInfo[] }> {
+        const params = this.drawnM2tParams;
         const surfaceProbe = params.surfaceStyleProbeRadius;
         const multiplier = params.ballsStyleRadiusMultiplier > 0 ? params.ballsStyleRadiusMultiplier : 1;
-        const { atoms: chosen, records } = await this.smoothSurfaceAtoms(cidSelection);
+        const { atoms: chosen, records } = await this.smoothSurfaceAtoms(cidSelection, excludedSelections);
         const atoms = chosen.map(atom =>
             m2tStyle === "MolecularSurface" ? atom
             : m2tStyle === "VdWSurface" ? { ...atom, r: atom.r * multiplier }
@@ -2521,9 +2551,9 @@ export class MoleculeRepresentation {
      * amino acids when there are any.) Radii are M2T's united-atom radii where its table has the atom,
      * else by element (surfaceAtomRadius).
      */
-    async smoothSurfaceAtoms(cidSelection?: string): Promise<{ atoms: SurfaceAtom[]; records: moorhen.AtomInfo[] }> {
+    async smoothSurfaceAtoms(cidSelection?: string, excludedSelections?: string[]): Promise<{ atoms: SurfaceAtom[]; records: moorhen.AtomInfo[] }> {
         // The first model only, as M2T (MyMolecule::getModel); mol_name is the model number.
-        const atoms = await this.parentMolecule.gemmiAtomsForCid(cidSelection || "/*/*/*/*", true);
+        const atoms = await this.parentMolecule.gemmiAtomsForCid(cidSelection || "/*/*/*/*", true, excludedSelections);
         const all = atoms.filter(atom => atom.mol_name === atoms[0]?.mol_name);
         const isHydrogen = (atom: moorhen.AtomInfo) => ["H", "D"].includes(atom.element.trim().toUpperCase());
         const residueKey = (atom: moorhen.AtomInfo) => `${atom.chain_id}/${atom.res_no}/${atom.res_name}`;

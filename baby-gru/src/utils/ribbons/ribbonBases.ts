@@ -22,6 +22,9 @@ import { NucleotideAtoms } from "./ribbonTrace";
 /** How a ribbon's nucleotide bases are drawn; "None" leaves them out. */
 export type NucleotideBaseStyle = "StickBases" | "DishyBases" | "BaseBlocks" | "BaseFill" | "None";
 
+/** Every NucleotideBaseStyle, for checking one read from parameters or a session. */
+export const NUCLEOTIDE_BASE_STYLES: readonly string[] = ["StickBases", "DishyBases", "BaseBlocks", "BaseFill", "None"];
+
 /** The styles that draw something */
 export type DrawnBaseStyle = Exclude<NucleotideBaseStyle, "None">;
 
@@ -29,6 +32,8 @@ export type BaseStyle = {
     kind: DrawnBaseStyle;
     /** Sides round sticks and balls. */
     sides: number;
+    /** Sides round a dish (M2T's dishStyleAngularSampling); without it, twice `sides` and at least 24. */
+    dishSides?: number;
 };
 
 export type BaseInput = {
@@ -331,7 +336,7 @@ type BaseTables = { normal: Tables; big: Tables; small: Tables };
 
 const tablesOf = (style: BaseStyle): BaseTables => {
     const K = Math.max(6, style.sides);
-    const big = Math.max(24, 2 * K),
+    const big = style.dishSides && style.dishSides > 0 ? Math.max(8, Math.round(style.dishSides)) : Math.max(24, 2 * K),
         small = Math.max(6, Math.round((2 * K) / 3));
     return {
         normal: tablesFor(K, Math.max(4, Math.round(K / 2))),

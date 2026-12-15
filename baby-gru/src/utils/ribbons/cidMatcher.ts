@@ -37,16 +37,19 @@ const parseList = (text: string): NameList | undefined => {
 
 const NUMBER = /^-?\d+$/;
 
-/** "23", "23.B", "-5", "*" - the number and insertion code, or undefined if not one. */
+/**
+ * "23", "23.B", "23.*", "-5", "*" - the number and insertion code, or undefined if not one. As gemmi and MMDB read
+ * them, a number alone is the residue with no insertion code (ins ""): "23" is not 23A. Only "*" is any (ins null).
+ */
 const parseResidueNumber = (text: string): { num: number | null; ins: string | null } | undefined => {
     const t = text.trim();
     if (t === "" || t === "*" || t === "*.*") return { num: null, ins: null };
     const dot = t.indexOf(".");
     const numPart = dot < 0 ? t : t.slice(0, dot);
-    const insPart = dot < 0 ? null : t.slice(dot + 1);
+    const insPart = dot < 0 ? "" : t.slice(dot + 1);
     if (!NUMBER.test(numPart)) return undefined;
-    if (insPart !== null && !/^[A-Za-z0-9*]?$/.test(insPart)) return undefined;
-    return { num: parseInt(numPart, 10), ins: insPart === null || insPart === "*" ? null : insPart };
+    if (!/^[A-Za-z0-9*]?$/.test(insPart)) return undefined;
+    return { num: parseInt(numPart, 10), ins: insPart === "*" ? null : insPart };
 };
 
 /** Parse a single CID (no "||"); null if it is not in the grammar above. */
@@ -58,7 +61,8 @@ export const parseCid = (cid: string): ParsedCid | null => {
     if (parts.length > 5) return null;
     const [, modelText = "", chainText = "", residueText = "", atomText = ""] = parts;
 
-    const models = parseList(modelText);
+    // Model 0 is every model, as gemmi and cidModel read it (the sequence viewer writes "/0/A/36-60").
+    const models = modelText.trim() === "0" ? null : parseList(modelText);
     const chains = parseList(chainText);
     if (models === undefined || chains === undefined) return null;
     if (models && [...models.names].some(m => !NUMBER.test(m))) return null;
@@ -130,7 +134,10 @@ export const parseMultiCid = (cid: string): ParsedCid[] | null => {
 
 const inList = (list: NameList, value: string): boolean => (list === null ? true : list.names.has(value) !== list.negate);
 
-/** Compare residue (num, ins) with a bound; ins null in the bound means "any". */
+/**
+ * Compare residue (num, ins) with a bound; ins null in the bound means "any". Otherwise by number, then insertion
+ * code with none ("") first, as gemmi orders them: "128-129" is not 129A, "129-130" is.
+ */
 const compareResidue = (num: number, ins: string, boundNum: number, boundIns: string | null): number => {
     if (num !== boundNum) return num - boundNum;
     if (boundIns === null) return 0;
