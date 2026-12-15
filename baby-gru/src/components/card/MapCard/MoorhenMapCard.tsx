@@ -160,8 +160,9 @@ export const MoorhenMapCard = (props: MoorhenMapCardPropsInterface) => {
                     )}
                 />
                 <MoorhenStack direction="horizontal" gap="1rem" align="center">
-                    {/* What "active" was, set apart: refined against (one map), changed by the wheel (any number) */}
-                    <MoorhenStack direction="vertical" gap="0.3rem">
+                    {/* What "active" was, set apart: refined against (one map), changed by the wheel (any number).
+                        No wider than its buttons: the level controls start right after it and take the rest of the row */}
+                    <MoorhenStack direction="vertical" gap="0.3rem" flex={0}>
                         <MoorhenButton
                             id={`active-map-toggle-${props.map.molNo}`}
                             style={{ minWidth: "6rem" }}

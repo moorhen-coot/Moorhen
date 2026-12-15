@@ -7,6 +7,9 @@
  * put it back.
  */
 import { addVector, removeObjectById, removeVectorById, setSelectedThreeDObject, setShownSidePanel, updateObject } from "@/store";
+import type { RootState } from "@/store";
+import { SCENE_LOOKS, currentLook, withLook } from "@/store/sceneLooks";
+import { applySceneSettingsSnapshot } from "@/store/sceneSettingsSlice";
 import type { ThreeDObject } from "@/store/threeDObjectsSlice";
 import type { MoorhenVector, VectorsArrowMode, VectorsDrawMode } from "@/store/vectorsSlice";
 import { BackgroundColor } from "../../menu-item";
@@ -231,25 +234,52 @@ export const threeDObjectModel = (object: ThreeDObject): RadialMenuModel => {
 
 /* ------------------------------------------------------------------ nothing clicked */
 
-export const sceneModel = (): RadialMenuModel => ({
-    title: "Scene",
-    subtitle: "",
-    slotSet: "scene",
-    groups: [
-        {
-            direction: "top",
-            label: "Scene",
-            items: [
-                {
-                    id: "backgroundColour",
-                    label: "Background",
-                    hint: "Background colour",
-                    icon: { svg: "MatSymColors" },
-                    keepOpen: true,
-                    run: env => env.openPanel(<BackgroundColor />),
-                },
-            ],
+/** How many looks the quick slots start with, on a wheel big enough to have slots. */
+const QUICK_LOOKS = 4;
+
+/**
+ * The ready-made looks of the scene settings panel (store/sceneLooks.ts), one item each: the look
+ * the scene has is marked. None while the scene cannot be changed (a scene switch under way, a
+ * movie playing), as in the panel.
+ */
+const lookItems = (state: RootState): RadialItem[] => {
+    if (state.userScenes.isSceneChanging || state.movie.isPlaying) return [];
+    const current = currentLook(state.sceneSettings)?.id;
+    return SCENE_LOOKS.map(look => ({
+        id: `look.${look.id}`,
+        label: look.label,
+        hint: look.id === current ? `${look.label} (the current look): ${look.description}` : `${look.label}: ${look.description}`,
+        icon: { svg: "MatSymAutoAwesome" },
+        active: look.id === current,
+        run: env => {
+            env.dispatch(applySceneSettingsSnapshot(withLook(env.store.getState().sceneSettings, look)));
         },
-    ],
-    defaultSlots: [],
-});
+    }));
+};
+
+export const sceneModel = (state: RootState): RadialMenuModel => {
+    const looks = lookItems(state);
+    return {
+        title: "Scene",
+        subtitle: "",
+        slotSet: "scene",
+        groups: [
+            { direction: "top" as const, label: "Look", items: looks },
+            {
+                direction: "bottom" as const,
+                label: "Scene",
+                items: [
+                    {
+                        id: "backgroundColour",
+                        label: "Background",
+                        hint: "Background colour",
+                        icon: { svg: "MatSymColors" as const },
+                        keepOpen: true,
+                        run: (env: RadialEnv) => env.openPanel(<BackgroundColor />),
+                    },
+                ],
+            },
+        ].filter(group => group.items.length > 0),
+        defaultSlots: looks.slice(0, QUICK_LOOKS).map(look => look.id),
+    };
+};

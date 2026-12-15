@@ -54,6 +54,13 @@ const VECTOR_PICK_PIXELS = 7;
  */
 const VECTOR_END_MARGIN = 0.12;
 
+/**
+ * How far behind the top of the density clicked (PointedDensity.peakDistance) an atom can be and
+ * still be in that density rather than behind it, Å: about an atom's radius, and less than any
+ * distance between two atoms.
+ */
+const ATOM_IN_DENSITY_DEPTH = 1.0;
+
 const subtract = (a: Point, b: Point): Point => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: Point, b: Point): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const clamp01 = (value: number): number => Math.max(0, Math.min(1, value));
@@ -210,10 +217,12 @@ const residueTarget = async (molecule: MoorhenMolecule, spec: ResidueSpec): Prom
  * nearly always one - and it may be one in front of the clip plane, which is not drawn: the line
  * starts at that plane, and such an atom does not outrank density that is.)
  *
- * It yields as well to an atom that is in the density clicked (PointedDensity.covers): the atom under the
- * pointer is the one highlighted, and with its density round it, it is what was aimed at -
- * whatever else that density holds (a peak of the difference map beside a water, say, or an
- * unbuilt group joined to the residue).
+ * It yields as well to an atom that is in the density clicked (PointedDensity.covers) at the depth clicked:
+ * the atom under the pointer is the one highlighted, and with its density round it, it is what
+ * was aimed at - whatever else that density holds (a peak of the difference map beside a water,
+ * say, or an unbuilt group joined to the residue). Not to an atom further back than that: where
+ * a blob's density runs on into the model's behind it, the atom behind is in the same contour,
+ * and it is still the blob that was clicked.
  */
 export const resolveTarget = async (detail: RightClickDetail, store: Store<RootState>): Promise<MenuTarget> => {
     const state = store.getState();
@@ -238,7 +247,8 @@ export const resolveTarget = async (detail: RightClickDetail, store: Store<RootS
             const along = subtract(back, front);
             const atom: Point = [detail.atom.x, detail.atom.y, detail.atom.z];
             const atomDistance = dot(subtract(atom, front), along) / Math.sqrt(dot(along, along));
-            const atomIsClicked = !blob || (atomDistance >= 0 && (atomDistance <= blob.distance || blob.covers(atom)));
+            const inDensityClicked = blob !== null && atomDistance <= blob.peakDistance + ATOM_IN_DENSITY_DEPTH && blob.covers(atom);
+            const atomIsClicked = !blob || (atomDistance >= 0 && (atomDistance <= blob.distance || inDensityClicked));
             if (atomIsClicked) return residueTarget(molecule, atomInfoToResSpec(detail.atom));
         }
     }

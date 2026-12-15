@@ -30,10 +30,22 @@ export type ContourCrossing = {
     point: Vec3;
     /** 1 for density above the level; -1 for a difference map's density below minus the level. */
     sign: 1 | -1;
-    /** The highest point (lowest, for sign -1) on the line before it leaves the contour again. */
+    /**
+     * The top of the first rise of density on the line (the bottom of the first dip, for sign -1):
+     * the highest point before the density falls away again or the line leaves the contour. Where
+     * a blob runs on into other density behind it, this is the blob's, not the other's however
+     * much higher that is.
+     */
     peak: Vec3;
     peakValue: number;
 };
+
+/**
+ * How far the density on the line must fall from its highest point so far for that point to be
+ * the top of a rise, as a share of its height above the contour level: enough not to be the
+ * interpolation's ripple, little enough to part two atoms' density that the contour joins.
+ */
+const RISE_ENDS_AT = 0.15;
 
 /** No line is sampled at more points than this: a longer one is sampled more coarsely. */
 const MAX_LINE_SAMPLES = 4000;
@@ -78,7 +90,7 @@ export const firstContourCrossing = (
             if (signOf(valueAt(middle)) === sign) inside = middle;
             else outside = middle;
         }
-        // On through the density to where the line leaves it, keeping the highest point
+        // On up the first rise of the density, to where it falls away again or the line leaves it
         let peakT = t;
         let peakValue = valueAt(t);
         for (let onward = index + 1; onward <= samples; onward++) {
@@ -88,6 +100,8 @@ export const firstContourCrossing = (
             if (value * sign > peakValue * sign) {
                 peakValue = value;
                 peakT = onwardT;
+            } else if ((peakValue - value) * sign > RISE_ENDS_AT * (peakValue * sign - level)) {
+                break;
             }
         }
         return { t: inside, point: at(inside), sign, peak: at(peakT), peakValue };
@@ -328,12 +342,23 @@ export const floodBlob = (grid: MapUnitCellGrid, seed: Vec3, level: number, sign
  * joined to the one clicked. So a ligand's density is cut from the protein's where the two meet,
  * along the valley between their peaks, and all of the ligand's own peaks stay together.
  *
- * @param seed - A point inside the contour.
+ * Not all density has a peak of its own: an atom not built 1.4 Å from one that is (a ligand
+ * bound covalently, the next atom of a side chain) is a shoulder on that atom's peak. So density
+ * with no atom anywhere near it (`unexplained`) is not built either, whatever peak it runs up
+ * to. On its own - a blob with no peak of its own in it - it must reach well clear of the model
+ * somewhere: the density of a heavy or a mobile atom reaches a little further out than most, and
+ * the shell of it beyond the usual is that atom's.
+ *
+ * @param seed - A point inside the contour. Density not built within a grid step of it counts
+ * as pointed at: a pointer aims no finer.
  * @param maxVolume - Å³ of density looked at round the seed, built or not. The blob is not
  * `complete` when it runs to the edge of that.
  * @param isBuilt - Whether a peak at this place (world coordinates) is an atom's.
+ * @param unexplained - `isFar`: whether a place has no atom near it; `isClear`: whether it is
+ * further from every atom than an atom's own density reaches. A blob that is only far density
+ * and nowhere clear is left to the model.
  * @returns The blob, and whether it is `joined` to built density at this level; null if the
- * peak clicked is itself built, or there is no density at the seed.
+ * density clicked is built, or there is none at the seed.
  */
 export const unbuiltBlob = (
     grid: MapUnitCellGrid,
@@ -341,7 +366,8 @@ export const unbuiltBlob = (
     level: number,
     sign: 1 | -1,
     maxVolume: number,
-    isBuilt: (x: number, y: number, z: number) => boolean
+    isBuilt: (x: number, y: number, z: number) => boolean,
+    unexplained?: { isFar: (x: number, y: number, z: number) => boolean; isClear: (x: number, y: number, z: number) => boolean }
 ): { blob: MapBlob; joined: boolean } | null => {
     const frame = gridFrame(grid);
     const first = gridPointInside(frame, seed, level, sign);
@@ -397,15 +423,62 @@ export const unbuiltBlob = (
     };
 
     const unbuilt = new Set<number>();
+    /** Those of them that belong to a peak with no atom on it */
+    const ofOwnPeak = new Set<number>();
     for (let index = 0; index < all.points.length; index += 3) {
         const u = all.points[index];
         const v = all.points[index + 1];
         const w = all.points[index + 2];
-        if (!builtPeaks.get(peakAbove(u, v, w))) unbuilt.add(keyOf(u, v, w));
+        const key = keyOf(u, v, w);
+        if (!builtPeaks.get(peakAbove(u, v, w))) {
+            unbuilt.add(key);
+            ofOwnPeak.add(key);
+        } else if (unexplained) {
+            const at = frame.toWorld(u, v, w);
+            if (unexplained.isFar(at[0], at[1], at[2])) unbuilt.add(key);
+        }
     }
-    if (!unbuilt.has(keyOf(first[0], first[1], first[2]))) return null;
 
-    const own = joinedPoints(frame, first, level, sign, maxPoints, key => unbuilt.has(key));
+    // From the grid point clicked, or the nearest one beside it that is not built
+    const seedGrid = frame.toGrid(seed[0], seed[1], seed[2]);
+    let start: Vec3 | null = null;
+    let startDistance = Infinity;
+    for (let dw = -1; dw <= 1; dw++) {
+        for (let dv = -1; dv <= 1; dv++) {
+            for (let du = -1; du <= 1; du++) {
+                const u = first[0] + du;
+                const v = first[1] + dv;
+                const w = first[2] + dw;
+                if (!unbuilt.has(keyOf(u, v, w))) continue;
+                // The one clicked itself before any other
+                const distance =
+                    du === 0 && dv === 0 && dw === 0 ? -1 : (u - seedGrid[0]) ** 2 + (v - seedGrid[1]) ** 2 + (w - seedGrid[2]) ** 2;
+                if (distance < startDistance) {
+                    start = [u, v, w];
+                    startDistance = distance;
+                }
+            }
+        }
+    }
+    if (!start) return null;
+
+    // joinedPoints numbers the points from where it starts: `unbuilt` is numbered from `first`
+    const shift = ((start[2] - first[2]) * SPAN + (start[1] - first[1])) * SPAN + (start[0] - first[0]);
+    const own = joinedPoints(frame, start, level, sign, maxPoints, key => unbuilt.has(key + shift));
+    if (unexplained) {
+        let isBlob = false;
+        for (const key of own.found) {
+            if (ofOwnPeak.has(key + shift)) {
+                isBlob = true;
+                break;
+            }
+        }
+        for (let index = 0; index < own.points.length && !isBlob; index += 3) {
+            const at = frame.toWorld(own.points[index], own.points[index + 1], own.points[index + 2]);
+            isBlob = unexplained.isClear(at[0], at[1], at[2]);
+        }
+        if (!isBlob) return null;
+    }
     // Not followed to its end if what was looked at stopped short and the blob is most of it
     const complete = all.complete || own.points.length < 0.5 * all.points.length;
     return {

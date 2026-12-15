@@ -261,6 +261,22 @@ export const layoutFan = (parent: Wedge, rings: Rings = FULL_RINGS): Wedge[] => 
 export const fanReach = (wedge: Wedge, rings: Rings = FULL_RINGS): number =>
     layoutFan(wedge, rings).reduce((reach, child) => Math.max(reach, child.r1), rings.outerOut);
 
+/**
+ * How far out the wheel reaches in one direction (degrees, 0 at the top), with whatever fan
+ * opens there: the edge of the outer ring, or the far edge of a fan wedge that comes within
+ * `halfAngle` of the direction. What is put beyond it there is never under a fan.
+ */
+export const reachToward = (outer: Wedge[], direction: number, halfAngle: number, rings: Rings = FULL_RINGS): number => {
+    let reach = rings.outerOut;
+    for (const wedge of outer) {
+        for (const child of layoutFan(wedge, rings)) {
+            const apart = Math.abs(normaliseAngle((child.start + child.end) / 2 - direction + 180) - 180);
+            if (apart <= (child.end - child.start) / 2 + halfAngle) reach = Math.max(reach, child.r1);
+        }
+    }
+    return reach;
+};
+
 /** Whether an angle falls in a wedge's span. */
 const spans = (wedge: Wedge, angle: number): boolean => normaliseAngle(angle - wedge.start) < wedge.end - wedge.start;
 

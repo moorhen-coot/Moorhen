@@ -7,6 +7,7 @@ import {
     layoutOuter,
     normaliseAngle,
     placeOf,
+    reachToward,
     ringsFor,
     slotAt,
     wedgeWidth,
@@ -194,5 +195,19 @@ describe("radial menu geometry", () => {
         // An item that only opens its fan, and one with no variants
         expect(variantToRun(parent("delete", 3), "delete.1")).toBeNull();
         expect(variantToRun(leaf("flip"), null)).toBeNull();
+    });
+
+    test("what goes above the wheel is beyond any fan that opens upwards, and only those", () => {
+        // A fan at the top, another on the left: the top is pushed out, the bottom is not
+        const outer = layoutOuter([
+            { direction: "top", label: "top", items: [parent("refine", 4)] },
+            { direction: "left", label: "left", items: [parent("mutate", 4)] },
+            group("right", 5),
+            group("bottom", 5),
+        ]);
+        expect(reachToward(outer, 0, 30)).toBe(FULL_RINGS.fanOut);
+        expect(reachToward(outer, 180, 30)).toBe(FULL_RINGS.outerOut);
+        // No fan anywhere: the edge of the ring
+        expect(reachToward(layoutOuter([group("top", 6), group("bottom", 6)]), 0, 30)).toBe(FULL_RINGS.outerOut);
     });
 });

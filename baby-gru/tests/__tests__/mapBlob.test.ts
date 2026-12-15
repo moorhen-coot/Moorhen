@@ -52,6 +52,24 @@ describe("firstContourCrossing", () => {
         expect(crossing.peakValue).toBeGreaterThan(0.95);
     });
 
+    test("where a blob runs on into higher density behind it, the peak is the blob's", () => {
+        // A blob at z = 8 and a higher one at z = 11: one contour along the line, two rises
+        const joined = makeMapGridSampler(
+            gridWith([
+                { centre: [10, 10, 8], width: 1, height: 0.8 },
+                { centre: [10, 10, 11], width: 1, height: 1.5 },
+            ])
+        );
+        const fromFront = firstContourCrossing(joined, [10, 10, 1], [10, 10, 19], LEVEL);
+        expect(fromFront.peak[2]).toBeGreaterThan(7.5);
+        expect(fromFront.peak[2]).toBeLessThan(8.6);
+        expect(fromFront.peakValue).toBeLessThan(1);
+        // From behind, the higher one is the first met
+        const fromBehind = firstContourCrossing(joined, [10, 10, 19], [10, 10, 1], LEVEL);
+        expect(fromBehind.peak[2]).toBeCloseTo(11, 0);
+        expect(fromBehind.peakValue).toBeGreaterThan(1.4);
+    });
+
     test("from the other end, finds the other blob", () => {
         const crossing = firstContourCrossing(sampler, [10, 10, 19], [10, 10, 1], LEVEL);
         expect(crossing.point[2]).toBeCloseTo(14 + radiusAtLevel(1), 1);
@@ -251,6 +269,44 @@ describe("unbuiltBlob", () => {
         expect(blob.volume).toBeLessThan(0.6 * both);
         expect(blob.centre[0]).toBeGreaterThan(8.2);
         expect(blob.centre[0]).toBeLessThan(8.8);
+    });
+
+    describe("density with no peak of its own", () => {
+        // An atom at z = 10 and, 1.4 Å along, something lower that is not built: a shoulder on its peak, not a second peak
+        const atom: Vec3 = [10, 10, 10];
+        const shoulder = gridWith([
+            { centre: atom, width: 1, height: 1.5 },
+            { centre: [10, 10, 11.4], width: 0.8, height: 0.7 },
+        ]);
+        const beyond = (reach: number) => (x: number, y: number, z: number) => Math.hypot(atom[0] - x, atom[1] - y, atom[2] - z) >= reach;
+        const unexplained = { isFar: beyond(1.3), isClear: beyond(1.8) };
+
+        test("by its peak alone, it is the atom's", () => {
+            expect(unbuiltBlob(shoulder, [10, 10, 11.8], LEVEL, 1, 3000, atomAt(atom))).toBeNull();
+        });
+
+        test("with no atom near it, it is not: the density further out than the atom reaches", () => {
+            const found = unbuiltBlob(shoulder, [10, 10, 11.8], LEVEL, 1, 3000, atomAt(atom), unexplained);
+            expect(found).not.toBeNull();
+            expect(found.joined).toBe(true);
+            expect(found.blob.contains(10, 10, 12)).toBe(true);
+            expect(found.blob.contains(10, 10, 10)).toBe(false);
+            // All of it is beyond the atom's reach
+            found.blob.forEachPoint((x, y, z) => expect(Math.hypot(x - 10, y - 10, z - 10)).toBeGreaterThanOrEqual(1.3));
+        });
+
+        test("clicked a grid step inside the atom's reach, it is still found", () => {
+            const found = unbuiltBlob(shoulder, [10, 10, 11.1], LEVEL, 1, 3000, atomAt(atom), unexplained);
+            expect(found?.blob.contains(10, 10, 12)).toBe(true);
+        });
+
+        test("a sliver of an atom's own density beyond that reach is left to the atom", () => {
+            // One atom whose density at LEVEL reaches 1.5 Å out: a shell 0.2 Å thick is far from it, none of it clear of it
+            const broad = gridWith([{ centre: atom, width: 1, height: 1.54 }]);
+            expect(unbuiltBlob(broad, [10, 10, 11.45], LEVEL, 1, 3000, atomAt(atom), unexplained)).toBeNull();
+            // And clicked on the atom itself, nothing
+            expect(unbuiltBlob(shoulder, [10, 10, 10], LEVEL, 1, 3000, atomAt(atom), unexplained)).toBeNull();
+        });
     });
 
     test("keeps peaks with no atom together: a ligand is several", () => {

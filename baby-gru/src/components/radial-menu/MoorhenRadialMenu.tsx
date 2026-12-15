@@ -36,6 +36,7 @@ import {
     layoutOuter,
     placeOf,
     polar,
+    reachToward,
     ringsFor,
     slotAt,
     slotSpan,
@@ -47,10 +48,21 @@ import type { PointerPlace, Wedge } from "./geometry";
 import { lastVariantId, noteVariantUsed, variantToRun } from "./lastVariants";
 import "./radial-menu.css";
 import { SLOT_COUNT, setSlot, slotIds } from "./slots";
-import type { RadialEnv, RadialIcon, RadialItem, RadialMenuModel } from "./types";
+import type { RadialEnv, RadialIcon, RadialItem, RadialMenuModel, RadialWarning } from "./types";
+import { warningsFor } from "./warnings";
+
+/**
+ * Half the angle the warnings take up, seen from the centre, in degrees: a fan that opens
+ * within it pushes them further out, so that they are never under one.
+ */
+const WARNING_HALF_ANGLE = 30;
+/** Room kept for one warning when deciding whether they fit above the wheel, in pixels. */
+const WARNING_HEIGHT = 40;
 
 type OpenMenu = {
     model: RadialMenuModel;
+    /** What is wrong with the target (warnings.ts): empty until the checks are done, and when they find nothing. */
+    warnings: RadialWarning[];
     /** Where the pointer was pressed, in window coordinates. */
     pressX: number;
     pressY: number;
@@ -136,13 +148,20 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
             const target = viewOnly ? ({ kind: "scene" } as const) : await resolveTarget(detail, store);
             const model = modelFor(target, store.getState(), viewOnly);
             if (model.groups.length === 0) return;
+            // What is wrong with the target is looked for with the wheel already up, and shown when
+            // found - if that wheel is still the one up. A viewer that cannot edit has nothing to fix.
+            if (!viewOnly) {
+                void warningsFor(target, store.getState()).then(warnings => {
+                    if (warnings.length > 0) setMenu(current => (current?.model === model ? { ...current, warnings } : current));
+                });
+            }
             setHover(null);
             setFanParentId(null);
             setPanel(null);
             setAssigning(null);
             setAssignSlot(null);
             setCentre(null);
-            setMenu({ model, pressX: detail.clientX, pressY: detail.clientY, held: (detail.buttons & 2) !== 0 });
+            setMenu({ model, warnings: [], pressX: detail.clientX, pressY: detail.clientY, held: (detail.buttons & 2) !== 0 });
         };
         document.addEventListener("rightClick", onRightClick);
         return () => document.removeEventListener("rightClick", onRightClick);
@@ -170,13 +189,16 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
         const slotParents = new Map(slotted.filter(Boolean).map(found => [found.item.id, found.parent]));
         // How far out the wheel can reach, with its biggest fan open
         const reach = outer.reduce((furthest, wedge) => Math.max(furthest, fanReach(wedge, rings)), rings.outerOut);
+        // And how far straight up and straight down, with any fan that opens there: the warnings sit beyond
+        const reachUp = reachToward(outer, 0, WARNING_HALF_ANGLE, rings);
+        const reachDown = reachToward(outer, 180, WARNING_HALF_ANGLE, rings);
         // The variant each item that can be clicked itself would run: the one used last
         const repeats = new Map<string, RadialItem>();
         for (const { item } of outer) {
             const variant = variantToRun(item, lastVariantId(item.id));
             if (variant) repeats.set(item.id, variant);
         }
-        return { rings, inner, outer, fan, fanParent, slotParents, repeats, reach };
+        return { rings, inner, outer, fan, fanParent, slotParents, repeats, reach, reachUp, reachDown };
         // slotsChanged: the slots are read from the browser's storage, which React does not watch
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [menu, fanParentId, slotsChanged]);
@@ -263,7 +285,7 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
         }
     };
 
-    const choose = (item: RadialItem) => {
+    const choose = (item: Pick<RadialItem, "id" | "label" | "run" | "keepOpen">) => {
         if (!menu || !item.run) return;
         // A variant of an item that repeats its last one: this is the one it repeats from now on
         const parent = findLeaf(menu.model, item.id)?.parent;
@@ -304,7 +326,10 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
                 choose(layout.repeats.get(item.id));
             }
             // Any other item with variants: its fan is already open, and stays
-        } else if (place.where === "outside" || (place.where === "hub" && !released)) {
+        } else if (place.where === "outside" || place.where === "between" || (place.where === "hub" && !released)) {
+            // On nothing that can be clicked - beyond the wheel, in a gap of it, an empty slot, the
+            // hub: a click away, which puts the wheel away. (The hub is where the pointer starts:
+            // the opening button coming up there is not one.)
             close();
         }
     };
@@ -390,6 +415,44 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
     const { model } = menu;
     const { inner, outer, fan, fanParent, slotParents, repeats } = layout;
 
+    // The warnings: above the wheel, clear of the hint and of any fan that opens upwards; below
+    // it when the wheel is too near the top of the view for them
+    const warningClearance = (fanEdge: number) => Math.max(fanEdge + 10, rings.outerOut + 54);
+    const warningsBelow = centre !== null && centre.y - warningClearance(layout.reachUp) - menu.warnings.length * WARNING_HEIGHT < 8;
+    const warnings =
+        menu.warnings.length > 0 && !assigning ? (
+            <div
+                className={`moorhen__radial-warnings ${warningsBelow ? "below" : ""}`}
+                role="presentation"
+                style={warningsBelow ? { top: warningClearance(layout.reachDown) } : { bottom: warningClearance(layout.reachUp) }}
+                // The pointer on a warning is on nothing of the wheel's
+                onMouseMove={event => {
+                    event.stopPropagation();
+                    setHover(null);
+                }}
+                onMouseDown={event => event.stopPropagation()}
+            >
+                {menu.warnings.map(warning => (
+                    <button
+                        key={warning.id}
+                        type="button"
+                        className="moorhen__radial-warning"
+                        // A click, or the button that opened the wheel let go here
+                        onMouseUp={event => {
+                            event.stopPropagation();
+                            if (event.button === 0 || event.button === 2) choose(warning);
+                        }}
+                    >
+                        <MoorhenIcon moorhenSVG="MatSymWarning" className="moorhen__radial-warning-icon" />
+                        <span>
+                            {warning.label}
+                            <small>{warning.hint}</small>
+                        </span>
+                    </button>
+                ))}
+            </div>
+        ) : null;
+
     const isHovered = (wedge: Wedge): boolean => hover?.ring === wedge.ring && hover.id === wedge.item.id;
     const hovered = [...inner, ...outer, ...fan].find(isHovered) ?? null;
 
@@ -406,6 +469,7 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
             isHovered(wedge) ? "hovered" : "",
             fanParent === wedge ? "open" : "",
             wedge.ring === "fan" && fanParent && repeats.get(fanParent.item.id) === wedge.item ? "current" : "",
+            wedge.item.active ? "active" : "",
             wedge.item.danger ? "danger" : "",
             wedge.item.children ? "parent" : "",
         ]
@@ -467,7 +531,8 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
                       <g key={group.direction}>
                           <path
                               id={id}
-                              d={`M ${from.x} ${from.y} A ${radius} ${radius} 0 0 ${flipped ? 0 : 1} ${to.x} ${to.y}`}
+                              // The long way round for a group that takes more than half the wheel
+                              d={`M ${from.x} ${from.y} A ${radius} ${radius} 0 ${end - start > 180 ? 1 : 0} ${flipped ? 0 : 1} ${to.x} ${to.y}`}
                               fill="none"
                           />
                           <text className="moorhen__radial-group-label">
@@ -545,6 +610,7 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
                         <strong>{model.title}</strong>
                         {model.subtitle ? <span>{model.subtitle}</span> : null}
                     </div>
+                    {warnings}
                     {hint ? (
                         <div className="moorhen__radial-hint" style={{ top: hintAbove ? -hintOffset : hintOffset }}>
                             {hint}

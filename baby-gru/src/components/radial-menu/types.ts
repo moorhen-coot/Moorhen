@@ -110,6 +110,8 @@ export type RadialItem = {
     icon: RadialIcon;
     /** Drawn as something that destroys: delete. */
     danger?: boolean;
+    /** For an item that sets a state (a look of the scene): that state is the one in place. Drawn tinted. */
+    active?: boolean;
     /** Do it. The wheel is closed first, unless `keepOpen`. */
     run?: (env: RadialEnv) => void | Promise<void>;
     /** The item opens a panel in the wheel's place (env.openPanel), so the menu stays up for it. */
@@ -123,6 +125,12 @@ export type RadialItem = {
      */
     defaultVariant?: string;
 };
+
+/**
+ * Something wrong with the target, said above the wheel (warnings.ts): `label` names the
+ * problem, `hint` what a click on it does about it, `run` does it.
+ */
+export type RadialWarning = Required<Pick<RadialItem, "id" | "label" | "hint" | "run">>;
 
 /** The items of one direction of the outer ring. */
 export type RadialGroup = {

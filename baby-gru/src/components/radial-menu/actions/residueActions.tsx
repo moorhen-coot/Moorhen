@@ -408,7 +408,6 @@ const deleteItem = (target: ResidueTarget): RadialItem => {
 
     const atom = variant(parent, "ATOM", "Atom", remove(`${residue}/${spec.atom_name}${altSuffix(target)}`));
     const whole = variant(parent, "RESIDUE", selfLabel(target), remove(`${residue}/*${altSuffix(target)}`), { shortcut: "delete_residue" });
-    const sideChain = variant(parent, "RESIDUE SIDE-CHAIN", "Side chain", remove(`${residue}/!N,CA,CB,C,O,HA,H`));
     const residueHydrogens = variant(parent, "RESIDUE HYDROGENS", `${selfLabel(target)} H`, remove(`${residue}/[H,D]`), {
         hint: `Delete: ${selfLabel(target).toLowerCase()} hydrogens`,
     });
@@ -430,17 +429,8 @@ const deleteItem = (target: ResidueTarget): RadialItem => {
         case "boundLigand":
             children = [atom, whole, residueHydrogens, allHydrogens];
             break;
-        case "protein":
-            children = [
-                atom,
-                whole,
-                ...(spec.res_name === "GLY" ? [] : [sideChain]),
-                residueHydrogens,
-                chain,
-                chainHydrogens,
-                allHydrogens,
-            ];
-            break;
+        // No "side chain" for an amino acid: deleting a side chain is wrong, and not offered. One
+        // that was deleted is warned about, and rebuilt from the warning (warnings.ts).
         default:
             children = [atom, whole, residueHydrogens, chain, chainHydrogens, allHydrogens];
     }

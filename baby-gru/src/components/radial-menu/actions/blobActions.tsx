@@ -96,9 +96,15 @@ export const blobModel = (target: BlobTarget): RadialMenuModel => {
         hint: "Centre here and choose a ligand to fit into this density",
         icon: { svg: "ligand" },
         run: env => {
-            // The dialog fits "right here": at the centre of the view
+            // The dialog fits "right here": at the centre of the view, into this density's map and
+            // for the model next to it
             centreOn(target, env);
-            env.dispatch(showModal({ key: modalKeys.FIT_LIGAND }));
+            env.dispatch(
+                showModal({
+                    key: modalKeys.FIT_LIGAND,
+                    modalProps: { mapMolNo: target.map.molNo, ...(target.molecule ? { moleculeMolNo: target.molecule.molNo } : {}) },
+                })
+            );
         },
     };
 

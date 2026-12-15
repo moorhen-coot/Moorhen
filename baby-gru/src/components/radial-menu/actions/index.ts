@@ -9,7 +9,7 @@ import { sceneModel, threeDObjectModel, vectorModel } from "./sceneActions";
  * was clicked: everything else here changes the model or the scene's contents.
  */
 export const modelFor = (target: MenuTarget, state: RootState, viewOnly: boolean): RadialMenuModel => {
-    if (viewOnly) return sceneModel();
+    if (viewOnly) return sceneModel(state);
     switch (target.kind) {
         case "residue":
             return residueModel(target, state);
@@ -20,6 +20,6 @@ export const modelFor = (target: MenuTarget, state: RootState, viewOnly: boolean
         case "threeDObject":
             return threeDObjectModel(target.object);
         default:
-            return sceneModel();
+            return sceneModel(state);
     }
 };

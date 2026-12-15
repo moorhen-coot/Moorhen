@@ -36,6 +36,7 @@ import { CommandCentre } from "@/InstanceManager/CommandCentre";
 import { MoorhenInstance } from "@/InstanceManager";
 import { CootCommandError } from "@/InstanceManager/CommandCentre/CootCommandError";
 import type { WorkerCommandOptions } from "@/InstanceManager/CommandCentre/WorkerQueue";
+import { mapLevelRange } from "@/utils/mapLevelRange";
 
 /**
  * A successful WorkerResponse holding `fields`, for the public methods documented as returning one (getMap,
@@ -1061,8 +1062,9 @@ export class MoorhenMap {
     async guessMapRangeAndLevel(): Promise<[number, number, number]> {
         const n_bins = 400;
         const histogram = await this.getHistogram(n_bins, 1);
-        const maxRange = histogram.bin_width * n_bins - histogram.base;
-        const precison = Math.pow(10, -Math.abs(Math.floor(Math.log10(maxRange / 200))));
+        // Up to the map's highest value. (It was that plus twice the depth of its most negative one: the histogram's
+        // width less its base, which is negative - a slider running well past anything there is to contour.)
+        const [precison, maxRange] = mapLevelRange(histogram, this.isDifference);
         this.levelRange = [precison, maxRange];
 
         //** this is quite an empirical approach but it looks like it works reasonably well */

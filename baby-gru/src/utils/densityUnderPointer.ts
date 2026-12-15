@@ -58,10 +58,12 @@ export type UnbuiltDensity = {
 export type PointedDensity = {
     /** The map whose contour the line goes into first. */
     map: MoorhenMap;
-    /** Where the line goes into it, and the highest point on the line before it comes out again. */
+    /** Where the line goes into it, and the top of the first rise of density on the line from there. */
     crossing: ContourCrossing;
     /** How far along the line, from its front end, the contour is entered, Å. */
     distance: number;
+    /** How far along the line that top is, Å: the depth of what is pointed at. */
+    peakDistance: number;
     /** What of it has no model in it; null for density that is the model's (the peak pointed at is an atom's). */
     unbuilt: UnbuiltDensity | null;
     /**
@@ -86,6 +88,19 @@ const BLOB_MAX_VOLUME = 3000;
  * of an atom not yet built next to one that is stays its own.
  */
 const PEAK_MODELLED_DISTANCE = 1.2;
+/**
+ * Density further than this from every atom is no atom's, Å, whatever peak it runs up to: an
+ * atom not built right next to one that is has no peak of its own. In 5a3h (1.8 Å) with nothing
+ * missing, 1% of the density at 1 σ is this far out, in slivers; with its ligand taken out, the
+ * whole of the ligand is - and both hardly change from 1.2 to 1.5 Å.
+ */
+const UNEXPLAINED_DISTANCE = 1.3;
+/**
+ * A blob that is only such density, with no peak of its own, must reach this far from every atom
+ * somewhere, Å: further than an atom's own density does. The shell of a broad atom's density
+ * past UNEXPLAINED_DISTANCE does not; what is unbuilt in 5a3h all does.
+ */
+const UNEXPLAINED_CLEAR_DISTANCE = 1.8;
 /**
  * In density with the model in it, a blob of the difference map counts as clicked when it is
  * within this of the pointer's line, Å: about what the pointer can aim at. (It is usually inside
@@ -301,8 +316,9 @@ export const densityUnderPointer = async (line: PointerLine, state: RootState): 
         });
 
     const { map, crossing, distance } = hit;
+    const toPeak = subtract(crossing.peak, front);
     const unbuilt = await unbuiltDensityAt(hit.map, hit.level, crossing, line, state);
-    return { map, crossing, distance, unbuilt, covers };
+    return { map, crossing, distance, peakDistance: Math.sqrt(dot(toPeak, toPeak)), unbuilt, covers };
 };
 
 /** What of the density entered at `crossing` has no model in it: see densityUnderPointer. */
@@ -365,12 +381,18 @@ const unbuiltDensityAt = async (
         if (!peak) return null;
         if (sign === 1) {
             const isBuilt = (x: number, y: number, z: number): boolean => atomWithin(x, y, z, PEAK_MODELLED_DISTANCE);
-            const own = unbuiltBlob(grid, crossing.peak, level, sign, BLOB_MAX_VOLUME, isBuilt);
+            const own = unbuiltBlob(grid, crossing.peak, level, sign, BLOB_MAX_VOLUME, isBuilt, {
+                isFar: (x, y, z) => !atomWithin(x, y, z, UNEXPLAINED_DISTANCE),
+                isClear: (x, y, z) => !atomWithin(x, y, z, UNEXPLAINED_CLEAR_DISTANCE),
+            });
             if (!own) return null;
+            // The peak uphill from the point clicked is an atom's when that point is on the shoulder
+            // of one: the blob's own highest point then
+            const top = own.blob.contains(peak.point[0], peak.point[1], peak.point[2]) ? peak.point : own.blob.peak;
             // Density that goes on with no model in it (nothing built there yet) has no centre worth the name
             found = own.blob.complete
-                ? { position: own.blob.centre, peak: peak.point, volume: own.blob.volume, joined: own.joined, differenceMap: null }
-                : { position: peak.point, peak: peak.point, volume: null, joined: true, differenceMap: null };
+                ? { position: own.blob.centre, peak: top, volume: own.blob.volume, joined: own.joined, differenceMap: null }
+                : { position: top, peak: top, volume: null, joined: true, differenceMap: null };
         } else {
             // A difference map's negative density is on the model: the atoms in it are no reason to leave it
             const blob = isolateBlob(grid, peak, level, sign, BLOB_MAX_VOLUME);
