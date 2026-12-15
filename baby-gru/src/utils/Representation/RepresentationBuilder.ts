@@ -183,7 +183,6 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
         representationStyle,
         molecule: theMolecule,
         chainName,
-        notHOH,
         notH,
         sideChainOnly,
         restrictToNeighbours,
@@ -197,6 +196,11 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
 
     let cidSelection: string;
     let unRestrictedCidSelection: string;
+    // A residue range cannot have its waters left out by name: gemmi will not read a range with a list of residue
+    // names ("//A/10-20(!HOH)" throws), so "Hide Waters" is not offered for one (FilterToggles), and a value left over
+    // from another selection type is not used. Its waters (if it reaches them - they are usually numbered after the
+    // chain) are drawn as its residues, and, having no side chain, not for "side chains only".
+    const notHOH = params.notHOH && ruleType !== "residue-range";
 
     switch (ruleType) {
         case "molecule":
@@ -307,7 +311,8 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
                     representationStyle === "VdwSpheres" ||
                     representationStyle === "CBs") &&
                 !notHOH &&
-                sideChainOnly
+                sideChainOnly &&
+                ruleType !== "residue-range"
             ) {
                 if (
                     (representationStyle === "MetaBalls" ||

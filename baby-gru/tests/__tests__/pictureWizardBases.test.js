@@ -135,6 +135,29 @@ describe("the picture wizard with nucleic acids", () => {
         expect((await molecule.gemmiAtomsForCid(sideChains(molecule))).filter(atom => atom.res_no === "3" && atom.name === "N6").length).toBe(2)
     })
 
+    test("a residue range never leaves waters out by name (gemmi cannot read it), and never adds every water back", async () => {
+        const molecule = await load('5a3h.pdb')
+        const range = { ruleType: "residue-range", chainName: "A", sequenceResidueRange: [10, 20] }
+        // Every combination, "Hide Waters" left on from another selection type included: gemmi reads them all
+        for (const notHOH of [false, true]) for (const sideChainOnly of [false, true]) for (const notH of [false, true]) {
+            const cid = sideChains(molecule, { ...range, notHOH, sideChainOnly, notH })
+            expect(cid).not.toContain("(!HOH)")
+            expect(cid).not.toContain("(HOH)")
+            const atoms = await molecule.gemmiAtomsForCid(cid)
+            expect(atoms.length).toBeGreaterThan(20)
+            // Only the range's residues: none of the molecule's waters (A/901-1248)
+            expect(atoms.every(atom => atom.chain_id === "A" && parseInt(atom.res_no) >= 10 && parseInt(atom.res_no) <= 20)).toBe(true)
+            if (sideChainOnly) expect(atoms.some(atom => atom.name === "N")).toBe(false)
+        }
+        // The waters it does reach are drawn as its residues; Coot draws the range
+        const withWaters = sideChains(molecule, { ruleType: "residue-range", chainName: "A", sequenceResidueRange: [300, 905], notHOH: true, sideChainOnly: false })
+        expect((await molecule.gemmiAtomsForCid(withWaters)).filter(atom => atom.res_name === "HOH").length).toBe(5)
+        const bonds = await molecule.addRepresentation("CBs", sideChains(molecule, { ...range, notHOH: true, sideChainOnly: false }))
+        expect((await bonds.getBufferObjects()).find(object => object.instance_origins)).toBeTruthy()
+        // Other selections keep "Hide Waters"
+        expect(sideChains(molecule, { ruleType: "chain", chainName: "A", notHOH: true, sideChainOnly: false })).toBe("//A/(!HOH)/:*")
+    })
+
     test("Ribbons and side chains: bonds over a ribbon with ring fills, for nucleic acid; a plain ribbon for protein alone", async () => {
         for (const [file, fill] of [['3L1P.pdb', true], ['5a3h.pdb', false]]) {
             const molecule = await load(file)
