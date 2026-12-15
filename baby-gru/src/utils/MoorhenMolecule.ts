@@ -28,6 +28,7 @@ import { ColourRule, ColourRuleType } from "./MoorhenColourRule";
 import {
     MoleculeRepresentation,
     RepresentationStyles,
+    defaultRibbonLookParams,
     gaussianSurfSettings,
     m2tParameters,
     residueEnvironmentOptions,
@@ -148,6 +149,12 @@ const isMeshBuffer = (buffer: unknown): buffer is moorhen.DisplayObject =>
 export const FIT_CORRELATION_KEY = "Fit correlation";
 /** The metadata key of the volume of the density blob a ligand pose was fitted into */
 export const FIT_CLUSTER_VOLUME_KEY = "Fitted density volume";
+
+
+// Selections that are the whole molecule, every atom in every alternate location, as gemmi reads them: the same
+// atoms, in the same order, as "/*/*/*/*" (checked on 5a3h, which has alternate locations, and 1ibm). "/*/*/*/*:*" is
+// a representation's default selection and "/*/*/*/:*" what the representation builder makes for a whole molecule.
+const WHOLE_MOLECULE_CIDS = new Set(["/*/*/*/*:*", "/*/*/*/:*", "/*/*/*/", "/*/*/*"]);
 
 /**
  * The record of a structure: a gemmi structure holding models (chains, residues, atoms), with the cell and space
@@ -353,6 +360,7 @@ export class MoorhenMolecule {
             nucleotideRibbonStyle: "StickBases",
             dishStyleAngularSampling: 32,
             ssUsageScheme: 2,
+            ...defaultRibbonLookParams(),
         };
         this.defaultResidueEnvironmentOptions = {
             maxDist: 3.5,
@@ -3002,14 +3010,25 @@ export class MoorhenMolecule {
     /**
      * Get atom information for a given CID selection
      * @param {string} cid - The CID selection
+     * @param {boolean} omitExcludedCids - Leave out the hidden atoms (excludedSelections)
+     * @param {string[]} excludedCids - With omitExcludedCids, the selections to leave out in place of excludedSelections
+     *   (an adaptive draw's background leaves out its focus residues instead)
      * @returns {Promise<moorhen.AtomInfo[]>} JS objects containing atom information
      */
-    async gemmiAtomsForCid(cid: string, omitExcludedCids: boolean = false): Promise<moorhen.AtomInfo[]> {
+    async gemmiAtomsForCid(cid: string, omitExcludedCids: boolean = false, excludedCids?: string[]): Promise<moorhen.AtomInfo[]> {
         if (this.gemmiStructureStale || !this.gemmiStructure || this.gemmiStructure.isDeleted()) {
             await this.updateAtoms();
         }
 
-        if (this.cachedGemmiAtoms && (cid === "/*/*/*/*" || cid === "//")) {
+        // Every way of writing the whole molecule (WHOLE_MOLECULE_CIDS: a representation's default selection, and the
+        // one the representation builder makes) shares the whole-molecule cache - unless atoms are to be left out, when
+        // what is read is not the whole molecule and must neither come from the cache nor go into it. Without the
+        // cache, every redraw of a whole-molecule representation read every atom out of gemmi again: about 140 ms a
+        // redraw for a ribosome (1ibm), most of the time a slider drag took.
+        const excluded = omitExcludedCids ? (excludedCids ?? this.excludedSelections).filter(selection => selection) : [];
+        const wholeMolecule = (cid === "/*/*/*/*" || cid === "//" || WHOLE_MOLECULE_CIDS.has(cid)) && excluded.length === 0;
+
+        if (this.cachedGemmiAtoms && wholeMolecule) {
             return this.cachedGemmiAtoms;
         }
 
@@ -3017,7 +3036,7 @@ export class MoorhenMolecule {
         const atomInfoVec = window.gemmiModule.get_atom_info_for_selection(
             this.gemmiStructure,
             cid,
-            omitExcludedCids ? this.excludedSelections.join("||") : ""
+            excluded.join("||")
         );
         const atomInfoVecSize = atomInfoVec.size();
         // Each atom comes over as an object, a few microseconds each: on a large structure, about a
@@ -3034,7 +3053,7 @@ export class MoorhenMolecule {
         }
         atomInfoVec.delete();
 
-        if (cid === "/*/*/*/*" || cid === "//") {
+        if (wholeMolecule) {
             this.cachedGemmiAtoms = result;
         }
 

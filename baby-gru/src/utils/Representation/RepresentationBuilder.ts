@@ -2,6 +2,7 @@ import { moorhen } from "@/types/moorhen";
 import { ColourRule, ColourRuleType } from "../MoorhenColourRule";
 import type { MoorhenMolecule } from "../MoorhenMolecule";
 import { getMultiColourRuleArgs } from "../utils";
+import { NUCLEOTIDE_NAMES } from "../residueKinds";
 import { MoleculeRepresentation, RepresentationStyles, gaussianSurfSettings, m2tParameters, residueEnvironmentOptions } from "./MoorhenMoleculeRepresentation";
 import type { wormOptions } from "./wormRadii";
 
@@ -70,6 +71,90 @@ export const neighbourResidues = (
     return residues.filter(residue => !own.has(residue)).join("||");
 };
 
+
+// The atoms "side chains only" leaves out of a residue: the main chain (O, C, N, H - CA stays, to hold the side
+// chain). A saved representation is known to be side chains only by "!O,C,N" in its selection (cidBuildParams).
+export const SIDE_CHAIN_EXCLUDED_ATOMS = "!O,C,N,H";
+
+// ... and of a nucleotide (NUCLEOTIDE_NAMES, by name: ATP, NAD or a phosphoserine keep their sugars and phosphates):
+// the phosphate and the sugar but for C1' (which holds the base), with the sugar's hydrogens, so that a nucleotide's
+// side chain is its base. It starts with the protein's list, for cidBuildParams.
+// Line comments, not a block comment: the names have primes, and the selections built with this contain "*" and "/".
+export const NUCLEOTIDE_SIDE_CHAIN_EXCLUDED_ATOMS =
+    "!O,C,N,H,P,OP1,OP2,OP3,O5',C5',C4',O4',C3',O3',C2',O2',H1',H2',H2'',H3',H4',H5',H5'',HO2',HO3',HO5'";
+
+/** A residue as a CID's residue part: "129A" -> "129.A". */
+const residueNumberCid = (resNo: string): string => {
+    const match = /^(-?\d+)([A-Za-z])$/.exec(resNo.trim());
+    return match ? `${match[1]}.${match[2]}` : resNo.trim();
+};
+
+/** A residue's key, "chain/number" with any insertion code straight after the number ("A/129A"). */
+const residueKey = (chain: string, resNo: string): string => `${chain}/${resNo.trim().replace(".", "")}`;
+
+/**
+ * The residues of `cid` in the molecule, by key (residueKey), each with whether it is a nucleotide (by name,
+ * NUCLEOTIDE_NAMES), in order. Null if gemmi cannot say (no structure, or a CID it cannot read).
+ */
+const residuesWithKind = (molecule: MoorhenMolecule, cid: string): Map<string, { resNo: string; chain: string; nucleotide: boolean }> | null => {
+    const structure = molecule?.gemmiStructure;
+    if (!structure || structure.isDeleted?.() || !window.gemmiModule) return null;
+    let atoms: { size(): number; get(i: number): moorhen.AtomInfo; delete(): void };
+    try {
+        atoms = window.gemmiModule.get_atom_info_for_selection(structure, cid, "");
+    } catch {
+        return null;
+    }
+    const nucleotideNames = new Set(NUCLEOTIDE_NAMES);
+    const residues = new Map<string, { resNo: string; chain: string; nucleotide: boolean }>();
+    try {
+        for (let i = 0; i < atoms.size(); i++) {
+            const atom = atoms.get(i);
+            const key = residueKey(atom.chain_id, atom.res_no);
+            if (!residues.has(key)) residues.set(key, { resNo: atom.res_no, chain: atom.chain_id, nucleotide: nucleotideNames.has(atom.res_name.trim()) });
+        }
+    } finally {
+        atoms.delete();
+    }
+    return residues;
+};
+
+/**
+ * "Side chains only" for a molecule that has nucleotides: their own list (NUCLEOTIDE_SIDE_CHAIN_EXCLUDED_ATOMS) for
+ * the nucleotides, the main chain's for everything else. Null if the molecule has no nucleotides in the selection,
+ * for the plain selection as it always was.
+ *
+ * `residues`: the whole molecule, a chain, a residue range, or a list of residues
+ * ("A/12", as neighbourResidues gives them). gemmi will not read a residue range with a list of residue names, so a
+ * range or list holding both kinds is written residue by residue. `atomSuffix`: "[!H]" or "", then ":*".
+ */
+export const nucleotideAwareSideChains = (
+    molecule: MoorhenMolecule,
+    residues: { all: true } | { chain: string } | { range: string } | { list: string[] },
+    atomSuffix: string
+): string | null => {
+    const names = NUCLEOTIDE_NAMES.join(",");
+    const protein = (part: string) => `${part}/${SIDE_CHAIN_EXCLUDED_ATOMS}${atomSuffix}:*`;
+    const nucleotide = (part: string) => `${part}/${NUCLEOTIDE_SIDE_CHAIN_EXCLUDED_ATOMS}${atomSuffix}:*`;
+    if ("all" in residues || "chain" in residues) {
+        const prefix = "all" in residues ? "/*/*" : `//${residues.chain}`;
+        const found = residuesWithKind(molecule, `${prefix}/(${names})`);
+        if (!found || found.size === 0) return null;
+        return `${protein(`${prefix}/(!${names})`)}||${nucleotide(`${prefix}/(${names})`)}`;
+    }
+    if ("range" in residues) {
+        const found = residuesWithKind(molecule, residues.range);
+        if (!found) return null;
+        const kinds = [...found.values()];
+        if (!kinds.some(r => r.nucleotide)) return null;
+        if (kinds.every(r => r.nucleotide)) return nucleotide(residues.range);
+        return kinds.map(r => (r.nucleotide ? nucleotide : protein)(`//${r.chain}/${residueNumberCid(r.resNo)}`)).join("||");
+    }
+    const found = residuesWithKind(molecule, `/*/*/(${names})`);
+    if (!found || found.size === 0) return null;
+    return residues.list.map(r => (found.has(r.replace(/^\/+/, "").replace(".", "")) ? nucleotide : protein)(r)).join("||");
+};
+
 /**
  * The model a CID selects, from its first component ("/2/A/..." -> 2), or null for all models (a
  * first component that is a star, empty or 0). This is where a representation keeps the model
@@ -98,7 +183,6 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
         representationStyle,
         molecule: theMolecule,
         chainName,
-        notHOH,
         notH,
         sideChainOnly,
         restrictToNeighbours,
@@ -112,6 +196,11 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
 
     let cidSelection: string;
     let unRestrictedCidSelection: string;
+    // A residue range cannot have its waters left out by name: gemmi will not read a range with a list of residue
+    // names ("//A/10-20(!HOH)" throws), so "Hide Waters" is not offered for one (FilterToggles), and a value left over
+    // from another selection type is not used. Its waters (if it reaches them - they are usually numbered after the
+    // chain) are drawn as its residues, and, having no side chain, not for "side chains only".
+    const notHOH = params.notHOH && ruleType !== "residue-range";
 
     switch (ruleType) {
         case "molecule":
@@ -149,8 +238,23 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
                     representationStyle === "CBs") &&
                 sideChainOnly
             ) {
-                cidSelection += "!O,C,N,H";
+                cidSelection += SIDE_CHAIN_EXCLUDED_ATOMS;
             }
+            // Nucleotides have side chains of their own (their bases): for a molecule that has them, written apart.
+            const nucleotideSideChains =
+                (representationStyle === "MetaBalls" || representationStyle === "VdwSpheres" || representationStyle === "CBs") &&
+                sideChainOnly &&
+                !restrictToNeighbours
+                    ? nucleotideAwareSideChains(
+                          theMolecule,
+                          ruleType === "chain"
+                              ? { chain: chainName }
+                              : ruleType === "residue-range" && sequenceResidueRange?.length === 2
+                                ? { range: `//${chainName}/${sequenceResidueRange[0]}-${sequenceResidueRange[1]}` }
+                                : { all: true },
+                          notH ? "[!H]" : ""
+                      )
+                    : null;
 
             if (
                 (representationStyle === "MetaBalls" ||
@@ -177,16 +281,16 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
                 );
 
                 let extraRestrict = "";
-                if (sideChainOnly) extraRestrict += "/!O,C,N,H";
+                if (sideChainOnly) extraRestrict += "/" + SIDE_CHAIN_EXCLUDED_ATOMS;
                 if (notH && !sideChainOnly) extraRestrict += "/*[!H]";
                 if (notH && sideChainOnly) extraRestrict += "[!H]";
                 if (!notH && !sideChainOnly) extraRestrict += "/";
                 extraRestrict += ":*";
 
-                cidSelection = restrictedCid
-                    .split("||")
-                    .map(r => r + extraRestrict)
-                    .join("||");
+                const residues = restrictedCid.split("||").filter(Boolean);
+                cidSelection =
+                    (sideChainOnly && nucleotideAwareSideChains(theMolecule, { list: residues }, notH ? "[!H]" : "")) ||
+                    residues.map(r => r + extraRestrict).join("||");
             } else if (representationStyle === "CAs" && restrictToNeighbours) {
                 cidSelection = neighbourResidues(
                     theMolecule,
@@ -196,6 +300,8 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
                     excludeNeighbours,
                     neighboursMoleculeUid
                 );
+            } else if (nucleotideSideChains) {
+                cidSelection = nucleotideSideChains;
             } else {
                 cidSelection += ":*";
             }
@@ -205,7 +311,8 @@ export function buildCidSelection(params: BuildCidSelectionParams): string | nul
                     representationStyle === "VdwSpheres" ||
                     representationStyle === "CBs") &&
                 !notHOH &&
-                sideChainOnly
+                sideChainOnly &&
+                ruleType !== "residue-range"
             ) {
                 if (
                     (representationStyle === "MetaBalls" ||

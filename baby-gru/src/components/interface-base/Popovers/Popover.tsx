@@ -178,6 +178,15 @@ export const MoorhenPopover = (props: MoorhenPopoverType) => {
         } as React.CSSProperties);
     };
 
+    // The listeners below are added once per showing, so they call the latest calculatePosition through this ref:
+    // the one they were added with sees the placement as it was then. After an auto-flip it kept "flipping" to the
+    // side already in use - which React ignores - and returned without placing the popover, so a popover that grew
+    // past the window (the representation editor, as its options open up) was never moved back into it.
+    const calculatePositionRef = useRef(calculatePosition);
+    useLayoutEffect(() => {
+        calculatePositionRef.current = calculatePosition;
+    });
+
     useLayoutEffect(() => {
         if (!isShown) {
             setPopoverStyle(hiddenPopoverStyle);
@@ -193,16 +202,23 @@ export const MoorhenPopover = (props: MoorhenPopoverType) => {
     useEffect(() => {
         if (!isShown) return;
 
-        const update = (() => {
-            let lastTime = 0;
-            return () => {
-                const now = Date.now();
-                if (now - lastTime > 25) {
-                    calculatePosition();
-                    lastTime = now;
-                }
-            };
-        })();
+        // At most one placement every 25 ms, and always one after the last call of a burst: a popover that grows
+        // just after a pointer move must not keep the position it had before.
+        let lastTime = 0;
+        let trailing: ReturnType<typeof setTimeout> | null = null;
+        const update = () => {
+            const now = Date.now();
+            if (now - lastTime > 25) {
+                lastTime = now;
+                calculatePositionRef.current();
+            } else if (trailing === null) {
+                trailing = setTimeout(() => {
+                    trailing = null;
+                    lastTime = Date.now();
+                    calculatePositionRef.current();
+                }, 25 - (now - lastTime) + 1);
+            }
+        };
 
         // Core positioning events
         window.addEventListener("scroll", update, true);
@@ -236,6 +252,7 @@ export const MoorhenPopover = (props: MoorhenPopoverType) => {
             window.visualViewport?.removeEventListener("resize", update);
             window.visualViewport?.removeEventListener("scroll", update);
             resizeObserver.disconnect();
+            if (trailing !== null) clearTimeout(trailing);
         };
     }, [isShown, props.linkRef]);
 
