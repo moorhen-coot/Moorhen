@@ -12,7 +12,7 @@ import { type InstancedBondsMesh, buildBonds } from "./bondsBuilder"
 import { readBondsTopology, residueOwners } from "./bondsTopology"
 import type { libcootApi } from "../../types/libcoot"
 
-export const bondsSettings = { enabled: false }
+export const bondsSettings = { enabled: true }
 
 /** The styles drawn as Moorhen's own bonds when they are switched on */
 export const OWN_BONDS_STYLES = ["CBs", "ligands", "CAs"]

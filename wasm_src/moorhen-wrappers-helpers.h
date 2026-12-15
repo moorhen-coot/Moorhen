@@ -695,7 +695,8 @@ class molecules_container_js : public molecules_container_t {
                                           bool draw_hydrogen_atoms_flag, bool draw_missing_residue_loops_flag) {
             auto typed = [] (const char *type, auto &values) {
                 emscripten::val view{emscripten::typed_memory_view(values.size(), values.data())};
-                emscripten::val out = emscripten::val::global(type).new_(values.size());
+                // A double, not size_t: size_t is a BigInt in the 64-bit build, which new Float32Array() refuses
+                emscripten::val out = emscripten::val::global(type).new_(double(values.size()));
                 out.call<void>("set", view);
                 return out;
             };
