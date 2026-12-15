@@ -1,7 +1,6 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { enqueueSnackbar } from "@/store";
-import { setShownControl } from "@/store/globalUISlice";
 import { clearResidueSelection, setResidueSelection } from "../../store/generalStatesSlice";
 import { setRequestDrawScene } from "../../store/glRefSlice";
 import { moorhen } from "../../types/moorhen";
@@ -342,7 +341,6 @@ export const MoorhenPAEPlot = (props: MoorhenPAEProps) => {
                             };
                             dispatch(setResidueSelection(newSelection));
                             matchMols[0].drawResidueSelection(newSelection.cid as string);
-                            await dispatch(setShownControl({ name: "selectionTools" }));
                             setCurrentSnackId("1");
                         }
                     }

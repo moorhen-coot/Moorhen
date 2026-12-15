@@ -13,6 +13,7 @@ import type { Store } from "@reduxjs/toolkit";
 import type React from "react";
 import type { RootState } from "@/store";
 import type { AppDispatch } from "@/store/MoorhenReduxStore";
+import type { ResidueSelection } from "@/store/generalStatesSlice";
 import type { ThreeDObject } from "@/store/threeDObjectsSlice";
 import type { MoorhenVector } from "@/store/vectorsSlice";
 import type { MoorhenMap } from "@/utils/MoorhenMap";
@@ -36,11 +37,29 @@ export type ResidueSpec = ReturnType<typeof atomInfoToResSpec>;
  */
 export type ResidueClass = "protein" | "dna" | "rna" | "water" | "ion" | "ligand" | "boundLigand";
 
+/**
+ * What the residue was right-clicked on as (context.ts drawnAs):
+ *
+ *  - model: bonds, and anything else that shows atoms - the model being built, with every tool;
+ *  - ribbon: a cartoon of the chain (CRs, Worm, Tubes, the bases drawn with them);
+ *  - surface: a molecular surface, MetaBalls, a Gaussian surface, a bloboid.
+ *
+ * Any other representation (H-bonds, contact dots, Ramachandran balls, restraints...) does not
+ * answer a right click: there the pointer is on nothing, and no residue is a target.
+ *
+ * Fitting and building make little sense on a ribbon or a surface (the user, 2026-12-15:
+ * "refinement tools makes little sense on most representation that are not bonds"): there the
+ * wheels offer what does - choosing residues and colouring them, and on a ribbon showing a side
+ * chain.
+ */
+export type DrawnAs = "model" | "ribbon" | "surface";
+
 export type ResidueTarget = {
     kind: "residue";
     molecule: MoorhenMolecule;
     spec: ResidueSpec;
     residueClass: ResidueClass;
+    drawnAs: DrawnAs;
     /** The residue name is one Coot's mutate() and rotamer library know (the 20 and MSE). */
     isStandard: boolean;
     /** Has a side chain with a rotamer: a standard amino acid other than GLY and ALA. */
@@ -64,12 +83,18 @@ export type ResidueTarget = {
  */
 export type BlobTarget = { kind: "blob"; map: MoorhenMap } & UnbuiltDensity;
 
+/**
+ * The residue selection (Shift + click, the wheel's Select, Create selection, the sequence
+ * viewer): a right click on a residue in it is on all of it.
+ */
+export type SelectionTarget = { kind: "selection"; molecule: MoorhenMolecule; selection: ResidueSelection; drawnAs: DrawnAs };
+
 export type VectorTarget = { kind: "vector"; vector: MoorhenVector };
 export type ThreeDObjectTarget = { kind: "threeDObject"; object: ThreeDObject };
 /** Nothing in particular: empty space. */
 export type SceneTarget = { kind: "scene" };
 
-export type MenuTarget = ResidueTarget | BlobTarget | VectorTarget | ThreeDObjectTarget | SceneTarget;
+export type MenuTarget = ResidueTarget | SelectionTarget | BlobTarget | VectorTarget | ThreeDObjectTarget | SceneTarget;
 
 /** Where a group of items sits on the outer ring. */
 export type Direction = "top" | "right" | "bottom" | "left";
@@ -139,4 +164,11 @@ export type RadialMenuModel = {
     title: string;
     subtitle: string;
     groups: RadialGroup[];
+    /**
+     * Done to the target itself, from round buttons below the hub, the first straight down and the
+     * others either side of it in turn (centreRow): a residue's Select, Colour and - when there is a
+     * selection to add it to - Add; a selection's Clear. A wheel with any keeps its centre open,
+     * small or not (ringsFor).
+     */
+    centre?: RadialItem[];
 };

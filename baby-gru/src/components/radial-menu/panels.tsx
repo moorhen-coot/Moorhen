@@ -1,6 +1,6 @@
 /**
  * The small cards that take the wheel's place when an action needs more than a click: a residue
- * code to type, a colour to mix.
+ * code to type, a cid, a colour to mix.
  */
 import { RgbColorPicker } from "react-colorful";
 import { useEffect, useRef, useState } from "react";
@@ -38,6 +38,51 @@ export const ResidueCodePanel = (props: {
             <MoorhenStack direction="vertical" gap="0.5rem">
                 <MoorhenTextInput ref={inputRef} label="Residue code" placeholder={props.placeholder} uppercase maxLength={5} />
                 <MoorhenButton onClick={submit}>{props.action}</MoorhenButton>
+            </MoorhenStack>
+        </form>
+    );
+};
+
+/**
+ * A cid to type, the one given to start from: `onSubmit` says whether it was taken, and the panel
+ * stays up, the field marked, when it was not.
+ */
+export const CidPanel = (props: { initial: string; action: string; onSubmit: (cid: string) => Promise<boolean>; close: () => void }) => {
+    const inputRef = useRef<HTMLInputElement>(null);
+    const [text, setText] = useState(props.initial);
+    const [invalid, setInvalid] = useState(false);
+
+    useEffect(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+    }, []);
+
+    const submit = async () => {
+        const cid = text.trim();
+        if (!cid) return;
+        if (await props.onSubmit(cid)) props.close();
+        else setInvalid(true);
+    };
+
+    return (
+        <form
+            onSubmit={event => {
+                event.preventDefault();
+                void submit();
+            }}
+        >
+            <MoorhenStack direction="vertical" gap="0.5rem">
+                <MoorhenTextInput
+                    ref={inputRef}
+                    label="Cid"
+                    text={text}
+                    setText={value => {
+                        setText(value);
+                        setInvalid(false);
+                    }}
+                    isInvalid={invalid}
+                />
+                <MoorhenButton onClick={() => void submit()}>{props.action}</MoorhenButton>
             </MoorhenStack>
         </form>
     );

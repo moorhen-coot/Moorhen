@@ -10,6 +10,7 @@ import { influenceOf } from '../glResources';
 import { centreOnMesh, coarseSectionPosition, meshCentringSetting, pickedMeshPosition } from '../meshCentre';
 import { getOffsetRect, MGWebGL } from '../mgWebGL';
 import { pickHalfExtents } from './projection';
+import type { PickedSection } from '../../utils/sectionResidue';
 import type { moorhen } from '../../types/moorhen';
 import { webGL } from '../../types/mgWebGL';
 
@@ -39,6 +40,10 @@ import { webGL } from '../../types/mgWebGL';
  *  - `picked` is the label of the instance under the pointer, as a click reports it (meshClicked),
  *    with `onMesh` saying the pointer is genuinely on that mesh rather than near one of its
  *    pick points;
+ *  - `section` is the label of the piece under the pointer, as a hover reports it
+ *    (onSectionHovered): a ribbon or path section, a surface patch, which may name a residue that
+ *    the nearest atom (`atom`) is not in - utils/sectionResidue.ts says which of the two to believe,
+ *    for a listener that cannot go by the hover's own verdict (`hoverIsHere`);
  *  - `ray` is the pointer as a line through the scene, front of the slab to back, for a listener
  *    to test against things the renderer does not pick itself; `worldPerPixel` is how far apart
  *    two rays a pixel apart are at the view centre, so a tolerance can be stated in pixels.
@@ -52,6 +57,13 @@ export type RightClickDetail = moorhen.AtomRightClickEventInfo & {
     /** The buttons held as the event was made: 2 while the right button is still down. */
     buttons: number;
     picked: { tag: string; kind: string; bufferId: string } | null;
+    section: PickedSection | null;
+    /**
+     * Whether the hover last reported at this very point, so that the store's hoveredAtom is its
+     * verdict on what is here. Not after a long press on a touch screen (no move before it), with
+     * hovering off, or a press quicker than the hover's debounce.
+     */
+    hoverIsHere: boolean;
     onMesh: boolean;
     ray: { front: [number, number, number]; back: [number, number, number]; worldPerPixel: number };
 };
@@ -77,6 +89,8 @@ export function doRightClick(self: MGWebGL, event) {
             clientY: event.clientY,
             buttons: event.buttons ?? 0,
             picked: pickedInstanceTag(displayBuffers, minidx_pi, minj_pi),
+            section: pickedSectionTag(displayBuffers, minidx_pi, minj_pi),
+            hoverIsHere: self.hoveredAt !== null && self.hoveredAt[0] === event.clientX && self.hoveredAt[1] === event.clientY,
             onMesh: !!onMesh,
             ray: {
                 front: [front[0], front[1], front[2]],
@@ -175,6 +189,18 @@ function pickedInstanceTag(
     const tag = pickInfo.instance_tags[instance]
     if (!tag) return null
     return { tag, kind: pickInfo.instance_tag_kind, bufferId: displayBuffers[bufferIndex].id }
+}
+
+/**
+ * The label a picked buffer gives to the piece under the cursor - a section of a ribbon or path, a
+ * patch of a surface - with its scheme and buffer, or null. Passed on unread, like the above.
+ */
+function pickedSectionTag(
+    displayBuffers, bufferIndex: number, pickIndex: number
+): PickedSection | null {
+    const pickInfo = bufferIndex > -1 ? displayBuffers[bufferIndex]?.pick_info : null
+    const tag = pickInfo?.pick_point_tags && pickIndex > -1 ? pickInfo.pick_point_tags[pickIndex] : null
+    return tag ? { kind: pickInfo.pick_tag_kind, tag, buffer: displayBuffers[bufferIndex] } : null
 }
 
 export function doHover(self: MGWebGL, event) {
@@ -279,14 +305,10 @@ export function doHover(self: MGWebGL, event) {
             if (self.props.onSectionHovered) {
                 // Silenced by an atom only for labels nothing downstream can arbitrate.
                 const atomHasIt = minidx > -1 && !sectionStandsForResidue
-                const pickInfo = (!atomHasIt && minidx_pi > -1) ? displayBuffers[minidx_pi].pick_info : null
-                const tag = (pickInfo?.pick_point_tags && minj_pi > -1)
-                    ? pickInfo.pick_point_tags[minj_pi]
-                    : null
-                self.props.onSectionHovered(
-                    tag ? { kind: pickInfo.pick_tag_kind, tag: tag, buffer: displayBuffers[minidx_pi] } : null
-                )
+                self.props.onSectionHovered(atomHasIt ? null : pickedSectionTag(displayBuffers, minidx_pi, minj_pi))
             }
+            // Both findings are reported: the store's hovered atom is now the verdict for here.
+            self.hoveredAt = [event.clientX, event.clientY]
 
             self.drawScene();
         }

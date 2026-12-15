@@ -2,7 +2,8 @@ import { describe, expect, test } from "@jest/globals";
 import {
     FULL_RINGS,
     WHEEL,
-    centreSignRadius,
+    centreButtonRadius,
+    centreRow,
     layoutFan,
     layoutOuter,
     normaliseAngle,
@@ -73,13 +74,67 @@ describe("radial menu geometry", () => {
         expect(place(180, WHEEL.outerOut + WHEEL.overshoot + 5).where).toBe("outside");
     });
 
-    test("warning signs sit in the open centre, clear of hub and ring, and only where there is one", () => {
-        const radius = centreSignRadius(FULL_RINGS);
-        expect(radius).not.toBeNull();
-        expect(radius - WHEEL.warningSign / 2).toBeGreaterThanOrEqual(FULL_RINGS.hub + WHEEL.gap);
-        expect(radius + WHEEL.warningSign / 2).toBeLessThanOrEqual(FULL_RINGS.outerIn - WHEEL.gap);
-        // A small wheel has its ring right round the hub: no room
-        expect(centreSignRadius(ringsFor([group("top", 2), group("bottom", 3)]))).toBeNull();
+    test("the centre's buttons sit in the open centre, clear of hub and ring, and only where there is one", () => {
+        const clear = (rings: ReturnType<typeof ringsFor>) => {
+            const radius = centreButtonRadius(rings);
+            expect(radius).not.toBeNull();
+            expect(radius - WHEEL.centreButton / 2).toBeGreaterThanOrEqual(rings.hub + WHEEL.centreGap);
+            expect(radius + WHEEL.centreButton / 2).toBeLessThanOrEqual(rings.outerIn - WHEEL.centreGap);
+        };
+        clear(FULL_RINGS);
+        const few = [group("top", 2), group("bottom", 3)];
+        // A small wheel has its ring right round the hub: no room...
+        const closed = ringsFor(few);
+        expect(centreButtonRadius(closed)).toBeNull();
+        // ...unless it has buttons there: then just enough, the hub at its usual size, and still
+        // smaller than the full wheel
+        const open = ringsFor(few, true);
+        clear(open);
+        expect(open.hub).toBe(WHEEL.hub);
+        expect(open.outerIn).toBe(WHEEL.hub + WHEEL.centreButton + 2 * WHEEL.centreGap);
+        expect(open.outerOut).toBeLessThan(FULL_RINGS.outerOut);
+        expect(open.outerOut - open.outerIn).toBe(closed.outerOut - closed.outerIn);
+        // A full wheel is open anyway
+        expect(ringsFor([group("top", 6), group("bottom", 6)], true)).toEqual(FULL_RINGS);
+    });
+
+    test("a row of centre buttons: on the circle, a button and a gap apart, the first kept on the axis", () => {
+        for (const rings of [FULL_RINGS, ringsFor([group("top", 2), group("bottom", 3)], true)]) {
+            const radius = centreButtonRadius(rings);
+            for (const from of ["middle", "axis"] as const) {
+                const row = centreRow(3, radius, 180, from);
+                for (const place of row) expect(Math.hypot(place.x, place.y)).toBeCloseTo(radius, 6);
+                // Neighbours round the circle a button and a gap apart (from the axis: first and
+                // second, first and third)
+                const pairs =
+                    from === "middle"
+                        ? [
+                              [0, 1],
+                              [1, 2],
+                          ]
+                        : [
+                              [0, 1],
+                              [0, 2],
+                          ];
+                for (const [one, other] of pairs) {
+                    const apart = Math.hypot(row[one].x - row[other].x, row[one].y - row[other].y);
+                    expect(apart).toBeCloseTo(WHEEL.centreButton + WHEEL.gap, 6);
+                }
+            }
+            // Select straight down whatever follows it, the next to its right, the third to its left,
+            // each where it is with or without those after it
+            const [first, second, third] = centreRow(3, radius, 180, "axis");
+            expect(first.x).toBeCloseTo(0, 6);
+            expect(first.y).toBeCloseTo(radius, 6);
+            expect(second.x).toBeGreaterThan(0);
+            expect(third.x).toBeCloseTo(-second.x, 6);
+            expect(third.y).toBeCloseTo(second.y, 6);
+            expect(centreRow(2, radius, 180, "axis")[1]).toEqual(second);
+            // One sign straight up; two either side of it
+            expect(centreRow(1, radius, 0, "middle")[0].y).toBeCloseTo(-radius, 6);
+            const [left, right] = centreRow(2, radius, 0, "middle");
+            expect(left.x).toBeCloseTo(-right.x, 6);
+        }
     });
 
     test("a fan is centred on its parent and each of its wedges can be reached", () => {

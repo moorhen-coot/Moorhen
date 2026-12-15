@@ -15,8 +15,10 @@ import type { MoorhenMolecule } from "@/utils/MoorhenMolecule";
 import { densityUnderPointer } from "@/utils/densityUnderPointer";
 import { MOORHEN_3D_OBJECT_TAG_KIND } from "@/utils/enums";
 import { PROTEIN_MUTATE_TYPES, residueKindFromAtoms, residueKindFromName } from "@/utils/residueKinds";
-import { atomInfoToResSpec } from "@/utils/utils";
-import type { MenuTarget, ResidueClass, ResidueSpec, ResidueTarget } from "./types";
+import { selectionIncludes } from "@/utils/residueSelectionCids";
+import { sectionOutranksAtom, sectionResidue } from "@/utils/sectionResidue";
+import { atomInfoToResSpec, cidToSpec } from "@/utils/utils";
+import type { DrawnAs, MenuTarget, ResidueClass, ResidueSpec, ResidueTarget } from "./types";
 
 type Point = [number, number, number];
 
@@ -152,7 +154,113 @@ const vectorUnderPointer = (detail: RightClickDetail, state: RootState): Moorhen
     return best;
 };
 
-const residueTarget = async (molecule: MoorhenMolecule, spec: ResidueSpec): Promise<ResidueTarget> => {
+/** How far a point is from the line through `front` and `back`. */
+const distanceFromLine = (point: Point, front: Point, back: Point): number => {
+    const along = subtract(back, front);
+    const offset = subtract(point, front);
+    const length = dot(along, along);
+    const t = length > 1e-12 ? dot(offset, along) / length : 0;
+    const apart = subtract(offset, [along[0] * t, along[1] * t, along[2] * t]);
+    return Math.sqrt(dot(apart, apart));
+};
+
+/** An atom under the pointer, its molecule, and the buffer it was found in (null if not known). */
+type PointedAtom = { molecule: MoorhenMolecule; atom: RightClickDetail["atom"]; bufferId: string | null };
+
+/** Styles that draw the model's atoms: bonds, spheres, the hover's balls, a residue's surroundings as sticks. */
+const MODEL_STYLES: readonly string[] = [
+    "CBs",
+    "CAs",
+    "ligands",
+    "VdwSpheres",
+    "adaptativeBonds",
+    "crossRepresentationLinks",
+    "residue_environment",
+    "hover",
+];
+/** Cartoons of the chain, and of what hangs off it. */
+const RIBBON_STYLES: readonly string[] = ["CRs", "Worm", "Tubes", "Calpha", "DishyBases", "StickBases", "glycoBlocks"];
+const SURFACE_STYLES: readonly string[] = ["MolecularSurface", "VdWSurface", "AccessibleSurface", "gaussian", "MetaBalls", "bloboids"];
+
+/**
+ * What the residue was clicked on as, by the style of the representation the buffer belongs to;
+ * null for one that does not answer a right click (the user, 2026-12-15: "most other
+ * representation should probably not react to right click") - H-bonds, contact dots, Ramachandran
+ * balls, rotamer dodecahedra, restraints, environment distances, the unit cell, a representation
+ * gone since the hover. A right click there is on nothing, as on empty space: density, or the
+ * scene's wheel. With no buffer known (a hover that did not come from the renderer), the model.
+ */
+const drawnAs = (molecule: MoorhenMolecule, bufferId: string | null): DrawnAs | null => {
+    if (!bufferId) return "model";
+    const representation = [...molecule.representations, molecule.adaptativeBondsRepresentation].find(
+        candidate => Array.isArray(candidate?.buffers) && candidate.buffers.some(buffer => buffer.id === bufferId)
+    );
+    const style = representation?.style;
+    if (MODEL_STYLES.includes(style)) return "model";
+    if (RIBBON_STYLES.includes(style)) return "ribbon";
+    if (SURFACE_STYLES.includes(style)) return "surface";
+    return null;
+};
+
+/**
+ * The atom of the residue a CID names that is nearest the pointer's line, standing for a residue
+ * a mesh picked; null if the molecule has no such residue (a mesh not yet redrawn after an edit).
+ */
+const residueAtomNearestLine = async (
+    molecule: MoorhenMolecule,
+    cid: string,
+    ray: RightClickDetail["ray"],
+    bufferId: string | null
+): Promise<PointedAtom | null> => {
+    const spec = cidToSpec(cid);
+    const atoms = (await molecule.gemmiAtomsForCid(`//${spec.chain_id}/${spec.res_no}/*`)).filter(
+        atom => !spec.res_name || atom.res_name === spec.res_name
+    );
+    let nearest: RightClickDetail["atom"] | null = null;
+    let nearestDistance = Infinity;
+    for (const atom of atoms) {
+        const distance = distanceFromLine([atom.x, atom.y, atom.z], ray.front, ray.back);
+        if (distance < nearestDistance) {
+            nearest = atom;
+            nearestDistance = distance;
+        }
+    }
+    return nearest ? { molecule, atom: nearest, bufferId } : null;
+};
+
+/**
+ * The atom the pointer is on, and its molecule; null for none.
+ *
+ * What the hover settled on, when it last reported at this very point (detail.hoverIsHere): the
+ * store's hoveredAtom, which is what is lit and labelled - an atom of the bonds, or the residue of
+ * a ribbon section or surface patch, for which its atom nearest the pointer's line stands. The two
+ * findings under the pointer (the nearest atom, the labelled piece of mesh) are settled there and
+ * only there, so the wheel opens on what the user sees picked. Going by the nearest atom alone, it
+ * did not: on a surface - which has no atoms of its own - that is some other buffer's, often far
+ * behind; on a ribbon it flips between neighbours with a pixel of movement.
+ *
+ * Where the hover has not reported (a long press on a touch screen, hovering off, a press quicker
+ * than the hover's debounce), the pointer's own findings, settled by the hover's rule
+ * (utils/sectionResidue.ts).
+ */
+const pointedAtom = async (detail: RightClickDetail, state: RootState): Promise<PointedAtom | null> => {
+    if (detail.hoverIsHere) {
+        const { molecule, cid, atomInfo, bufferId = null } = state.hoveringStates.hoveredAtom;
+        if (!molecule || !cid) return null;
+        if (atomInfo) return { molecule, atom: atomInfo, bufferId };
+        return residueAtomNearestLine(molecule, cid, detail.ray, bufferId);
+    }
+    const molecules = state.molecules.moleculeList as unknown as MoorhenMolecule[];
+    const atomMolecule =
+        detail.atom && detail.buffer ? (molecules.find(candidate => candidate.buffersInclude(detail.buffer)) ?? null) : null;
+    const piece = sectionResidue(detail.section, molecules);
+    if (piece && sectionOutranksAtom(piece.molecule, atomMolecule)) {
+        return residueAtomNearestLine(piece.molecule, piece.cid, detail.ray, detail.section.buffer.id);
+    }
+    return atomMolecule ? { molecule: atomMolecule, atom: detail.atom, bufferId: detail.buffer.id } : null;
+};
+
+const residueTarget = async (molecule: MoorhenMolecule, spec: ResidueSpec, drawn: DrawnAs): Promise<ResidueTarget> => {
     const resName = (spec.res_name ?? "").trim().toUpperCase();
     const sequence = molecule.sequences?.find(candidate => candidate.chain === spec.chain_id);
     const sequenceIndex = sequence ? sequence.sequence.findIndex(residue => residue.resNum === spec.res_no) : -1;
@@ -194,6 +302,7 @@ const residueTarget = async (molecule: MoorhenMolecule, spec: ResidueSpec): Prom
         molecule,
         spec,
         residueClass,
+        drawnAs: drawn,
         isStandard,
         hasRotamers: isStandard && resName !== "GLY" && resName !== "ALA",
         isChainEnd,
@@ -223,6 +332,12 @@ const residueTarget = async (molecule: MoorhenMolecule, spec: ResidueSpec): Prom
  * say, or an unbuilt group joined to the residue). Not to an atom further back than that: where
  * a blob's density runs on into the model's behind it, the atom behind is in the same contour,
  * and it is still the blob that was clicked.
+ *
+ * The atom is the one the hover settled on, or one of the residue it lights on a ribbon or a
+ * surface (pointedAtom); which of those it was clicked on as is part of the target (drawnAs). An
+ * atom of a representation that does not answer a right click (H-bonds, contact dots...) is not.
+ *
+ * An atom of a residue in the residue selection is the selection: its wheel acts on all of it.
  */
 export const resolveTarget = async (detail: RightClickDetail, store: Store<RootState>): Promise<MenuTarget> => {
     const state = store.getState();
@@ -239,17 +354,24 @@ export const resolveTarget = async (detail: RightClickDetail, store: Store<RootS
     const density = await densityUnderPointer(detail.ray, state);
     const blob = density?.unbuilt ? density : null;
 
-    if (detail.atom && detail.buffer) {
-        const molecules = state.molecules.moleculeList as unknown as MoorhenMolecule[];
-        const molecule = molecules.find(candidate => candidate.buffersInclude(detail.buffer));
-        if (molecule) {
-            const { front, back } = detail.ray;
-            const along = subtract(back, front);
-            const atom: Point = [detail.atom.x, detail.atom.y, detail.atom.z];
-            const atomDistance = dot(subtract(atom, front), along) / Math.sqrt(dot(along, along));
-            const inDensityClicked = blob !== null && atomDistance <= blob.peakDistance + ATOM_IN_DENSITY_DEPTH && blob.covers(atom);
-            const atomIsClicked = !blob || (atomDistance >= 0 && (atomDistance <= blob.distance || inDensityClicked));
-            if (atomIsClicked) return residueTarget(molecule, atomInfoToResSpec(detail.atom));
+    const pointed = await pointedAtom(detail, state);
+    // Drawn by a representation that does not answer a right click: nothing under the pointer
+    const drawn = pointed ? drawnAs(pointed.molecule, pointed.bufferId) : null;
+    if (pointed && drawn) {
+        const { molecule } = pointed;
+        const { front, back } = detail.ray;
+        const along = subtract(back, front);
+        const atom: Point = [pointed.atom.x, pointed.atom.y, pointed.atom.z];
+        const atomDistance = dot(subtract(atom, front), along) / Math.sqrt(dot(along, along));
+        const inDensityClicked = blob !== null && atomDistance <= blob.peakDistance + ATOM_IN_DENSITY_DEPTH && blob.covers(atom);
+        const atomIsClicked = !blob || (atomDistance >= 0 && (atomDistance <= blob.distance || inDensityClicked));
+        if (atomIsClicked) {
+            const spec = atomInfoToResSpec(pointed.atom);
+            const selection = state.generalStates.residueSelection;
+            if (await selectionIncludes(selection, molecule, spec.chain_id, spec.res_no)) {
+                return { kind: "selection", molecule, selection, drawnAs: drawn };
+            }
+            return residueTarget(molecule, spec, drawn);
         }
     }
 

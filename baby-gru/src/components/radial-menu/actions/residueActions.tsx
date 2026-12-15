@@ -8,22 +8,29 @@
  * Groups sit in fixed directions so a direction keeps its meaning from one residue to the next:
  * fitting to the map is up, the side chain (or a ligand's conformation) left, the backbone and
  * building right, changing what the residue is - and deleting it - down.
+ *
+ * That is the wheel for a residue clicked on the model (bonds). Clicked on a ribbon or a surface
+ * it is a small one: selecting and colouring, and on a ribbon its side chain (drawnResidueModel).
  */
+import { MoorhenModifyColourRulesCard } from "@/components/card/MoleculeCard/ModifyColourRulesCard";
 import {
     enqueueSnackbar,
     removeMolecule,
     setHoveredAtom,
     setIsDraggingAtoms,
     setIsRotatingAtoms,
+    setResidueSelection,
     setShownControl,
     triggerUpdate,
 } from "@/store";
 import type { RootState } from "@/store";
 import { DNA_MUTATE_TYPES, PROTEIN_MUTATE_TYPES, RNA_MUTATE_TYPES, cootAtomCid } from "@/utils/residueKinds";
-import { residueCidForRefinement } from "@/utils/utils";
+import { selectionCids } from "@/utils/residueSelectionCids";
+import { cidToSpec, residueCidForRefinement } from "@/utils/utils";
 import { ResidueCodePanel } from "../panels";
 import type { RadialEnv, RadialGroup, RadialIcon, RadialItem, RadialMenuModel, ResidueTarget } from "../types";
 import { runResidueEdit } from "./residueEdit";
+import { sideChainsCid, sideChainsItem } from "./sideChains";
 
 /** A variant of a parent item: shares its icon, and names both when shown away from it. */
 const variant = (
@@ -452,7 +459,118 @@ const CLASS_NAMES: Record<ResidueTarget["residueClass"], string> = {
     boundLigand: "bound ligand",
 };
 
+/**
+ * Select the residue - or, with a residue of the same chain already selected, everything from that
+ * one to this, as a second Shift + click does (AtomClickManager). A right click on it then gives
+ * the selection's wheel (selectionActions.tsx). A residue of another chain or molecule starts a
+ * new selection (Shift + click clears it there).
+ */
+const selectItem = (target: ResidueTarget, state: RootState): RadialItem => {
+    const { molecule, spec } = target;
+    const current = state.generalStates.residueSelection;
+    const anchor = current.molecule?.molNo === molecule.molNo && current.first ? cidToSpec(current.first) : null;
+    const from = anchor && anchor.chain_id === spec.chain_id && anchor.res_no !== spec.res_no ? anchor : null;
+    const [start, end] = from ? [from.res_no, spec.res_no].sort((a, b) => a - b) : [spec.res_no, spec.res_no];
+    const range = `${spec.chain_id}/${start}-${end}`;
+    return {
+        id: "select",
+        label: "Select",
+        hint: from ? `Select ${range}, from ${from.chain_id}/${from.res_no} to here` : `Select ${spec.res_name} ${spec.res_no}`,
+        icon: { svg: "MatSymSelectArrow" },
+        run: async env => {
+            // (One drawn on another molecule goes: StoreSync)
+            const cid = `/*/${range}/*`;
+            await molecule.drawResidueSelection(cid);
+            env.dispatch(
+                setResidueSelection({
+                    molecule,
+                    first: from ? current.first : spec.cid,
+                    second: from ? spec.cid : null,
+                    cid: from ? cid : null,
+                    isMultiCid: false,
+                    label: `/${molecule.molNo}/${from ? range : `${spec.chain_id}/${spec.res_no}`}`,
+                })
+            );
+        },
+    };
+};
+
+/**
+ * Add the residue to the selection by itself, leaving out those in between: for residues picked one
+ * by one. Only with a selection on the same molecule (a selection is of one molecule). The
+ * selection is then in pieces, as an expanded one is.
+ */
+const addToSelectionItem = (target: ResidueTarget, state: RootState): RadialItem | null => {
+    const { molecule, spec } = target;
+    const current = state.generalStates.residueSelection;
+    if (!current.molecule || current.molecule.molNo !== molecule.molNo) return null;
+    const pieces = [...selectionCids(current), `//${spec.chain_id}/${spec.res_no}`];
+    const joined = pieces.join("||");
+    return {
+        id: "selectAdd",
+        label: "Add",
+        hint: `Add ${spec.res_name} ${spec.res_no} to the selection, alone`,
+        icon: { svg: "MatSymAdd" },
+        run: async env => {
+            await molecule.drawResidueSelection(joined);
+            env.dispatch(setResidueSelection({ ...current, cid: pieces, isMultiCid: true, label: joined }));
+        },
+    };
+};
+
+/** Colour the residue by itself, no selection made: a colour rule for it (the colour rules card). */
+const colourItem = (target: ResidueTarget): RadialItem => {
+    const { molecule, spec } = target;
+    return {
+        id: "colour",
+        label: "Colour…",
+        hint: `Colour ${spec.res_name} ${spec.res_no}`,
+        icon: { svg: "MatSymColors" },
+        keepOpen: true,
+        run: env => env.openPanel(<MoorhenModifyColourRulesCard molecule={molecule} cids={[`//${spec.chain_id}/${spec.res_no}`]} />),
+    };
+};
+
+/**
+ * A residue clicked on a ribbon or a surface: what makes sense there - choosing it, colouring it,
+ * and on a ribbon showing its side chain (sideChains.ts). Fitting and building are for the model
+ * drawn as bonds (the user, 2026-12-15: "refinement tools makes little sense on most
+ * representation that are not bonds"), so a residue clicked there gets the full wheel.
+ *
+ * Few items: the small wheel, choosing on the left, the look on the right, as the full wheel's
+ * centre has them below the hub (Select, Add left of it, Colour right).
+ */
+const drawnResidueModel = (target: ResidueTarget, state: RootState): RadialMenuModel => {
+    const { molecule, spec, residueClass } = target;
+    const look: RadialItem[] = [colourItem(target)];
+    // A side chain to show: an amino acid with more than its backbone
+    if (target.drawnAs === "ribbon" && residueClass === "protein" && spec.res_name !== "GLY") {
+        look.push(
+            sideChainsItem(
+                molecule,
+                sideChainsCid([{ chain: spec.chain_id, from: spec.res_no, to: spec.res_no }]),
+                `${spec.res_name} ${spec.res_no}`,
+                false
+            )
+        );
+    }
+    const groups: RadialGroup[] = [
+        {
+            direction: "left",
+            label: "Selection",
+            items: [selectItem(target, state), addToSelectionItem(target, state)].filter(item => item !== null),
+        },
+        { direction: "right", label: "Look", items: look },
+    ];
+    return {
+        title: `${spec.res_name} ${spec.res_no}`,
+        subtitle: `${spec.chain_id} · ${CLASS_NAMES[residueClass]} · ${target.drawnAs}`,
+        groups,
+    };
+};
+
 export const residueModel = (target: ResidueTarget, state: RootState): RadialMenuModel => {
+    if (target.drawnAs !== "model") return drawnResidueModel(target, state);
     const { molecule, spec, residueClass } = target;
     const hasMap = Boolean(state.generalStates.activeMap);
     const workerCommand = molecule.moorhenInstance.workerCommand;
@@ -558,5 +676,7 @@ export const residueModel = (target: ResidueTarget, state: RootState): RadialMen
         title: `${spec.res_name} ${spec.res_no}`,
         subtitle: `${spec.chain_id}${altConf} · ${CLASS_NAMES[residueClass]}`,
         groups: groups.filter(group => group.items.length > 0),
+        // Select straight down; Colour always on its right; Add, there only with a selection, on its left
+        centre: [selectItem(target, state), colourItem(target), addToSelectionItem(target, state)].filter(item => item !== null),
     };
 };

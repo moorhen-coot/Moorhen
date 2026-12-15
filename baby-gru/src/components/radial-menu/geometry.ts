@@ -46,8 +46,10 @@ export const WHEEL = {
     fanItemArc: 66,
     fanCodeArc: 44,
     fanSwatchArc: 36,
-    /** Diameter of a warning's sign in the open centre (centreSignRadius). */
-    warningSign: 30,
+    /** Diameter of a round button in the open centre: Select, a warning's sign (centreButtonRadius). */
+    centreButton: 40,
+    /** Room each side of one, to the hub and to the ring. */
+    centreGap: 7,
     /** How far past the outermost ring still counts as on it, so a flick need not be exact. */
     overshoot: 26,
     /** How far the pointer must travel from the press for a release to choose something. */
@@ -64,7 +66,8 @@ const toRadians = (degrees: number): number => (degrees * Math.PI) / 180;
 /**
  * The radii of one wheel. A wheel with many items is the full one (WHEEL as it stands), open
  * between the hub and the ring. A small one has its ring right round the hub, pushed out only as
- * far as it takes for each item to be wide enough, and the hub grows to meet it.
+ * far as it takes for each item to be wide enough, and the hub grows to meet it - unless it has
+ * buttons in its centre (a residue's Select): then the ring keeps just the room for them.
  */
 export type Rings = {
     hub: number;
@@ -84,19 +87,21 @@ export const FULL_RINGS: Rings = {
     maxItemAngle: WHEEL.maxItemAngle,
 };
 
-/** The radii for a wheel of these groups. */
-export const ringsFor = (groups: RadialGroup[]): Rings => {
+/** The radii for a wheel of these groups; `openCentre` for one with buttons in its centre. */
+export const ringsFor = (groups: RadialGroup[], openCentre = false): Rings => {
     const present = groups.filter(group => group.items.length > 0);
     const count = present.reduce((total, group) => total + group.items.length, 0);
     if (count > WHEEL.compactMax) return FULL_RINGS;
     const depth = WHEEL.outerOut - WHEEL.outerIn;
     const itemAngle = Math.min(WHEEL.compactMaxItemAngle, (360 - present.length * WHEEL.groupGap) / Math.max(1, count));
-    // The ring as near the hub as it goes, further out when its wedges would be too narrow there
-    const middle = Math.max(WHEEL.compactIn + depth / 2, WHEEL.compactItemArc / toRadians(itemAngle));
+    // The ring as near the hub as it goes - past the centre's buttons, if any - further out when
+    // its wedges would be too narrow there
+    const nearest = openCentre ? WHEEL.hub + WHEEL.centreButton + 2 * WHEEL.centreGap : WHEEL.compactIn;
+    const middle = Math.max(nearest + depth / 2, WHEEL.compactItemArc / toRadians(itemAngle));
     const outerIn = middle - depth / 2;
     const outerOut = middle + depth / 2;
     return {
-        hub: outerIn - (WHEEL.compactIn - WHEEL.hub),
+        hub: openCentre ? WHEEL.hub : outerIn - (WHEEL.compactIn - WHEEL.hub),
         outerIn,
         outerOut,
         fanIn: outerOut + (WHEEL.fanIn - WHEEL.outerOut),
@@ -106,11 +111,12 @@ export const ringsFor = (groups: RadialGroup[]): Rings => {
 };
 
 /**
- * How far from the centre the warnings' signs go: halfway across the open space between the hub
- * and the ring, near where the pointer starts. Null on a wheel with no room there (a small one).
+ * How far from the centre the buttons in the open centre go (Select straight down, the warnings'
+ * signs straight up): halfway between the hub and the ring, near where the pointer starts. Null
+ * on a wheel with no room there (a small one without them).
  */
-export const centreSignRadius = (rings: Rings): number | null =>
-    rings.outerIn - rings.hub >= WHEEL.warningSign + 2 * WHEEL.gap ? (rings.hub + rings.outerIn) / 2 : null;
+export const centreButtonRadius = (rings: Rings): number | null =>
+    rings.outerIn - rings.hub >= WHEEL.centreButton + 2 * WHEEL.centreGap ? (rings.hub + rings.outerIn) / 2 : null;
 
 export type Ring = "outer" | "fan";
 
@@ -137,6 +143,24 @@ export const polar = (angle: number, radius: number): { x: number; y: number } =
     x: radius * Math.sin(toRadians(angle)),
     y: -radius * Math.cos(toRadians(angle)),
 });
+
+/**
+ * Where a row of the centre's round buttons goes: on the circle of `radius` (centreButtonRadius),
+ * each a button and a gap round from the next, so that a row clears the hub and the ring as one
+ * button does. `axis` is the row's direction, degrees clockwise from straight up. From the
+ * "middle", the row is centred on it (the warnings' signs); from the "axis", the first is on it and
+ * the others go either side of it in turn, anticlockwise first - the right, below the hub - so a
+ * button keeps its place whether those after it are there or not (Select, Colour, then Add).
+ */
+export const centreRow = (count: number, radius: number, axis: number, from: "middle" | "axis"): { x: number; y: number }[] => {
+    const step = (2 * Math.asin(Math.min(1, (WHEEL.centreButton + WHEEL.gap) / (2 * radius))) * 180) / Math.PI;
+    return Array.from({ length: count }, (_, index) =>
+        polar(
+            from === "middle" ? axis + (index - (count - 1) / 2) * step : axis - Math.ceil(index / 2) * step * (index % 2 === 1 ? 1 : -1),
+            radius
+        )
+    );
+};
 
 /** The middle of a wedge, where its icon and label go. */
 export const wedgeCentre = (wedge: Pick<Wedge, "start" | "end" | "r0" | "r1">): { x: number; y: number } =>

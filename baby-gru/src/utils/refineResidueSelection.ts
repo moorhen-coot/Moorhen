@@ -1,6 +1,6 @@
 import type { ResidueSelection } from "../store/generalStatesSlice";
 import { moorhen } from "../types/moorhen";
-import { cidToSpec } from "./utils";
+import { selectionCid } from "./residueSelectionCids";
 
 /**
  * Refine the residues in a selection made with the selection tools.
@@ -26,16 +26,8 @@ export const refineResidueSelection = async (
         return;
     }
 
-    let cid: string;
-    if (Array.isArray(residueSelection.cid)) {
-        cid = residueSelection.cid.join("||");
-    } else if (residueSelection.cid) {
-        cid = residueSelection.cid;
-    } else if (residueSelection.first) {
-        // A single clicked residue
-        const resSpec = cidToSpec(residueSelection.first);
-        cid = `//${resSpec.chain_id}/${resSpec.res_no}`;
-    } else {
+    const cid = selectionCid(residueSelection);
+    if (!cid) {
         return;
     }
 

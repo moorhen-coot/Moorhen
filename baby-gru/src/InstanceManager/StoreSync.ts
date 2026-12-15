@@ -1,15 +1,15 @@
 import { createSelector } from "@reduxjs/toolkit";
 import type { RootState } from "@/store/MoorhenReduxStore";
-import type { MoorhenMolecule } from "@/utils/MoorhenMolecule";
-import type { MoleculeRecord } from "@/store/moleculesSlice";
-import { setHoveredAtom } from "@/store/hoveringStatesSlice";
-import { enqueueSnackbar } from "@/store/snackbarSlice";
-import { removeVectorsByTag } from "@/store/vectorsSlice";
 import { setRequestDrawScene } from "@/store/glRefSlice";
 import { setBusy } from "@/store/globalUISlice";
+import { setHoveredAtom } from "@/store/hoveringStatesSlice";
+import type { MoleculeRecord } from "@/store/moleculesSlice";
+import { enqueueSnackbar } from "@/store/snackbarSlice";
+import { removeVectorsByTag } from "@/store/vectorsSlice";
+import type { MoorhenMolecule } from "@/utils/MoorhenMolecule";
+import { M2T_SURFACE_REPRESENTATIONS } from "@/utils/enums";
 import { SOURCE_LIGAND_CONTACTS, TAG_MOLECULE, TAG_PARTNER, TAG_SOURCE, matchesTags } from "@/utils/tags";
 import type { MoorhenInstance } from "./MoorhenInstance";
-import { M2T_SURFACE_REPRESENTATIONS } from "@/utils/enums";
 
 /**
  * A store value kept in sync with something outside the store (usually Coot): `apply` runs every time
@@ -63,7 +63,11 @@ const restoringSession = new WeakSet<MoorhenInstance>();
  * into its poses, a file that failed to load): they would warn about what their replacements warn
  * about, or about nothing the user sees.
  */
-const warnAboutMissingDictionaries = (instance: MoorhenInstance, records: Record<string, MoleculeRecord>, moleculeList: MoorhenMolecule[]) => {
+const warnAboutMissingDictionaries = (
+    instance: MoorhenInstance,
+    records: Record<string, MoleculeRecord>,
+    moleculeList: MoorhenMolecule[]
+) => {
     if (restoringSession.has(instance)) return;
     let warned = warnedMissingDictionaries.get(instance);
     if (!warned) {
@@ -205,6 +209,17 @@ const STORE_SYNCS: StoreSync<unknown>[] = [
             const hovered = instance.store.getState().hoveringStates.hoveredAtom.molecule;
             if (hovered && !moleculeList.includes(hovered)) {
                 instance.store.dispatch(setHoveredAtom({ molecule: null, cid: null, atomInfo: null }));
+            }
+        },
+    }),
+    // However the residue selection is cleared or moved to another molecule (the selection's wheel,
+    // an edit that ends it, a delete, a script), its drawing goes from every molecule it is not on
+    sync({
+        name: "the residue selection is drawn only on its molecule",
+        selector: state => state.generalStates.residueSelection.molecule,
+        apply: (instance, selected) => {
+            for (const molecule of instance.getMoleculeList()) {
+                if (molecule.molNo !== selected?.molNo) molecule.clearBuffersOfStyle("residueSelection");
             }
         },
     }),

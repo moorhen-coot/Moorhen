@@ -211,7 +211,6 @@ export {
     setShownControl,
     lockControls,
     unlockControls,
-    closeResidueSelectionTools,
     pauseClickAwayListener,
     resumeClickAwayListener,
 }  from "./globalUISlice";
@@ -307,7 +306,6 @@ export {
     setCidResidueSelection,
     setIsRotatingAtoms,
     setIsChangingRotamers,
-    setShowResidueSelection,
     toggleCootCommandExit,
     toggleCootCommandStart,
     setIsAnimatingTrajectory,

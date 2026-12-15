@@ -1,11 +1,11 @@
-import { useSelector, useStore } from "react-redux";
+import { useSelector } from "react-redux";
 import { memo, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { ResidueRangeSelector } from "@/components/inputs/ResidueRange";
-import { RootState } from "@/store/MoorhenReduxStore";
 import { useCommandCentre } from "../../../InstanceManager";
+import { usePersistentState } from "../../../store/menusSlice";
 import { moorhen } from "../../../types/moorhen";
 import { ColourRule, ColourRulePropertyType, ColourRuleSelectionType } from "../../../utils/MoorhenColourRule";
-import { cidToSpec, getMultiColourRuleArgs, hexToRGBA, rgbaToHex } from "../../../utils/utils";
+import { getMultiColourRuleArgs, hexToRGBA, rgbaToHex } from "../../../utils/utils";
 import { MoorhenButton, MoorhenColourPicker, MoorhenSelect, MoorhenToggle } from "../../inputs";
 import { MoorhenCidInputForm } from "../../inputs/Cid/MoorhenCidInputForm";
 import { MoorhenChainSelect } from "../../inputs/Selector/MoorhenChainSelect";
@@ -74,16 +74,21 @@ const itemReducer = (oldList: ColourRule[], change: colourRuleChange) => {
 
 const initialRuleState: ColourRule[] = [];
 
-export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Molecule; residueSelection?: boolean }) => {
+/**
+ * The colour rules of a molecule, and a new one to add. With `cids` (the right-click wheel: a
+ * selection's pieces, one residue) the new rule colours those, and neither its type nor a cid is
+ * asked for.
+ */
+export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Molecule; cids?: string[] }) => {
     const cidFormRef = useRef<HTMLInputElement>(null);
     const commandCentre = useCommandCentre();
 
-    const [ruleType, setRuleType] = useState<ColourRuleSelectionType | "property">(props.residueSelection ? "cid" : "molecule");
+    const [ruleType, setRuleType] = useState<ColourRuleSelectionType | "property">(props.cids ? "cid" : "molecule");
     const [colourProperty, setColourProperty] = useState<ColourRulePropertyType>("b-factor");
-    const [selectedColour, setSelectedColour] = useState<string>("#808080");
+    // Blue to start with, then whatever was picked last, in this card on any molecule
+    const [selectedColour, setSelectedColour] = usePersistentState<string>("colour-rules-card", "colour", "#2196f3");
     const [selectedChain, setSelectedChain] = useState<string>(props.molecule.sequences[0]?.chain || "");
     const [residuesSelectionRange, setResidueSelectionRange] = useState<[number, number]>(null);
-    const store = useStore<RootState>();
 
     const [cid, setCid] = useState<string>(null);
     const [ruleList, setRuleList] = useReducer(itemReducer, initialRuleState, () => {
@@ -176,10 +181,11 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
                     cidLabel = cid;
                     break;
                 case "residue-range":
-                    let range = ( residuesSelectionRange[0] < residuesSelectionRange[1] ? residuesSelectionRange : [residuesSelectionRange[1], residuesSelectionRange[0]]);
-                    cidLabel = range
-                        ? `//${selectedChain}/${range[0]}-${range[1]}`
-                        : null;
+                    let range =
+                        residuesSelectionRange[0] < residuesSelectionRange[1]
+                            ? residuesSelectionRange
+                            : [residuesSelectionRange[1], residuesSelectionRange[0]];
+                    cidLabel = range ? `//${selectedChain}/${range[0]}-${range[1]}` : null;
                     break;
                 default:
                     console.log("Unrecognised colour rule type...");
@@ -221,36 +227,11 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
         }
     };
 
-    const createColorRuleResidueSelection = async () => {
-        const residueSelection = store.getState().generalStates.residueSelection;
-        console.log("residueSelection", residueSelection);
-        const newColourRules: moorhen.ColourRule[] = [];
-
-        if (residueSelection.isMultiCid && Array.isArray(residueSelection.cid)) {
-            residueSelection.cid.forEach(cid => {
-                const newColourRule = new ColourRule("cid", cid, selectedColour, residueSelection.molecule.commandCentre, false);
-                newColourRule.setParentMolecule(residueSelection.molecule);
-                newColourRules.push(newColourRule);
-            });
-        } else if (residueSelection.molecule && residueSelection.cid) {
-            const newColourRule = new ColourRule(
-                "cid",
-                residueSelection.cid as string,
-                selectedColour,
-                residueSelection.molecule.commandCentre,
-                false
-            );
-            newColourRule.setParentMolecule(residueSelection.molecule);
-            newColourRules.push(newColourRule);
-        } else if (residueSelection.molecule && residueSelection.first) {
-            const startResSpec = cidToSpec(residueSelection.first);
-            const cid = `/${startResSpec.mol_no}/${startResSpec.chain_id}/${startResSpec.res_no}-${startResSpec.res_no}`;
-            const newColourRule = new ColourRule("cid", cid as string, selectedColour, residueSelection.molecule.commandCentre, false);
-            newColourRule.setParentMolecule(residueSelection.molecule);
-            newColourRules.push(newColourRule);
-        }
-
-        newColourRules.forEach((newColourRule, idx) => {
+    // A rule for each residue given (a selection's pieces, one residue): no rule type or cid asked for
+    const createRulesForCids = () => {
+        props.cids.forEach(cid => {
+            const newColourRule = new ColourRule("cid", cid, selectedColour, commandCentre.current, false);
+            newColourRule.setParentMolecule(props.molecule);
             setRuleList({ action: "Add", item: newColourRule });
         });
     };
@@ -293,11 +274,15 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
         />
     ));
     return (
-        <MoorhenStack direction="vertical" gap={2} style={{  width: "450px" }}>
+        <MoorhenStack direction="vertical" gap={2} style={{ width: "450px" }}>
             <MoorhenStack direction="horizontal" style={{ margin: 0, padding: 0 }}>
                 <MoorhenStack>
-                    {!props.residueSelection && (
-                        <MoorhenSelect label={"Rule Type"} defaultValue={ruleType} onChange={val => setRuleType(val.target.value as ColourRuleSelectionType | "property")}>
+                    {!props.cids && (
+                        <MoorhenSelect
+                            label={"Rule Type"}
+                            defaultValue={ruleType}
+                            onChange={val => setRuleType(val.target.value as ColourRuleSelectionType | "property")}
+                        >
                             <option value={"molecule"} key={"molecule"}>
                                 By molecule
                             </option>
@@ -324,7 +309,7 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
                             selectedCoordMolNo={props.molecule.molNo}
                         />
                     )}
-                    {ruleType === "cid" && !props.residueSelection && (
+                    {ruleType === "cid" && !props.cids && (
                         <MoorhenCidInputForm
                             allowUseCurrentSelection={true}
                             margin={"0px"}
@@ -334,7 +319,11 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
                         />
                     )}
                     {ruleType === "property" && (
-                        <MoorhenSelect label={"Property"} defaultValue={"b-factor"} onChange={val => setColourProperty(val.target.value as ColourRulePropertyType)}>
+                        <MoorhenSelect
+                            label={"Property"}
+                            defaultValue={"b-factor"}
+                            onChange={val => setColourProperty(val.target.value as ColourRulePropertyType)}
+                        >
                             <option value={"mol-symm"} key={"mol-symm"}>
                                 Mol. Symmetry
                             </option>
@@ -353,11 +342,11 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
                             <option value={"af2-plddt"} key={"af2-plddt"}>
                                 AF2 PLDDT
                             </option>
-                        {props.molecule.numberOfModels > 1 && (
-                          <option value={"RMSF"} key={"RMSF"}>
-                                RMSF
-                            </option>
-                        )}
+                            {props.molecule.numberOfModels > 1 && (
+                                <option value={"RMSF"} key={"RMSF"}>
+                                    RMSF
+                                </option>
+                            )}
                         </MoorhenSelect>
                     )}
                 </MoorhenStack>
@@ -384,7 +373,7 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
                         </div> */}
                         <MoorhenColourPicker
                             colour={hexToRGBA(selectedColour)}
-                            setColour={(c) => setSelectedColour(rgbaToHex(c[0], c[1], c[2], c[3]))}
+                            setColour={c => setSelectedColour(rgbaToHex(c[0], c[1], c[2], c[3]))}
                             useAlpha={true}
                             hexFormat
                             label="Select colour"
@@ -394,19 +383,15 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
                 )}
             </MoorhenStack>
             {ruleType === "residue-range" && (
-                    <ResidueRangeSelector
-                        molecule={props.molecule}
-                        selectedChain={selectedChain}
-                        sequenceResidueRange={residuesSelectionRange}
-                        setSequenceResidueRange={setResidueSelectionRange}
-                    />
-
+                <ResidueRangeSelector
+                    molecule={props.molecule}
+                    selectedChain={selectedChain}
+                    sequenceResidueRange={residuesSelectionRange}
+                    setSequenceResidueRange={setResidueSelectionRange}
+                />
             )}
 
-            <MoorhenButton
-                onClick={props.residueSelection ? createColorRuleResidueSelection : createRule}
-                style={{ margin: "0px", width: "100%" }}
-            >
+            <MoorhenButton onClick={props.cids ? createRulesForCids : createRule} style={{ margin: "0px", width: "100%" }}>
                 Add rule
             </MoorhenButton>
             <hr style={{ width: "100%" }}></hr>

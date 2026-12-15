@@ -15,6 +15,7 @@ export interface HoverHolder {
     setState(state: { hoveridx: number; hover_point: number; hoverIndices: number[] }, callback?: () => void): void;
     drawScene(): void;
     hoverDebounceTimeout: ReturnType<typeof setTimeout> | null;
+    hoveredAt: [number, number] | null;
 }
 
 /**
@@ -25,6 +26,9 @@ export function clearRendererHover(gl: HoverHolder): boolean {
         clearTimeout(gl.hoverDebounceTimeout);
         gl.hoverDebounceTimeout = null;
     }
+    // Nothing is being reported any more, so the store's hovered atom is no longer the hover's
+    // verdict anywhere.
+    gl.hoveredAt = null;
     const wasHovering = gl.state.hoveridx > -1
         || gl.state.hover_point > -1
         || (gl.state.hoverIndices?.length ?? 0) > 0;

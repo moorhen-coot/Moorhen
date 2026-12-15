@@ -1,4 +1,4 @@
-import { createSlice, PayloadAction } from "@reduxjs/toolkit";
+import { PayloadAction, createSlice } from "@reduxjs/toolkit";
 import { MoorhenMap } from "../utils/MoorhenMap";
 import { MoorhenMolecule } from "../utils/MoorhenMolecule";
 
@@ -50,7 +50,6 @@ const initialState: {
     newCootCommandStart: boolean;
     useRamaRefinementRestraints: boolean;
     useTorsionRefinementRestraints: false;
-    showResidueSelection: boolean;
     defaultExpandDisplayCards: boolean;
     transparentModalsOnMouseOut: boolean;
     showHoverInfo: boolean;
@@ -85,7 +84,6 @@ const initialState: {
         isMultiCid: false,
         label: null,
     } as ResidueSelection,
-    showResidueSelection: false,
     defaultExpandDisplayCards: null,
     transparentModalsOnMouseOut: null,
     isShowingTomograms: false,
@@ -126,10 +124,6 @@ const generalStatesSlice = createSlice({
         },
         setIsAnimatingTrajectory: (state, action: PayloadAction<boolean>) => {
             state.isAnimatingTrajectory = action.payload;
-        },
-        // API generalOptions
-        setShowResidueSelection: (state, action: PayloadAction<boolean>) => {
-            state.showResidueSelection = action.payload;
         },
         toggleCootCommandStart: state => {
             state.newCootCommandStart = !state.newCootCommandStart;
@@ -235,7 +229,7 @@ const generalStatesSlice = createSlice({
             state.edit2DPoints = action.payload;
         },
         setResidueSelection: (state, action: PayloadAction<ResidueSelection>) => {
-            state.residueSelection = action.payload as unknown as typeof state.residueSelection; 
+            state.residueSelection = action.payload as unknown as typeof state.residueSelection;
         },
         setMoleculeResidueSelection: (state, action: PayloadAction<MoorhenMolecule>) => {
             state.residueSelection.molecule = action.payload as unknown as typeof state.residueSelection.molecule;
@@ -297,7 +291,6 @@ export const {
     setCidResidueSelection,
     setIsRotatingAtoms,
     setIsChangingRotamers,
-    setShowResidueSelection,
     toggleCootCommandExit,
     toggleCootCommandStart,
     setIsAnimatingTrajectory,

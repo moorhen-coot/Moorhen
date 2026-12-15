@@ -3,8 +3,9 @@
  *
  * From the centre out: a hub naming what was clicked, open space, every action that applies to
  * the target grouped by direction, and - beyond the item the pointer is on - a fan of that
- * item's variants. What is wrong with the target is said above the wheel, with a sign for each
- * in the open space, toward its words (warnings.ts). A target with few actions gets a small wheel: the actions right round the hub
+ * item's variants. In the open space, two kinds of round button: below, from straight down, what
+ * is done to the target itself (a residue's Select, Colour, Add, `RadialMenuModel.centre`); straight
+ * up, a sign for each thing wrong with it, whose words are above the wheel (warnings.ts). A target with few actions gets a small wheel: the actions right round the hub
  * (ringsFor in geometry.ts).
  *
  * Refine and Drag atoms can be clicked themselves: they run the variant used last (lastVariants.ts).
@@ -30,7 +31,8 @@ import { resolveTarget } from "./context";
 import {
     FULL_RINGS,
     WHEEL,
-    centreSignRadius,
+    centreButtonRadius,
+    centreRow,
     fanReach,
     layoutFan,
     layoutOuter,
@@ -104,6 +106,8 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
     const [panel, setPanel] = useState<React.JSX.Element | null>(null);
     /** The warning whose words or sign the pointer is on: both are lit. */
     const [litWarning, setLitWarning] = useState<string | null>(null);
+    /** The centre's button the pointer is on, by id. */
+    const [centreLit, setCentreLit] = useState<string | null>(null);
 
     const backdropRef = useRef<HTMLDivElement>(null);
     const lastRequest = useRef<{ x: number; y: number; at: number } | null>(null);
@@ -118,6 +122,7 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
         setFanParentId(null);
         setPanel(null);
         setLitWarning(null);
+        setCentreLit(null);
     }, []);
 
     /* ---------------------------------------------------------------- opening */
@@ -132,9 +137,10 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
             if (last && now - last.at < 400 && last.x === detail.clientX && last.y === detail.clientY) return;
             lastRequest.current = { x: detail.clientX, y: detail.clientY, at: now };
 
-            // Something else already has the pointer: an edit in progress, a selection being made
-            const { isRotatingAtoms, isChangingRotamers, isDraggingAtoms, residueSelection } = store.getState().generalStates;
-            if (isRotatingAtoms || isChangingRotamers || isDraggingAtoms || residueSelection.molecule) return;
+            // Something else already has the pointer: an edit in progress. (A selection does not:
+            // the wheel's Select carries it on.)
+            const { isRotatingAtoms, isChangingRotamers, isDraggingAtoms } = store.getState().generalStates;
+            if (isRotatingAtoms || isChangingRotamers || isDraggingAtoms) return;
 
             // A viewer that cannot edit gets the scene's wheel whatever was clicked: nothing to look for
             const target = viewOnly ? ({ kind: "scene" } as const) : await resolveTarget(detail, store);
@@ -151,6 +157,7 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
             setFanParentId(null);
             setPanel(null);
             setLitWarning(null);
+            setCentreLit(null);
             setCentre(null);
             setMenu({ model, warnings: [], pressX: detail.clientX, pressY: detail.clientY, held: (detail.buttons & 2) !== 0 });
         };
@@ -163,7 +170,7 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
     const layout = useMemo(() => {
         if (!menu) return null;
         const { model } = menu;
-        const rings = ringsFor(model.groups);
+        const rings = ringsFor(model.groups, (model.centre?.length ?? 0) > 0);
         const outer = layoutOuter(model.groups, rings);
         const fanParent = outer.find(wedge => wedge.item.id === fanParentId && wedge.item.children) ?? null;
         const fan = fanParent ? layoutFan(fanParent, rings) : [];
@@ -353,11 +360,12 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
     // it when the wheel is too near the top of the view for them
     const warningClearance = (fanEdge: number) => Math.max(fanEdge + 10, rings.outerOut + 54);
     const warningsBelow = centre !== null && centre.y - warningClearance(layout.reachUp) - menu.warnings.length * WARNING_HEIGHT < 8;
-    // What a warning's words and its sign both do with the pointer
-    const warningEvents = (warning: RadialWarning) => ({
-        onMouseEnter: () => setLitWarning(warning.id),
-        onMouseLeave: () => setLitWarning(null),
-        // The pointer on a warning is on nothing of the wheel's
+    // What a real button - not a place on the wheel - does with the pointer: a warning's words or
+    // sign, the centre's button
+    const buttonEvents = (item: Pick<RadialItem, "id" | "label" | "run">, lit: (on: boolean) => void) => ({
+        onMouseEnter: () => lit(true),
+        onMouseLeave: () => lit(false),
+        // The pointer on one is on nothing of the wheel's
         onMouseMove: (event: React.MouseEvent) => {
             event.stopPropagation();
             setHover(null);
@@ -366,9 +374,10 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
         // A click, or the button that opened the wheel let go here
         onMouseUp: (event: React.MouseEvent) => {
             event.stopPropagation();
-            if (event.button === 0 || event.button === 2) choose(warning);
+            if (event.button === 0 || event.button === 2) choose(item);
         },
     });
+    const warningEvents = (warning: RadialWarning) => buttonEvents(warning, on => setLitWarning(on ? warning.id : null));
     const warnings =
         menu.warnings.length > 0 ? (
             <div
@@ -397,11 +406,13 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
                 ))}
             </div>
         ) : null;
-    // A sign for each in the open centre, near where the pointer starts and on the side its words
-    // are on: there is no room there for the words themselves. None on a wheel with no open centre.
-    const signRadius = centreSignRadius(rings);
+    // In the open centre, near where the pointer starts: a sign for each warning straight up, as
+    // there is no room there for the words; the centre's buttons from straight down. None on a
+    // wheel with no open centre.
+    const buttonRadius = centreButtonRadius(rings);
+    const signPlaces = buttonRadius === null ? [] : centreRow(menu.warnings.length, buttonRadius, 0, "middle");
     const warningSigns =
-        signRadius === null
+        buttonRadius === null
             ? null
             : menu.warnings.map((warning, index) => (
                   <button
@@ -410,16 +421,31 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
                       aria-label={warning.label}
                       className={`moorhen__radial-warning-sign ${litWarning === warning.id ? "lit" : ""}`}
                       style={{
-                          left: (index - (menu.warnings.length - 1) / 2) * (WHEEL.warningSign + WHEEL.gap),
-                          top: warningsBelow ? signRadius : -signRadius,
-                          width: WHEEL.warningSign,
-                          height: WHEEL.warningSign,
+                          left: signPlaces[index].x,
+                          top: signPlaces[index].y,
+                          width: WHEEL.centreButton,
+                          height: WHEEL.centreButton,
                       }}
                       {...warningEvents(warning)}
                   >
                       <MoorhenIcon moorhenSVG="MatSymWarning" className="moorhen__radial-warning-icon" />
                   </button>
               ));
+    const centreItems = buttonRadius === null ? [] : (model.centre ?? []);
+    const centrePlaces = buttonRadius === null ? [] : centreRow(centreItems.length, buttonRadius, 180, "axis");
+    const centreButtons = centreItems.map((item, index) => (
+        <button
+            key={item.id}
+            type="button"
+            aria-label={item.label}
+            className={`moorhen__radial-centre-button ${centreLit === item.id ? "lit" : ""}`}
+            style={{ left: centrePlaces[index].x, top: centrePlaces[index].y, width: WHEEL.centreButton, height: WHEEL.centreButton }}
+            {...buttonEvents(item, on => setCentreLit(current => (on ? item.id : current === item.id ? null : current)))}
+        >
+            <Icon icon={item.icon} urlPrefix={urlPrefix} />
+        </button>
+    ));
+    const litCentre = centreItems.find(item => item.id === centreLit) ?? null;
 
     const isHovered = (wedge: Wedge): boolean => hover?.ring === wedge.ring && hover.id === wedge.item.id;
     const hovered = [...outer, ...fan].find(isHovered) ?? null;
@@ -512,11 +538,13 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
         ? hoveredRepeat
             ? [`${hovered.item.label}: ${hoveredRepeat.label}`, shortcutOf(hoveredRepeat)].filter(Boolean).join("  ")
             : [hovered.item.hint ?? hovered.item.label, shortcutOf(hovered.item)].filter(Boolean).join("  ")
-        : "";
+        : litCentre
+          ? [litCentre.hint ?? litCentre.label, shortcutOf(litCentre)].filter(Boolean).join("  ")
+          : "";
     // The hint goes on the side of the wheel away from the pointer - below, or above when the
     // bottom half is being worked - which is also the side an open fan is not on
     const hoveredAngle = hovered ? ((((hovered.start + hovered.end) / 2) % 360) + 360) % 360 : 0;
-    const hintAbove = hovered && hoveredAngle > 90 && hoveredAngle < 270;
+    const hintAbove = hovered ? hoveredAngle > 90 && hoveredAngle < 270 : litCentre !== null;
     const hintOffset = rings.outerOut + 24;
 
     return (
@@ -556,6 +584,7 @@ export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefOb
                         <strong>{model.title}</strong>
                         {model.subtitle ? <span>{model.subtitle}</span> : null}
                     </div>
+                    {centreButtons}
                     {warningSigns}
                     {warnings}
                     {hint ? (

@@ -3,6 +3,7 @@ import type { MenuTarget, RadialMenuModel } from "../types";
 import { blobModel } from "./blobActions";
 import { residueModel } from "./residueActions";
 import { sceneModel, threeDObjectModel, vectorModel } from "./sceneActions";
+import { selectionModel } from "./selectionActions";
 
 /**
  * The wheel for a target. A viewer that cannot edit (`viewOnly`) gets the scene's wheel whatever
@@ -13,6 +14,8 @@ export const modelFor = (target: MenuTarget, state: RootState, viewOnly: boolean
     switch (target.kind) {
         case "residue":
             return residueModel(target, state);
+        case "selection":
+            return selectionModel(target, state);
         case "blob":
             return blobModel(target);
         case "vector":

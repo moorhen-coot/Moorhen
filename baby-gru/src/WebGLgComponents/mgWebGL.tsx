@@ -2619,6 +2619,12 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
 
     hoverDebounceTimeout: NodeJS.Timeout | null = null;
     /**
+     * Where the pointer was (client coordinates) when the hover last reported what it was over,
+     * or null when nothing is reported: hovering off, the pointer gone. A right click there can
+     * go by the store's hoveredAtom, the hover's verdict (RightClickDetail.hoverIsHere).
+     */
+    hoveredAt: [number, number] | null = null;
+    /**
      * The label a buffer claimed the pointer with, while a drag on it is in progress.
      *
      * Opaque here. The renderer's only interest is that while this is set, the pointer belongs

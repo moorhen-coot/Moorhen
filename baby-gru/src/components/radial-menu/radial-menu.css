@@ -299,7 +299,7 @@
     color: var(--moorhen-warning);
 }
 
-/* The same warnings as signs in the open centre (geometry.ts centreSignRadius), lit with their words */
+/* The same warnings as signs in the open centre (geometry.ts centreButtonRadius), lit with their words */
 .moorhen__radial-warning-sign {
     position: absolute;
     transform: translate(-50%, -50%);
@@ -319,6 +319,42 @@
 .moorhen__radial-warning-sign:hover,
 .moorhen__radial-warning-sign.lit {
     background: color-mix(in srgb, var(--moorhen-warning) 60%, var(--moorhen-background));
+}
+
+.moorhen__radial-warning-sign .moorhen__radial-warning-icon {
+    width: 26px;
+    height: 26px;
+}
+
+/* What is done to the target itself, below the hub (a residue's Select, Add): lit like a wedge */
+.moorhen__radial-centre-button {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid var(--radial-edge);
+    background: var(--radial-face);
+    color: var(--radial-text);
+    cursor: pointer;
+    pointer-events: auto;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+    transition:
+        background 70ms linear,
+        color 70ms linear;
+}
+
+.moorhen__radial-centre-button.lit {
+    background: var(--radial-lit);
+    border-color: var(--radial-lit);
+    color: var(--radial-lit-text);
+}
+
+.moorhen__radial-centre-button .moorhen__radial-icon {
+    width: 26px;
+    height: 26px;
 }
 
 .moorhen__radial-panel {

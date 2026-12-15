@@ -49,7 +49,8 @@ const RESIDUE_CHECKS: ((target: ResidueTarget, state: RootState) => Promise<Radi
 
 /** The warnings for a target, in the order of the checks. A check that fails is reported and gives none. */
 export const warningsFor = async (target: MenuTarget, state: RootState): Promise<RadialWarning[]> => {
-    if (target.kind !== "residue") return [];
+    // Fixes to the model: for a residue clicked on the model, not on a ribbon or a surface
+    if (target.kind !== "residue" || target.drawnAs !== "model") return [];
     const found = await Promise.all(
         RESIDUE_CHECKS.map(check =>
             check(target, state).catch(err => {
