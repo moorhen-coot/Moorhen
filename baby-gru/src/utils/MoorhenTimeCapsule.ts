@@ -1292,8 +1292,9 @@ export class MoorhenTimeCapsule {
 
         // The maps' families, and which maps the wheel changes (map-links.md). After the active map, which sets
         // the wheel on itself: a session that says which maps scroll has the last word.
+        // A session with no maps has no mapData at all (protobuf leaves an empty repeated field out).
         const savedLinks = mapLinksFromSession(
-            sessionData.mapData,
+            sessionData.mapData ?? [],
             newMaps.map(map => map.uniqueId)
         );
         savedLinks.links.forEach(link => dispatch(linkMap(link)));
