@@ -259,6 +259,8 @@ export class MoorhenMolecule {
     unitCellRepresentation: moorhen.MoleculeRepresentation;
     environmentRepresentation: moorhen.MoleculeRepresentation;
     selectionRepresentation: moorhen.MoleculeRepresentation;
+    /** The residue selection drawn (drawResidueSelection), or null: Moorhen's own bonds outline it (hoverOutline.ts) */
+    residueSelectionCid: string | null = null;
     hasGlycans: boolean;
     hasDNA: boolean;
     restraints: { maxRadius: number; cid: string }[];
@@ -2290,6 +2292,7 @@ export class MoorhenMolecule {
             this.environmentRepresentation?.deleteBuffers();
         } else if (style === "residueSelection") {
             this.selectionRepresentation?.deleteBuffers();
+            this.markResidueSelection(null);
         } else if (style === "adaptativeBonds") {
             this.adaptativeBondsRepresentation?.deleteBuffers();
         } else if (style === "NEFRestraints") {
@@ -2507,9 +2510,25 @@ export class MoorhenMolecule {
      */
     async drawResidueSelection(selectionString: string): Promise<void> {
         if (typeof selectionString === "string") {
+            this.markResidueSelection(selectionString);
             this.selectionRepresentation.cid = selectionString;
             await this.selectionRepresentation.redraw();
         }
+    }
+
+    /**
+     * Record the residue selection (null: none) and mark it on the representations that outline it themselves
+     * (Moorhen's own bonds), asking for the scene to be drawn again if any did.
+     */
+    markResidueSelection(cid: string | null): void {
+        this.residueSelectionCid = cid;
+        const marked = (this.representations ?? []).map(representation => representation.markSelectedResidues?.(cid) ?? false);
+        if (marked.some(Boolean)) this.store.dispatch(setRequestDrawScene(true));
+    }
+
+    /** The residues (residueKeyOf) the residue selection is outlined on rather than drawn with balls: own bonds' */
+    residuesOutlinedBySelection(): Set<string> {
+        return new Set((this.representations ?? []).flatMap(representation => representation.residuesLitByOwnBonds?.() ?? []));
     }
 
     /**

@@ -1788,7 +1788,9 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                  self.gl.depthFunc(self.gl.LEQUAL);
                  self.gl.depthMask(false);
                  self.gl.disableVertexAttribArray(theShader.vertexColourAttribute);
-                 self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.9, 0.5, 0.0, 1.0)
+                 // Fainter where an outline marks the hovered part too (hoverOutline.ts)
+                 const fill = hoverOutlineSettings.enabled && hoverOutlineSettings.meshes ? hoverOutlineSettings.meshFill : 1.0
+                 self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.9, 0.5, 0.0, fill)
 
                  self.gl.bindBuffer(self.gl.ELEMENT_ARRAY_BUFFER, triangleVertexIndexBuffer[0]);
                  self.drawMaxElementsUInt(self.gl.TRIANGLES, triangleVertexIndexBuffer[0].numItems)

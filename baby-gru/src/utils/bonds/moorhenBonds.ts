@@ -12,6 +12,7 @@ import { type InstancedBondsMesh, buildBonds } from "./bondsBuilder"
 import { readBondsTopology, residueOwners } from "./bondsTopology"
 import type { libcootApi } from "../../types/libcoot"
 import { MOORHEN_MESH_RESIDUE_TAG_KIND } from "../enums"
+import { type MatchAtom, cidMatchesResidue, parseMultiCid } from "../ribbons/cidMatcher"
 
 export const bondsSettings = { enabled: true }
 
@@ -58,6 +59,10 @@ export type OwnBondsPickInfo = {
     pick_radius: number
     /** Each section's (residue's) CID: what the sequence viewer finds a residue by (HoverSection.tsx) */
     section_tags: string[]
+    /** Each section's (residue's) bounds, 6 a section: its drawn atoms' least x, y, z and greatest; for the outline's area */
+    section_bounds: Float32Array
+    /** The residues (sections) of the molecule's residue selection, outlined in its colour (hoverOutline.ts) */
+    selected_sections?: Int32Array | null
     /** As InstancedBondsMesh.instance_level_ranges: [level][geometry], 2 a residue */
     instance_level_ranges: Int32Array[][]
 }
@@ -93,12 +98,19 @@ export const drawOwnBonds = async (request: OwnBondsRequest): Promise<OwnBonds> 
     const pick_points: number[][] = []
     const pick_point_sections: number[] = []
     const pick_point_tags: string[] = []
+    const section_bounds = new Float32Array(6 * owners.length)
+    for (let s = 0; s < owners.length; s++) section_bounds.set([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity], 6 * s)
     const P = topology.atomPositions
     for (let atom = 0; atom < topology.atomCount; atom++) {
         if (!drawn[atom]) continue
         pick_points.push([P[3 * atom], P[3 * atom + 1], P[3 * atom + 2]])
-        pick_point_sections.push(atomOwners[atom])
-        pick_point_tags.push(owners[atomOwners[atom]])
+        const section = atomOwners[atom]
+        pick_point_sections.push(section)
+        pick_point_tags.push(owners[section])
+        for (let k = 0; k < 3; k++) {
+            section_bounds[6 * section + k] = Math.min(section_bounds[6 * section + k], P[3 * atom + k])
+            section_bounds[6 * section + 3 + k] = Math.max(section_bounds[6 * section + 3 + k], P[3 * atom + k])
+        }
     }
     return {
         ...mesh,
@@ -110,7 +122,30 @@ export const drawOwnBonds = async (request: OwnBondsRequest): Promise<OwnBonds> 
             pick_tag_kind: MOORHEN_MESH_RESIDUE_TAG_KIND,
             pick_radius: Math.max(BOND_PICK_RADIUS, bondWidth * Math.max(1, atomRadiusBondRatio)),
             section_tags: owners,
+            section_bounds,
             instance_level_ranges: mesh.instance_level_ranges,
         },
     }
+}
+
+/** A residue CID as the owners name them, "/1/A/23(ALA)" (".B" after it for an insertion code), read for the matcher */
+const ownerResidue = (cid: string): MatchAtom | null => {
+    const m = /^\/([^/]*)\/([^/]*)\/(-?\d+)\(([^)]*)\)(?:\.(.*))?$/.exec(cid)
+    return m ? { model: m[1], chain: m[2], seqNum: parseInt(m[3], 10), insCode: m[5] ?? "", resName: m[4], atomName: "", element: "", altLoc: "" } : null
+}
+
+/**
+ * Which of `owners` (residue CIDs, OwnBonds.owners) a residue selection's CID selects, by its residue part: the
+ * sections to outline as selected. Null for none, or for a CID the matcher cannot read.
+ */
+export const selectedSections = (owners: readonly string[], cid: string | null | undefined): Int32Array | null => {
+    if (!cid) return null
+    const parsed = parseMultiCid(cid)
+    if (!parsed) return null
+    const selected: number[] = []
+    owners.forEach((owner, section) => {
+        const residue = ownerResidue(owner)
+        if (residue && parsed.some(part => cidMatchesResidue(part, residue))) selected.push(section)
+    })
+    return selected.length ? Int32Array.from(selected) : null
 }

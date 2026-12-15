@@ -17,7 +17,9 @@
  * framebuffer and viewport are bound when it is called, once the visible image is complete (drawCore.ts), and
  * the GL state it changes is put back. WebGL 2 only.
  */
-import { instanceRunToLight } from "./instanceRuns";
+import { type PixelRect, type WorldBox, instanceRunToLight, screenRect, sectionsBox, selectedInstanceRuns, unionBox } from "./instanceRuns";
+import { highlightSiblings } from "./highlightGroup";
+import { ownerMaskForLevel, visibleHeight } from "../utils/pickLevel";
 
 /** What the outline looks like. Live: a change shows at the next redraw (window.moorhenHoverOutline). */
 export const hoverOutlineSettings = {
@@ -32,6 +34,37 @@ export const hoverOutlineSettings = {
     honourDepth: true,
     /** How much the residue itself is lightened towards white, 0-1 (ribbons and shapes lighten by 1) */
     lighten: 0.3,
+    /** Outline the hovered residue of ribbons and surfaces (meshes lit through their owners' weights) too */
+    meshes: true,
+    /** With an outline, how opaque the orange a ribbon's or surface's hovered residue is lit with, 0-1 (without, 1) */
+    meshFill: 0.5,
+    /** The residue selection's outline (drawResidueSelection), the same but in this colour: RGBA 0-1 */
+    selectionColour: [0.15, 0.68, 0.35, 1] as [number, number, number, number],
+    /** The selection's outline is thinner than the hover's, as it can cover much more: in CSS pixels */
+    selectionWidth: 2,
+    selectionSoftness: 5,
+    /**
+     * Zoomed out, both thin: in proportion once an ångström is fewer than `fullWidthAt` CSS pixels on screen, to
+     * no less than `thinnest` of their width. A fixed width would be wider than the sticks it goes round.
+     */
+    zoomThinning: true,
+    fullWidthAt: 40,
+    thinnest: 0.35,
+};
+
+/**
+ * An outline's width and softness in CSS pixels, for the hover's or the selection's, at a zoom (MGWebGL's) and in
+ * a view this many CSS pixels high. Shared by the WebGL and WebGPU outlines.
+ */
+export const outlineWidths = (kind: "hover" | "selection", zoom: number, viewHeight: number): { width: number; softness: number } => {
+    const s = hoverOutlineSettings;
+    const [width, softness] = kind === "selection" ? [s.selectionWidth, s.selectionSoftness] : [s.width, s.softness];
+    let factor = 1;
+    if (s.zoomThinning && zoom > 0 && viewHeight > 0 && s.fullWidthAt > 0) {
+        const pixelsPerAngstrom = viewHeight / visibleHeight(zoom);
+        factor = Math.min(1, Math.max(s.thinnest, pixelsPerAngstrom / s.fullWidthAt));
+    }
+    return { width: Math.max(0, width) * factor, softness: Math.max(0, softness) * factor };
 };
 
 if (typeof window !== "undefined") (window as unknown as { moorhenHoverOutline?: typeof hoverOutlineSettings }).moorhenHoverOutline = hoverOutlineSettings;
@@ -68,6 +101,60 @@ void main(void) {
     // What the slab cuts away is not outlined either
     if (dot(eyePos, clipPlane0) < 0.0 || dot(eyePos, clipPlane1) < 0.0) discard;
     fragColor = vec4(1.0);
+}`;
+
+// A mesh lit through its owners' weights (ribbons, surfaces: ownedMeshPick.ts): each vertex's share of the hovered
+// point, summed over the points whose owner code matches under the mask, as triangle-vertex-shader.js has it
+const MESH_MASK_VS = `#version 300 es
+precision mediump usampler2D;
+in vec3 aVertexPosition;
+uniform mat4 uMVMatrix;
+uniform mat4 uPMatrix;
+uniform usampler2D uPointTex;
+uniform sampler2D uWeightTex;
+uniform usampler2D uOffsetTex;
+uniform uint uHoveredPoint;
+uniform uint uHoverMask;
+uniform uint uPointTexWidth;
+uniform uint uOffsetTexWidth;
+uniform uint uWeightTexWidth;
+out vec4 eyePos;
+out float weight;
+uint fetchOffset(uint idx) { return texelFetch(uOffsetTex, ivec2(int(idx % uOffsetTexWidth), int(idx / uOffsetTexWidth)), 0).r; }
+uint fetchPoint(uint idx) { return texelFetch(uPointTex, ivec2(int(idx % uPointTexWidth), int(idx / uPointTexWidth)), 0).r; }
+float fetchWeight(uint idx) { return texelFetch(uWeightTex, ivec2(int(idx % uWeightTexWidth), int(idx / uWeightTexWidth)), 0).r; }
+void main(void) {
+    if (uHoveredPoint == 0xFFFFFFFFu) {
+        // One whole thing (a cavity)
+        weight = 1.0;
+    } else {
+        uint v = uint(gl_VertexID);
+        uint begin = v == 0u ? 0u : fetchOffset(v - 1u);
+        uint end = fetchOffset(v);
+        float total = 0.0;
+        for (uint i = begin; i < end; ++i) {
+            if ((fetchPoint(i) & uHoverMask) == (uHoveredPoint & uHoverMask)) total += fetchWeight(i);
+        }
+        weight = min(total, 1.0);
+    }
+    eyePos = uMVMatrix * vec4(aVertexPosition, 1.0);
+    gl_Position = uPMatrix * eyePos;
+}`;
+
+// The hovered part: where its share passes a half, the edge there antialiased over a pixel by the share's slope
+const MESH_MASK_FS = `#version 300 es
+precision highp float;
+in vec4 eyePos;
+in float weight;
+uniform vec4 clipPlane0;
+uniform vec4 clipPlane1;
+out vec4 fragColor;
+void main(void) {
+    if (dot(eyePos, clipPlane0) < 0.0 || dot(eyePos, clipPlane1) < 0.0) discard;
+    float slope = fwidth(weight);
+    float a = slope > 0.0 ? clamp((weight - 0.5) / slope + 0.5, 0.0, 1.0) : step(0.5, weight);
+    if (a <= 0.0) discard;
+    fragColor = vec4(a);
 }`;
 
 const FULL_SCREEN_VS = `#version 300 es
@@ -165,10 +252,12 @@ type Uniforms = Record<string, WebGLUniformLocation | null>;
 
 type OutlineGL = {
     mask: WebGLProgram;
+    meshMask: WebGLProgram;
+    meshPosition: number;
     depthFill: WebGLProgram;
     horizontal: WebGLProgram;
     composite: WebGLProgram;
-    uniforms: { mask: Uniforms; depthFill: Uniforms; horizontal: Uniforms; composite: Uniforms };
+    uniforms: { mask: Uniforms; meshMask: Uniforms; depthFill: Uniforms; horizontal: Uniforms; composite: Uniforms };
     attributes: { position: number; origin: number; size: number; orientation: number };
     vao: WebGLVertexArrayObject;
     /** With no attributes: for the full-screen passes */
@@ -220,16 +309,21 @@ const outlineGL = (gl: WebGL2RenderingContext): OutlineGL => {
     let made = outlineGLs.get(gl);
     if (made) return made;
     const mask = program(gl, MASK_VS, MASK_FS);
+    const meshMask = program(gl, MESH_MASK_VS, MESH_MASK_FS);
     const depthFill = program(gl, FULL_SCREEN_VS, DEPTH_FILL_FS);
     const horizontal = program(gl, FULL_SCREEN_VS, HORIZONTAL_FS);
     const composite = program(gl, FULL_SCREEN_VS, COMPOSITE_FS);
     made = {
         mask,
+        meshMask,
+        meshPosition: gl.getAttribLocation(meshMask, "aVertexPosition"),
         depthFill,
         horizontal,
         composite,
         uniforms: {
             mask: uniformsOf(gl, mask, ["uMVMatrix", "uPMatrix", "clipPlane0", "clipPlane1"]),
+            meshMask: uniformsOf(gl, meshMask, ["uMVMatrix", "uPMatrix", "clipPlane0", "clipPlane1", "uPointTex", "uWeightTex", "uOffsetTex",
+                "uHoveredPoint", "uHoverMask", "uPointTexWidth", "uOffsetTexWidth", "uWeightTexWidth"]),
             depthFill: uniformsOf(gl, depthFill, ["uDepth"]),
             horizontal: uniformsOf(gl, horizontal, ["uMask", "uReach"]),
             composite: uniformsOf(gl, composite, ["uRows", "uOrigin", "uWidth", "uSoftness", "uColour"]),
@@ -305,13 +399,15 @@ const sizeDepthCopy = (gl: WebGL2RenderingContext, o: OutlineGL, format: DepthFo
  * Copy the scene's depth, under the viewport, from `target` into o.depthTexture. False if it cannot be: no format
  * of ours is the framebuffer's (found once, by trying each, and remembered).
  */
-const copySceneDepth = (gl: WebGL2RenderingContext, o: OutlineGL, target: WebGLFramebuffer | null, vx: number, vy: number): boolean => {
+const copySceneDepth = (gl: WebGL2RenderingContext, o: OutlineGL, target: WebGLFramebuffer | null, vx: number, vy: number,
+                        area: PixelRect = { x: 0, y: 0, width: o.width, height: o.height }): boolean => {
     const known = target ? framebufferDepthFormat.get(target) : canvasDepthFormat.get(gl);
     if (known === null) return false;
     const blit = () => {
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target);
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, o.depthFramebuffer);
-        gl.blitFramebuffer(vx, vy, vx + o.width, vy + o.height, 0, 0, o.width, o.height, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+        const { x, y, width, height } = area;
+        gl.blitFramebuffer(vx + x, vy + y, vx + x + width, vy + y + height, x, y, x + width, y + height, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
     };
     if (known) {
         if (o.depthFormat !== known) sizeDepthCopy(gl, o, known);
@@ -342,6 +438,7 @@ export type HoverOutlineSource = {
     WEBGL2: boolean;
     hoverSuppressed?: boolean;
     pickLevel: number;
+    zoom: number;
     state: { hoveridx?: number; hover_point?: number };
     store: { getState(): { glRef: { displayBuffers: unknown[] }; hoveringStates: { hoveredSection?: { bufferId: string; section: number } | null } } };
     mvMatrix: Float32Array | number[];
@@ -355,7 +452,20 @@ type GLBuffer = WebGLBuffer & { numItems: number; itemSize: number };
 type OutlinedBuffer = {
     id?: string;
     visible?: boolean;
-    pick_info?: { instance_level_ranges?: ArrayLike<number>[][]; pick_point_sections?: ArrayLike<number> } | null;
+    bufferTypes?: string[];
+    pick_info?: {
+        instance_level_ranges?: ArrayLike<number>[][];
+        pick_point_sections?: ArrayLike<number>;
+        selected_sections?: ArrayLike<number> | null;
+        owner_codes?: ArrayLike<number>;
+        highlight_whole?: boolean;
+        influence_weights_texture?: WebGLTexture;
+        influence_point_indexes_texture?: WebGLTexture;
+        influence_index_offsets_texture?: WebGLTexture;
+        influence_weights_width?: number;
+        influence_point_indexes_width?: number;
+        influence_index_offsets_width?: number;
+    } | null;
     triangleVertexPositionBuffer: GLBuffer[];
     triangleVertexIndexBuffer: GLBuffer[];
     triangleInstanceOriginBuffer: GLBuffer[];
@@ -364,27 +474,101 @@ type OutlinedBuffer = {
 };
 
 type Run = { buffer: OutlinedBuffer; j: number; from: number; to: number };
+/** A mesh lit through its owners' weights: the code of the point it lights by, and the bits of codes that count */
+type MeshPart = { buffer: OutlinedBuffer; point: number; mask: number };
 
-/** The instance runs to outline this frame: as drawCore lights them */
-const runsToOutline = (self: HoverOutlineSource): Run[] => {
+/** An outline: the runs of instances it goes round, and its colour */
+/** `box`: round what it goes round, for the area its passes need (null: not known, the whole view) */
+type OutlineGroup = { kind: "hover" | "selection"; runs: Run[]; meshes: MeshPart[]; colour: [number, number, number, number]; box: WorldBox | null };
+
+/** Grow a box that may not be known (null) by one that may not be */
+const addBox = (box: WorldBox | undefined | null, more: WorldBox | undefined | null): WorldBox | undefined | null =>
+    box === null || more === null ? null : unionBox(box, more);
+
+/** Å round a mesh's hovered pick point that its lit part is taken to lie within */
+const MESH_PART_REACH = 8;
+
+const hasInfluenceTextures = (buffer: OutlinedBuffer | undefined): boolean =>
+    !!buffer?.pick_info?.influence_weights_texture && !!buffer.pick_info.influence_point_indexes_texture && !!buffer.pick_info.influence_index_offsets_texture;
+
+/**
+ * The meshes lit through their owners' weights that the hover lights (ribbons, surfaces), with the point and mask
+ * they light by: exactly as drawCore picks them for its overlay - the pointer's, or else the one the sequence viewer
+ * asks for, and its highlight group.
+ */
+const hoveredMeshes = (self: HoverOutlineSource, displayBuffers: OutlinedBuffer[],
+                       hoveredSection: { bufferId: string; section: number } | null): { parts: MeshPart[]; box: WorldBox | undefined | null } => {
+    const none = { parts: [], box: undefined };
+    let overlayIdx = self.state.hoveridx ?? -1;
+    let overlayPoint = self.state.hover_point ?? -1;
+    if (!(overlayIdx > -1 && overlayPoint > -1) && hoveredSection) {
+        const asked = displayBuffers.findIndex(buffer => buffer?.id === hoveredSection.bufferId);
+        if (asked > -1 && hasInfluenceTextures(displayBuffers[asked])) {
+            overlayIdx = asked;
+            overlayPoint = hoveredSection.section;
+        }
+    }
+    const hovered = overlayIdx > -1 ? displayBuffers[overlayIdx] : undefined;
+    if (!hovered?.visible || overlayPoint < 0 || hovered.bufferTypes?.[0] !== "TRIANGLES") return none;
+    const whole = !hasInfluenceTextures(hovered) && !!hovered.pick_info?.highlight_whole;
+    if (!hasInfluenceTextures(hovered) && !whole) return none;
+    if (whole) return { parts: [{ buffer: hovered, point: 0xFFFFFFFF, mask: 0xFFFFFFFF }], box: null };
+    const codes = hovered.pick_info?.owner_codes;
+    const point = codes && overlayPoint < codes.length ? codes[overlayPoint] : overlayPoint;
+    const mask = codes ? ownerMaskForLevel(self.pickLevel) >>> 0 : 0xFFFFFFFF;
+    const siblings = highlightSiblings(displayBuffers as never, overlayIdx)
+        .map(idx => displayBuffers[idx])
+        .filter(buffer => buffer?.visible && hasInfluenceTextures(buffer) && buffer.bufferTypes?.[0] === "TRIANGLES");
+    // A residue's part lies near its pick point; a chain's or more, anywhere
+    const at = Math.round(self.pickLevel) === 0 && !siblings.length ? (hovered as { pick_info?: { pick_points?: number[][] } }).pick_info?.pick_points?.[overlayPoint] : undefined;
+    const r = MESH_PART_REACH;
+    const box: WorldBox | null = at ? [at[0] - r, at[1] - r, at[2] - r, at[0] + r, at[1] + r, at[2] + r] : null;
+    return { parts: [hovered, ...siblings].map(buffer => ({ buffer, point, mask })), box };
+};
+
+/**
+ * The outlines to draw this frame: round the residue selection, in its colour, and round what the hover lights
+ * (as drawCore lights it), over that.
+ */
+const outlineGroups = (self: HoverOutlineSource): OutlineGroup[] => {
     if (self.hoverSuppressed || !hoverOutlineSettings.enabled) return [];
     const state = self.store.getState();
     const displayBuffers = state.glRef.displayBuffers as OutlinedBuffer[];
     const hoveredSection = state.hoveringStates.hoveredSection ?? null;
     const hoveridx = self.state.hoveridx ?? -1;
     const hoverPoint = self.state.hover_point ?? -1;
-    const runs: Run[] = [];
+    const selected: Run[] = [];
+    const hovered: Run[] = [];
+    let selectedBox: WorldBox | undefined | null = undefined;
+    let hoveredBox: WorldBox | undefined | null = undefined;
+    const residueLevel = Math.round(self.pickLevel) === 0;
     displayBuffers.forEach((buffer, idx) => {
         if (!buffer?.visible || !buffer.pick_info?.instance_level_ranges) return;
         const point = idx === hoveridx ? hoverPoint : -1;
-        if (point < 0 && !hoveredSection) return;
+        const sections = buffer.pick_info.selected_sections;
+        if (sections?.length) selectedBox = addBox(selectedBox, sectionsBox(buffer as never, sections));
+        let lit = false;
         buffer.triangleInstanceOriginBuffer?.forEach((origins, j) => {
             if (!origins) return;
+            for (const [from, to] of selectedInstanceRuns(buffer, j)) selected.push({ buffer, j, from, to });
+            if (point < 0 && !hoveredSection) return;
             const [from, to] = instanceRunToLight(buffer, j, self.pickLevel, point, hoveredSection);
-            if (from >= 0) runs.push({ buffer, j, from, to });
+            if (from >= 0) {
+                hovered.push({ buffer, j, from, to });
+                lit = true;
+            }
         });
+        if (lit) {
+            const section = point > -1 ? buffer.pick_info.pick_point_sections?.[point] ?? -1 : hoveredSection && buffer.id === hoveredSection.bufferId ? hoveredSection.section : -1;
+            hoveredBox = addBox(hoveredBox, residueLevel && section > -1 ? sectionsBox(buffer as never, [section]) : null);
+        }
     });
-    return runs;
+    const meshes = hoverOutlineSettings.meshes ? hoveredMeshes(self, displayBuffers, hoveredSection) : { parts: [], box: undefined };
+    if (meshes.parts.length) hoveredBox = addBox(hoveredBox, meshes.box);
+    return [
+        { kind: "selection" as const, runs: selected, meshes: [], colour: hoverOutlineSettings.selectionColour, box: selectedBox ?? null },
+        { kind: "hover" as const, runs: hovered, meshes: meshes.parts, colour: outlineColour(self.background_colour), box: hoveredBox ?? null },
+    ].filter(group => group.runs.length > 0 || group.meshes.length > 0);
 };
 
 /** The outline's colour: the setting's, or black on a light background and white on a dark one */
@@ -394,10 +578,55 @@ const outlineColour = (background: number[]): [number, number, number, number] =
     return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 ? [0, 0, 0, 1] : [1, 1, 1, 1];
 };
 
+/** Influence textures' units, as drawCore binds them for its overlay */
+const INFLUENCE_UNITS = [7, 8, 9];
+
+/** Draw the meshes' lit parts into the mask: into whatever is bound, with whatever depth test is set */
+const drawMeshes = (gl: WebGL2RenderingContext, o: OutlineGL, meshes: MeshPart[], self: HoverOutlineSource) => {
+    const U = o.uniforms.meshMask;
+    gl.useProgram(o.meshMask);
+    gl.uniformMatrix4fv(U.uMVMatrix, false, self.mvMatrix);
+    gl.uniformMatrix4fv(U.uPMatrix, false, self.pMatrix);
+    gl.uniform4fv(U.clipPlane0, self.gl_clipPlane0 ?? [0, 0, 0, 1]);
+    gl.uniform4fv(U.clipPlane1, self.gl_clipPlane1 ?? [0, 0, 0, 1]);
+    gl.bindVertexArray(o.vao);
+    for (const { buffer, point, mask } of meshes) {
+        const vertices = buffer.triangleVertexPositionBuffer?.[0];
+        const indices = buffer.triangleVertexIndexBuffer?.[0];
+        if (!vertices || !indices) continue;
+        const info = buffer.pick_info!;
+        // Each sampler on its own unit, even for a whole mesh that reads none of them: left unset, all three are on
+        // unit 0, an integer sampler and a float one on one texture, and WebGL refuses the draw
+        const whole = point === 0xFFFFFFFF;
+        const textures = whole ? [null, null, null] : [info.influence_point_indexes_texture, info.influence_weights_texture, info.influence_index_offsets_texture];
+        textures.forEach((texture, k) => {
+            gl.activeTexture(gl.TEXTURE0 + INFLUENCE_UNITS[k]);
+            gl.bindTexture(gl.TEXTURE_2D, texture ?? null);
+        });
+        gl.activeTexture(gl.TEXTURE0 + TEXTURE_UNIT);
+        gl.uniform1i(U.uPointTex, INFLUENCE_UNITS[0]);
+        gl.uniform1i(U.uWeightTex, INFLUENCE_UNITS[1]);
+        gl.uniform1i(U.uOffsetTex, INFLUENCE_UNITS[2]);
+        gl.uniform1ui(U.uPointTexWidth, info.influence_point_indexes_width ?? 1);
+        gl.uniform1ui(U.uWeightTexWidth, info.influence_weights_width ?? 1);
+        gl.uniform1ui(U.uOffsetTexWidth, info.influence_index_offsets_width ?? 1);
+        gl.uniform1ui(U.uHoveredPoint, point >>> 0);
+        gl.uniform1ui(U.uHoverMask, mask >>> 0);
+        for (let a = 0; a < 16; a++) gl.disableVertexAttribArray(a);
+        gl.enableVertexAttribArray(o.meshPosition);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
+        gl.vertexAttribPointer(o.meshPosition, 3, gl.FLOAT, false, 0, 0);
+        gl.vertexAttribDivisor(o.meshPosition, 0);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
+        gl.drawElements(gl.TRIANGLES, indices.numItems, gl.UNSIGNED_INT, 0);
+    }
+};
+
 /** Draw the runs' instances: into whatever is bound, with whatever depth test is set */
 const drawRuns = (gl: WebGL2RenderingContext, o: OutlineGL, runs: Run[]) => {
     const A = o.attributes;
     gl.bindVertexArray(o.vao);
+    for (let a = 0; a < 16; a++) gl.disableVertexAttribArray(a);
     for (const { buffer, j, from, to } of runs) {
         const origins = buffer.triangleInstanceOriginBuffer[j];
         const sizes = buffer.triangleInstanceSizeBuffer?.[j];
@@ -435,8 +664,8 @@ const drawRuns = (gl: WebGL2RenderingContext, o: OutlineGL, runs: Run[]) => {
  */
 export const drawHoverOutline = (self: HoverOutlineSource): void => {
     if (!self.WEBGL2) return;
-    const runs = runsToOutline(self);
-    if (runs.length === 0) return;
+    const groups = outlineGroups(self);
+    if (groups.length === 0) return;
     const gl = self.gl as WebGL2RenderingContext;
     const o = outlineGL(gl);
     const U = o.uniforms;
@@ -450,6 +679,7 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
         depthTest: gl.isEnabled(gl.DEPTH_TEST),
         cullFace: gl.isEnabled(gl.CULL_FACE),
         scissor: gl.isEnabled(gl.SCISSOR_TEST),
+        scissorBox: gl.getParameter(gl.SCISSOR_BOX) as Int32Array,
         polygonOffset: gl.isEnabled(gl.POLYGON_OFFSET_FILL),
         polygonOffsetFactor: gl.getParameter(gl.POLYGON_OFFSET_FACTOR),
         polygonOffsetUnits: gl.getParameter(gl.POLYGON_OFFSET_UNITS),
@@ -462,6 +692,10 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
         activeTexture: gl.getParameter(gl.ACTIVE_TEXTURE),
         arrayBuffer: gl.getParameter(gl.ARRAY_BUFFER_BINDING),
     };
+    const influenceTextures = INFLUENCE_UNITS.map(unit => {
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        return gl.getParameter(gl.TEXTURE_BINDING_2D);
+    });
     gl.activeTexture(gl.TEXTURE0 + TEXTURE_UNIT);
     const unitTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
     const [vx, vy, width, height] = [viewport[0], viewport[1], viewport[2], viewport[3]];
@@ -477,82 +711,123 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
         sizeBuffers(gl, o, width, height);
         gl.viewport(0, 0, width, height);
 
-        // The scene's depth, where it can be had
-        const depth = hoverOutlineSettings.honourDepth && copySceneDepth(gl, o, target, vx, vy);
-
-        // The mask, multisampled: depth-tested against the scene's, so only what can be seen of the residue
-        gl.bindFramebuffer(gl.FRAMEBUFFER, o.msFramebuffer);
-        gl.clearColor(0, 0, 0, 0);
-        gl.clearDepth(1);
-        gl.depthMask(true);
-        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        if (depth) {
-            gl.bindVertexArray(o.emptyVao);
-            gl.useProgram(o.depthFill);
-            gl.bindTexture(gl.TEXTURE_2D, o.depthTexture);
-            gl.uniform1i(U.depthFill.uDepth, TEXTURE_UNIT);
-            gl.enable(gl.DEPTH_TEST);
-            gl.depthFunc(gl.ALWAYS);
-            gl.colorMask(false, false, false, false);
-            gl.drawArrays(gl.TRIANGLES, 0, 3);
-            gl.colorMask(true, true, true, true);
-            gl.bindTexture(gl.TEXTURE_2D, null);
-            // The residue is in the scene's depth too: drawn a touch nearer, so that it is not hidden by itself
-            gl.depthFunc(gl.LEQUAL);
-            gl.depthMask(false);
-            gl.enable(gl.POLYGON_OFFSET_FILL);
-            gl.polygonOffset(-1, -4);
-        } else {
-            gl.disable(gl.DEPTH_TEST);
-        }
-        gl.useProgram(o.mask);
-        gl.uniformMatrix4fv(U.mask.uMVMatrix, false, self.mvMatrix);
-        gl.uniformMatrix4fv(U.mask.uPMatrix, false, self.pMatrix);
-        gl.uniform4fv(U.mask.clipPlane0, self.gl_clipPlane0 ?? [0, 0, 0, 1]);
-        gl.uniform4fv(U.mask.clipPlane1, self.gl_clipPlane1 ?? [0, 0, 0, 1]);
-        drawRuns(gl, o, runs);
-        gl.disable(gl.POLYGON_OFFSET_FILL);
-        gl.disable(gl.DEPTH_TEST);
-
-        // Resolved: how much of each pixel the residue covers
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, o.msFramebuffer);
-        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, o.maskFramebuffer);
-        gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-
+        // Each outline's widths, and the part of the view its passes need: round what it goes round, as far as it
+        // reaches (or all of it, where that is not known)
         const scale = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-        const lineWidth = Math.max(0, hoverOutlineSettings.width) * scale;
-        const softness = Math.max(0, hoverOutlineSettings.softness) * scale;
-        const reach = Math.min(Math.ceil(lineWidth + softness + 0.5), MAX_REACH);
+        const whole: PixelRect = { x: 0, y: 0, width, height };
+        const sized = groups.map(group => {
+            const widths = outlineWidths(group.kind, self.zoom, height / scale);
+            const lineWidth = widths.width * scale;
+            const softness = widths.softness * scale;
+            const reach = Math.min(Math.ceil(lineWidth + softness + 0.5), MAX_REACH);
+            const area = group.box ? screenRect(group.box, self.pMatrix, self.mvMatrix, width, height, reach + 2, 1) ?? whole : whole;
+            return { group, lineWidth, softness, reach, area };
+        }).filter(({ area }) => area.width > 0 && area.height > 0);
+        if (sized.length === 0) return;
+        const left = Math.min(...sized.map(({ area }) => area.x)), bottom = Math.min(...sized.map(({ area }) => area.y));
+        const either: PixelRect = { x: left, y: bottom,
+            width: Math.max(...sized.map(({ area }) => area.x + area.width)) - left, height: Math.max(...sized.map(({ area }) => area.y + area.height)) - bottom };
+        const within = (area: PixelRect) => gl.scissor(area.x, area.y, area.width, area.height);
 
-        // Each pixel's distance along its row to the residue's edge
-        gl.bindVertexArray(o.emptyVao);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, o.rowsFramebuffer);
-        gl.useProgram(o.horizontal);
-        gl.bindTexture(gl.TEXTURE_2D, o.maskTexture);
-        gl.uniform1i(U.horizontal.uMask, TEXTURE_UNIT);
-        gl.uniform1i(U.horizontal.uReach, reach);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        // The scene's depth, where it can be had
+        const depth = hoverOutlineSettings.honourDepth && copySceneDepth(gl, o, target, vx, vy, either);
 
-        // The outline, over what is there: into the target's first colour attachment alone, since this writes
-        // only one (the depth-peel composite's target has more)
-        gl.bindFramebuffer(gl.FRAMEBUFFER, target);
-        if (target) gl.drawBuffers(targetDrawBuffers.map((buffer, i) => (i === 0 ? buffer : gl.NONE)));
-        gl.viewport(vx, vy, width, height);
-        if (saved.scissor) gl.enable(gl.SCISSOR_TEST);
-        gl.useProgram(o.composite);
-        gl.bindTexture(gl.TEXTURE_2D, o.rowsTexture);
-        gl.uniform1i(U.composite.uRows, TEXTURE_UNIT);
-        gl.uniform2i(U.composite.uOrigin, vx, vy);
-        gl.uniform1f(U.composite.uWidth, lineWidth);
-        gl.uniform1f(U.composite.uSoftness, softness);
-        gl.uniform4fv(U.composite.uColour, outlineColour(self.background_colour));
-        gl.enable(gl.BLEND);
-        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        gl.depthMask(false);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        for (const { group, lineWidth, softness, reach, area } of sized) {
+            // Each from where the last left the GL: offscreen, unblended, uncut
+            gl.disable(gl.SCISSOR_TEST);
+            gl.disable(gl.BLEND);
+            gl.depthMask(true);
+            gl.viewport(0, 0, width, height);
+            // The mask, multisampled: depth-tested against the scene's, so only what can be seen of the residue
+            gl.bindFramebuffer(gl.FRAMEBUFFER, o.msFramebuffer);
+            gl.clearColor(0, 0, 0, 0);
+            gl.clearDepth(1);
+            gl.depthMask(true);
+            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+            gl.enable(gl.SCISSOR_TEST);
+            within(area);
+            if (depth) {
+                gl.bindVertexArray(o.emptyVao);
+                gl.useProgram(o.depthFill);
+                gl.bindTexture(gl.TEXTURE_2D, o.depthTexture);
+                gl.uniform1i(U.depthFill.uDepth, TEXTURE_UNIT);
+                gl.enable(gl.DEPTH_TEST);
+                gl.depthFunc(gl.ALWAYS);
+                gl.colorMask(false, false, false, false);
+                gl.drawArrays(gl.TRIANGLES, 0, 3);
+                gl.colorMask(true, true, true, true);
+                gl.bindTexture(gl.TEXTURE_2D, null);
+                // The residue is in the scene's depth too: drawn a touch nearer, so that it is not hidden by itself
+                gl.depthFunc(gl.LEQUAL);
+                gl.depthMask(false);
+                gl.enable(gl.POLYGON_OFFSET_FILL);
+                gl.polygonOffset(-1, -4);
+            } else {
+                gl.disable(gl.DEPTH_TEST);
+            }
+            gl.useProgram(o.mask);
+            gl.uniformMatrix4fv(U.mask.uMVMatrix, false, self.mvMatrix);
+            gl.uniformMatrix4fv(U.mask.uPMatrix, false, self.pMatrix);
+            gl.uniform4fv(U.mask.clipPlane0, self.gl_clipPlane0 ?? [0, 0, 0, 1]);
+            gl.uniform4fv(U.mask.clipPlane1, self.gl_clipPlane1 ?? [0, 0, 0, 1]);
+            if (group.runs.length) drawRuns(gl, o, group.runs);
+            if (group.meshes.length) drawMeshes(gl, o, group.meshes, self);
+            gl.disable(gl.POLYGON_OFFSET_FILL);
+            gl.disable(gl.DEPTH_TEST);
+
+            // Resolved: how much of each pixel the residue covers
+            gl.disable(gl.SCISSOR_TEST);
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, o.msFramebuffer);
+            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, o.maskFramebuffer);
+            gl.blitFramebuffer(area.x, area.y, area.x + area.width, area.y + area.height, area.x, area.y, area.x + area.width, area.y + area.height,
+                gl.COLOR_BUFFER_BIT, gl.NEAREST);
+
+            // Each pixel's distance along its row to the residue's edge: everywhere else, none within reach
+            gl.bindVertexArray(o.emptyVao);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, o.rowsFramebuffer);
+            gl.clearColor(1, 1, 0, 1);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.enable(gl.SCISSOR_TEST);
+            within(area);
+            gl.useProgram(o.horizontal);
+            gl.bindTexture(gl.TEXTURE_2D, o.maskTexture);
+            gl.uniform1i(U.horizontal.uMask, TEXTURE_UNIT);
+            gl.uniform1i(U.horizontal.uReach, reach);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+            // The outline, over what is there: into the target's first colour attachment alone, since this writes
+            // only one (the depth-peel composite's target has more)
+            gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+            if (target) gl.drawBuffers(targetDrawBuffers.map((buffer, i) => (i === 0 ? buffer : gl.NONE)));
+            gl.viewport(vx, vy, width, height);
+            // Kept to the area, and to what the renderer had cut the view to
+            let cut: PixelRect = { x: vx + area.x, y: vy + area.y, width: area.width, height: area.height };
+            if (saved.scissor) {
+                const [sx, sy, sw, sh] = Array.from(saved.scissorBox);
+                const x0 = Math.max(cut.x, sx), y0 = Math.max(cut.y, sy);
+                cut = { x: x0, y: y0, width: Math.max(0, Math.min(cut.x + cut.width, sx + sw) - x0), height: Math.max(0, Math.min(cut.y + cut.height, sy + sh) - y0) };
+            }
+            gl.enable(gl.SCISSOR_TEST);
+            within(cut);
+            gl.useProgram(o.composite);
+            gl.bindTexture(gl.TEXTURE_2D, o.rowsTexture);
+            gl.uniform1i(U.composite.uRows, TEXTURE_UNIT);
+            gl.uniform2i(U.composite.uOrigin, vx, vy);
+            gl.uniform1f(U.composite.uWidth, lineWidth);
+            gl.uniform1f(U.composite.uSoftness, softness);
+            gl.uniform4fv(U.composite.uColour, group.colour);
+            gl.enable(gl.BLEND);
+            gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            gl.depthMask(false);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+        }
     } finally {
         gl.bindVertexArray(null);
         gl.bindTexture(gl.TEXTURE_2D, unitTexture);
+        INFLUENCE_UNITS.forEach((unit, k) => {
+            gl.activeTexture(gl.TEXTURE0 + unit);
+            gl.bindTexture(gl.TEXTURE_2D, influenceTextures[k]);
+        });
         gl.activeTexture(saved.activeTexture);
         gl.bindBuffer(gl.ARRAY_BUFFER, saved.arrayBuffer);
         gl.bindFramebuffer(gl.FRAMEBUFFER, target);
@@ -564,6 +839,7 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
         toggle(gl.DEPTH_TEST, saved.depthTest);
         toggle(gl.CULL_FACE, saved.cullFace);
         toggle(gl.SCISSOR_TEST, saved.scissor);
+        gl.scissor(saved.scissorBox[0], saved.scissorBox[1], saved.scissorBox[2], saved.scissorBox[3]);
         toggle(gl.POLYGON_OFFSET_FILL, saved.polygonOffset);
         gl.polygonOffset(saved.polygonOffsetFactor, saved.polygonOffsetUnits);
         gl.depthFunc(saved.depthFunc);

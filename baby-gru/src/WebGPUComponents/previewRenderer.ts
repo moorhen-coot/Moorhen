@@ -48,7 +48,8 @@ import { DepthBlur, depthBlurMargin } from './depthBlur';
 import { AnaglyphCombine, anaglyphUniforms } from './anaglyphCombine';
 import { type HoverHighlight, type HoverOverlay, NO_HIGHLIGHT, NO_HOVER, type SubBufferHighlight, hoverHighlight } from './hoverHighlight';
 import { HoverOverlayLayer } from './hoverOverlay';
-import { HoverOutlineLayer, type OutlineRun } from './hoverOutline';
+import { HoverOutlineLayer, type OutlineGroup, type OutlineRun, outlineColour } from './hoverOutline';
+import { type WorldBox, sectionsBox, selectedInstanceRuns, unionBox } from '../WebGLgComponents/instanceRuns';
 import { hoverOutlineSettings } from '../WebGLgComponents/hoverOutline';
 import {
     ColourSource, FRAME_FLOATS, MeshChunk, PreviewCameraSource, PreviewDraw, PreviewPlan, PreviewView, effectSettings, frameUniforms, hoverSphereRadius, interactiveGlow, interactiveModel, planMeshChunks, planFrame, previewViews, shadingDebug, symmetryCopyGrey, viewShows,
@@ -819,8 +820,8 @@ export class WebGPUPreviewRenderer {
         // The hovered residue's outline (hoverOutline.ts): drawn against the scene's depth once the scene is
         // drawn, so the scene's pass ends there, keeping its colour and depth, and the overlays follow in a pass
         // of their own, as with depth blur.
-        const outlineRuns = this.outlineRuns(plan.draws);
-        const outline = outlineRuns.length > 0;
+        const outlineGroups = this.outlineGroups(plan.draws, background, camera, displayBuffers);
+        const outline = outlineGroups.length > 0;
         let pass: GPURenderPassEncoder | null = null;
         let peel: PeelTargets | null = null;
         if (peelLayers > 0) {
@@ -915,7 +916,8 @@ export class WebGPUPreviewRenderer {
         }
         if (outline) {
             const depth = peel ? peel.opaqueDepthView : target.depth.createView();
-            this.hoverOutline.encodeMask(encoder, frameGroup, depth, target.colour.width, target.colour.height, outlineRuns, background);
+            this.hoverOutline.encodeMask(encoder, frameGroup, depth, target.colour.width, target.colour.height, outlineGroups, camera.zoom,
+                { projection: uniforms.subarray(0, 16), view: uniforms.subarray(16, 32) });
         }
         if (blur && blurSettings) {
             // The blur and the mix into the multisampled colour, then the overlays over that, sharp,
@@ -946,7 +948,7 @@ export class WebGPUPreviewRenderer {
         // the peel layers it would be composited under the transparent ones, or out of them.
         if (peel) this.drawHoverOverlay(pass, plan.draws);
         // The outline round the hovered residue, over it all but the overlays and text
-        if (outline) this.hoverOutline.composite(pass);
+        if (outline) this.hoverOutline.composite(pass, undefined, frameGroup);
         // Then the overlays, as drawCore ends its frame: the FPS meter and measuring lines, over
         // everything, then text - over everything, or (atomLabelDepthMode) depth-tested.
         const view = uniforms.slice(16, 32) as unknown as mat4.mat4;
@@ -1174,9 +1176,10 @@ export class WebGPUPreviewRenderer {
                 scene.end();
             }
             // The hovered residue's outline (hoverOutline.ts) in this view: against the view's depth, and kept to it
-            const outlineRuns = this.outlineRuns(items);
-            if (outlineRuns.length > 0) {
-                this.hoverOutline.encodeMask(encoder, frameGroup, depthView, target.colour.width, target.colour.height, outlineRuns, background, rect);
+            const outlineGroups = this.outlineGroups(items, background, camera, displayBuffers);
+            if (outlineGroups.length > 0) {
+                this.hoverOutline.encodeMask(encoder, frameGroup, depthView, target.colour.width, target.colour.height, outlineGroups, camera.zoom,
+                    { projection: uniforms.subarray(0, 16), view: uniforms.subarray(16, 32) }, rect);
                 const outlined = encoder.beginRenderPass({
                     label: "hover outline (view)",
                     colorAttachments: [{ view: target.colour.createView(), loadOp: "load", storeOp: "store" }],
@@ -1528,21 +1531,49 @@ export class WebGPUPreviewRenderer {
     }
 
     /**
-     * The runs of instances the hover lights a residue at a time (Moorhen's own bonds), with what they are drawn
-     * from: for the outline round them (hoverOutline.ts). None when the outline is off.
+     * The outlines (hoverOutline.ts) of `items`: round the residue selection's runs of instances, in its colour, and
+     * round those the hover lights a residue at a time (Moorhen's own bonds), over it. Only outlines with runs; none
+     * in a picture (`suppressed`), which has no hover, nor the selection, whose balls are hover buffers too.
      */
-    private outlineRuns(items: readonly PreviewDraw[]): OutlineRun[] {
-        if (!hoverOutlineSettings.enabled) return [];
-        const runs: OutlineRun[] = [];
+    private outlineGroups(items: readonly PreviewDraw[], background: ArrayLike<number>, camera: PreviewCameraSource,
+                          displayBuffers: readonly DisplayBuffer[]): OutlineGroup[] {
+        if (!hoverOutlineSettings.enabled || camera.hoverSuppressed) return [];
+        const selected: OutlineRun[] = [];
+        const hovered: OutlineRun[] = [];
+        // Round each, for the area its passes need: null where not known (the whole view)
+        type Box = WorldBox | undefined | null;
+        const add = (box: Box, more: Box): Box => (box === null || more === null ? null : unionBox(box, more));
+        let selectedBox: Box = undefined;
+        let hoveredBox: Box = undefined;
+        const residueLevel = Math.round(camera.pickLevel ?? 0) === 0;
+        const hoveridx = camera.state?.hoveridx ?? -1;
+        const hoverPoint = camera.state?.hover_point ?? -1;
+        const asked = camera.store?.getState().hoveringStates?.hoveredSection ?? null;
+        const boxed = new Set<DisplayBuffer>();
         for (const item of items) {
             if (!item.instanced || item.primitive !== "triangles" || !item.buffer.pick_info?.instance_level_ranges) continue;
-            const { runFrom, runTo } = this.hover.forBuffer(item.buffer, item.index);
-            if (runFrom < 0 || runTo <= runFrom) continue;
             const sub = this.resources.get(item.buffer)?.[item.index];
             if (!sub?.instanceOrigin || !sub.instanceSize || !sub.instanceOrientation) continue;
-            runs.push({ chunks: sub.chunks, origin: sub.instanceOrigin, size: sub.instanceSize, orientation: sub.instanceOrientation, from: runFrom, to: runTo });
+            const drawnFrom = { chunks: sub.chunks, origin: sub.instanceOrigin, size: sub.instanceSize, orientation: sub.instanceOrientation };
+            for (const [from, to] of selectedInstanceRuns(item.buffer, item.index)) selected.push({ ...drawnFrom, from, to });
+            const { runFrom, runTo } = this.hover.forBuffer(item.buffer, item.index);
+            if (runFrom >= 0 && runTo > runFrom) hovered.push({ ...drawnFrom, from: runFrom, to: runTo });
+            // Each buffer's bounds once, for all its sub-buffers
+            if (boxed.has(item.buffer)) continue;
+            boxed.add(item.buffer);
+            const sections = item.buffer.pick_info.selected_sections;
+            if (sections?.length) selectedBox = add(selectedBox, sectionsBox(item.buffer, sections));
+            if (runFrom >= 0) {
+                const section = hoveridx > -1 && displayBuffers[hoveridx] === item.buffer && hoverPoint > -1
+                    ? item.buffer.pick_info.pick_point_sections?.[hoverPoint] ?? -1
+                    : asked && item.buffer.id === asked.bufferId ? asked.section : -1;
+                hoveredBox = add(hoveredBox, residueLevel && section > -1 ? sectionsBox(item.buffer, [section]) : null);
+            }
         }
-        return runs;
+        return [
+            { kind: "selection" as const, runs: selected, colour: hoverOutlineSettings.selectionColour, box: selectedBox ?? null },
+            { kind: "hover" as const, runs: hovered, colour: outlineColour(background), box: hoveredBox ?? null },
+        ].filter(group => group.runs.length > 0);
     }
 
     /** The field `item` is shaded per pixel from in this frame (perPixel), or null: drawn per vertex. */

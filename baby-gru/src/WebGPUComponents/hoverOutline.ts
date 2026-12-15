@@ -12,7 +12,8 @@
  */
 import { BufferUsage, TextureUsage } from './gpu';
 import { FRAME_WGSL } from './previewShaders';
-import { hoverOutlineSettings } from '../WebGLgComponents/hoverOutline';
+import { hoverOutlineSettings, outlineWidths } from '../WebGLgComponents/hoverOutline';
+import { type WorldBox, screenRect } from '../WebGLgComponents/instanceRuns';
 
 /** The most pixels the outline reaches out, as in WebGL */
 const MAX_REACH = 32;
@@ -20,6 +21,18 @@ const DISTANCE_RANGE = 64;
 
 /** Part of the target: one of a divided canvas's views */
 export interface OutlineRect { x: number; y: number; width: number; height: number }
+
+/** The most outlines in a frame: the residue selection's and the hover's */
+const MAX_GROUPS = 2;
+
+/** An outline: the runs of instances it goes round, and its colour */
+export interface OutlineGroup {
+    kind: "hover" | "selection";
+    /** Round what it goes round, for the area its passes need; null where not known (the whole view) */
+    box: WorldBox | null;
+    runs: readonly OutlineRun[];
+    colour: [number, number, number, number];
+}
 
 /** A run of one instanced sub-buffer's instances, and what it is drawn from (previewRenderer's resources) */
 export interface OutlineRun {
@@ -141,12 +154,16 @@ export class HoverOutlineLayer {
     private readonly maskPipelines: { depth: GPURenderPipeline; through: GPURenderPipeline };
     private readonly rowsPipeline: GPURenderPipeline;
     private readonly outlinePipeline: GPURenderPipeline;
-    private readonly rowsParams: GPUBuffer;
-    private readonly outlineParams: GPUBuffer;
-    private targets: { width: number; height: number; mask: GPUTexture; coverage: GPUTexture; rows: GPUTexture;
-                       rowsGroup: GPUBindGroup; outlineGroup: GPUBindGroup } | null = null;
-    /** Whether the frame being drawn has an outline: set by encodeMask, read by composite */
-    private pending = false;
+    /** One an outline, as each reaches as far as it is wide */
+    private readonly rowsParams: GPUBuffer[];
+    /** One an outline */
+    private readonly outlineParams: GPUBuffer[];
+    private targets: { width: number; height: number; mask: GPUTexture; coverage: GPUTexture; rows: GPUTexture[];
+                       rowsGroups: GPUBindGroup[]; outlineGroups: GPUBindGroup[] } | null = null;
+    /** How many outlines the frame being drawn has: set by encodeMask, read by composite */
+    private pending = 0;
+    /** Where each is drawn: set by encodeMask, read by composite */
+    private areas: OutlineRect[] = [];
 
     constructor(private readonly device: GPUDevice, colourFormat: GPUTextureFormat, frameLayout: GPUBindGroupLayout,
                 private readonly sampleCount: number, depthFormat: GPUTextureFormat) {
@@ -192,8 +209,10 @@ export class HoverOutlineLayer {
             depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: "always" },
             multisample: { count: sampleCount },
         });
-        this.rowsParams = device.createBuffer({ label: "hover outline rows", size: 16, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST });
-        this.outlineParams = device.createBuffer({ label: "hover outline", size: 32, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST });
+        this.rowsParams = Array.from({ length: MAX_GROUPS }, (_, i) =>
+            device.createBuffer({ label: `hover outline rows ${i}`, size: 16, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST }));
+        this.outlineParams = Array.from({ length: MAX_GROUPS }, (_, i) =>
+            device.createBuffer({ label: `hover outline ${i}`, size: 32, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST }));
     }
 
     private ensure(width: number, height: number) {
@@ -205,16 +224,16 @@ export class HoverOutlineLayer {
         });
         const mask = texture("hover outline mask", "r8unorm", this.sampleCount, false);
         const coverage = texture("hover outline coverage", "r8unorm", 1, true);
-        const rows = texture("hover outline rows", "rgba16float", 1, true);
-        const rowsGroup = this.device.createBindGroup({
+        const rows = Array.from({ length: MAX_GROUPS }, (_, i) => texture(`hover outline rows ${i}`, "rgba16float", 1, true));
+        const rowsGroups = this.rowsParams.map(params => this.device.createBindGroup({
             layout: this.rowsPipeline.getBindGroupLayout(0),
-            entries: [{ binding: 0, resource: coverage.createView() }, { binding: 1, resource: { buffer: this.rowsParams } }],
-        });
-        const outlineGroup = this.device.createBindGroup({
+            entries: [{ binding: 0, resource: coverage.createView() }, { binding: 1, resource: { buffer: params } }],
+        }));
+        const outlineGroups = rows.map((texture, i) => this.device.createBindGroup({
             layout: this.outlinePipeline.getBindGroupLayout(0),
-            entries: [{ binding: 0, resource: rows.createView() }, { binding: 1, resource: { buffer: this.outlineParams } }],
-        });
-        this.targets = { width, height, mask, coverage, rows, rowsGroup, outlineGroup };
+            entries: [{ binding: 0, resource: texture.createView() }, { binding: 1, resource: { buffer: this.outlineParams[i] } }],
+        }));
+        this.targets = { width, height, mask, coverage, rows, rowsGroups, outlineGroups };
         return this.targets;
     }
 
@@ -224,75 +243,98 @@ export class HoverOutlineLayer {
      * the part of the target a divided canvas's view is drawn in, for which `frameGroup`'s camera is.
      */
     encodeMask(encoder: GPUCommandEncoder, frameGroup: GPUBindGroup, depth: GPUTextureView, width: number, height: number,
-               runs: readonly OutlineRun[], background: ArrayLike<number> | undefined, view?: OutlineRect): void {
-        this.pending = runs.length > 0 && hoverOutlineSettings.enabled;
+               groups: readonly OutlineGroup[], zoom: number, camera: { projection: ArrayLike<number>; view: ArrayLike<number> },
+               view?: OutlineRect): void {
+        const drawn = hoverOutlineSettings.enabled ? groups.filter(group => group.runs.length > 0).slice(0, MAX_GROUPS) : [];
+        this.pending = drawn.length;
         if (!this.pending) return;
         const t = this.ensure(width, height);
         const scale = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-        const lineWidth = Math.max(0, hoverOutlineSettings.width) * scale;
-        const softness = Math.max(0, hoverOutlineSettings.softness) * scale;
-        const reach = Math.min(Math.ceil(lineWidth + softness + 0.5), MAX_REACH);
-        this.device.queue.writeBuffer(this.rowsParams, 0, new Int32Array([reach, 0, 0, 0]));
-        this.device.queue.writeBuffer(this.outlineParams, 0, new Float32Array([...outlineColour(background), lineWidth, softness, 0, 0]));
+        const viewHeight = (view ? view.height : height) / scale;
+        const whole: OutlineRect = view ?? { x: 0, y: 0, width, height };
+        this.areas = [];
+        drawn.forEach((group, i) => {
+            const widths = outlineWidths(group.kind, zoom, viewHeight);
+            const lineWidth = widths.width * scale;
+            const softness = widths.softness * scale;
+            const reach = Math.min(Math.ceil(lineWidth + softness + 0.5), MAX_REACH);
+            // The part its passes need: round what it goes round, as far as it reaches (or all of the view)
+            const part = group.box ? screenRect(group.box, camera.projection, camera.view, whole.width, whole.height, reach + 2, 1, true) : null;
+            const area = part ? { x: whole.x + part.x, y: whole.y + part.y, width: part.width, height: part.height } : whole;
+            this.areas.push(area);
+            if (area.width <= 0 || area.height <= 0) return;
+            this.device.queue.writeBuffer(this.rowsParams[i], 0, new Int32Array([reach, 0, 0, 0]));
+            this.device.queue.writeBuffer(this.outlineParams[i], 0, new Float32Array([...group.colour, lineWidth, softness, 0, 0]));
 
-        const mask = encoder.beginRenderPass({
-            label: "hover outline mask",
-            colorAttachments: [{ view: t.mask.createView(), resolveTarget: t.coverage.createView(),
-                                 clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "discard" }],
-            depthStencilAttachment: { view: depth, depthLoadOp: "load", depthStoreOp: "store" },
-        });
-        if (view) {
-            mask.setViewport(view.x, view.y, view.width, view.height, 0, 1);
-            mask.setScissorRect(view.x, view.y, view.width, view.height);
-        }
-        mask.setPipeline(hoverOutlineSettings.honourDepth ? this.maskPipelines.depth : this.maskPipelines.through);
-        mask.setBindGroup(0, frameGroup);
-        for (const run of runs) {
-            mask.setVertexBuffer(1, run.origin);
-            mask.setVertexBuffer(2, run.size);
-            mask.setVertexBuffer(3, run.orientation);
-            for (const chunk of run.chunks) {
-                mask.setVertexBuffer(0, chunk.position);
-                mask.setIndexBuffer(chunk.index, "uint32");
-                mask.drawIndexed(chunk.indexCount, run.to - run.from, 0, chunk.baseVertex, run.from);
+            const mask = encoder.beginRenderPass({
+                label: "hover outline mask",
+                colorAttachments: [{ view: t.mask.createView(), resolveTarget: t.coverage.createView(),
+                                     clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "discard" }],
+                depthStencilAttachment: { view: depth, depthLoadOp: "load", depthStoreOp: "store" },
+            });
+            if (view) mask.setViewport(view.x, view.y, view.width, view.height, 0, 1);
+            mask.setScissorRect(area.x, area.y, area.width, area.height);
+            mask.setPipeline(hoverOutlineSettings.honourDepth ? this.maskPipelines.depth : this.maskPipelines.through);
+            mask.setBindGroup(0, frameGroup);
+            for (const run of group.runs) {
+                mask.setVertexBuffer(1, run.origin);
+                mask.setVertexBuffer(2, run.size);
+                mask.setVertexBuffer(3, run.orientation);
+                for (const chunk of run.chunks) {
+                    mask.setVertexBuffer(0, chunk.position);
+                    mask.setIndexBuffer(chunk.index, "uint32");
+                    mask.drawIndexed(chunk.indexCount, run.to - run.from, 0, chunk.baseVertex, run.from);
+                }
             }
-        }
-        mask.end();
+            mask.end();
 
-        const rows = encoder.beginRenderPass({
-            label: "hover outline rows",
-            colorAttachments: [{ view: t.rows.createView(), clearValue: { r: DISTANCE_RANGE, g: 0, b: 0, a: 1 }, loadOp: "clear", storeOp: "store" }],
+            const rows = encoder.beginRenderPass({
+                label: "hover outline rows",
+                colorAttachments: [{ view: t.rows[i].createView(), clearValue: { r: DISTANCE_RANGE, g: 0, b: 0, a: 1 }, loadOp: "clear", storeOp: "store" }],
+            });
+            rows.setScissorRect(area.x, area.y, area.width, area.height);
+            rows.setPipeline(this.rowsPipeline);
+            rows.setBindGroup(0, t.rowsGroups[i]);
+            rows.draw(3);
+            rows.end();
         });
-        rows.setPipeline(this.rowsPipeline);
-        rows.setBindGroup(0, t.rowsGroup);
-        rows.draw(3);
-        rows.end();
     }
 
     /**
      * The outline over what `pass` (the frame's overlays: its colour and depth) has, if encodeMask found any. `view`:
      * kept to a divided canvas's view, so that a glow does not reach into the next (the scissor stays set in `pass`).
+     * `frameGroup`: the bind group `pass` had at 0, put back for what follows in it.
      */
-    composite(pass: GPURenderPassEncoder, view?: OutlineRect): void {
+    composite(pass: GPURenderPassEncoder, view?: OutlineRect, frameGroup?: GPUBindGroup): void {
         if (!this.pending || !this.targets) return;
-        this.pending = false;
-        if (view) pass.setScissorRect(view.x, view.y, view.width, view.height);
+        const count = this.pending;
+        this.pending = 0;
         pass.setPipeline(this.outlinePipeline);
-        pass.setBindGroup(0, this.targets.outlineGroup);
-        pass.draw(3);
+        for (let i = 0; i < count; i++) {
+            const area = this.areas[i];
+            if (!area || area.width <= 0 || area.height <= 0) continue;
+            pass.setScissorRect(area.x, area.y, area.width, area.height);
+            pass.setBindGroup(0, this.targets.outlineGroups[i]);
+            pass.draw(3);
+        }
+        // The pass goes on to the overlays and text, which are not to be cut to the outline's area, and which draw
+        // with the frame's bind group at 0 as the pass was given it (the FPS meter's lines set no other)
+        if (view) pass.setScissorRect(view.x, view.y, view.width, view.height);
+        else pass.setScissorRect(0, 0, this.targets.width, this.targets.height);
+        if (frameGroup) pass.setBindGroup(0, frameGroup);
     }
 
     private destroyTargets() {
         if (!this.targets) return;
         this.targets.mask.destroy();
         this.targets.coverage.destroy();
-        this.targets.rows.destroy();
+        this.targets.rows.forEach(texture => texture.destroy());
         this.targets = null;
     }
 
     destroy(): void {
         this.destroyTargets();
-        this.rowsParams.destroy();
-        this.outlineParams.destroy();
+        this.rowsParams.forEach(buffer => buffer.destroy());
+        this.outlineParams.forEach(buffer => buffer.destroy());
     }
 }

@@ -53,7 +53,8 @@ import {
 import { type GpuContext, getGpuContext, gpuMemoryOf, isGpuOutOfMemory } from "../../WebGPUComponents/gpu";
 import { surfaceChainGroups } from "../surfaceChainGroups";
 import { type AtomColourRule, colourAtomsByRules } from "../colourRuleAtoms";
-import { type BondArgs, drawOwnBonds, ownBondsDraw } from "../bonds/moorhenBonds";
+import { type BondArgs, drawOwnBonds, ownBondsDraw, selectedSections } from "../bonds/moorhenBonds";
+import { residueKeyOf } from "../drawnResidues";
 
 /**
  * For the catches that turn a failed mesh into an empty one: a mesh read squashed by a newer draw of the same
@@ -1308,9 +1309,13 @@ export class MoleculeRepresentation {
             case "hover":
                 objects = await this.getResidueHighlightBuffers(_cid, this.hoverColor);
                 break;
-            case "residueSelection":
-                objects = await this.getResidueHighlightBuffers(_cid, this.residueSelectionColor, true);
+            case "residueSelection": {
+                // Residues Moorhen's own bonds draw are outlined instead (markSelectedResidues, hoverOutline.ts)
+                const outlined = this.parentMolecule.residuesOutlinedBySelection?.() ?? new Set<string>();
+                objects = await this.getResidueHighlightBuffers(_cid, this.residueSelectionColor, true,
+                    outlined.size ? atom => outlined.has(residueKeyOf(atom.chain_id, String(atom.res_no))) : undefined);
                 break;
+            }
             case "environment":
             case "ligand_environment":
                 objects = await this.getEnvironmentBuffers(_cid, options);
@@ -2659,6 +2664,33 @@ export class MoleculeRepresentation {
     }
 
     /**
+     * Mark which residues of `cid` (the molecule's residue selection, or null for none) this representation's own
+     * bonds draw, for the renderer to outline (hoverOutline.ts). Nothing for other representations.
+     */
+    markSelectedResidues(cid: string | null): boolean {
+        let marked = false;
+        for (const buffer of this.buffers ?? []) {
+            const pickInfo = (buffer as { pick_info?: { section_tags?: string[]; selected_sections?: Int32Array | null } })?.pick_info;
+            if (!pickInfo?.section_tags) continue;
+            pickInfo.selected_sections = selectedSections(pickInfo.section_tags, cid);
+            marked = true;
+        }
+        return marked;
+    }
+
+    /** The residues (residueKeyOf: chain and number) this representation's own bonds draw, if it is visible */
+    residuesLitByOwnBonds(): string[] {
+        if (!this.visible) return [];
+        return (this.buffers ?? []).flatMap(buffer => {
+            const tags = (buffer as { pick_info?: { section_tags?: string[] } })?.pick_info?.section_tags ?? [];
+            return tags.map(tag => {
+                const parts = tag.split("/");
+                return residueKeyOf(parts[2] ?? "", parts[3] ?? "");
+            });
+        });
+    }
+
+    /**
      * Whether this representation's bonds are Moorhen's own (utils/bonds) rather than Coot's: bonds, ligands and
      * CAs when they are switched on (bondsSettings), but not thermal ellipsoids.
      */
@@ -2684,6 +2716,7 @@ export class MoleculeRepresentation {
                 resolveCid: selection => this.parentMolecule.gemmiAtomsForCid(selection),
             });
             this.throwIfStale(options);
+            own.pick_info.selected_sections = selectedSections(own.owners, this.parentMolecule.residueSelectionCid);
             return [own];
         } catch (err) {
             if (!isMissingCootFunction(err)) throw err;
@@ -2739,7 +2772,8 @@ export class MoleculeRepresentation {
      * @param {boolean} [isResidueRange=false] - Indicates whether the CID selection consists of a residue range (e.g. //A/1-10)
      * @returns {object[]} Representation buffers for the residue highlight
      */
-    async getResidueHighlightBuffers(selectionString: string, colour: number[], isResidueRange: boolean = false) : Promise<PickableMesh[]> {
+    async getResidueHighlightBuffers(selectionString: string, colour: number[], isResidueRange: boolean = false,
+                                     leaveOut?: (atom: moorhen.AtomInfo) => boolean) : Promise<PickableMesh[]> {
         if (typeof selectionString !== "string") {
             return [];
         }
@@ -2758,7 +2792,7 @@ export class MoleculeRepresentation {
                 .join("||");
         }
 
-        const selectedGemmiAtoms = await this.parentMolecule.gemmiAtomsForCid(modifiedSelection);
+        const selectedGemmiAtoms = (await this.parentMolecule.gemmiAtomsForCid(modifiedSelection)).filter(atom => !leaveOut?.(atom));
         const atomColours = {};
         selectedGemmiAtoms.forEach(atom => {
             atomColours[`${atom.serial}`] = colour;

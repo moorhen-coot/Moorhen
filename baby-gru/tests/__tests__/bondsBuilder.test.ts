@@ -3,7 +3,8 @@
  * belongs to, Coot's sizes, and templates that face outwards and land where they should.
  */
 import { buildBonds, bondsTemplates } from "../../src/utils/bonds/bondsBuilder"
-import { instanceRunToLight } from "../../src/WebGLgComponents/instanceRuns"
+import { instanceRunToLight, selectedInstanceRuns } from "../../src/WebGLgComponents/instanceRuns"
+import { selectedSections } from "../../src/utils/bonds/moorhenBonds"
 import { BondColour, bondIndexColour, bondsAtomColours, cootAtomColour } from "../../src/utils/bonds/bondColours"
 import { type BondsTopology, ATOM_NO_DICTIONARY, BALL_HYDROGEN, BALL_WATER, LINE_THIN, LineClass, chainIndices, residueOwners } from "../../src/utils/bonds/bondsTopology"
 
@@ -211,5 +212,21 @@ describe("Moorhen's bonds", () => {
         expect(instanceRunToLight(buffer, 0, 0, -1, { bufferId: "other", section: 2 })).toEqual([-1, -1])
         // A sub-buffer with no instances of the residue lights none
         expect(instanceRunToLight(buffer, 5, 0, 3, null)).toEqual([-1, -1])
+    })
+
+    test("A residue selection's residues, and the runs of instances it covers, joined where they meet", () => {
+        const owners = ["/1/A/1(ALA)", "/1/A/2(GLY)", "/1/A/3(SER)", "/1/A/3(SER).B", "/1/B/1(ALA)", "/1/A/901(HOH)"]
+        // As the colour rules' matcher reads a range (checked against gemmi): 3.B comes after 3
+        expect(Array.from(selectedSections(owners, "/*/A/2-3/*") ?? [])).toEqual([1, 2])
+        expect(Array.from(selectedSections(owners, "/*/A/2-3.B/*") ?? [])).toEqual([1, 2, 3])
+        expect(Array.from(selectedSections(owners, "//A/1||//B/1") ?? [])).toEqual([0, 4])
+        expect(selectedSections(owners, "//C")).toBeNull()
+        expect(selectedSections(owners, null)).toBeNull()
+        // Runs of residues 0..3 in one sub-buffer: 0 [0,2), 1 [2,5), 2 [5,6), 3 none
+        const buffer = { pick_info: { instance_level_ranges: [[[0, 2, 2, 5, 5, 6, 0, 0]]], selected_sections: Int32Array.from([0, 2, 3]) } }
+        expect(selectedInstanceRuns(buffer, 0)).toEqual([[0, 2], [5, 6]])
+        buffer.pick_info.selected_sections = Int32Array.from([0, 1, 2])
+        expect(selectedInstanceRuns(buffer, 0)).toEqual([[0, 6]])
+        expect(selectedInstanceRuns(buffer, 1)).toEqual([])
     })
 })
