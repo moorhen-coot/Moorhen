@@ -53,6 +53,7 @@ import {
 import { type GpuContext, getGpuContext, gpuMemoryOf, isGpuOutOfMemory } from "../../WebGPUComponents/gpu";
 import { surfaceChainGroups } from "../surfaceChainGroups";
 import { type AtomColourRule, colourAtomsByRules } from "../colourRuleAtoms";
+import { type BondArgs, drawOwnBonds, ownBondsDraw } from "../bonds/moorhenBonds";
 
 /**
  * For the catches that turn a failed mesh into an empty one: a mesh read squashed by a newer draw of the same
@@ -2642,12 +2643,53 @@ export class MoleculeRepresentation {
                 this.parentMolecule.ligands.length > 0 ? this.parentMolecule.ligands.map(ligand => ligand.cid).join("||") : this.ligandsCid;
         }
 
+        if (this.drawsOwnBonds(name)) {
+            const own = await this.getOwnBondBuffers(typeof cid === "string" ? cid : "/*/*/*/*", bondArgs, drawMissingLoops, options);
+            if (own) return own;
+            // Coot draws them after all, so it needs the colour rules that were kept from it
+            await this.applyColourRules(options, true);
+        }
+
         const bondsMesh =
             typeof cid !== "string" || cid === "/*/*/*/*"
                 ? await this.workerCommand.get_bonds_mesh_instanced(this.parentMolecule.molNo, bondArgs, meshType, options)
                 : await this.workerCommand.get_bonds_mesh_for_selection_instanced(this.parentMolecule.molNo, cid, bondArgs, meshType, options);
         const objects = [{ ...bondsMesh, pick_info: {} }];
         return objects
+    }
+
+    /**
+     * Whether this representation's bonds are Moorhen's own (utils/bonds) rather than Coot's: bonds, ligands and
+     * CAs when they are switched on (bondsSettings), but not thermal ellipsoids.
+     */
+    drawsOwnBonds(style: string = this.style): boolean {
+        return ownBondsDraw(style, this.getBondArgs(style) as BondArgs);
+    }
+
+    /**
+     * Moorhen's own bonds for a selection: Coot's topology, coloured by the colour rules here. Null if this Coot
+     * has no get_bonds_topology, when Coot draws them as before.
+     */
+    private async getOwnBondBuffers(cid: string, bondArgs: BondArgs, drawMissingLoops: boolean, options?: WorkerCommandOptions): Promise<PickableMesh[] | null> {
+        const rules = (this.colourRules ?? []).flatMap(rule => rule.getUserDefinedColours());
+        try {
+            const own = await drawOwnBonds({
+                imol: this.parentMolecule.molNo,
+                cid,
+                bondArgs,
+                drawMissingLoops,
+                rules,
+                getTopology: (imol, selection, mode, drawHydrogens, loops) =>
+                    this.workerCommand.get_bonds_topology(imol, selection, mode, drawHydrogens, loops, options),
+                resolveCid: selection => this.parentMolecule.gemmiAtomsForCid(selection),
+            });
+            this.throwIfStale(options);
+            return [{ ...own, pick_info: {} }];
+        } catch (err) {
+            if (!isMissingCootFunction(err)) throw err;
+            console.warn("This Coot has no get_bonds_topology: Coot draws the bonds");
+            return null;
+        }
     }
 
     /**
@@ -3084,6 +3126,10 @@ export class MoleculeRepresentation {
         // Moorhen's own ribbons colour themselves: Coot only needs the rules if it draws (getM2TRepresentationBuffers
         // asks with forCoot if it falls back to Coot).
         if (!forCoot && this.drawsOwnRibbons()) {
+            return;
+        }
+        // Moorhen's own bonds colour themselves too (getOwnBondBuffers); if they fall back to Coot, it asks with forCoot.
+        if (!forCoot && this.drawsOwnBonds()) {
             return;
         }
 
