@@ -66,6 +66,20 @@ export type RightClickDetail = moorhen.AtomRightClickEventInfo & {
     hoverIsHere: boolean;
     onMesh: boolean;
     ray: { front: [number, number, number]; back: [number, number, number]; worldPerPixel: number };
+    /**
+     * The fog, null when it is off: distances from the eye where it begins (`start`, clear) and
+     * where it is complete (`end`, only the fog colour drawn), and of the ray's two ends. The
+     * shaders fade linearly between start and end, and the distance from the eye of a point on
+     * the ray goes linearly from `frontEye` to `backEye`, so how hidden anything on it is follows.
+     */
+    fog: { start: number; end: number; frontEye: number; backEye: number } | null;
+};
+
+/** The distance from the eye of a world point, as the fog shaders measure it (|eye z|). */
+const eyeDistance = (self: MGWebGL, point: number[]): number => {
+    const eye = vec3.create();
+    vec3.transformMat4(eye, vec3.fromValues(point[0], point[1], point[2]), self.mvMatrix);
+    return Math.abs(eye[2]);
 };
 
 export function doRightClick(self: MGWebGL, event) {
@@ -97,6 +111,9 @@ export function doRightClick(self: MGWebGL, event) {
                 back: [back[0], back[1], back[2]],
                 worldPerPixel: 2 * halfHeight * getDeviceScale() / self.gl.viewportHeight,
             },
+            fog: self.store.getState().sceneSettings?.doFog ?? true
+                ? { start: self.gl_fog_start, end: self.gl_fog_end, frontEye: eyeDistance(self, front), backEye: eyeDistance(self, back) }
+                : null,
         }
         });
         document.dispatchEvent(rightClick);

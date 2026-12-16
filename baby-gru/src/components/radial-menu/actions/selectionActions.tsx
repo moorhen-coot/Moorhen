@@ -181,7 +181,8 @@ export const selectionModel = (target: SelectionTarget, state: RootState): Radia
         hint: "Colour the selection",
         icon: { svg: "MatSymColors" },
         keepOpen: true,
-        run: env => env.openPanel(<MoorhenModifyColourRulesCard molecule={molecule} cids={selectionCids(selection)} />),
+        run: env =>
+            env.openPanel(<MoorhenModifyColourRulesCard molecule={molecule} cids={selectionCids(selection)} cidsLabel="The selection" />),
     };
 
     const label = selection.label ?? cid;

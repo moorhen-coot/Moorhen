@@ -5,6 +5,7 @@ import { setBackgroundColor } from "../../store/sceneSettingsSlice";
 import { moorhen } from "../../types/moorhen";
 import { hexToRGB } from "../../utils/utils";
 import { MoorhenColorSwatch } from "../inputs/MoorhenColourPicker/MoorhenColorSwatch";
+import { BACKGROUND_SWATCHES } from "./backgroundSwatches";
 
 export const BackgroundColor = () => {
     const backgroundColor = useSelector((state: moorhen.State) => state.sceneSettings.backgroundColor);
@@ -58,7 +59,6 @@ export const BackgroundColor = () => {
         }
     };
 
-    const swatchCols = ["#000000", "#5c5c5c", "#8a8a8a", "#cccccc", "#ffffff"];
     return (
         <>
             <RgbColorPicker color={innerBackgroundColor} onChange={handleColorChange} />
@@ -72,7 +72,7 @@ export const BackgroundColor = () => {
                     borderRadius: "8px",
                 }}
             >
-                <MoorhenColorSwatch cols={swatchCols} size={20} columns={5} onClick={handleCircleClick} />
+                <MoorhenColorSwatch cols={BACKGROUND_SWATCHES} size={20} columns={5} onClick={handleCircleClick} />
             </div>
         </>
     );

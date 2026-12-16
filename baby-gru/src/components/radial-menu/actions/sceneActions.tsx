@@ -10,9 +10,11 @@ import { addVector, removeObjectById, removeVectorById, setSelectedThreeDObject,
 import type { RootState } from "@/store";
 import { SCENE_LOOKS, currentLook, withLook } from "@/store/sceneLooks";
 import { applySceneSettingsSnapshot } from "@/store/sceneSettingsSlice";
+import { setBackgroundColor } from "@/store/sceneSettingsSlice";
 import type { ThreeDObject } from "@/store/threeDObjectsSlice";
 import type { MoorhenVector, VectorsArrowMode, VectorsDrawMode } from "@/store/vectorsSlice";
 import { BackgroundColor } from "../../menu-item";
+import { BACKGROUND_SWATCHES } from "../../menu-item/backgroundSwatches";
 import { ColourPanel } from "../panels";
 import type { RGB } from "../panels";
 import type { RadialEnv, RadialIcon, RadialItem, RadialMenuModel } from "../types";
@@ -257,6 +259,48 @@ const lookItem = (state: RootState): RadialItem | null => {
     };
 };
 
+const BACKGROUND_NAMES = ["Black", "Dark grey", "Grey", "Light grey", "White"];
+
+/**
+ * The background: the quick colours of the background selector, black to white (the user,
+ * 2026-12-16: "the same colour chip as in the actual selector"), the current one marked; then
+ * the selector itself, to mix any other.
+ */
+const backgroundItem = (state: RootState): RadialItem => {
+    const [r, g, b, a] = state.sceneSettings.backgroundColor;
+    const current = rgbToHex({ r: r * 255, g: g * 255, b: b * 255 });
+    return {
+        id: "backgroundColour",
+        label: "Background",
+        hint: "Background colour",
+        icon: { svg: "MatSymColors" },
+        children: [
+            ...BACKGROUND_SWATCHES.map((hex, index): RadialItem => {
+                const { r, g, b } = hexToRgb(hex);
+                const name = BACKGROUND_NAMES[index] ?? hex;
+                return {
+                    id: `backgroundColour.${hex}`,
+                    label: name,
+                    hint: `Background: ${name.toLowerCase()}`,
+                    icon: { swatch: hex },
+                    active: hex === current,
+                    run: env => {
+                        env.dispatch(setBackgroundColor([r / 255, g / 255, b / 255, a]));
+                    },
+                };
+            }),
+            {
+                id: "backgroundColour.custom",
+                label: "Other…",
+                hint: "Mix a background colour",
+                icon: { text: "…" },
+                keepOpen: true,
+                run: env => env.openPanel(<BackgroundColor />),
+            },
+        ],
+    };
+};
+
 export const sceneModel = (state: RootState): RadialMenuModel => {
     const look = lookItem(state);
     return {
@@ -266,17 +310,7 @@ export const sceneModel = (state: RootState): RadialMenuModel => {
             {
                 direction: "top" as const,
                 label: "Look",
-                items: [
-                    ...(look ? [look] : []),
-                    {
-                        id: "backgroundColour",
-                        label: "Background",
-                        hint: "Background colour",
-                        icon: { svg: "MatSymColors" as const },
-                        keepOpen: true,
-                        run: (env: RadialEnv) => env.openPanel(<BackgroundColor />),
-                    },
-                ],
+                items: [...(look ? [look] : []), backgroundItem(state)],
             },
             {
                 direction: "bottom" as const,

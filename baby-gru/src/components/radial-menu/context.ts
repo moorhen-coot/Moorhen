@@ -63,6 +63,41 @@ const VECTOR_END_MARGIN = 0.12;
  */
 const ATOM_IN_DENSITY_DEPTH = 1.0;
 
+/**
+ * How much of the fog's fade hides a thing from the eye: at 95% of the way from where the fog
+ * begins to where it is complete, an atom or a blob is drawn in a twentieth of its colour or less,
+ * and a right click there is a click on empty space (the user, 2026-12-16: "some part of the
+ * screen look empty of density or residue ... in reality this is not empty it is hidden in the
+ * fog"). Anything less faded is as before.
+ */
+const FOG_HIDES = 0.95;
+
+/**
+ * Whether the point `along` Å from the front of the pointer's line is hidden in the fog. The fog
+ * is linear in the distance from the eye (the shaders' fogFactor), and so is that distance along
+ * the line, from its front end to its back. No fog: nothing is hidden.
+ */
+const fogged = (fog: RightClickDetail["fog"], eye: number): boolean => (eye - fog.start) / (fog.end - fog.start) >= FOG_HIDES;
+
+const hiddenInFog = (detail: RightClickDetail, along: number): boolean => {
+    const { fog, ray } = detail;
+    if (!fog || !(fog.end > fog.start)) return false;
+    const line = Math.hypot(ray.back[0] - ray.front[0], ray.back[1] - ray.front[1], ray.back[2] - ray.front[2]);
+    if (!(line > 0)) return false;
+    return fogged(fog, fog.frontEye + (fog.backEye - fog.frontEye) * (along / line));
+};
+
+/**
+ * Whether what was clicked as a residue is hidden in the fog: the atom, on the model. Never on a
+ * ribbon or a surface. What is seen there is the mesh's face, not the atom standing for the
+ * residue, which can lie well behind it (a surface's deep inside); and the renderer's depth for
+ * a face is unreliable where the front clip plane cuts a surface open (the far end of the chord
+ * through it, which can lie past the back of the slab). Judged by either, a surface plainly seen
+ * opened the scene's wheel at the default fog: 11 presses in 35.
+ */
+const residueHiddenInFog = (detail: RightClickDetail, drawn: DrawnAs, atomAlong: number): boolean =>
+    drawn === "model" && hiddenInFog(detail, atomAlong);
+
 const subtract = (a: Point, b: Point): Point => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a: Point, b: Point): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const clamp01 = (value: number): number => Math.max(0, Math.min(1, value));
@@ -338,6 +373,9 @@ const residueTarget = async (molecule: MoorhenMolecule, spec: ResidueSpec, drawn
  * atom of a representation that does not answer a right click (H-bonds, contact dots...) is not.
  *
  * An atom of a residue in the residue selection is the selection: its wheel acts on all of it.
+ *
+ * An atom or density hidden in the fog (hiddenInFog) is not a target: what looks like empty space
+ * opens the scene's wheel.
  */
 export const resolveTarget = async (detail: RightClickDetail, store: Store<RootState>): Promise<MenuTarget> => {
     const state = store.getState();
@@ -352,7 +390,8 @@ export const resolveTarget = async (detail: RightClickDetail, store: Store<RootS
 
     // Density is a target where it has no model in it (utils/densityUnderPointer.ts)
     const density = await densityUnderPointer(detail.ray, state);
-    const blob = density?.unbuilt ? density : null;
+    // Hidden in the fog where it is entered: not there, for a right click
+    const blob = density?.unbuilt && !hiddenInFog(detail, density.distance) ? density : null;
 
     const pointed = await pointedAtom(detail, state);
     // Drawn by a representation that does not answer a right click: nothing under the pointer
@@ -364,7 +403,10 @@ export const resolveTarget = async (detail: RightClickDetail, store: Store<RootS
         const atom: Point = [pointed.atom.x, pointed.atom.y, pointed.atom.z];
         const atomDistance = dot(subtract(atom, front), along) / Math.sqrt(dot(along, along));
         const inDensityClicked = blob !== null && atomDistance <= blob.peakDistance + ATOM_IN_DENSITY_DEPTH && blob.covers(atom);
-        const atomIsClicked = !blob || (atomDistance >= 0 && (atomDistance <= blob.distance || inDensityClicked));
+        // An atom hidden in the fog is not there, for a right click: what is in front of it, or the scene
+        const atomIsClicked =
+            !residueHiddenInFog(detail, drawn, atomDistance) &&
+            (!blob || (atomDistance >= 0 && (atomDistance <= blob.distance || inDensityClicked)));
         if (atomIsClicked) {
             const spec = atomInfoToResSpec(pointed.atom);
             const selection = state.generalStates.residueSelection;

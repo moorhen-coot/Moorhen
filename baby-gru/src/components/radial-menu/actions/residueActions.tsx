@@ -10,7 +10,7 @@
  * building right, changing what the residue is - and deleting it - down.
  *
  * That is the wheel for a residue clicked on the model (bonds). Clicked on a ribbon or a surface
- * it is a small one: selecting and colouring, and on a ribbon its side chain (drawnResidueModel).
+ * it is a small one: selecting, colouring, deleting the residue or its chain, and on a ribbon its side chain (drawnResidueModel).
  */
 import { MoorhenModifyColourRulesCard } from "@/components/card/MoleculeCard/ModifyColourRulesCard";
 import {
@@ -396,7 +396,11 @@ const modifyItem = (target: ResidueTarget): RadialItem => {
     };
 };
 
-const deleteItem = (target: ResidueTarget): RadialItem => {
+/**
+ * Delete, its fan by what the residue is. `wholeOnly`, for a residue clicked on a ribbon or a
+ * surface: the residue or its chain, nothing finer (no atom, no hydrogens, which are not drawn there).
+ */
+const deleteItem = (target: ResidueTarget, wholeOnly = false): RadialItem => {
     const parent = { id: "delete", label: "Delete", icon: { pixmap: "delete.svg" } as RadialIcon, danger: true };
     const { molecule, spec } = target;
     const residue = `/1/${spec.chain_id}/${spec.res_no}`;
@@ -432,6 +436,8 @@ const deleteItem = (target: ResidueTarget): RadialItem => {
     if (target.residueClass === "water" || target.residueClass === "ion") {
         return { ...whole, label: parent.label, hint: `Delete this ${selfLabel(target).toLowerCase()}` };
     }
+
+    if (wholeOnly) return { ...parent, children: [whole, chain] };
 
     let children: RadialItem[];
     switch (target.residueClass) {
@@ -527,13 +533,21 @@ const colourItem = (target: ResidueTarget): RadialItem => {
         hint: `Colour ${spec.res_name} ${spec.res_no}`,
         icon: { svg: "MatSymColors" },
         keepOpen: true,
-        run: env => env.openPanel(<MoorhenModifyColourRulesCard molecule={molecule} cids={[`//${spec.chain_id}/${spec.res_no}`]} />),
+        run: env =>
+            env.openPanel(
+                <MoorhenModifyColourRulesCard
+                    molecule={molecule}
+                    cids={[`//${spec.chain_id}/${spec.res_no}`]}
+                    cidsLabel={`${spec.res_name} ${spec.res_no}`}
+                    chain={spec.chain_id}
+                />
+            ),
     };
 };
 
 /**
  * A residue clicked on a ribbon or a surface: what makes sense there - choosing it, colouring it,
- * and on a ribbon showing its side chain (sideChains.ts). Fitting and building are for the model
+ * on a ribbon showing its side chain (sideChains.ts), and deleting it or its chain. Fitting and building are for the model
  * drawn as bonds (the user, 2026-12-15: "refinement tools makes little sense on most
  * representation that are not bonds"), so a residue clicked there gets the full wheel.
  *
@@ -554,6 +568,8 @@ const drawnResidueModel = (target: ResidueTarget, state: RootState): RadialMenuM
             items: [selectItem(target, state), addToSelectionItem(target, state)].filter(item => item !== null),
         },
         { direction: "right", label: "Look", items: look },
+        // The residue or its chain (the user, 2026-12-16: "Ribbon should provide a delete residue/chain, maybe surface as well")
+        { direction: "bottom", label: "Delete", items: [deleteItem(target, true)] },
     ];
     return {
         title: `${spec.res_name} ${spec.res_no}`,
