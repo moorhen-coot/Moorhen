@@ -4,7 +4,6 @@
  */
 import { moorhensession } from "@/protobuf/MoorhenSession";
 import { setActiveMap } from "@/store/generalStatesSlice";
-import { addMap, removeMap } from "@/store/mapsSlice";
 import type { MoorhenMap } from "@/utils/MoorhenMap";
 import { MoorhenTimeCapsule, type backupSession } from "@/utils/MoorhenTimeCapsule";
 import { type CloudInstance, createCloudInstance, flush, jobUrl, loadCootModules } from "./cloudHost/cloudHostHarness";
@@ -56,39 +55,36 @@ const restoreAsFile = async (session: backupSession) => {
     return second;
 };
 
-test("a copy of a map whose original was deleted is saved without the original's reflection data", async () => {
-    // The user's case: a derived map names its original's MTZ file in the worker, which deleting the original deletes
+test("a map whose reflection data the worker lost is saved without it", async () => {
+    // The user's error, by another way than theirs (a copy deleting its original's file, mapCopies.test.ts): the
+    // worker's file of the reflection data is gone
     first = await createCloudInstance();
     await loadModel(first, "5a3h.pdb");
     const { map } = await loadMaps(first);
-    const copy = await map.copyMap();
-    first.store.dispatch(addMap(copy));
-    await map.delete();
-    first.store.dispatch(removeMap(map));
-    expect(copy.hasReflectionData).toBe(true);
+    await first.instance.workerCommand.delete_file_name(map.associatedReflectionFileName);
 
     const session = await timeCapsuleOf(first).fetchSession(true);
 
-    expect(session.mapData.map(item => item.name)).toEqual(["diff-map", "Copy of map"]);
-    const savedCopy = session.mapData[1];
-    expect(savedCopy.mapData.length).toBeGreaterThan(0);
-    expect(savedCopy).toMatchObject({ hasReflectionData: false, reflectionData: null, associatedReflectionFileName: null });
+    expect(session.mapData.map(item => item.name)).toEqual(["map", "diff-map"]);
+    const savedMap = session.mapData[0];
+    expect(savedMap.mapData.length).toBeGreaterThan(0);
+    expect(savedMap).toMatchObject({ hasReflectionData: false, reflectionData: null, associatedReflectionFileName: null });
     const [report] = reportsOf(first);
     expect(reportsOf(first)).toHaveLength(1);
     expect(report.title).toBe("Error while saving the session file");
     expect(report.messages).toEqual([
-        "An error occurred when saving the reflection data of Copy of map, the session file will have this map without it: " +
+        "An error occurred when saving the reflection data of map, the session file will have this map without it: " +
             "no live map updates or R-factors once loaded.",
     ]);
     expect(report.details).toHaveLength(1);
-    // The user's error: the file is not there (in the app with the worker's words around it)
-    expect(report.details[0]).toMatch(/^Copy of map: .*no such file or directory/i);
+    // The file is not there (in the app with the worker's words around it)
+    expect(report.details[0]).toMatch(/^map: .*no such file or directory/i);
     expect(timeCapsuleOf(first).busy).toBe(false);
 
     const restored = await restoreAsFile(session);
     expect(restored.store.getState().maps.map(item => [item.name, item.hasReflectionData])).toEqual([
+        ["map", false],
         ["diff-map", false],
-        ["Copy of map", false],
     ]);
 });
 
