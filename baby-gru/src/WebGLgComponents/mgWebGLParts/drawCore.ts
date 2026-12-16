@@ -22,6 +22,7 @@ import { leftOutOfPicture } from '../hoverSuppression';
 import { instanceRunToLight } from '../instanceRuns';
 import { type HoverOutlineSource, drawHoverOutline, hoverOutlineSettings, selectionFillColour } from '../hoverOutline';
 import { SELECTED_MASK, SELECTED_POINT, selectionTextures } from '../meshSelection';
+import { type ClipCapSource, drawClipCaps } from '../clipCaps';
 import { hoverRunBuffers, selectionRunBuffers, whatShows } from '../outlineVisibility';
 
 /** A mesh's influence lists as WebGL textures, and each texture's width */
@@ -3558,6 +3559,12 @@ export function GLrender(self: MGWebGL, calculatingShadowMap,doClear=true,ratioM
         } finally {
             if (self.fadeReplaceSolid) self.gl.enable(self.gl.BLEND);
             self.fadeReplaceSolid = false;
+        }
+
+        // Where the front clip plane cuts the balls of Moorhen's own bonds, their caps (clipCaps.ts): over the scene's
+        // opaque meshes, before the outline, which then sees them in the depth
+        if(!calculatingShadowMap && !self.doDepthPeelPass && !self.drawingGBuffers){
+            drawClipCaps(self as unknown as ClipCapSource);
         }
 
         // The outline round the hovered residue, once the image is complete: here, unless this is one layer of

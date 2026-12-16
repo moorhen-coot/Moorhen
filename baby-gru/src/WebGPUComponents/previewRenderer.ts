@@ -927,6 +927,8 @@ export class WebGPUPreviewRenderer {
                     if (item.transparent === transparent) this.drawGpu(scene, item, camera.zoom);
                 }
             }
+            // Where the front clip plane cuts the balls of Moorhen's own bonds, their caps, after the meshes (drawClipCaps)
+            this.drawClipCaps(scene, plan.draws, camera);
             // Textured shapes after the meshes, as GLrender draws them after drawTriangles.
             shapes = this.texturedShapes.draw(scene, camera.store?.getState().glRef?.texturedShapes ?? []);
             // The hover overlay last, as drawCore draws it after the scene (and so under the blur).
@@ -1190,6 +1192,7 @@ export class WebGPUPreviewRenderer {
                     for (const item of items) if (item.transparent === transparent) this.drawOne(scene, item, viewCamera);
                     for (const item of gpuDraws) if (item.transparent === transparent) this.drawGpu(scene, item, camera.zoom);
                 }
+                this.drawClipCaps(scene, items, camera);
                 shapes = this.texturedShapes.draw(scene, shapesSource);
                 this.drawHoverOverlay(scene, items);
                 if (labelsInScene.length) labels += this.textLayer.draw(scene, labelsInScene, camera.zoom, view.height, allText);
@@ -1622,7 +1625,13 @@ export class WebGPUPreviewRenderer {
             if (!item.instanced || item.primitive !== "triangles" || !item.buffer.pick_info?.instance_level_ranges) continue;
             const sub = this.resources.get(item.buffer)?.[item.index];
             if (!sub?.instanceOrigin || !sub.instanceSize || !sub.instanceOrientation) continue;
-            const drawnFrom = { chunks: sub.chunks, origin: sub.instanceOrigin, size: sub.instanceSize, orientation: sub.instanceOrientation };
+            // A ball's cap goes into the mask with it, drawn with each chunk's Draw block for the original (drawClipCaps)
+            const copies = 1 + item.copies.length;
+            const sphere = !!item.buffer.pick_info?.sphere_geometries?.includes(item.index);
+            const cylinder = !!item.buffer.pick_info?.cylinder_geometries?.includes(item.index);
+            const cap = sub.instanceColour && (sphere || cylinder)
+                ? { colour: sub.instanceColour, drawGroups: sub.chunks.map((_, c) => sub.bindGroups[c * copies]), cylinder } : undefined;
+            const drawnFrom = { chunks: sub.chunks, origin: sub.instanceOrigin, size: sub.instanceSize, orientation: sub.instanceOrientation, cap };
             if (this.selectionShows.runs(item.buffer)) {
                 for (const [from, to] of selectedInstanceRuns(item.buffer, item.index)) selected.push({ ...drawnFrom, from, to });
             }
@@ -1661,6 +1670,68 @@ export class WebGPUPreviewRenderer {
             { kind: "selection" as const, runs: selected, meshes: selectedMeshes, colour: selectionOutlineColour(background), box: selectedBox ?? null },
             { kind: "hover" as const, runs: hovered, meshes: hoveredMeshes, colour: outlineColour(background), box: hoveredBox ?? null },
         ].filter(group => group.runs.length > 0 || group.meshes.length > 0);
+    }
+
+    /** Balls' caps and sticks' (the pipeline constant capCylinder) */
+    private clipCapPipelines: { sphere: GPURenderPipeline; cylinder: GPURenderPipeline } | null = null;
+
+    /**
+     * Clip caps for the balls and sticks of Moorhen's own bonds, as WebGL's clipCaps.ts: their instances drawn again by vs_clip_cap and
+     * fs_clip_cap (previewShaders.ts), after the scene's meshes, into the scene's pass. The vertex stage throws away every
+     * ball the front clip plane does not cut, so only the cut ones are shaded, and the scene's own pipelines are untouched.
+     * Each draw with its first chunk's Draw block for the original (written by its draw this frame): its model matrix and
+     * its lit run. Not in a peeled frame.
+     */
+    private drawClipCaps(pass: GPURenderPassEncoder, items: readonly PreviewDraw[], camera: PreviewCameraSource): void {
+        if (!camera.clipCapPerfectSpheres) return;
+        const capped = (item: PreviewDraw, kind: "sphere_geometries" | "cylinder_geometries") => item.instanced
+            && item.primitive === "triangles" && !item.transparent && item.colourSource === "instance"
+            && !!item.buffer.pick_info?.[kind]?.includes(item.index);
+        // Sticks first, so that where a stick's cap and its ball's meet at the plane, the ball's colour is the one seen
+        const sticks = items.filter(item => capped(item, "cylinder_geometries"));
+        const balls = items.filter(item => capped(item, "sphere_geometries"));
+        if (!sticks.length && !balls.length) return;
+        const pipeline = (cylinder: boolean) => this.device.createRenderPipeline({
+            label: cylinder ? "clip caps (sticks)" : "clip caps (balls)",
+            layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, this.drawLayout] }),
+            vertex: {
+                module: this.module, entryPoint: "vs_clip_cap", constants: { capCylinder: cylinder ? 1 : 0 },
+                buffers: [
+                    { arrayStride: 12, stepMode: "vertex", attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] },
+                    { arrayStride: 16, stepMode: "instance", attributes: [{ shaderLocation: 2, offset: 0, format: "float32x4" }] },
+                    { arrayStride: 12, stepMode: "instance", attributes: [{ shaderLocation: 3, offset: 0, format: "float32x3" }] },
+                    { arrayStride: 12, stepMode: "instance", attributes: [{ shaderLocation: 4, offset: 0, format: "float32x3" }] },
+                    { arrayStride: 64, stepMode: "instance",
+                      attributes: [0, 1, 2, 3].map(i => ({ shaderLocation: 5 + i, offset: 16 * i, format: "float32x4" as GPUVertexFormat })) },
+                ],
+            },
+            fragment: { module: this.module, entryPoint: "fs_clip_cap", targets: [this.colourTargetState(false)], constants: { capCylinder: cylinder ? 1 : 0 } },
+            primitive: { topology: "triangle-list", cullMode: "none" },
+            depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: "less-equal" },
+            multisample: { count: SAMPLE_COUNT },
+        });
+        this.clipCapPipelines ??= { sphere: pipeline(false), cylinder: pipeline(true) };
+        for (const [kind, drawn] of [["cylinder", sticks], ["sphere", balls]] as const) {
+            if (!drawn.length) continue;
+            pass.setPipeline(this.clipCapPipelines[kind]);
+            for (const item of drawn) {
+                const sub = this.resources.get(item.buffer)?.[item.index];
+                if (!sub?.instanceColour || !sub.instanceOrigin || !sub.instanceSize || !sub.instanceOrientation) continue;
+                const copies = 1 + item.copies.length;
+                pass.setVertexBuffer(1, sub.instanceColour);
+                pass.setVertexBuffer(2, sub.instanceOrigin);
+                pass.setVertexBuffer(3, sub.instanceSize);
+                pass.setVertexBuffer(4, sub.instanceOrientation);
+                sub.chunks.forEach((chunk, c) => {
+                    const drawGroup = sub.bindGroups[c * copies];
+                    if (!drawGroup) return;
+                    pass.setBindGroup(1, drawGroup);
+                    pass.setVertexBuffer(0, chunk.position);
+                    pass.setIndexBuffer(chunk.index, "uint32");
+                    pass.drawIndexed(chunk.indexCount, item.instanceCount, 0, chunk.baseVertex);
+                });
+            }
+        }
     }
 
     /** The field `item` is shaded per pixel from in this frame (perPixel), or null: drawn per vertex. */

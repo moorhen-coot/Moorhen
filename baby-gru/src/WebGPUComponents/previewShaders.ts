@@ -496,6 +496,162 @@ fn vs_hover_overlay(@location(0) position: vec3f, @location(1) normal: vec3f,
     return out;
 }
 
+// Clip caps (clipCaps.ts in WebGL, previewRenderer's drawClipCaps here): where the front clip plane cuts a ball or a stick
+// of Moorhen's own bonds, the pixels where, along the pixel's ray, the true solid's front is cut away and its back is not,
+// drawn flat in its colour at the plane's depth, so that what is inside is hidden. A ball or stick the plane does not cut
+// (or every one, with frame.params.w, the clip cap setting, off) is put outside the view and never rasterised. Sticks are
+// unit cylinders along z from 0 to 1, scaled by (radius, radius, length): capCylinder, a pipeline constant, says which.
+override capCylinder: bool = false;
+
+struct CapOut {
+    @builtin(position) position: vec4f,
+    @location(0) colour: vec4f,
+    @location(1) eye: vec3f,
+    // A ball's centre, or a stick's two ends; and its radius
+    @location(2) @interpolate(flat) a: vec3f,
+    @location(3) @interpolate(flat) b: vec3f,
+    @location(4) @interpolate(flat) radius: f32,
+};
+
+@vertex
+fn vs_clip_cap(@location(0) position: vec3f, @location(2) colour: vec4f,
+               @location(3) origin: vec3f, @location(4) size: vec3f,
+               @location(5) o0: vec4f, @location(6) o1: vec4f,
+               @location(7) o2: vec4f, @location(8) o3: vec4f,
+               @builtin(instance_index) instance: u32) -> CapOut {
+    var out: CapOut;
+    let modelView = frame.view * draw.model;
+    let planeLength = length(frame.clipPlane0.xyz);
+    var cut: bool;
+    if (capCylinder) {
+        let a = modelView * instanceWorld(vec3f(0.0), origin, size, o0, o1, o2, o3);
+        let b = modelView * instanceWorld(vec3f(0.0, 0.0, 1.0), origin, size, o0, o1, o2, o3);
+        let side = modelView * instanceWorld(vec3f(1.0, 0.0, 0.0), origin, size, o0, o1, o2, o3);
+        let radius = length(side.xyz - a.xyz);
+        let da = dot(a, frame.clipPlane0) / planeLength;
+        let db = dot(b, frame.clipPlane0) / planeLength;
+        let axis = b.xyz - a.xyz;
+        let along = length(axis);
+        let cosine = select(1.0, dot(axis / along, frame.clipPlane0.xyz / planeLength), along > 0.0);
+        // How far the stick's side reaches either way of its axis, towards the plane's normal
+        let reach = radius * sqrt(max(0.0, 1.0 - cosine * cosine));
+        cut = min(da, db) - reach < 0.0 && max(da, db) + reach > 0.0;
+        out.a = a.xyz;
+        out.b = b.xyz;
+        out.radius = radius;
+    } else {
+        let centre = modelView * vec4f(origin, 1.0);
+        let radius = length((modelView * vec4f(size.x, 0.0, 0.0, 0.0)).xyz);
+        cut = abs(dot(centre, frame.clipPlane0) / planeLength) < radius;
+        out.a = centre.xyz;
+        out.radius = radius;
+    }
+    if (!cut || frame.params.w < 0.5) {
+        out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
+    let eye = modelView * instanceWorld(position, origin, size, o0, o1, o2, o3);
+    out.position = frame.projection * eye;
+    out.eye = eye.xyz;
+    // Lit with its residue, as the scene's shader lights it
+    let run = draw.instances.x >= 0 && i32(instance) >= draw.instances.x && i32(instance) < draw.instances.y;
+    let lit = select(colour.rgb, mix(colour.rgb, vec3f(1.0), 0.5 * f32(draw.instances.z) / 1000.0), run);
+    out.colour = vec4f(lit, 1.0);
+    return out;
+}
+
+struct CapFragment {
+    @location(0) colour: vec4f,
+    @builtin(frag_depth) depth: f32,
+};
+
+// Where along the ray (o + t d, d a unit vector) it is inside the solid, [x, y]; x >= y for nowhere
+fn capSpan(in: CapOut, o: vec3f, d: vec3f) -> vec2f {
+    if (!capCylinder) {
+        let oc = o - in.a;
+        let b = dot(oc, d);
+        let disc = b * b - (dot(oc, oc) - in.radius * in.radius);
+        if (disc < 0.0) { return vec2f(1.0, -1.0); }
+        let s = sqrt(disc);
+        return vec2f(-b - s, -b + s);
+    }
+    // The capped cylinder from a to b
+    let ba = in.b - in.a;
+    let oc = o - in.a;
+    let baba = dot(ba, ba);
+    let bard = dot(ba, d);
+    let baoc = dot(ba, oc);
+    let k2 = baba - bard * bard;
+    let k1 = baba * dot(oc, d) - baoc * bard;
+    let k0 = baba * dot(oc, oc) - baoc * baoc - in.radius * in.radius * baba;
+    var t1 = -1e30;
+    var t2 = 1e30;
+    if (abs(k2) < 1e-6 * baba) {
+        // Along the axis: inside the round, or not at all
+        if (k0 > 0.0) { return vec2f(1.0, -1.0); }
+    } else {
+        let h = k1 * k1 - k2 * k0;
+        if (h < 0.0) { return vec2f(1.0, -1.0); }
+        let s = sqrt(h);
+        t1 = (-k1 - s) / k2;
+        t2 = (-k1 + s) / k2;
+    }
+    // Between its two ends
+    if (abs(bard) < 1e-9) {
+        if (baoc < 0.0 || baoc > baba) { return vec2f(1.0, -1.0); }
+    } else {
+        let s0 = -baoc / bard;
+        let s1 = (baba - baoc) / bard;
+        t1 = max(t1, min(s0, s1));
+        t2 = min(t2, max(s0, s1));
+    }
+    return vec2f(t1, t2);
+}
+
+// The cap's depth at this pixel, or -1 where there is no cap
+fn capDepth(in: CapOut) -> f32 {
+    // The pixel's ray: from the eye, or straight in, for an orthographic view (its projection's w row is 0 0 0 1)
+    let perspective = frame.projection[3].w < 0.5;
+    let o = select(vec3f(in.eye.xy, 0.0), vec3f(0.0), perspective);
+    let d = select(vec3f(0.0, 0.0, -1.0), normalize(in.eye), perspective);
+    let span = capSpan(in, o, d);
+    if (span.x >= span.y) { return -1.0; }
+    let front = o + span.x * d;
+    let back = o + span.y * d;
+    // Cap only where the front is cut away and the back is not
+    if (dot(vec4f(front, 1.0), frame.clipPlane0) >= 0.0 || dot(vec4f(back, 1.0), frame.clipPlane0) < 0.0) { return -1.0; }
+    let t = -(dot(o, frame.clipPlane0.xyz) + frame.clipPlane0.w) / dot(d, frame.clipPlane0.xyz);
+    let clip = frame.projection * vec4f(o + t * d, 1.0);
+    // A stick's cap a hair behind a ball's: both are at the plane, each worked out from its own mesh's interpolated
+    // position, and where the stick's lies inside its ball's they fought, pixel by pixel, in the stick's darker colour
+    return clamp(clip.z / clip.w + select(0.0, CAP_STICK_BEHIND, capCylinder), 0.0, 1.0);
+}
+
+const CAP_STICK_BEHIND = 2e-5;
+
+@fragment
+fn fs_clip_cap(in: CapOut) -> CapFragment {
+    let depth = capDepth(in);
+    if (depth < 0.0) { discard; }
+    var out: CapFragment;
+    out.colour = in.colour;
+    out.depth = depth;
+    return out;
+}
+
+// The cap as part of the hover's (or the selection's) outline mask (hoverOutline.ts): a cut ball or stick counts as solid
+// there, so the outline neither rings a hole where the cap is nor what is inside. A touch nearer than the cap the scene
+// drew, so as not to lose to it by rounding.
+@fragment
+fn fs_clip_cap_mask(in: CapOut) -> CapFragment {
+    let depth = capDepth(in);
+    if (depth < 0.0) { discard; }
+    var out: CapFragment;
+    out.colour = vec4f(1.0);
+    out.depth = max(depth - 1e-5, 0.0);
+    return out;
+}
+
 // The hover's (or the selection's) part of a mesh as the outline's mask (hoverOutline.ts): where its share passes a
 // half, the edge there antialiased over a pixel by the share's slope, as WebGL's MESH_MASK_FS
 @fragment

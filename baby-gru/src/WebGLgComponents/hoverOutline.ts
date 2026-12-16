@@ -22,6 +22,7 @@ import { highlightSiblings } from "./highlightGroup";
 import { ownerMaskForLevel, visibleHeight } from "../utils/pickLevel";
 import { SELECTED_MASK, SELECTED_POINT, type SelectionTextures, selectionBox, selectionTextures } from "./meshSelection";
 import { whatShows } from "./outlineVisibility";
+import { drawCapsIntoMask } from "./clipCaps";
 
 /** What the outline looks like. Live: a change shows at the next redraw (window.moorhenHoverOutline). */
 export const hoverOutlineSettings = {
@@ -904,7 +905,10 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
             gl.uniformMatrix4fv(U.mask.uPMatrix, false, self.pMatrix);
             gl.uniform4fv(U.mask.clipPlane0, self.gl_clipPlane0 ?? [0, 0, 0, 1]);
             gl.uniform4fv(U.mask.clipPlane1, self.gl_clipPlane1 ?? [0, 0, 0, 1]);
-            if (group.runs.length) drawRuns(gl, o, group.runs);
+            if (group.runs.length) {
+                drawRuns(gl, o, group.runs);
+                drawCapsIntoMask(gl, group.runs as never, self as never);
+            }
             if (group.meshes.length) drawMeshes(gl, o, group.meshes, self);
             gl.disable(gl.POLYGON_OFFSET_FILL);
             gl.disable(gl.DEPTH_TEST);

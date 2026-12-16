@@ -65,6 +65,9 @@ export type OwnBondsPickInfo = {
     selected_sections?: Int32Array | null
     /** As InstancedBondsMesh.instance_level_ranges: [level][geometry], 2 a residue */
     instance_level_ranges: Int32Array[][]
+    /** The geometries (sub-buffers) whose instances are balls, and sticks: capped where the front clip plane cuts them (clipCaps.ts) */
+    sphere_geometries: number[]
+    cylinder_geometries: number[]
 }
 
 export type OwnBonds = InstancedBondsMesh & {
@@ -124,6 +127,8 @@ export const drawOwnBonds = async (request: OwnBondsRequest): Promise<OwnBonds> 
             section_tags: owners,
             section_bounds,
             instance_level_ranges: mesh.instance_level_ranges,
+            sphere_geometries: mesh.geometry_names.flatMap((name, j) => (name === "atoms" ? [j] : [])),
+            cylinder_geometries: mesh.geometry_names.flatMap((name, j) => (name.startsWith("cylinder") ? [j] : [])),
         },
     }
 }

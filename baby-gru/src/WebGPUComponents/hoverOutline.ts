@@ -60,6 +60,11 @@ export interface OutlineRun {
     orientation: GPUBuffer;
     from: number;
     to: number;
+    /**
+     * For balls: their colours and each chunk's Draw block, to draw the caps the front clip plane cuts into the mask too
+     * (fs_clip_cap_mask): a cut ball is solid in the outline as it is in the picture
+     */
+    cap?: { colour: GPUBuffer; drawGroups: readonly GPUBindGroup[]; cylinder: boolean };
 }
 
 const MASK_WGSL = FRAME_WGSL + /* wgsl */ `
@@ -200,6 +205,9 @@ export const outlineColour = (background: ArrayLike<number> | undefined): [numbe
 export class HoverOutlineLayer {
     private readonly maskPipelines: { depth: GPURenderPipeline; through: GPURenderPipeline };
     private readonly meshMaskPipelines: { depth: GPURenderPipeline; through: GPURenderPipeline } | null;
+    /** By honouring depth or not, and by shape (the pipeline constant capCylinder) */
+    private readonly capMaskPipelines: { depth: { sphere: GPURenderPipeline; cylinder: GPURenderPipeline };
+                                         through: { sphere: GPURenderPipeline; cylinder: GPURenderPipeline } } | null;
     private readonly rowsPipeline: GPURenderPipeline;
     private readonly erodePipeline: GPURenderPipeline;
     /** One an outline */
@@ -252,6 +260,29 @@ export class HoverOutlineLayer {
             multisample: { count: sampleCount },
         });
         this.meshMaskPipelines = meshes ? { depth: meshMask(true), through: meshMask(false) } : null;
+        // A ball's cap, by the clip caps' own vertex stage (vs_clip_cap)
+        const capMask = (honourDepth: boolean, cylinder: boolean) => device.createRenderPipeline({
+            label: `hover outline cap mask${cylinder ? " (sticks)" : ""}${honourDepth ? "" : " (through)"}`,
+            layout: device.createPipelineLayout({ bindGroupLayouts: [frameLayout, meshes!.drawLayout] }),
+            vertex: {
+                module: meshes!.module, entryPoint: "vs_clip_cap", constants: { capCylinder: cylinder ? 1 : 0 },
+                buffers: [
+                    float3(0, "vertex"),
+                    { arrayStride: 16, stepMode: "instance", attributes: [{ shaderLocation: 2, offset: 0, format: "float32x4" }] },
+                    float3(3, "instance"), float3(4, "instance"),
+                    { arrayStride: 64, stepMode: "instance",
+                      attributes: [0, 1, 2, 3].map(i => ({ shaderLocation: 5 + i, offset: 16 * i, format: "float32x4" as GPUVertexFormat })) },
+                ],
+            },
+            fragment: { module: meshes!.module, entryPoint: "fs_clip_cap_mask", targets: [{ format: "r8unorm" }], constants: { capCylinder: cylinder ? 1 : 0 } },
+            primitive: { topology: "triangle-list", cullMode: "none" },
+            depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: honourDepth ? "less-equal" : "always" },
+            multisample: { count: sampleCount },
+        });
+        this.capMaskPipelines = meshes ? {
+            depth: { sphere: capMask(true, false), cylinder: capMask(true, true) },
+            through: { sphere: capMask(false, false), cylinder: capMask(false, true) },
+        } : null;
 
         const rowsModule = device.createShaderModule({ label: "hover outline rows", code: HORIZONTAL_WGSL });
         this.rowsPipeline = device.createRenderPipeline({
@@ -388,6 +419,24 @@ export class HoverOutlineLayer {
                     mask.setIndexBuffer(chunk.index, "uint32");
                     mask.drawIndexed(chunk.indexCount, run.to - run.from, 0, chunk.baseVertex, run.from);
                 }
+            }
+            // The caps of the balls and sticks among them (the vertex stage drops any the plane does not cut)
+            const capPipelines = hoverOutlineSettings.honourDepth ? this.capMaskPipelines?.depth : this.capMaskPipelines?.through;
+            for (const run of capPipelines ? group.runs : []) {
+                if (!run.cap) continue;
+                mask.setPipeline(run.cap.cylinder ? capPipelines!.cylinder : capPipelines!.sphere);
+                mask.setVertexBuffer(1, run.cap.colour);
+                mask.setVertexBuffer(2, run.origin);
+                mask.setVertexBuffer(3, run.size);
+                mask.setVertexBuffer(4, run.orientation);
+                run.chunks.forEach((chunk, c) => {
+                    const drawGroup = run.cap!.drawGroups[c];
+                    if (!drawGroup) return;
+                    mask.setBindGroup(1, drawGroup);
+                    mask.setVertexBuffer(0, chunk.position);
+                    mask.setIndexBuffer(chunk.index, "uint32");
+                    mask.drawIndexed(chunk.indexCount, run.to - run.from, 0, chunk.baseVertex, run.from);
+                });
             }
             mask.end();
 
