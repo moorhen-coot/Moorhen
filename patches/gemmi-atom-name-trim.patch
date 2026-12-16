@@ -1,6 +1,8 @@
+diff --git a/include/gemmi/mmdb.hpp b/include/gemmi/mmdb.hpp
+index 3060be92..f6c91b02 100644
 --- a/include/gemmi/mmdb.hpp
 +++ b/include/gemmi/mmdb.hpp
-@@ -237,7 +237,14 @@
+@@ -309,7 +309,14 @@ inline void copy_to_mmdb(const Structure& st, mmdb::Manager* manager) {
  // don't use const for mmdb objects - MMDB doesn't have const method
  inline Atom copy_atom_from_mmdb(mmdb::Atom& m_atom) {
    Atom atom;
