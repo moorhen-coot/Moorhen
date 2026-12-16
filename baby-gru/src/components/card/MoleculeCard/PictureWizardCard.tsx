@@ -68,6 +68,9 @@ export const PictureWizardCard = memo(
                                     <option value={"ribbons-and-side-chains"} key={"ribbons-and-side-chains"}>
                                         Ribbons and side chains
                                     </option>
+                                    <option value={"ribbons-and-bases"} key={"ribbons-and-bases"}>
+                                        Ribbons and bases
+                                    </option>
                                     <option value={"catrace"} key={"catrace"}>
                                         CA trace and ligands
                                     </option>
