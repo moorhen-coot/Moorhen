@@ -2,6 +2,15 @@ import { PayloadAction, createSlice } from "@reduxjs/toolkit";
 import { BottomPanelIDs, SidePanelIDs } from "@/components/panels";
 import { ShownControl } from "@/components/snack-bars/PopupControls/PopupControlList";
 
+/** An error shown over the whole of Moorhen until the user closes it (ErrorReportOverlay) */
+export type ErrorReport = {
+    id: string;
+    title: string;
+    /** What happened and what it means for the user, a paragraph each */
+    messages: string[];
+    /** The errors themselves, for an issue on GitHub. None: no GitHub link either */
+    details: string[];
+};
 
 const initialState: {
     busy: boolean;
@@ -18,6 +27,8 @@ const initialState: {
     controlLocked: number | null;
     selectionToolsActive: boolean;
     clickAwayListenerPauseCount: number;
+    /** Shown one at a time, oldest first */
+    errorReports: ErrorReport[];
 } = {
     busy: false,
     isTimeCapsuleBusy: false,
@@ -33,6 +44,7 @@ const initialState: {
     controlLocked: null,
     selectionToolsActive: false,
     clickAwayListenerPauseCount: 0,
+    errorReports: [],
 };
 
 const globalUISlice = createSlice({
@@ -114,7 +126,14 @@ const globalUISlice = createSlice({
         resumeClickAwayListener: state => {
             state.clickAwayListenerPauseCount = Math.max(0, state.clickAwayListenerPauseCount - 1);
         },
-    }
+        /* Show an error over the whole of Moorhen, after any shown already */
+        showErrorReport: (state, action: PayloadAction<ErrorReport>) => {
+            state.errorReports.push(action.payload);
+        },
+        dismissErrorReport: (state, action: PayloadAction<string>) => {
+            state.errorReports = state.errorReports.filter(report => report.id !== action.payload);
+        },
+    },
 });
 
 export const {
@@ -134,5 +153,7 @@ export const {
     closeResidueSelectionTools,
     pauseClickAwayListener,
     resumeClickAwayListener,
+    showErrorReport,
+    dismissErrorReport,
 } = globalUISlice.actions;
 export default globalUISlice.reducer;
