@@ -55,6 +55,23 @@ import { surfaceChainGroups } from "../surfaceChainGroups";
 import { type AtomColourRule, colourAtomsByRules } from "../colourRuleAtoms";
 import { type BondArgs, drawOwnBonds, ownBondsDraw, selectedSections } from "../bonds/moorhenBonds";
 import { residueKeyOf } from "../drawnResidues";
+import { influencePick } from "../../WebGLgComponents/influencePick";
+
+/**
+ * A MetaBalls mesh picked exactly, by its triangles (influencePick.ts), rather than by its atoms alone: so that its face,
+ * in front, beats the bonds inside it.
+ */
+const withInfluencePick = (object: PickableMesh): PickableMesh => {
+    const mesh = object as unknown as { vert_tri?: ArrayLike<number>[][]; pick_info?: Record<string, unknown> };
+    const info = mesh.pick_info;
+    const positions = mesh.vert_tri?.[0]?.[0];
+    const ends = info?.influence_index_offsets as ArrayLike<number> | undefined;
+    const points = info?.influence_point_indexes as ArrayLike<number> | undefined;
+    const weights = info?.influence_weights as ArrayLike<number> | undefined;
+    if (!info || !positions || !ends || !points || !weights || info.pick_exact) return object;
+    const exact = influencePick(positions, ends, points, weights);
+    return exact ? ({ ...object, pick_info: { ...info, ...exact } } as PickableMesh) : object;
+};
 
 /** What a buffer's pick_info carries of the residue selection: own bonds' sections, or a mesh's owners */
 type SelectionMarks = {
@@ -3000,7 +3017,7 @@ export class MoleculeRepresentation {
         if (gpuMetaBallsSetting.enabled) {
             try {
                 const objects = await this.getMetaBallBuffersOnGpu(cid, options);
-                if (objects) return objects;
+                if (objects) return objects.map(withInfluencePick);
             } catch (err) {
                 rethrowIfSquashed(err);
                 console.warn("GPU MetaBalls failed; making them with Coot instead.", err);
@@ -3010,7 +3027,7 @@ export class MoleculeRepresentation {
             this.parentMolecule.molNo, cid, METABALLS_GRID_SIZE, METABALLS_RADIUS, METABALLS_ISO_LEVEL, 4, options
         );
         const objects = [{ ...metaBalls.mesh, pick_info: metaBalls.pick_info }];
-        return objects;
+        return objects.map(withInfluencePick);
     }
 
     /**

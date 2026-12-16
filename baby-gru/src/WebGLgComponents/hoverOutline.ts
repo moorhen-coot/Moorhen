@@ -21,6 +21,7 @@ import { type PixelRect, type WorldBox, instanceRunToLight, screenRect, sections
 import { highlightSiblings } from "./highlightGroup";
 import { ownerMaskForLevel, visibleHeight } from "../utils/pickLevel";
 import { SELECTED_MASK, SELECTED_POINT, type SelectionTextures, selectionBox, selectionTextures } from "./meshSelection";
+import { whatShows } from "./outlineVisibility";
 
 /** What the outline looks like. Live: a change shows at the next redraw (window.moorhenHoverOutline). */
 export const hoverOutlineSettings = {
@@ -39,6 +40,17 @@ export const hoverOutlineSettings = {
     meshes: true,
     /** With an outline, how opaque the orange a ribbon's or surface's hovered residue is lit with, 0-1 (without, 1) */
     meshFill: 0.5,
+    /** The hover's glow round a ribbon's or surface's part alone, in CSS pixels: shorter than round bonds, as a part can be small */
+    meshSoftness: 4,
+    /**
+     * Round a ribbon's or surface's part alone, bits of it this small (CSS pixels across, about) are not outlined: the odd
+     * island where a share passes a half away from the rest. The mask is shrunk by half this, and the outline measured from
+     * what is left plus as much again. 0: every bit.
+     */
+    speckSize: 3,
+    /** The hover's colour where `colour` is null: dark on a light background, light on a dark one */
+    darkColour: [0.15, 0.15, 0.15, 1] as [number, number, number, number],
+    lightColour: [1, 1, 1, 1] as [number, number, number, number],
     /** The residue selection's outline (drawResidueSelection), the same but in this colour: RGBA 0-1 */
     selectionColour: [0.15, 0.68, 0.35, 1] as [number, number, number, number],
     /** The selection's outline is thinner than the hover's, as it can cover much more: in CSS pixels */
@@ -94,9 +106,9 @@ export const selectionFillColour = (): [number, number, number, number] => {
  * An outline's width and softness in CSS pixels, for the hover's or the selection's, at a zoom (MGWebGL's) and in
  * a view this many CSS pixels high. Shared by the WebGL and WebGPU outlines.
  */
-export const outlineWidths = (kind: "hover" | "selection", zoom: number, viewHeight: number): { width: number; softness: number; rim: number } => {
+export const outlineWidths = (kind: "hover" | "selection", zoom: number, viewHeight: number, meshesAlone = false): { width: number; softness: number; rim: number } => {
     const s = hoverOutlineSettings;
-    const [width, softness] = kind === "selection" ? [s.selectionWidth, s.selectionSoftness] : [s.width, s.softness];
+    const [width, softness] = kind === "selection" ? [s.selectionWidth, s.selectionSoftness] : [s.width, meshesAlone ? s.meshSoftness : s.softness];
     // The selection's dark rim, thinned with the rest
     const rim = kind === "selection" ? Math.max(0, s.selectionRim) : 0;
     let factor = 1;
@@ -116,6 +128,8 @@ const MAX_REACH = 32;
 /** The distances stored between the passes run 0 to this, in 1/65535ths of it */
 const DISTANCE_RANGE = 64;
 const TEXTURE_UNIT = 14;
+/** The mask's own coverage, beside the shrunk one the rows are measured from */
+const OWN_UNIT = 15;
 
 const MASK_VS = `#version 300 es
 in vec3 aVertexPosition;
@@ -221,6 +235,7 @@ void main(void) {
 const HORIZONTAL_FS = `#version 300 es
 precision highp float;
 uniform sampler2D uMask;
+uniform sampler2D uOwn;
 uniform int uReach;
 out vec4 fragColor;
 void main(void) {
@@ -234,7 +249,27 @@ void main(void) {
         if (m > 0.0) nearest = min(nearest, max(0.0, float(abs(dx)) + 0.5 - m));
     }
     float v = floor(clamp(nearest / ${DISTANCE_RANGE}.0, 0.0, 1.0) * 65535.0 + 0.5);
-    fragColor = vec4(floor(v / 256.0) / 255.0, mod(v, 256.0) / 255.0, texelFetch(uMask, p, 0).r, 1.0);
+    fragColor = vec4(floor(v / 256.0) / 255.0, mod(v, 256.0) / 255.0, texelFetch(uOwn, p, 0).r, 1.0);
+}`;
+
+// The mask shrunk by a radius (the least coverage within it), so that bits narrower than twice that are gone
+const ERODE_FS = `#version 300 es
+precision highp float;
+uniform sampler2D uMask;
+uniform int uRadius;
+out vec4 fragColor;
+void main(void) {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    ivec2 size = textureSize(uMask, 0);
+    float least = 1.0;
+    for (int dy = -uRadius; dy <= uRadius; dy++) {
+        for (int dx = -uRadius; dx <= uRadius; dx++) {
+            if (dx * dx + dy * dy > uRadius * uRadius) continue;
+            ivec2 q = clamp(p + ivec2(dx, dy), ivec2(0), size - 1);
+            least = min(least, texelFetch(uMask, q, 0).r);
+        }
+    }
+    fragColor = vec4(least);
 }`;
 
 // The distance to the residue's edge, from the rows' distances up and down the column; and the outline it makes
@@ -247,6 +282,7 @@ uniform float uSoftness;
 uniform vec4 uColour;
 uniform float uRim;
 uniform vec4 uRimColour;
+uniform float uErosion;
 out vec4 fragColor;
 float rowDistance(ivec2 q) {
     vec4 t = texelFetch(uRows, q, 0);
@@ -258,7 +294,7 @@ void main(void) {
     float own = texelFetch(uRows, p, 0).b;
     // Wholly the residue: lit by the main draw, not outlined
     if (own > 0.99) discard;
-    float reach = uWidth + uSoftness + 0.5;
+    float reach = uWidth + uSoftness + 0.5 + uErosion;
     int r = min(int(ceil(reach)), ${MAX_REACH});
     float nearest = 1e9;
     for (int dy = -r; dy <= r; dy++) {
@@ -267,6 +303,8 @@ void main(void) {
         float across = rowDistance(ivec2(p.x, y));
         if (across < ${DISTANCE_RANGE}.0) nearest = min(nearest, length(vec2(across, float(dy))));
     }
+    // Measured from the mask shrunk to drop specks: as far again from its own edge
+    nearest = max(0.0, nearest - uErosion);
     // Solid out to the width, its edge antialiased over a pixel - or fading from it over the softness
     float alpha;
     if (uSoftness < 1.0) {
@@ -302,8 +340,9 @@ type OutlineGL = {
     meshPosition: number;
     depthFill: WebGLProgram;
     horizontal: WebGLProgram;
+    erode: WebGLProgram;
     composite: WebGLProgram;
-    uniforms: { mask: Uniforms; meshMask: Uniforms; depthFill: Uniforms; horizontal: Uniforms; composite: Uniforms };
+    uniforms: { mask: Uniforms; meshMask: Uniforms; depthFill: Uniforms; horizontal: Uniforms; erode: Uniforms; composite: Uniforms };
     attributes: { position: number; origin: number; size: number; orientation: number };
     vao: WebGLVertexArrayObject;
     /** With no attributes: for the full-screen passes */
@@ -319,6 +358,9 @@ type OutlineGL = {
     /** The rows' distances */
     rowsFramebuffer: WebGLFramebuffer;
     rowsTexture: WebGLTexture;
+    /** The coverage shrunk, to drop specks */
+    erodedFramebuffer: WebGLFramebuffer;
+    erodedTexture: WebGLTexture;
     /** The scene's depth, copied */
     depthFramebuffer: WebGLFramebuffer;
     depthTexture: WebGLTexture;
@@ -358,6 +400,7 @@ const outlineGL = (gl: WebGL2RenderingContext): OutlineGL => {
     const meshMask = program(gl, MESH_MASK_VS, MESH_MASK_FS);
     const depthFill = program(gl, FULL_SCREEN_VS, DEPTH_FILL_FS);
     const horizontal = program(gl, FULL_SCREEN_VS, HORIZONTAL_FS);
+    const erode = program(gl, FULL_SCREEN_VS, ERODE_FS);
     const composite = program(gl, FULL_SCREEN_VS, COMPOSITE_FS);
     made = {
         mask,
@@ -365,14 +408,16 @@ const outlineGL = (gl: WebGL2RenderingContext): OutlineGL => {
         meshPosition: gl.getAttribLocation(meshMask, "aVertexPosition"),
         depthFill,
         horizontal,
+        erode,
         composite,
         uniforms: {
             mask: uniformsOf(gl, mask, ["uMVMatrix", "uPMatrix", "clipPlane0", "clipPlane1"]),
             meshMask: uniformsOf(gl, meshMask, ["uMVMatrix", "uPMatrix", "clipPlane0", "clipPlane1", "uPointTex", "uWeightTex", "uOffsetTex",
                 "uHoveredPoint", "uHoverMask", "uPointTexWidth", "uOffsetTexWidth", "uWeightTexWidth"]),
             depthFill: uniformsOf(gl, depthFill, ["uDepth"]),
-            horizontal: uniformsOf(gl, horizontal, ["uMask", "uReach"]),
-            composite: uniformsOf(gl, composite, ["uRows", "uOrigin", "uWidth", "uSoftness", "uColour", "uRim", "uRimColour"]),
+            horizontal: uniformsOf(gl, horizontal, ["uMask", "uOwn", "uReach"]),
+            erode: uniformsOf(gl, erode, ["uMask", "uRadius"]),
+            composite: uniformsOf(gl, composite, ["uRows", "uOrigin", "uWidth", "uSoftness", "uColour", "uRim", "uRimColour", "uErosion"]),
         },
         attributes: {
             position: gl.getAttribLocation(mask, "aVertexPosition"),
@@ -390,6 +435,8 @@ const outlineGL = (gl: WebGL2RenderingContext): OutlineGL => {
         maskTexture: gl.createTexture()!,
         rowsFramebuffer: gl.createFramebuffer()!,
         rowsTexture: gl.createTexture()!,
+        erodedFramebuffer: gl.createFramebuffer()!,
+        erodedTexture: gl.createTexture()!,
         depthFramebuffer: gl.createFramebuffer()!,
         depthTexture: gl.createTexture()!,
         depthFormat: null,
@@ -418,7 +465,7 @@ const sizeBuffers = (gl: WebGL2RenderingContext, o: OutlineGL, width: number, he
     gl.bindFramebuffer(gl.FRAMEBUFFER, o.msFramebuffer);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, o.msColour);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, o.msDepth);
-    for (const [texture, framebuffer] of [[o.maskTexture, o.maskFramebuffer], [o.rowsTexture, o.rowsFramebuffer]] as const) {
+    for (const [texture, framebuffer] of [[o.maskTexture, o.maskFramebuffer], [o.rowsTexture, o.rowsFramebuffer], [o.erodedTexture, o.erodedFramebuffer]] as const) {
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
         nearestTexture(gl);
@@ -499,6 +546,9 @@ type OutlinedBuffer = {
     id?: string;
     visible?: boolean;
     bufferTypes?: string[];
+    statsLabel?: string;
+    transparent?: boolean;
+    multiViewGroup?: number;
     pick_info?: {
         instance_level_ranges?: ArrayLike<number>[][];
         pick_point_sections?: ArrayLike<number>;
@@ -634,9 +684,14 @@ const outlineGroups = (self: HoverOutlineSource): OutlineGroup[] => {
             selectedBox = addBox(selectedBox, selectionBox(buffer.pick_info as never));
         }
     }
+    // What can be seen of them (outlineVisibility.ts): bonds inside an opaque surface, or a see-through surface round bonds, not
+    const selectedShows = whatShows(selectedMeshes.map(part => part.buffer), selected.map(run => run.buffer));
+    const hoveredShows = whatShows(meshes.parts.map(part => part.buffer), hovered.map(run => run.buffer));
     return [
-        { kind: "selection" as const, runs: selected, meshes: selectedMeshes, colour: selectionOutlineColour(self.background_colour), box: selectedBox ?? null },
-        { kind: "hover" as const, runs: hovered, meshes: meshes.parts, colour: outlineColour(self.background_colour), box: hoveredBox ?? null },
+        { kind: "selection" as const, runs: selected.filter(run => selectedShows.runs(run.buffer)), meshes: selectedMeshes.filter(part => selectedShows.mesh(part.buffer)),
+          colour: selectionOutlineColour(self.background_colour), box: selectedBox ?? null },
+        { kind: "hover" as const, runs: hovered.filter(run => hoveredShows.runs(run.buffer)), meshes: meshes.parts.filter(part => hoveredShows.mesh(part.buffer)),
+          colour: outlineColour(self.background_colour), box: hoveredBox ?? null },
     ].filter(group => group.runs.length > 0 || group.meshes.length > 0);
 };
 
@@ -644,7 +699,7 @@ const outlineGroups = (self: HoverOutlineSource): OutlineGroup[] => {
 const outlineColour = (background: number[]): [number, number, number, number] => {
     if (hoverOutlineSettings.colour) return hoverOutlineSettings.colour;
     const [r, g, b] = background ?? [1, 1, 1];
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 ? [0, 0, 0, 1] : [1, 1, 1, 1];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 ? hoverOutlineSettings.darkColour : hoverOutlineSettings.lightColour;
 };
 
 /** Influence textures' units, as drawCore binds them for its overlay */
@@ -769,6 +824,8 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
         gl.activeTexture(gl.TEXTURE0 + unit);
         return gl.getParameter(gl.TEXTURE_BINDING_2D);
     });
+    gl.activeTexture(gl.TEXTURE0 + OWN_UNIT);
+    const ownUnitTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
     gl.activeTexture(gl.TEXTURE0 + TEXTURE_UNIT);
     const unitTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
     const [vx, vy, width, height] = [viewport[0], viewport[1], viewport[2], viewport[3]];
@@ -789,13 +846,16 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
         const scale = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
         const whole: PixelRect = { x: 0, y: 0, width, height };
         const sized = groups.map(group => {
-            const widths = outlineWidths(group.kind, self.zoom, height / scale);
+            const meshesAlone = group.runs.length === 0;
+            const widths = outlineWidths(group.kind, self.zoom, height / scale, meshesAlone);
             const lineWidth = widths.width * scale;
             const softness = widths.softness * scale;
             const rim = widths.rim * scale;
-            const reach = Math.min(Math.ceil(lineWidth + softness + 0.5), MAX_REACH);
+            // Round a mesh's part alone, specks dropped (speckSize): bonds are thin enough zoomed out to be dropped too
+            const erosion = meshesAlone ? Math.round(Math.max(0, hoverOutlineSettings.speckSize) * scale / 2) : 0;
+            const reach = Math.min(Math.ceil(lineWidth + softness + 0.5 + erosion), MAX_REACH);
             const area = group.box ? screenRect(group.box, self.pMatrix, self.mvMatrix, width, height, reach + 2, 1) ?? whole : whole;
-            return { group, lineWidth, softness, rim, reach, area };
+            return { group, lineWidth, softness, rim, erosion, reach, area };
         }).filter(({ area }) => area.width > 0 && area.height > 0);
         if (sized.length === 0) return;
         const left = Math.min(...sized.map(({ area }) => area.x)), bottom = Math.min(...sized.map(({ area }) => area.y));
@@ -806,7 +866,7 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
         // The scene's depth, where it can be had
         const depth = hoverOutlineSettings.honourDepth && copySceneDepth(gl, o, target, vx, vy, either);
 
-        for (const { group, lineWidth, softness, rim, reach, area } of sized) {
+        for (const { group, lineWidth, softness, rim, erosion, reach, area } of sized) {
             // Each from where the last left the GL: offscreen, unblended, uncut
             gl.disable(gl.SCISSOR_TEST);
             gl.disable(gl.BLEND);
@@ -856,16 +916,36 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
             gl.blitFramebuffer(area.x, area.y, area.x + area.width, area.y + area.height, area.x, area.y, area.x + area.width, area.y + area.height,
                 gl.COLOR_BUFFER_BIT, gl.NEAREST);
 
-            // Each pixel's distance along its row to the residue's edge: everywhere else, none within reach
             gl.bindVertexArray(o.emptyVao);
+            // Shrunk, to drop specks, where they are to be dropped
+            if (erosion > 0) {
+                gl.bindFramebuffer(gl.FRAMEBUFFER, o.erodedFramebuffer);
+                gl.clearColor(0, 0, 0, 0);
+                gl.disable(gl.SCISSOR_TEST);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+                gl.enable(gl.SCISSOR_TEST);
+                within(area);
+                gl.useProgram(o.erode);
+                gl.bindTexture(gl.TEXTURE_2D, o.maskTexture);
+                gl.uniform1i(U.erode.uMask, TEXTURE_UNIT);
+                gl.uniform1i(U.erode.uRadius, erosion);
+                gl.drawArrays(gl.TRIANGLES, 0, 3);
+            }
+
+            // Each pixel's distance along its row to the residue's edge: everywhere else, none within reach
             gl.bindFramebuffer(gl.FRAMEBUFFER, o.rowsFramebuffer);
             gl.clearColor(1, 1, 0, 1);
+            gl.disable(gl.SCISSOR_TEST);
             gl.clear(gl.COLOR_BUFFER_BIT);
             gl.enable(gl.SCISSOR_TEST);
             within(area);
             gl.useProgram(o.horizontal);
-            gl.bindTexture(gl.TEXTURE_2D, o.maskTexture);
+            gl.bindTexture(gl.TEXTURE_2D, erosion > 0 ? o.erodedTexture : o.maskTexture);
             gl.uniform1i(U.horizontal.uMask, TEXTURE_UNIT);
+            gl.activeTexture(gl.TEXTURE0 + OWN_UNIT);
+            gl.bindTexture(gl.TEXTURE_2D, o.maskTexture);
+            gl.activeTexture(gl.TEXTURE0 + TEXTURE_UNIT);
+            gl.uniform1i(U.horizontal.uOwn, OWN_UNIT);
             gl.uniform1i(U.horizontal.uReach, reach);
             gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -891,6 +971,7 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
             gl.uniform1f(U.composite.uSoftness, softness);
             gl.uniform4fv(U.composite.uColour, group.colour);
             gl.uniform1f(U.composite.uRim, rim);
+            gl.uniform1f(U.composite.uErosion, erosion);
             gl.uniform4fv(U.composite.uRimColour, hoverOutlineSettings.selectionRimColour);
             gl.enable(gl.BLEND);
             gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -900,6 +981,8 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
     } finally {
         gl.bindVertexArray(null);
         gl.bindTexture(gl.TEXTURE_2D, unitTexture);
+        gl.activeTexture(gl.TEXTURE0 + OWN_UNIT);
+        gl.bindTexture(gl.TEXTURE_2D, ownUnitTexture);
         INFLUENCE_UNITS.forEach((unit, k) => {
             gl.activeTexture(gl.TEXTURE0 + unit);
             gl.bindTexture(gl.TEXTURE_2D, influenceTextures[k]);

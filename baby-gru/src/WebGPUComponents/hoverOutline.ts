@@ -100,8 +100,10 @@ fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
 // Each pixel's distance along its row to the residue's edge, and how much of the pixel the residue covers
 const HORIZONTAL_WGSL = FULL_SCREEN_WGSL + /* wgsl */ `
 struct Params { reach: i32, pad0: i32, pad1: i32, pad2: i32 };
+// What the distances are measured from (the coverage, or it shrunk to drop specks), and the coverage itself
 @group(0) @binding(0) var coverage: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> params: Params;
+@group(0) @binding(2) var own: texture_2d<f32>;
 
 @fragment
 fn fs_rows(@builtin(position) at: vec4f) -> @location(0) vec4f {
@@ -115,13 +117,36 @@ fn fs_rows(@builtin(position) at: vec4f) -> @location(0) vec4f {
         // A pixel the residue covers a fraction m of has its edge about 0.5 - m from its middle
         if (m > 0.0) { nearest = min(nearest, max(0.0, f32(abs(dx)) + 0.5 - m)); }
     }
-    return vec4f(nearest, textureLoad(coverage, p, 0).r, 0.0, 1.0);
+    return vec4f(nearest, textureLoad(own, p, 0).r, 0.0, 1.0);
+}
+`;
+
+// The coverage shrunk by a radius (the least within it), so that bits narrower than twice that are gone
+const ERODE_WGSL = FULL_SCREEN_WGSL + /* wgsl */ `
+struct Params { radius: i32, pad0: i32, pad1: i32, pad2: i32 };
+@group(0) @binding(0) var coverage: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> params: Params;
+
+@fragment
+fn fs_erode(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    let p = vec2i(at.xy);
+    let size = vec2i(textureDimensions(coverage));
+    let r = params.radius;
+    var least = 1.0;
+    for (var dy = -r; dy <= r; dy++) {
+        for (var dx = -r; dx <= r; dx++) {
+            if (dx * dx + dy * dy > r * r) { continue; }
+            let q = clamp(p + vec2i(dx, dy), vec2i(0), size - 1);
+            least = min(least, textureLoad(coverage, q, 0).r);
+        }
+    }
+    return vec4f(least);
 }
 `;
 
 // The distance to the residue's edge down the column, and the outline it makes
 const COMPOSITE_WGSL = FULL_SCREEN_WGSL + /* wgsl */ `
-struct Params { colour: vec4f, rimColour: vec4f, width: f32, softness: f32, rim: f32, pad0: f32 };
+struct Params { colour: vec4f, rimColour: vec4f, width: f32, softness: f32, rim: f32, erosion: f32 };
 @group(0) @binding(0) var rows: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> params: Params;
 
@@ -132,7 +157,7 @@ fn fs_outline(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let own = textureLoad(rows, p, 0).g;
     // Wholly the residue: lit by the main draw, not outlined
     if (own > 0.99) { discard; }
-    let reach = params.width + params.softness + 0.5;
+    let reach = params.width + params.softness + 0.5 + params.erosion;
     let r = min(i32(ceil(reach)), ${MAX_REACH});
     var nearest = 1e9;
     for (var dy = -r; dy <= r; dy++) {
@@ -141,6 +166,8 @@ fn fs_outline(@builtin(position) at: vec4f) -> @location(0) vec4f {
         let across = textureLoad(rows, vec2i(p.x, y), 0).r;
         if (across < ${DISTANCE_RANGE}.0) { nearest = min(nearest, length(vec2f(across, f32(dy)))); }
     }
+    // Measured from the coverage shrunk to drop specks: as far again from its own edge
+    nearest = max(0.0, nearest - params.erosion);
     // Solid out to the width, its edge antialiased over a pixel - or fading from it over the softness
     var alpha: f32;
     if (params.softness < 1.0) {
@@ -167,20 +194,24 @@ const BLEND: GPUBlendState = {
 export const outlineColour = (background: ArrayLike<number> | undefined): [number, number, number, number] => {
     if (hoverOutlineSettings.colour) return hoverOutlineSettings.colour;
     const [r, g, b] = background ? [background[0], background[1], background[2]] : [1, 1, 1];
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 ? [0, 0, 0, 1] : [1, 1, 1, 1];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 ? hoverOutlineSettings.darkColour : hoverOutlineSettings.lightColour;
 };
 
 export class HoverOutlineLayer {
     private readonly maskPipelines: { depth: GPURenderPipeline; through: GPURenderPipeline };
     private readonly meshMaskPipelines: { depth: GPURenderPipeline; through: GPURenderPipeline } | null;
     private readonly rowsPipeline: GPURenderPipeline;
+    private readonly erodePipeline: GPURenderPipeline;
+    /** One an outline */
+    private readonly erodeParams: GPUBuffer[];
     private readonly outlinePipeline: GPURenderPipeline;
     /** One an outline, as each reaches as far as it is wide */
     private readonly rowsParams: GPUBuffer[];
     /** One an outline */
     private readonly outlineParams: GPUBuffer[];
-    private targets: { width: number; height: number; mask: GPUTexture; coverage: GPUTexture; rows: GPUTexture[];
-                       rowsGroups: GPUBindGroup[]; outlineGroups: GPUBindGroup[] } | null = null;
+    private targets: { width: number; height: number; mask: GPUTexture; coverage: GPUTexture; eroded: GPUTexture; rows: GPUTexture[];
+                       rowsGroups: GPUBindGroup[]; erodedRowsGroups: GPUBindGroup[]; erodeGroups: GPUBindGroup[];
+                       outlineGroups: GPUBindGroup[] } | null = null;
     /** How many outlines the frame being drawn has: set by encodeMask, read by composite */
     private pending = 0;
     /** Where each is drawn: set by encodeMask, read by composite */
@@ -230,6 +261,16 @@ export class HoverOutlineLayer {
             fragment: { module: rowsModule, entryPoint: "fs_rows", targets: [{ format: "rgba16float" }] },
             primitive: { topology: "triangle-list" },
         });
+        const erodeModule = device.createShaderModule({ label: "hover outline erode", code: ERODE_WGSL });
+        this.erodePipeline = device.createRenderPipeline({
+            label: "hover outline erode",
+            layout: "auto",
+            vertex: { module: erodeModule, entryPoint: "vs_full" },
+            fragment: { module: erodeModule, entryPoint: "fs_erode", targets: [{ format: "r8unorm" }] },
+            primitive: { topology: "triangle-list" },
+        });
+        this.erodeParams = Array.from({ length: MAX_GROUPS }, (_, i) =>
+            device.createBuffer({ label: `hover outline erode ${i}`, size: 16, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST }));
         const outlineModule = device.createShaderModule({ label: "hover outline", code: COMPOSITE_WGSL });
         this.outlinePipeline = device.createRenderPipeline({
             label: "hover outline",
@@ -256,16 +297,23 @@ export class HoverOutlineLayer {
         });
         const mask = texture("hover outline mask", "r8unorm", this.sampleCount, false);
         const coverage = texture("hover outline coverage", "r8unorm", 1, true);
+        const eroded = texture("hover outline eroded", "r8unorm", 1, true);
         const rows = Array.from({ length: MAX_GROUPS }, (_, i) => texture(`hover outline rows ${i}`, "rgba16float", 1, true));
-        const rowsGroups = this.rowsParams.map(params => this.device.createBindGroup({
+        const rowsGroup = (from: GPUTexture, params: GPUBuffer) => this.device.createBindGroup({
             layout: this.rowsPipeline.getBindGroupLayout(0),
+            entries: [{ binding: 0, resource: from.createView() }, { binding: 1, resource: { buffer: params } }, { binding: 2, resource: coverage.createView() }],
+        });
+        const rowsGroups = this.rowsParams.map(params => rowsGroup(coverage, params));
+        const erodedRowsGroups = this.rowsParams.map(params => rowsGroup(eroded, params));
+        const erodeGroups = this.erodeParams.map(params => this.device.createBindGroup({
+            layout: this.erodePipeline.getBindGroupLayout(0),
             entries: [{ binding: 0, resource: coverage.createView() }, { binding: 1, resource: { buffer: params } }],
         }));
         const outlineGroups = rows.map((texture, i) => this.device.createBindGroup({
             layout: this.outlinePipeline.getBindGroupLayout(0),
             entries: [{ binding: 0, resource: texture.createView() }, { binding: 1, resource: { buffer: this.outlineParams[i] } }],
         }));
-        this.targets = { width, height, mask, coverage, rows, rowsGroups, outlineGroups };
+        this.targets = { width, height, mask, coverage, eroded, rows, rowsGroups, erodedRowsGroups, erodeGroups, outlineGroups };
         return this.targets;
     }
 
@@ -287,10 +335,13 @@ export class HoverOutlineLayer {
         const whole: OutlineRect = view ?? { x: 0, y: 0, width, height };
         this.areas = [];
         drawn.forEach((group, i) => {
-            const widths = outlineWidths(group.kind, zoom, viewHeight);
+            const meshesAlone = group.runs.length === 0;
+            const widths = outlineWidths(group.kind, zoom, viewHeight, meshesAlone);
             const lineWidth = widths.width * scale;
             const softness = widths.softness * scale;
-            const reach = Math.min(Math.ceil(lineWidth + softness + 0.5), MAX_REACH);
+            // Round a mesh's part alone, specks dropped (speckSize): bonds are thin enough zoomed out to be dropped too
+            const erosion = meshesAlone ? Math.round(Math.max(0, hoverOutlineSettings.speckSize) * scale / 2) : 0;
+            const reach = Math.min(Math.ceil(lineWidth + softness + 0.5 + erosion), MAX_REACH);
             // The part its passes need: round what it goes round, as far as it reaches (or all of the view)
             const part = group.box ? screenRect(group.box, camera.projection, camera.view, whole.width, whole.height, reach + 2, 1, true) : null;
             const area = part ? { x: whole.x + part.x, y: whole.y + part.y, width: part.width, height: part.height } : whole;
@@ -298,7 +349,8 @@ export class HoverOutlineLayer {
             if (area.width <= 0 || area.height <= 0) return;
             this.device.queue.writeBuffer(this.rowsParams[i], 0, new Int32Array([reach, 0, 0, 0]));
             this.device.queue.writeBuffer(this.outlineParams[i], 0,
-                new Float32Array([...group.colour, ...hoverOutlineSettings.selectionRimColour, lineWidth, softness, widths.rim * scale, 0]));
+                new Float32Array([...group.colour, ...hoverOutlineSettings.selectionRimColour, lineWidth, softness, widths.rim * scale, erosion]));
+            this.device.queue.writeBuffer(this.erodeParams[i], 0, new Int32Array([erosion, 0, 0, 0]));
 
             const mask = encoder.beginRenderPass({
                 label: "hover outline mask",
@@ -339,13 +391,25 @@ export class HoverOutlineLayer {
             }
             mask.end();
 
+            if (erosion > 0) {
+                const erode = encoder.beginRenderPass({
+                    label: "hover outline erode",
+                    colorAttachments: [{ view: t.eroded.createView(), clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" }],
+                });
+                erode.setScissorRect(area.x, area.y, area.width, area.height);
+                erode.setPipeline(this.erodePipeline);
+                erode.setBindGroup(0, t.erodeGroups[i]);
+                erode.draw(3);
+                erode.end();
+            }
+
             const rows = encoder.beginRenderPass({
                 label: "hover outline rows",
                 colorAttachments: [{ view: t.rows[i].createView(), clearValue: { r: DISTANCE_RANGE, g: 0, b: 0, a: 1 }, loadOp: "clear", storeOp: "store" }],
             });
             rows.setScissorRect(area.x, area.y, area.width, area.height);
             rows.setPipeline(this.rowsPipeline);
-            rows.setBindGroup(0, t.rowsGroups[i]);
+            rows.setBindGroup(0, erosion > 0 ? t.erodedRowsGroups[i] : t.rowsGroups[i]);
             rows.draw(3);
             rows.end();
         });
@@ -379,6 +443,7 @@ export class HoverOutlineLayer {
         if (!this.targets) return;
         this.targets.mask.destroy();
         this.targets.coverage.destroy();
+        this.targets.eroded.destroy();
         this.targets.rows.forEach(texture => texture.destroy());
         this.targets = null;
     }
@@ -386,6 +451,7 @@ export class HoverOutlineLayer {
     destroy(): void {
         this.destroyTargets();
         this.rowsParams.forEach(buffer => buffer.destroy());
+        this.erodeParams.forEach(buffer => buffer.destroy());
         this.outlineParams.forEach(buffer => buffer.destroy());
     }
 }

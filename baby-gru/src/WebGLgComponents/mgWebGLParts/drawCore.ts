@@ -22,6 +22,7 @@ import { leftOutOfPicture } from '../hoverSuppression';
 import { instanceRunToLight } from '../instanceRuns';
 import { type HoverOutlineSource, drawHoverOutline, hoverOutlineSettings, selectionFillColour } from '../hoverOutline';
 import { SELECTED_MASK, SELECTED_POINT, selectionTextures } from '../meshSelection';
+import { hoverRunBuffers, selectionRunBuffers, whatShows } from '../outlineVisibility';
 
 /** A mesh's influence lists as WebGL textures, and each texture's width */
 type InfluenceTextures = { point: unknown; pointWidth: number; weight: unknown; weightWidth: number; offset: unknown; offsetWidth: number };
@@ -1773,11 +1774,15 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
         // and outlined (hoverOutline.ts). Not in a picture, as the selection's balls are not.
         if(drawingVisibleImage && !hoverSuppressed){
             const colour = selectionFillColour()
-            displayBuffers.forEach((buffer, target) => {
-                if(!buffer?.visible || buffer.bufferTypes?.[0] !== "TRIANGLES" || !buffer.pick_info?.selected_owners) return
+            const selectedMeshes = displayBuffers.flatMap((buffer, target) =>
+                buffer?.visible && buffer.bufferTypes?.[0] === "TRIANGLES" && buffer.pick_info?.selected_owners ? [{ buffer, target }] : [])
+            // Not a see-through surface round bonds that show the selection themselves (outlineVisibility.ts)
+            const shows = whatShows(selectedMeshes.map(({ buffer }) => buffer), selectionRunBuffers(displayBuffers))
+            for(const { buffer, target } of selectedMeshes){
+                if(!shows.mesh(buffer)) continue
                 const textures = selectionTextures(self.gl as WebGL2RenderingContext, buffer.pick_info)
                 if(textures) drawInfluenceOverlay(target, textures, SELECTED_POINT, SELECTED_MASK, colour)
-            })
+            }
         }
 
         if(drawingVisibleImage && hoveredBuffer && overlayPoint>-1
@@ -1811,7 +1816,11 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                 && displayBuffers[idx].bufferTypes?.[0]==="TRIANGLES")]
             // Fainter where an outline marks the hovered part too (hoverOutline.ts)
             const fill = hoverOutlineSettings.enabled && hoverOutlineSettings.meshes ? hoverOutlineSettings.meshFill : 1.0
+            // Not a see-through surface round bonds the hover lights too: they are what is looked at (outlineVisibility.ts)
+            const shows = whatShows(targets.map(target => displayBuffers[target]),
+                hoverRunBuffers(displayBuffers, self.pickLevel, hoveridx, hoverPoint, hoveredSection))
             for(const target of targets){
+                if(!shows.mesh(displayBuffers[target])) continue
                 const targetHasInfluenceTextures = target === overlayIdx ? hoveredHasInfluenceTextures : true
                 const info = displayBuffers[target].pick_info
                 drawInfluenceOverlay(target,

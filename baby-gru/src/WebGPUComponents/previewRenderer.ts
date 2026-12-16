@@ -52,6 +52,7 @@ import { HoverOutlineLayer, type OutlineGroup, type OutlineMesh, type OutlineRun
 import { type WorldBox, sectionsBox, selectedInstanceRuns, unionBox } from '../WebGLgComponents/instanceRuns';
 import { hoverOutlineSettings, meshPartBox, selectionFillColour, selectionOutlineColour } from '../WebGLgComponents/hoverOutline';
 import { SELECTED_MASK, SELECTED_POINT, selectionBox, selectionInfluence } from '../WebGLgComponents/meshSelection';
+import { type Shows, hoverRunBuffers, selectionRunBuffers, whatShows } from '../WebGLgComponents/outlineVisibility';
 import {
     ColourSource, FRAME_FLOATS, MeshChunk, PreviewCameraSource, PreviewDraw, PreviewPlan, PreviewView, effectSettings, frameUniforms, hoverSphereRadius, interactiveGlow, interactiveModel, planMeshChunks, planFrame, previewViews, shadingDebug, symmetryCopyGrey, viewShows,
 } from './previewScene';
@@ -396,6 +397,9 @@ export class WebGPUPreviewRenderer {
     private readonly selectionOverlay: HoverOverlayLayer;
     /** Whether the frame being drawn shows the residue selection: not in a picture; set by drawFrame. */
     private selectionShown = true;
+    /** What of the hover's and the selection's lit meshes and bonds is outlined and filled (outlineVisibility.ts); set by drawFrame. */
+    private hoverShows: Shows = whatShows([], []);
+    private selectionShows: Shows = whatShows([], []);
     /** The outline round a hovered residue of instances lit by residue (Moorhen's own bonds) */
     private readonly hoverOutline: HoverOutlineLayer;
     /** What the hover lights in the frame being drawn (hoverHighlight.ts); set by drawFrame. */
@@ -718,6 +722,12 @@ export class WebGPUPreviewRenderer {
         // What the hover lights: read by writeDrawBlocks and drawHoverOverlay, in every view.
         this.hover = hoverHighlight(camera, displayBuffers);
         this.selectionShown = !camera.hoverSuppressed;
+        // What can be seen of what is lit (outlineVisibility.ts): bonds in an opaque surface, or a see-through surface round bonds, not
+        this.hoverShows = whatShows(this.hover.overlays.map(overlay => overlay.buffer),
+            hoverRunBuffers(displayBuffers, camera.pickLevel ?? 0, camera.state?.hoveridx ?? -1, camera.state?.hover_point ?? -1,
+                camera.store?.getState().hoveringStates?.hoveredSection ?? null));
+        this.selectionShows = whatShows(displayBuffers.filter(buffer => buffer?.visible && buffer.pick_info?.selected_owners),
+            selectionRunBuffers(displayBuffers));
         // Whether smooth surfaces with a field are shaded and coloured from it in this frame: read at
         // draw time, so switching either costs a frame, not a new surface.
         this.perPixel = {
@@ -1520,6 +1530,7 @@ export class WebGPUPreviewRenderer {
      */
     private hoverOverlayItems(items: readonly PreviewDraw[]): { overlay: HoverOverlay; item: PreviewDraw }[] {
         return this.hover.overlays.flatMap(overlay => {
+            if (!this.hoverShows.mesh(overlay.buffer)) return [];
             const item = items.find(d => d.buffer === overlay.buffer && d.index === 0 && d.primitive === "triangles" && !d.instanced);
             return item ? [{ overlay, item }] : [];
         });
@@ -1533,6 +1544,7 @@ export class WebGPUPreviewRenderer {
         if (!this.selectionShown) return [];
         return items.flatMap(item => {
             if (item.index !== 0 || item.primitive !== "triangles" || item.instanced || !item.buffer.pick_info?.selected_owners) return [];
+            if (!this.selectionShows.mesh(item.buffer)) return [];
             const influence = selectionInfluence(item.buffer.pick_info);
             return influence
                 ? [{ overlay: { buffer: item.buffer, point: SELECTED_POINT, mask: SELECTED_MASK, whole: false, influence }, item }]
@@ -1611,9 +1623,11 @@ export class WebGPUPreviewRenderer {
             const sub = this.resources.get(item.buffer)?.[item.index];
             if (!sub?.instanceOrigin || !sub.instanceSize || !sub.instanceOrientation) continue;
             const drawnFrom = { chunks: sub.chunks, origin: sub.instanceOrigin, size: sub.instanceSize, orientation: sub.instanceOrientation };
-            for (const [from, to] of selectedInstanceRuns(item.buffer, item.index)) selected.push({ ...drawnFrom, from, to });
+            if (this.selectionShows.runs(item.buffer)) {
+                for (const [from, to] of selectedInstanceRuns(item.buffer, item.index)) selected.push({ ...drawnFrom, from, to });
+            }
             const { runFrom, runTo } = this.hover.forBuffer(item.buffer, item.index);
-            if (runFrom >= 0 && runTo > runFrom) hovered.push({ ...drawnFrom, from: runFrom, to: runTo });
+            if (runFrom >= 0 && runTo > runFrom && this.hoverShows.runs(item.buffer)) hovered.push({ ...drawnFrom, from: runFrom, to: runTo });
             // Each buffer's bounds once, for all its sub-buffers
             if (boxed.has(item.buffer)) continue;
             boxed.add(item.buffer);

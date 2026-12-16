@@ -620,6 +620,13 @@ export function doMouseMove(self: MGWebGL, event) {
         clearTimeout(self.hoverDebounceTimeout);
         self.setState({ hoveridx: -1, hover_point: -1, hoverIndices: [] });
     }
+    // So is the residue it named, kept in the store (hoveredAtom, and from it hoveredSection), from which the other
+    // representations light it: else they went on lighting it all through the drag - the bonds inside an opaque
+    // MetaBalls among them, their outline finding only the odd tip poking through, as specks wherever the view turned.
+    if (self.store.getState().hoveringStates?.hoveredAtom?.cid) {
+        clearTimeout(self.hoverDebounceTimeout);
+        self.props.onAtomHovered?.(null);
+    }
     self.dx = (event.pageX - self.init_x) * self.props.mouseSensitivityFactor;
     self.dy = (event.pageY - self.init_y) * self.props.mouseSensitivityFactor;
     self.init_x = event.pageX;
