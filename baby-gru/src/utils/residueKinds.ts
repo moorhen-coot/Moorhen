@@ -30,6 +30,9 @@ const DNA_NAMES = new Set<string>(["DA", "DC", "DG", "DT", "DU", "DI", "DN"]);
 const RNA_NAMES = new Set<string>(["A", "C", "G", "U", "I", "N", "PSU"]);
 const WATER_NAMES = new Set<string>(["HOH", "WAT", "H2O", "OH2", "DOD"]);
 
+/** The nucleotide residue names known here, DNA then RNA (as a CID residue list, for one) */
+export const NUCLEOTIDE_NAMES: readonly string[] = [...DNA_NAMES, ...RNA_NAMES];
+
 /**
  * The kind of residue a residue name says, or null for a name not known here (a ligand, or a
  * modified residue not in the lists): residueKindFromAtoms() then decides.

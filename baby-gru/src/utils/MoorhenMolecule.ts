@@ -28,6 +28,7 @@ import { ColourRule, ColourRuleType } from "./MoorhenColourRule";
 import {
     MoleculeRepresentation,
     RepresentationStyles,
+    defaultRibbonLookParams,
     gaussianSurfSettings,
     m2tParameters,
     residueEnvironmentOptions,
@@ -48,6 +49,7 @@ import { ZOOM_DIVISOR, moleculeDiameter } from "./moleculeExtent";
 import { queueMoleculeRecord, queuedMoleculeRecord } from "./moleculeRecords";
 import { fetchMonomerDictionary } from "./monomerLibrary";
 import { symmetryOperatorCode } from "./symmetryOperatorCode";
+import { yieldToBrowser } from "./timeSlicing";
 import {
     centreOnGemmiAtoms,
     doDownload,
@@ -76,10 +78,31 @@ export type LigandInfo = {
     resNum: string;
     modelName: string;
     cid: string;
+    /** Covalently bound to the polymer, directly or through other ligands (LigandBonding). */
+    covalent?: boolean;
     svg?: string;
     flev_svg?: string;
     smiles?: string;
     chem_comp_info?: { first: string; second: string }[];
+};
+
+/**
+ * A ligand - any residue neither polymer nor water: small molecules, sugars, ions - and whether it is
+ * covalently bound to the polymer (wasm_src/ligand-bonding.hh): bonded to a polymer residue, or to a
+ * ligand that is, so every sugar of an N-linked glycan is bound through the NAG on its Asn. Bonded:
+ * a covalent or disulphide LINK in the file, or two atoms within the sum of their covalent radii plus
+ * 0.4 A (hydrogens, metals and symmetry copies left out).
+ */
+export type LigandBonding = {
+    /** /model/chain/seqid(NAME), as LigandInfo.cid */
+    cid: string;
+    resName: string;
+    chainName: string;
+    resNum: string;
+    modelName: string;
+    covalent: boolean;
+    /** The polymer residue it is bound to (through other ligands, the one their chain is bound to); "" if none. */
+    anchor: string;
 };
 
 export type Sequence = {
@@ -127,6 +150,12 @@ const isMeshBuffer = (buffer: unknown): buffer is moorhen.DisplayObject =>
 export const FIT_CORRELATION_KEY = "Fit correlation";
 /** The metadata key of the volume of the density blob a ligand pose was fitted into */
 export const FIT_CLUSTER_VOLUME_KEY = "Fitted density volume";
+
+
+// Selections that are the whole molecule, every atom in every alternate location, as gemmi reads them: the same
+// atoms, in the same order, as "/*/*/*/*" (checked on 5a3h, which has alternate locations, and 1ibm). "/*/*/*/*:*" is
+// a representation's default selection and "/*/*/*/:*" what the representation builder makes for a whole molecule.
+const WHOLE_MOLECULE_CIDS = new Set(["/*/*/*/*:*", "/*/*/*/:*", "/*/*/*/", "/*/*/*"]);
 
 /**
  * The record of a structure: a gemmi structure holding models (chains, residues, atoms), with the cell and space
@@ -198,6 +227,8 @@ export class MoorhenMolecule {
     sequences: Sequence[];
     representations: moorhen.MoleculeRepresentation[];
     ligands: LigandInfo[];
+    /** Every ligand and whether it is covalently bound to the polymer; updated with `ligands`. */
+    ligandBonding: LigandBonding[];
     ligandDicts: { [comp_id: string]: string };
     /**
      * Facts about the molecule as plain strings, by name: what a file said about it that is not a
@@ -285,6 +316,7 @@ export class MoorhenMolecule {
         this.cachedLigandSVGs = null;
         this.cachedPrivateerValidation = null;
         this.ligands = null;
+        this.ligandBonding = null;
         this.ligandDicts = {};
         this.metadata = {};
         this.connectedToMaps = null;
@@ -329,6 +361,7 @@ export class MoorhenMolecule {
             nucleotideRibbonStyle: "StickBases",
             dishStyleAngularSampling: 32,
             ssUsageScheme: 2,
+            ...defaultRibbonLookParams(),
         };
         this.defaultResidueEnvironmentOptions = {
             maxDist: 3.5,
@@ -2157,6 +2190,9 @@ export class MoorhenMolecule {
      * @param {moorhen.m2tParameters} [m2tParams=undefined] - An object that describes ribbon width, nucleotide style and other ribbon settings.
      * @param {string} [neighboursMoleculeUid=""] - The molecule neighboursCid is in (uniqueId), if not this one.
      * @param {wormOptions} [wormOptions=undefined] - A "Worm"'s own options (see wormRadii.ts); none: the general ones.
+     * @param surface - Surfaces: `chainsSeparate`, each chain's smooth surface from its own atoms;
+     * `excludeBondedLigands` / `excludeFreeLigands`, leave out the ligands covalently bound to the
+     * polymer (default false) / the rest (default true) (LigandBonding).
      * @deprecated Use MoleculeRepresentation.create() instead.
      */
     async addRepresentation(
@@ -2175,7 +2211,8 @@ export class MoorhenMolecule {
         hbondedTo: boolean = false,
         neighboursDistance: number = 6.0,
         neighboursMoleculeUid: string = "",
-        wormOptions?: Partial<wormOptions>
+        wormOptions?: Partial<wormOptions>,
+        surface: { chainsSeparate?: boolean; excludeBondedLigands?: boolean; excludeFreeLigands?: boolean } = {}
     ) {
         if (!this.defaultColourRules) {
             await this.fetchDefaultColourRules();
@@ -2197,6 +2234,9 @@ export class MoorhenMolecule {
         representation.neighboursDistance = neighboursDistance;
         representation.neighboursMoleculeUid = neighboursMoleculeUid;
         representation.setWormOptions(wormOptions);
+        representation.surfaceChainsSeparate = !!surface.chainsSeparate;
+        representation.surfaceExcludeBondedLigands = !!surface.excludeBondedLigands;
+        representation.surfaceExcludeFreeLigands = surface.excludeFreeLigands ?? true;
         representation.interfaceOption = { visible: undefined, selectionType: cid === "/*/*/*/*:*" ? "molecule" : "cid" };
         representation.buildParams = cidBuildParams(representation);
 
@@ -2926,7 +2966,15 @@ export class MoorhenMolecule {
         }
         ligandInfoVec.delete();
 
+        const bondingVec = window.gemmiModule.get_ligand_bonding_for_structure(this.gemmiStructure);
+        const bonding: LigandBonding[] = [];
+        for (let i = 0; i < bondingVec.size(); i++) bonding.push({ ...bondingVec.get(i) });
+        bondingVec.delete();
+        const covalent = new Map(bonding.map(ligand => [ligand.cid, ligand.covalent]));
+        for (const ligand of ligandList) ligand.covalent = covalent.get(ligand.cid) ?? false;
+
         this.ligands = ligandList;
+        this.ligandBonding = bonding;
         this.checkIsLigand();
         this.refreshRecord();
         if (askWorker) void this.refreshMissingDictionaries();
@@ -2979,16 +3027,38 @@ export class MoorhenMolecule {
     }
 
     /**
+     * Whether the residue `cid` (/model/chain/seqid(NAME), or /model/chain/seqid) is a ligand covalently
+     * bound to the polymer (LigandBonding); false for a ligand that is not, undefined for a residue
+     * that is no ligand (polymer, water) or not there.
+     */
+    isCovalentlyBound(cid: string): boolean | undefined {
+        const key = cid.replace(/\/\*$/, "");
+        const found = (this.ligandBonding ?? []).find(ligand => ligand.cid === key || ligand.cid.replace(/\(.*\)$/, "") === key);
+        return found?.covalent;
+    }
+
+    /**
      * Get atom information for a given CID selection
      * @param {string} cid - The CID selection
+     * @param {boolean} omitExcludedCids - Leave out the hidden atoms (excludedSelections)
+     * @param {string[]} excludedCids - With omitExcludedCids, the selections to leave out in place of excludedSelections
+     *   (an adaptive draw's background leaves out its focus residues instead)
      * @returns {Promise<moorhen.AtomInfo[]>} JS objects containing atom information
      */
-    async gemmiAtomsForCid(cid: string, omitExcludedCids: boolean = false): Promise<moorhen.AtomInfo[]> {
+    async gemmiAtomsForCid(cid: string, omitExcludedCids: boolean = false, excludedCids?: string[]): Promise<moorhen.AtomInfo[]> {
         if (this.gemmiStructureStale || !this.gemmiStructure || this.gemmiStructure.isDeleted()) {
             await this.updateAtoms();
         }
 
-        if (this.cachedGemmiAtoms && (cid === "/*/*/*/*" || cid === "//")) {
+        // Every way of writing the whole molecule (WHOLE_MOLECULE_CIDS: a representation's default selection, and the
+        // one the representation builder makes) shares the whole-molecule cache - unless atoms are to be left out, when
+        // what is read is not the whole molecule and must neither come from the cache nor go into it. Without the
+        // cache, every redraw of a whole-molecule representation read every atom out of gemmi again: about 140 ms a
+        // redraw for a ribosome (1ibm), most of the time a slider drag took.
+        const excluded = omitExcludedCids ? (excludedCids ?? this.excludedSelections).filter(selection => selection) : [];
+        const wholeMolecule = (cid === "/*/*/*/*" || cid === "//" || WHOLE_MOLECULE_CIDS.has(cid)) && excluded.length === 0;
+
+        if (this.cachedGemmiAtoms && wholeMolecule) {
             return this.cachedGemmiAtoms;
         }
 
@@ -2996,16 +3066,24 @@ export class MoorhenMolecule {
         const atomInfoVec = window.gemmiModule.get_atom_info_for_selection(
             this.gemmiStructure,
             cid,
-            omitExcludedCids ? this.excludedSelections.join("||") : ""
+            excluded.join("||")
         );
         const atomInfoVecSize = atomInfoVec.size();
+        // Each atom comes over as an object, a few microseconds each: on a large structure, about a
+        // tenth of a second - so the browser gets a turn every 10 ms (timeSlicing.ts). The vector
+        // is a copy, independent of the structure, so it stays valid across the turns.
+        let slice = performance.now();
         for (let i = 0; i < atomInfoVecSize; i++) {
+            if ((i & 1023) === 1023 && performance.now() - slice > 10) {
+                await yieldToBrowser();
+                slice = performance.now();
+            }
             const atomInfo = atomInfoVec.get(i);
             result.push(atomInfo);
         }
         atomInfoVec.delete();
 
-        if (cid === "/*/*/*/*" || cid === "//") {
+        if (wholeMolecule) {
             this.cachedGemmiAtoms = result;
         }
 

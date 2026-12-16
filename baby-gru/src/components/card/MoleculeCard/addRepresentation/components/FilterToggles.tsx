@@ -16,7 +16,8 @@ interface FilterTogglesProps {
 /**
  * Toggle switches for filtering waters, hydrogens, and side chains.
  * Only shown for MetaBalls, VdwSpheres, and CBs styles
- * when the rule type is chain, molecule, or neighbourhood.
+ * when the rule type is chain, molecule, neighbourhood or residue range - but not
+ * "Hide Waters" for a residue range, which cannot leave them out (buildCidSelection).
  */
 export const FilterToggles = (props: FilterTogglesProps) => {
     const { notHOH, setNotHOH, notH, setNotH, sideChainOnly, setSideChainOnly, representationStyle, ruleType } = props;
@@ -31,7 +32,7 @@ export const FilterToggles = (props: FilterTogglesProps) => {
 
     return (
         <>
-            <MoorhenToggle label="Hide Waters" checked={notHOH} onChange={() => setNotHOH(!notHOH)} />
+            {ruleType !== "residue-range" && <MoorhenToggle label="Hide Waters" checked={notHOH} onChange={() => setNotHOH(!notHOH)} />}
             <MoorhenToggle label="Hide Hydrogens" checked={notH} onChange={() => setNotH(!notH)} />
             <MoorhenToggle
                 label="Side Chain Only"
