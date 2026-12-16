@@ -178,7 +178,6 @@ async function getSceneState(page: Page, elementId: string): Promise<SceneState>
         let moleculeRepCount = 0;
         for (const molecule of molecules) {
             const reps = [...molecule.representations];
-            if (molecule.adaptativeBondsRepresentation) reps.push(molecule.adaptativeBondsRepresentation);
             moleculeRepCount += molecule.representations.length;
             for (const rep of reps) {
                 for (const buffer of rep.buffers ?? []) ownedBuffers.add(buffer);

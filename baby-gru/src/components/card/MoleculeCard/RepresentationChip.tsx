@@ -1,21 +1,21 @@
 import { useDispatch, useSelector } from "react-redux";
-import { useCallback, useState, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { MoorhenButton, MoorhenNumberInput, MoorhenPopoverButton } from "@/components/inputs";
 import { MoorhenStack, MoorhenTooltip } from "@/components/interface-base";
+import { useMoleculeChanged } from "@/hooks";
+import { parseCid } from "@/utils/utils";
 import { usePaths } from "../../../InstanceManager";
+import { useMoorhenInstance } from "../../../InstanceManager";
 import { RootState } from "../../../store/MoorhenReduxStore";
 import { removeCustomRepresentation } from "../../../store/moleculesSlice";
 import { ColourRule } from "../../../utils/MoorhenColourRule";
 import type { MoorhenMolecule } from "../../../utils/MoorhenMolecule";
 import type { MoleculeRepresentation } from "../../../utils/Representation/MoorhenMoleculeRepresentation";
-import { representationLabelMapping } from "../../../utils/enums";
 import { ATOM_PROPERTY_DECIMAL_PLACES } from "../../../utils/Representation/RepresentationBuilder";
+import { representationLabelMapping } from "../../../utils/enums";
 import { AddCustomRepresentationCard } from "./addRepresentation/AddRepresentationCard";
-import "./representation.css";
-import { parseCid } from "@/utils/utils";
-import { useMoorhenInstance } from "../../../InstanceManager";
-import { useMoleculeChanged } from "@/hooks";
 import { selectIsMoleculeVisible } from "./moleculeCardSelectors";
+import "./representation.css";
 
 export const CustomRepresentationChip = (props: {
     addColourRulesAnchorDivRef: React.RefObject<HTMLDivElement>;
@@ -51,105 +51,96 @@ export const CustomRepresentationChip = (props: {
     }, [isMoleculeVisible, representationIsVisible]);
 
     useEffect(() => {
-        const checkMonomerStatus = async() => {
+        const checkMonomerStatus = async () => {
             const unknownMonomers = await moorhenInstance.workerCommand.get_residue_names_with_no_dictionary(molecule.molNo);
-            if(unknownMonomers.length>0){
-                setMonomersWarning(" (missing dictionary)")
+            if (unknownMonomers.length > 0) {
+                setMonomersWarning(" (missing dictionary)");
             } else {
-                setMonomersWarning("")
+                setMonomersWarning("");
             }
-        }
-        checkMonomerStatus()
-    }, [molecule.ligandDicts,moleculeChange]);
+        };
+        checkMonomerStatus();
+    }, [molecule.ligandDicts, moleculeChange]);
 
     const handleDelete = useCallback(() => {
-        if (representation.style === "adaptativeBonds") {
-            props.molecule.setDrawAdaptativeBonds(false);
-        } else {
-            molecule.removeRepresentation(representation.uniqueId);
-        }
+        molecule.removeRepresentation(representation.uniqueId);
         dispatch(removeCustomRepresentation(representation));
         props.molecule.clearBuffersOfStyle("environment");
     }, [molecule, representation]);
 
     let selectionName: React.ReactNode = representation.cid;
-    if (representation.style === "adaptativeBonds") {
-        selectionName = "Adaptative Bonds";
-    } else {
-        // A property-filtered rep's cid is the list of atoms that passed: name it by the
-        // selection it was filtered from, and the filter
-        const buildParams = representation.buildParams;
-        const propertyFilter = buildParams?.propertyFilter ? buildParams : null;
-        const selectionCid = propertyFilter?.unfilteredCid ?? representation.cid;
-        const nameParts: React.ReactNode[] = [selectionCid];
-        const allLigCID = props.molecule.ligands?.map(ligand => ligand.cid).join("||");
+    // A property-filtered rep's cid is the list of atoms that passed: name it by the
+    // selection it was filtered from, and the filter
+    const buildParams = representation.buildParams;
+    const propertyFilter = buildParams?.propertyFilter ? buildParams : null;
+    const selectionCid = propertyFilter?.unfilteredCid ?? representation.cid;
+    const nameParts: React.ReactNode[] = [selectionCid];
+    const allLigCID = props.molecule.ligands?.map(ligand => ligand.cid).join("||");
 
-        if (
-            selectionCid === "//*//:*" ||
-            selectionCid === "/*/*/*/*:*" ||
-            representation.interfaceOption.selectionType === "molecule"
-        ) {
-            nameParts[0] = "All Chains";
+    if (selectionCid === "//*//:*" || selectionCid === "/*/*/*/*:*" || representation.interfaceOption.selectionType === "molecule") {
+        nameParts[0] = "All Chains";
+    }
+
+    if (representation.interfaceOption.selectionType === "ligands") {
+        nameParts[0] = representation.cid === allLigCID ? "All Ligands" : `Ligand ${representation.cid}`;
+    }
+
+    if (representation.interfaceOption.selectionType === "chain") {
+        nameParts[0] = `Chain: ${parseCid(representation.cid).chain}`;
+    }
+
+    if (representation.restrictToNeighbours) {
+        if (representation.neighboursCid === allLigCID) {
+            nameParts[0] = "Neighb. of Ligands";
+        } else {
+            nameParts[0] = <>Neighb. of {representation.neighboursCid}</>;
         }
+    }
 
-        if (representation.interfaceOption.selectionType === "ligands") {
-            nameParts[0] = representation.cid === allLigCID ? "All Ligands" : `Ligand ${representation.cid}`;
-        }
-
-        if (representation.interfaceOption.selectionType === "chain") {
-            nameParts[0] = `Chain: ${parseCid(representation.cid).chain}`;
-        }
-
-        if (representation.restrictToNeighbours) {
-
-            if (representation.neighboursCid === allLigCID) {
-                nameParts[0] = "Neighb. of Ligands";
-            } else {
-            nameParts[0] = (<>Neighb. of {representation.neighboursCid}</>);}
-        }
-
-        if (propertyFilter) {
-            const { propertyName, propertyRange, propertyRangeMode } = propertyFilter;
-            const decimals = ATOM_PROPERTY_DECIMAL_PLACES[propertyName] ?? 1;
-            const [min, max] = propertyRange.map(value => value.toFixed(decimals));
-            nameParts.push(
-                <>
-                    {propertyName === "occupancy" ? "Occ" : "B"} {propertyRangeMode === "outside" ? "outside" : "in"} {min}–{max}
-                </>
-            );
-        }
-
-        if (representation.cid.includes("!O,C,N")) {
-            nameParts.push(<div className="moorhen__representation-chip-box">SC</div>);
-        }
-
-        if (representation.hbondedTo) {
-            nameParts.push(<>H-Bonded to {representation.hbondedToCid === allLigCID ? "Ligands" : representation.hbondedToCid}</>);
-        }
-
-        if (representation.cid.includes("[!H]")) {
-            nameParts.push(<div className="moorhen__representation-chip-strike-box">H</div>);
-        }
-
-        if (representation.cid.includes("(!HOH)")) {
-            nameParts.push(<div className="moorhen__representation-chip-strike-box">HOH</div>);
-        }
-
-        selectionName = (
+    if (propertyFilter) {
+        const { propertyName, propertyRange, propertyRangeMode } = propertyFilter;
+        const decimals = ATOM_PROPERTY_DECIMAL_PLACES[propertyName] ?? 1;
+        const [min, max] = propertyRange.map(value => value.toFixed(decimals));
+        nameParts.push(
             <>
-                {nameParts.map((part, i) => (
-                    <span key={i}>{i > 0 && " "}{part}</span>
-                ))}
+                {propertyName === "occupancy" ? "Occ" : "B"} {propertyRangeMode === "outside" ? "outside" : "in"} {min}–{max}
             </>
         );
     }
+
+    if (representation.cid.includes("!O,C,N")) {
+        nameParts.push(<div className="moorhen__representation-chip-box">SC</div>);
+    }
+
+    if (representation.hbondedTo) {
+        nameParts.push(<>H-Bonded to {representation.hbondedToCid === allLigCID ? "Ligands" : representation.hbondedToCid}</>);
+    }
+
+    if (representation.cid.includes("[!H]")) {
+        nameParts.push(<div className="moorhen__representation-chip-strike-box">H</div>);
+    }
+
+    if (representation.cid.includes("(!HOH)")) {
+        nameParts.push(<div className="moorhen__representation-chip-strike-box">HOH</div>);
+    }
+
+    selectionName = (
+        <>
+            {nameParts.map((part, i) => (
+                <span key={i}>
+                    {i > 0 && " "}
+                    {part}
+                </span>
+            ))}
+        </>
+    );
 
     const onChangeModelSelector = modelIndex => {
         representation.setShownMultimodel(modelIndex);
         setReload(!reload);
     };
 
-    const handleChangeCavityIndex = (newValue) => {
+    const handleChangeCavityIndex = newValue => {
         representation.cavities.index = newValue;
         representation.redraw();
     };
@@ -182,9 +173,9 @@ export const CustomRepresentationChip = (props: {
                         />
                     )}
 
-                    {representation.style  === "cavities" && (
+                    {representation.style === "cavities" && (
                         <MoorhenNumberInput
-                            value={representation.cavities.index }
+                            value={representation.cavities.index}
                             setValue={handleChangeCavityIndex}
                             integer
                             type="number"
@@ -194,7 +185,7 @@ export const CustomRepresentationChip = (props: {
                             tooltip={"Cavity Index"}
                             minMax={[0, representation.cavities?.mesh.length]}
                             className="moorhen__model-selector-input"
-                            specialValuesTexts={{0: "All"}}
+                            specialValuesTexts={{ 0: "All" }}
                         />
                     )}
                     <MoorhenButton

@@ -25,7 +25,7 @@ export const FetchOnlineSources = () => {
     const pdbCodeFetchInputRef = useRef<HTMLInputElement | null>(null);
     const [fetchExtra, setFetchExtra] = usePersistentState("file", "fetch-extra", false, true);
 
-    const [remoteSource, setRemoteSource] = useState<string>("PDBe");
+    const [remoteSource, setRemoteSource] = usePersistentState<string>("file", "remote-source", "PDBe");
     const [isValidPdbId, setIsValidPdbId] = useState<boolean>(true);
 
     const dispatch = useDispatch();
@@ -179,6 +179,7 @@ export const FetchOnlineSources = () => {
                     name="source-select"
                     id="source-select"
                     className="moorhen__input-fetch-online-select "
+                    value={remoteSource}
                     onChange={e => setRemoteSource(e.target.value)}
                 >
                     {sources.map(source => {

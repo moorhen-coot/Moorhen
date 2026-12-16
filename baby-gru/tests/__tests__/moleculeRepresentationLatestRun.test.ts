@@ -1,7 +1,7 @@
 /**
  * Drawing a molecule representation, latest wins (LatestRun): a redraw started while an older one still waits for
  * its mesh replaces that mesh request in the worker queue, the worker computes the mesh once, and both callers
- * resume once it is built. A combined representation (adaptative bonds) reads two different meshes in one draw,
+ * resume once it is built. A combined representation (a residue environment) reads two different meshes in one draw,
  * one after the other: they share the representation's key but never squash each other.
  *
  * `send` is a fake worker whose replies the test gives by hand (as in workerWrapper.test.ts).
@@ -16,7 +16,7 @@ type SentCommand = { kwargs: cootCommandKwargs; reply: (result: unknown) => void
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 /** A representation over a fake worker, with what touches WebGL and the store stubbed out; records what it builds */
-const setUp = (style: "CBs" | "adaptativeBonds", cid: string) => {
+const setUp = (style: "CBs" | "residue_environment", cid: string) => {
     const sent: SentCommand[] = [];
     const send = (kwargs: cootCommandKwargs): Promise<WorkerResponse> =>
         new Promise(resolve => {
@@ -74,8 +74,10 @@ describe("a molecule representation drawn again before its last draw is done", (
         expect(order).toEqual(["second resumed, 1 built", "first resumed, 1 built"]);
     });
 
-    test("adaptative bonds read their focus and background meshes one after the other, neither squashing the other", async () => {
-        const { representation, sent, built } = setUp("adaptativeBonds", "//A/10");
+    test("a residue environment reads its focus and background meshes one after the other, neither squashing the other", async () => {
+        const { representation, sent, built } = setUp("residue_environment", "//A/10");
+        // Its environment distances are not what this is about
+        representation.getEnvironmentBuffers = async () => [];
         representation.residueEnvironmentOptions.focusRepresentation = "CBs";
         representation.residueEnvironmentOptions.backgroundRepresentation = "CAs";
         const drawn = representation.redraw();

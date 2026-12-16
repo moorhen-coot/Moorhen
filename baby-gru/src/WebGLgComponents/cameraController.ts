@@ -247,7 +247,7 @@ interface ActiveMove {
  * The at-rest contract below is what keeps playback cheap, and it is right for everything that
  * only needs to know where the camera *ended up*. It is wrong for the things that follow the view
  * centre around: a crystallographic map is contoured in a sphere about the origin, and so are the
- * environment distances, the adaptive bonds, the symmetry mates and the NEF restraints. All of
+ * environment distances, the symmetry mates and the NEF restraints. All of
  * them read the store's copy of the origin, so for the whole length of a movie they were looking
  * at where the camera stood when Play was pressed - and the map slid off the screen.
  *

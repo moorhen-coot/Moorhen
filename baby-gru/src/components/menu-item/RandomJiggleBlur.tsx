@@ -9,6 +9,7 @@ import { MoorhenMoleculeSelect } from "../inputs";
 import { MoorhenCidInputForm } from "../inputs/Cid/MoorhenCidInputForm";
 import { MoorhenMapSelect } from "../inputs/Selector/MoorhenMapSelect";
 import { MoorhenStack } from "../interface-base";
+import { usePersistentState } from "@/hooks";
 
 export const RandomJiggleBlur = () => {
     const moorhenInstance = useMoorhenInstance();
@@ -19,9 +20,9 @@ export const RandomJiggleBlur = () => {
 
     const [selectedMap, setSelectedMap] = useState<number | null>(null);
     const [selectedMolNo, setSelectedMolNo] = useState<number | undefined>(undefined);
-    const [bFactor, setBFactor] = useState<number>(200);
-    const [noTrials, setNoTrials] = useState<number>(500);
-    const [scaleFactor, setScaleFactor] = useState<number>(3);
+    const [bFactor, setBFactor] = usePersistentState<number>("jiggle-fit", "bFactor", 200);
+    const [noTrials, setNoTrials] = usePersistentState<number>("jiggle-fit", "noTrials", 500);
+    const [scaleFactor, setScaleFactor] = usePersistentState<number>("jiggle-fit", "scaleFactor", 3);
     const [cid, setCid] = useState<string>("");
 
     const onCompleted = useCallback(async () => {

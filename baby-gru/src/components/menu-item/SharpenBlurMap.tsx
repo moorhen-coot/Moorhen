@@ -10,6 +10,7 @@ import { MoorhenMap } from "../../utils/MoorhenMap";
 import { MoorhenButton, MoorhenNumberInput, MoorhenToggle } from "../inputs";
 import { MoorhenMapSelect } from "../inputs/Selector/MoorhenMapSelect";
 import { MoorhenStack } from "../interface-base";
+import { usePersistentState } from "@/hooks";
 
 export const SharpenBlurMap = () => {
     const dispatch = useDispatch();
@@ -18,10 +19,10 @@ export const SharpenBlurMap = () => {
 
     const moorhenInstance = useMoorhenInstance();
 
-    const [useResample, setUseResample] = useState<boolean>(false);
+    const [useResample, setUseResample] = usePersistentState<boolean>("sharpen-blur", "useResample", false);
     const [selectedMapNo, setSelectedMapNo] = useState<number | null>(null);
-    const [resampleFactor, setResampleFactor] = useState<number>(1.4);
-    const [bFactor, setBFactor] = useState<number>(50);
+    const [resampleFactor, setResampleFactor] = usePersistentState<number>("sharpen-blur", "resampleFactor", 1.4);
+    const [bFactor, setBFactor] = usePersistentState<number>("sharpen-blur", "bFactor", 50);
 
     const onCompleted = async () => {
         if (selectedMapNo === null || bFactor === null || (useResample && resampleFactor === null)) {
@@ -68,7 +69,7 @@ export const SharpenBlurMap = () => {
                     type="switch"
                     checked={useResample}
                     onChange={() => {
-                        setUseResample(prev => !prev);
+                        setUseResample(!useResample);
                     }}
                     label="Use resample"
                 />
