@@ -255,7 +255,6 @@ export class MoorhenMolecule {
     uniqueId: string;
     monomerLibraryPath: string;
     defaultColourRules: moorhen.ColourRule[];
-    adaptativeBondsRepresentation: moorhen.MoleculeRepresentation;
     hoverRepresentation: moorhen.MoleculeRepresentation;
     unitCellRepresentation: moorhen.MoleculeRepresentation;
     environmentRepresentation: moorhen.MoleculeRepresentation;
@@ -271,7 +270,6 @@ export class MoorhenMolecule {
     cachedGemmiAtoms: moorhen.AtomInfo[];
     cachedLigandSVGs: { [key: string]: string };
     moleculeDiameter: number;
-    adaptativeBondsEnabled: boolean;
     store: Store;
     headerInfo: libcootApi.headerInfoJS;
     // Used by CCP4 Cloud (its exit data always includes MR search models): keep the name and meaning
@@ -374,7 +372,6 @@ export class MoorhenMolecule {
             showNEF: false,
         };
         this.restraints = [];
-        this.adaptativeBondsEnabled = false;
         this.hasDNA = false;
         this.hasGlycans = false;
         this.isLigand = false;
@@ -391,8 +388,6 @@ export class MoorhenMolecule {
         this.hoverRepresentation.setParentMolecule(this);
         this.selectionRepresentation = new MoleculeRepresentation("residueSelection", null, this.commandCentre);
         this.selectionRepresentation.setParentMolecule(this);
-        this.adaptativeBondsRepresentation = new MoleculeRepresentation("adaptativeBonds", null, this.commandCentre);
-        this.adaptativeBondsRepresentation.setParentMolecule(this);
         this.chemShifts = [];
         this.NEFRestraints = [];
         this.moleculeCardState = { showXpidList: false };
@@ -973,9 +968,6 @@ export class MoorhenMolecule {
                 if (isMeshBuffer(buffer)) buffer.changeColourWithSymmetry = false;
             });
         });
-        if (this.adaptativeBondsEnabled) {
-            this.adaptativeBondsRepresentation.drawSymmetry();
-        }
         this.store.dispatch(setRequestDrawScene(true));
     }
 
@@ -990,9 +982,6 @@ export class MoorhenMolecule {
         }
         const draw = () => {
             this.representations.forEach(representation => representation.drawSymmetry());
-            if (this.adaptativeBondsEnabled) {
-                this.adaptativeBondsRepresentation.drawSymmetry();
-            }
             // The mates only change the buffers' matrices: ask for a frame, or they show at the next
             // redraw something else triggers (a mouse move), not as the radius slider moves
             this.store.dispatch(setRequestDrawScene(true));
@@ -1208,7 +1197,6 @@ export class MoorhenMolecule {
         this.unitCellRepresentation?.deleteBuffers();
         this.environmentRepresentation?.deleteBuffers();
         this.selectionRepresentation?.deleteBuffers();
-        this.adaptativeBondsRepresentation?.deleteBuffers();
         this.representations.forEach(representation => representation.deleteBuffers());
         this.closeRecord();
         this.store.dispatch(setRequestDrawScene(true));
@@ -2326,8 +2314,6 @@ export class MoorhenMolecule {
             this.environmentRepresentation?.deleteBuffers();
         } else if (style === "residueSelection") {
             this.selectionRepresentation?.deleteBuffers();
-        } else if (style === "adaptativeBonds") {
-            this.adaptativeBondsRepresentation?.deleteBuffers();
         } else if (style === "NEFRestraints") {
             this.NEFRestraintRepresentation?.deleteBuffers();
         } else {
@@ -2497,15 +2483,6 @@ export class MoorhenMolecule {
                     }
                 }
             }
-            if (this.adaptativeBondsEnabled) {
-                if (Array.isArray(this.adaptativeBondsRepresentation.buffers)) {
-                    for (const buffer of this.adaptativeBondsRepresentation.buffers) {
-                        if (bufferIn.id === buffer.id) {
-                            return true;
-                        }
-                    }
-                }
-            }
         } catch (e) {
             console.log(e);
             return false;
@@ -2555,44 +2532,6 @@ export class MoorhenMolecule {
     async getActiveAtom(): Promise<string> {
         const [_molecule, activeAtomCid] = await getCentreAtom([this], this.commandCentre, this.store);
         return activeAtomCid;
-    }
-
-    /**
-     * Value setter for MoorhenMolecule.adaptativeBondsEnabled
-     * @param {boolean} newValue - The new value
-     */
-    async setDrawAdaptativeBonds(newValue: boolean) {
-        this.adaptativeBondsEnabled = newValue;
-        if (newValue) {
-            const activeAtomCid = await this.getActiveAtom();
-            if (activeAtomCid === this.adaptativeBondsRepresentation.cid) {
-                await this.adaptativeBondsRepresentation.show();
-            }
-            await this.redrawAdaptativeBonds(activeAtomCid);
-        } else {
-            this.adaptativeBondsRepresentation.hide();
-        }
-    }
-
-    /**
-     * Draw bonds for a given glRef origin
-     * @param {string} selectionString - The CID selection for the residues that will be highlighted
-     */
-    async redrawAdaptativeBonds(selectionCid?: string): Promise<void> {
-        if (!this.adaptativeBondsEnabled) {
-            this.adaptativeBondsRepresentation?.deleteBuffers();
-            this.adaptativeBondsEnabled = false;
-            return;
-        } else if (!selectionCid && !this.adaptativeBondsRepresentation.cid) {
-            console.warn(`No selection string provided when drawing origin bonds`);
-            this.adaptativeBondsEnabled = false;
-            return;
-        } else if (selectionCid) {
-            this.adaptativeBondsRepresentation.cid = selectionCid;
-        }
-
-        this.adaptativeBondsEnabled = true;
-        await this.adaptativeBondsRepresentation.redraw();
     }
 
     /**
@@ -2651,7 +2590,6 @@ export class MoorhenMolecule {
             }
         }
 
-        await this.redrawAdaptativeBonds();
         await this.drawSymmetry(false);
     }
 
@@ -3042,7 +2980,7 @@ export class MoorhenMolecule {
      * @param {string} cid - The CID selection
      * @param {boolean} omitExcludedCids - Leave out the hidden atoms (excludedSelections)
      * @param {string[]} excludedCids - With omitExcludedCids, the selections to leave out in place of excludedSelections
-     *   (an adaptive draw's background leaves out its focus residues instead)
+     *   (a residue environment's background leaves out its focus residues instead)
      * @returns {Promise<moorhen.AtomInfo[]>} JS objects containing atom information
      */
     async gemmiAtomsForCid(cid: string, omitExcludedCids: boolean = false, excludedCids?: string[]): Promise<moorhen.AtomInfo[]> {
@@ -3109,7 +3047,7 @@ export class MoorhenMolecule {
         const state = this.store.getState();
         const isVisible = state.molecules.visibleMolecules.some(molNo => molNo === this.molNo);
         const hasVisibleBuffers = this.representations.filter(item => !excludeStyles.includes(item.style)).some(item => item.visible);
-        return (hasVisibleBuffers || this.adaptativeBondsEnabled) && isVisible;
+        return hasVisibleBuffers && isVisible;
     }
 
     /**

@@ -60,7 +60,6 @@ export const representationLabelMapping = Object.freeze({
     restraints: "Restraints",
     MetaBalls: "MetaBalls",
     bloboids: "Bloboids",
-    adaptativeBonds: "Adaptive Bonds",
     residue_environment: "Res. Environment",
     environment: "Environment",
 });
@@ -70,7 +69,7 @@ export const M2T_REPRESENTATIONS = ["CRs", "DishyBases", "StickBases", "VdWSurfa
 
 /**
  * The surfaces MoleculesToTriangles makes, each its own representation style: offered in the
- * add/edit representation dialogs as one "Mol Surface" style with a surface type.
+ * add/edit representation dialogs as one "Surface" style with a surface type (Molecular first).
  */
 export const M2T_SURFACE_REPRESENTATIONS = ["MolecularSurface", "VdWSurface", "AccessibleSurface"];
 

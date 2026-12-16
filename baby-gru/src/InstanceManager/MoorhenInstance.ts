@@ -1715,7 +1715,7 @@ export class MoorhenInstance extends StoreExtension {
              * ligand_environment, contact_dots, restraints, MetaBalls, StickBases,
              * residue_environment, NEFRestraints and RMSD. Internal-only styles (hover,
              * environment, residueSelection, transformation, rama, rotamer,
-             * chemical_features, ligand_validation, glycoBlocks, adaptativeBonds) are
+             * chemical_features, ligand_validation, glycoBlocks) are
              * rejected.
              * @param params.ruleType - How the represented selection is built: "ligands",
              * "cid", "molecule", "chain", "residue-range" or "neighbourhood". When omitted
@@ -1848,7 +1848,7 @@ export class MoorhenInstance extends StoreExtension {
              * contact_dots, restraints, MetaBalls, StickBases, residue_environment,
              * NEFRestraints, RMSD). Internal-only styles (hover, environment,
              * residueSelection, transformation, rama, rotamer, chemical_features,
-             * ligand_validation, glycoBlocks, adaptativeBonds) are rejected.
+             * ligand_validation, glycoBlocks) are rejected.
              * @param params.ruleType - How the represented selection is built: "ligands",
              * "cid", "molecule", "chain", "residue-range" or "neighbourhood".
              * @param params.chainName - Chain identifier used by the "chain"/"residue-range"

@@ -67,8 +67,8 @@ const rethrowIfSquashed = (err: unknown): void => {
  * the draw can stop where a newer one has started (see MoleculeRepresentation.throwIfStale).
  */
 /**
- * `excludedSelections`: what this draw leaves out in place of the molecule's hidden residues (an adaptive draw's
- * background leaves out its focus residues). Passed down, not set on the molecule, which other representations - drawn
+ * `excludedSelections`: what this draw leaves out in place of the molecule's hidden residues (a residue
+ * environment's background leaves out its focus residues). Passed down, not set on the molecule, which other representations - drawn
  * meanwhile, some without its colour-state turn - read too.
  */
 type DrawOptions = WorkerCommandOptions & { drawGeneration?: number; excludedSelections?: string[] };
@@ -163,7 +163,6 @@ export type RepresentationStyles =
     | "residueSelection"
     | "MetaBalls"
     | "bloboids"
-    | "adaptativeBonds"
     | "StickBases"
     | "residue_environment"
     | "transformation"
@@ -752,7 +751,7 @@ export class MoleculeRepresentation {
 
         this.styleIsM2tRepresentation = M2T_REPRESENTATIONS.includes(this.style);
         this.styleIsCootBondRepresentation = COOT_BOND_REPRESENTATIONS.includes(this.style);
-        this.styleIsCombinedRepresentation = ["adaptativeBonds", "residue_environment"].includes(this.style);
+        this.styleIsCombinedRepresentation = this.style === "residue_environment";
     }
 
     /**
@@ -1336,14 +1335,6 @@ export class MoleculeRepresentation {
             case "bloboids":
                 objects = await this.getBloboidsBuffers(_cid, options);
                 break;
-            case "adaptativeBonds":
-                objects = await this.getAdaptativeBondBuffers(
-                    _cid,
-                    this.residueEnvironmentOptions.focusRepresentation,
-                    this.residueEnvironmentOptions.backgroundRepresentation,
-                    options
-                );
-                break;
             case "NEFRestraints":
                 objects = await this.getNEFBuffers(_cid);
 
@@ -1405,7 +1396,7 @@ export class MoleculeRepresentation {
      */
     async getResidueEnvironmentBuffers(cid: string, options?: WorkerCommandOptions): Promise<PickableMesh[]> {
         const envBuffers = await this.getEnvironmentBuffers(cid, options);
-        const bufferObj = await this.getAdaptativeBondBuffers(
+        const bufferObj = await this.getFocusAndBackgroundBuffers(
             cid,
             this.residueEnvironmentOptions.focusRepresentation,
             this.residueEnvironmentOptions.backgroundRepresentation,
@@ -1415,20 +1406,21 @@ export class MoleculeRepresentation {
     }
 
     /**
-     * Get the buffers objects for a representation of style adaptiveBonds
+     * Get the buffers objects for a selection's neighbourhood in one style and the rest of the molecule in another
+     * (a residue environment's)
      * @param {string} cid - The CID selection for the representation
-     * @param {moorhen.RepresentationStyles} [focusRepresentation="CBs"] - The representation style for the CID at focus
+     * @param {moorhen.RepresentationStyles} [focusRepresentation="CBs"] - The representation style for the CID's neighbourhood
      * @param {moorhen.RepresentationStyles} [backgroundRepresentation="CAs"] - The representation style for the rest of the molecule
      * @returns {object[]} An array with the buffer objects for this representation
      */
-    async getAdaptativeBondBuffers(
+    async getFocusAndBackgroundBuffers(
         cid: string,
         focusRepresentation: moorhen.RepresentationStyles = "CBs",
         backgroundRepresentation: moorhen.RepresentationStyles = "CAs",
         options?: WorkerCommandOptions
     ) : Promise<PickableMesh[]> {
         if (!cid) {
-            console.warn("No selection string provided when drawing origin bonds");
+            console.warn("No selection string provided when drawing a focus and background");
             return [];
         }
 

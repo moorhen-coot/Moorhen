@@ -11,7 +11,6 @@ import {
     setDrawAxes,
     setDrawCrosshairs,
     setDrawEnvBOcc,
-    setDrawFPS,
     setDrawMissingLoops,
     setDrawScaleBar,
 } from "../../store/sceneSettingsSlice";
@@ -863,13 +862,6 @@ export const subMenuMap: SubMenuMap = {
     "other-scene-settings": {
         label: "Other Scene Settings",
         items: [
-            {
-                id: "draw-fps-switch",
-                type: "preferenceSwitch",
-                selector: (state: RootState) => state.sceneSettings.drawFPS,
-                action: setDrawFPS,
-                label: "Show frames per second counter",
-            },
             {
                 id: "enable-atom-hovering",
                 type: "preferenceSwitch",

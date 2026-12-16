@@ -184,21 +184,6 @@ describe("molecule visibility across scenes", () => {
     });
 });
 
-describe("molecule visibility across scenes, adaptive bonds", () => {
-    test("a molecule drawn only with adaptive bonds stays shown", async () => {
-        const { userScene } = cloud.instance;
-        const [molecule] = cloud.instance.getMoleculeList();
-        const shown = () => state().molecules.visibleMolecules.includes(molecule.molNo);
-        // Nothing of it shown but its adaptive bonds (drawn around the view's centre, not a scene's representation)
-        molecule.representations.forEach(representation => representation.hide());
-        molecule.adaptativeBondsEnabled = true;
-        const snapshotId = userScene.takeSnapshot("Adaptive");
-        await userScene.select(snapshotId);
-        expect(molecule.representations.some(representation => representation.visible)).toBe(false);
-        expect(shown()).toBe(true);
-    });
-});
-
 describe("copying a scene with its representations", () => {
     test("gives the target the source's representations, shown on its next visit", async () => {
         const { userScene } = cloud.instance;

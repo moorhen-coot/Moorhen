@@ -29,7 +29,7 @@ const mapDisplayStub = () => {
 
 /** A molecule with whichever origin-following representations are asked for. */
 const moleculeStub = (flags: {
-    environment?: boolean; adaptative?: boolean; symmetry?: boolean; nef?: boolean;
+    environment?: boolean; symmetry?: boolean; nef?: boolean;
 } = {}) => {
     const calls: string[] = [];
     return {
@@ -38,10 +38,8 @@ const moleculeStub = (flags: {
         molNo: 0,
         environmentRepresentation: { visible: !!flags.environment },
         NEFRestraintRepresentation: { visible: !!flags.nef },
-        adaptativeBondsEnabled: !!flags.adaptative,
         symmetryOn: !!flags.symmetry,
         drawEnvironment: async (cid: string) => { calls.push(`environment:${cid}`); },
-        redrawAdaptativeBonds: async (cid: string) => { calls.push(`adaptative:${cid}`); },
         drawNEFRestraints: async (cid: string) => { calls.push(`nef:${cid}`); },
         drawSymmetry: () => { calls.push("symmetry"); },
     };
@@ -104,7 +102,6 @@ describe("the representations drawn about the centre", () => {
         await redrawOriginRepresentations(sceneOf(null, [molecule]), [0, 0, 0]);
         expect(molecule.calls).toContain("environment:/1/A/42");
         expect(molecule.calls).toContain("nef:/1/A/42");
-        expect(molecule.calls).not.toContain("adaptative:/1/A/42");
         expect(molecule.calls).not.toContain("symmetry");
     });
 

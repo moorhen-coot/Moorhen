@@ -115,7 +115,7 @@ export const ColourSettingsSection = (props: ColourSettingsSectionProps) => {
     return (
         <>
             {/* Coot colours Bendix (Tubes) itself */}
-            {!["allHBonds", "adaptativeBonds", "Tubes"].includes(representationStyle) && (
+            {!["allHBonds", "Tubes"].includes(representationStyle) && (
                 <MoorhenToggle
                     type="switch"
                     label="Apply general colour settings"
@@ -172,131 +172,129 @@ export const ColourSettingsSection = (props: ColourSettingsSectionProps) => {
              * Outside the switch above: that one is about colours only, and how see-through a
              * representation is does not depend on where its colours come from.
              */}
-            {representationStyle !== "adaptativeBonds" && (
-                <MoorhenStack direction="row" addMargin align="center">
-                    {useDefaultColours ? null : colourMode === "b-factor" || colourMode === "b-factor-norm" ? (
-                        <img
-                            className="colour-rule-icon"
-                            src={`${urlPrefix}/pixmaps/temperature.svg`}
-                            alt="b-factor"
+            <MoorhenStack direction="row" addMargin align="center">
+                {useDefaultColours ? null : colourMode === "b-factor" || colourMode === "b-factor-norm" ? (
+                    <img
+                        className="colour-rule-icon"
+                        src={`${urlPrefix}/pixmaps/temperature.svg`}
+                        alt="b-factor"
+                        style={{
+                            width: "30px",
+                            height: "30px",
+                            borderRadius: "3px",
+                            border: "1px solid #c9c9c9",
+                            padding: 0,
+                        }}
+                        onClick={() => {}}
+                    />
+                ) : colourMode === "secondary-structure" ? (
+                    <img
+                        className="colour-rule-icon"
+                        src={`${urlPrefix}/pixmaps/secondary-structure-grey.svg`}
+                        alt="ss2"
+                        style={{
+                            width: "30px",
+                            height: "30px",
+                            borderRadius: "3px",
+                            border: "1px solid #c9c9c9",
+                            padding: 0,
+                        }}
+                        onClick={() => {}}
+                    />
+                ) : colourMode === "electrostatics" ? (
+                    <img
+                        className="colour-rule-icon"
+                        src={`${urlPrefix}/pixmaps/esurf.svg`}
+                        alt="Electrostatic surface"
+                        style={{
+                            width: "30px",
+                            height: "30px",
+                            borderRadius: "3px",
+                            border: "1px solid #c9c9c9",
+                            padding: 0,
+                        }}
+                        onClick={() => {}}
+                    />
+                ) : colourMode === "jones-rainbow" ? (
+                    <img
+                        className="colour-rule-icon"
+                        src={`${urlPrefix}/pixmaps/jones_rainbow.svg`}
+                        alt="ss2"
+                        style={{
+                            width: "30px",
+                            height: "30px",
+                            borderRadius: "3px",
+                            border: "1px solid #c9c9c9",
+                            padding: 0,
+                        }}
+                        onClick={() => {}}
+                    />
+                ) : colourMode === "mol-symm" ? (
+                    mode === "edit" ? (
+                        <NcsColourSwatch
                             style={{
-                                width: "30px",
+                                cursor: "pointer",
                                 height: "30px",
-                                borderRadius: "3px",
-                                border: "1px solid #c9c9c9",
-                                padding: 0,
-                            }}
-                            onClick={() => {}}
-                        />
-                    ) : colourMode === "secondary-structure" ? (
-                        <img
-                            className="colour-rule-icon"
-                            src={`${urlPrefix}/pixmaps/secondary-structure-grey.svg`}
-                            alt="ss2"
-                            style={{
                                 width: "30px",
-                                height: "30px",
-                                borderRadius: "3px",
-                                border: "1px solid #c9c9c9",
-                                padding: 0,
+                                padding: "0px",
+                                borderStyle: "solid",
+                                borderColor: "#ced4da",
+                                borderWidth: "3px",
+                                borderRadius: "8px",
                             }}
-                            onClick={() => {}}
+                            rule={ncsColourRuleRef?.current}
+                            applyColourChange={applyNcsColourChange}
                         />
-                    ) : colourMode === "electrostatics" ? (
-                        <img
-                            className="colour-rule-icon"
-                            src={`${urlPrefix}/pixmaps/esurf.svg`}
-                            alt="Electrostatic surface"
-                            style={{
-                                width: "30px",
-                                height: "30px",
-                                borderRadius: "3px",
-                                border: "1px solid #c9c9c9",
-                                padding: 0,
-                            }}
-                            onClick={() => {}}
-                        />
-                    ) : colourMode === "jones-rainbow" ? (
-                        <img
-                            className="colour-rule-icon"
-                            src={`${urlPrefix}/pixmaps/jones_rainbow.svg`}
-                            alt="ss2"
-                            style={{
-                                width: "30px",
-                                height: "30px",
-                                borderRadius: "3px",
-                                border: "1px solid #c9c9c9",
-                                padding: 0,
-                            }}
-                            onClick={() => {}}
-                        />
-                    ) : colourMode === "mol-symm" ? (
-                        mode === "edit" ? (
-                            <NcsColourSwatch
-                                style={{
-                                    cursor: "pointer",
-                                    height: "30px",
-                                    width: "30px",
-                                    padding: "0px",
-                                    borderStyle: "solid",
-                                    borderColor: "#ced4da",
-                                    borderWidth: "3px",
-                                    borderRadius: "8px",
-                                }}
-                                rule={ncsColourRuleRef?.current}
-                                applyColourChange={applyNcsColourChange}
-                            />
-                        ) : (
-                            <MoorhenIcon moorhenSVG="MatSymGrain" size="large" />
-                        )
-                    ) : colourMode === "custom" ? (
-                        <MoorhenColourPicker colour={hexToRGB(colour)} setColour={colour => handleCoulourChange(colour)} />
                     ) : (
-                        <img
-                            className="colour-rule-icon"
-                            src={`${urlPrefix}/pixmaps/alphafold_rainbow.svg`}
-                            alt="ss2"
-                            style={{
-                                width: "30px",
-                                height: "30px",
-                                borderRadius: "3px",
-                                border: "1px solid #c9c9c9",
-                                padding: 0,
-                            }}
-                            onClick={() => {}}
-                        />
-                    )}
-                    <MoorhenSlider
-                        minVal={0.0}
-                        maxVal={1.0}
-                        showButtons={false}
-                        decimalPlaces={2}
-                        scale="linear"
-                        sliderTitle="Opacity"
-                        value={nonCustomOpacity}
-                        setValue={(newVal: number) => handleOpacityChange(newVal)}
+                        <MoorhenIcon moorhenSVG="MatSymGrain" size="large" />
+                    )
+                ) : colourMode === "custom" ? (
+                    <MoorhenColourPicker colour={hexToRGB(colour)} setColour={colour => handleCoulourChange(colour)} />
+                ) : (
+                    <img
+                        className="colour-rule-icon"
+                        src={`${urlPrefix}/pixmaps/alphafold_rainbow.svg`}
+                        alt="ss2"
+                        style={{
+                            width: "30px",
+                            height: "30px",
+                            borderRadius: "3px",
+                            border: "1px solid #c9c9c9",
+                            padding: 0,
+                        }}
+                        onClick={() => {}}
                     />
-                    {/*
-                     * Beside the opacity because it is the opacity's companion and does
-                     * nothing without it: the effect is absorption through a shell, so a
-                     * solid surface has no shell to look along. Disabled rather than hidden
-                     * while it is solid, so somebody who has not met the effect can still
-                     * see that it is there and what it is waiting for.
-                     */}
-                    <MoorhenToggle
-                        type="switch"
-                        label="Denser at edges"
-                        tooltip={
-                            nonCustomOpacity < 0.99
-                                ? "Thicken the surface where it is seen edge-on, as looking along a shell would."
-                                : "Lower the opacity to use this: a solid surface has no shell to look along."
-                        }
-                        disabled={nonCustomOpacity >= 0.99}
-                        checked={viewDependentTransparency && nonCustomOpacity < 0.99}
-                        onChange={() => handleViewDependentTransparencyChange(!viewDependentTransparency)}
-                    />
-                </MoorhenStack>
-            )}
+                )}
+                <MoorhenSlider
+                    minVal={0.0}
+                    maxVal={1.0}
+                    showButtons={false}
+                    decimalPlaces={2}
+                    scale="linear"
+                    sliderTitle="Opacity"
+                    value={nonCustomOpacity}
+                    setValue={(newVal: number) => handleOpacityChange(newVal)}
+                />
+                {/*
+                 * Beside the opacity because it is the opacity's companion and does
+                 * nothing without it: the effect is absorption through a shell, so a
+                 * solid surface has no shell to look along. Disabled rather than hidden
+                 * while it is solid, so somebody who has not met the effect can still
+                 * see that it is there and what it is waiting for.
+                 */}
+                <MoorhenToggle
+                    type="switch"
+                    label="Denser at edges"
+                    tooltip={
+                        nonCustomOpacity < 0.99
+                            ? "Thicken the surface where it is seen edge-on, as looking along a shell would."
+                            : "Lower the opacity to use this: a solid surface has no shell to look along."
+                    }
+                    disabled={nonCustomOpacity >= 0.99}
+                    checked={viewDependentTransparency && nonCustomOpacity < 0.99}
+                    onChange={() => handleViewDependentTransparencyChange(!viewDependentTransparency)}
+                />
+            </MoorhenStack>
         </>
     );
 };

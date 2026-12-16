@@ -744,7 +744,6 @@ export const INTERNAL_REPRESENTATION_STYLES = [
     "chemical_features",
     "ligand_validation",
     "glycoBlocks",
-    "adaptativeBonds",
 ] as const;
 
 /**

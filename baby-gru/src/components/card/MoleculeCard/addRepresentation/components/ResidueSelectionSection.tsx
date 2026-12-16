@@ -1,10 +1,10 @@
+import { ResidueRangeSelector } from "@/components/inputs/ResidueRange";
 import { MoorhenMolecule } from "@/utils/MoorhenMolecule";
+import { ATOM_PROPERTY_DECIMAL_PLACES, AtomProperty } from "@/utils/Representation/RepresentationBuilder";
 import { MoorhenSelect, MoorhenSlider, MoorhenToggle } from "../../../../inputs";
 import { MoorhenCidInputForm } from "../../../../inputs/Cid/MoorhenCidInputForm";
 import { MoorhenChainSelect } from "../../../../inputs/Selector/MoorhenChainSelect";
 import { MoorhenLigandSelect } from "../../../../inputs/Selector/MoorhenLigandSelect";
-import { ResidueRangeSelector } from "@/components/inputs/ResidueRange";
-import { ATOM_PROPERTY_DECIMAL_PLACES, AtomProperty } from "@/utils/Representation/RepresentationBuilder";
 
 export type ResidueSelectionRuleType = "ligands" | "cid" | "molecule" | "chain" | "residue-range" | "neighbourhood";
 
@@ -32,8 +32,6 @@ interface ResidueSelectionSectionProps {
     setPropertyRangeMode: (val: "within" | "outside") => void;
     propertyLimits: [number, number] | null;
 }
-
-
 
 export const ResidueSelectionSection = (props: ResidueSelectionSectionProps) => {
     const {
@@ -107,10 +105,10 @@ export const ResidueSelectionSection = (props: ResidueSelectionSectionProps) => 
                 )}
             </MoorhenSelect>
 
-            {ruleType === "cid" && representationStyle !== "adaptativeBonds" && (
+            {ruleType === "cid" && (
                 <MoorhenCidInputForm setValue={setCid} label="Atom selection" defaultValue={cid} allowUseCurrentSelection={true} />
             )}
-            {ruleType === "cid" && representationStyle !== "adaptativeBonds" && representationStyle !== "residue_environment" && (
+            {ruleType === "cid" && representationStyle !== "residue_environment" && (
                 <MoorhenToggle
                     type="switch"
                     label="Filter by property"
@@ -134,23 +132,18 @@ export const ResidueSelectionSection = (props: ResidueSelectionSectionProps) => 
             {ruleType === "ligands" && (
                 <MoorhenLigandSelect selectedCoordMolNo={molecule.molNo} molecules={[molecule]} allowAll setValue={setCid} />
             )}
-            {ruleType === "residue-range"  &&(
+            {ruleType === "residue-range" && (
                 <ResidueRangeSelector
                     molecule={molecule}
                     selectedChain={selectedChain}
                     sequenceResidueRange={sequenceResidueRange}
                     setSequenceResidueRange={setSequenceResidueRange}
-                    style={{gridColumn: "1 / -1",}}
+                    style={{ gridColumn: "1 / -1" }}
                 />
- 
             )}
-            {ruleType === "cid" && propertyFilter && representationStyle !== "adaptativeBonds" && representationStyle !== "residue_environment" && (
+            {ruleType === "cid" && propertyFilter && representationStyle !== "residue_environment" && (
                 <>
-                    <MoorhenSelect
-                        label="Property"
-                        defaultValue={propertyName}
-                        setValue={value => setPropertyName(value as AtomProperty)}
-                    >
+                    <MoorhenSelect label="Property" defaultValue={propertyName} setValue={value => setPropertyName(value as AtomProperty)}>
                         <option value="tempFactor">B-factor</option>
                         <option value="occupancy">Occupancy</option>
                     </MoorhenSelect>
@@ -158,9 +151,7 @@ export const ResidueSelectionSection = (props: ResidueSelectionSectionProps) => 
                     <MoorhenSelect
                         label="Selection"
                         defaultValue={propertyRangeMode}
-                        setValue={value =>
-                            setPropertyRangeMode(value as "within" | "outside")
-                        }
+                        setValue={value => setPropertyRangeMode(value as "within" | "outside")}
                     >
                         <option value="within">Within range</option>
                         <option value="outside">Outside range</option>
