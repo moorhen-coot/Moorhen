@@ -1742,7 +1742,8 @@ export class MoorhenInstance extends StoreExtension {
              * @param params.colourMode - Colour mode: "custom" for a single colour, or a
              * multi-colour mode such as "b-factor", "secondary-structure" or "mol-symm".
              * @param params.colour - Hex colour (e.g. "#FF8800") used when `colourMode` is
-             * "custom". Providing a colour disables `useDefaultColours`.
+             * "custom". Providing a colour disables `useDefaultColours`. A colour has no alpha
+             * (that of a "#rrggbbaa" is dropped): see `nonCustomOpacity`.
              * @param params.applyColourToNonCarbonAtoms - Whether the colour also applies to
              * non-carbon atoms (default false).
              * @param params.ncsColourRule - Colour rule used by the "mol-symm" colour mode.
@@ -1757,8 +1758,8 @@ export class MoorhenInstance extends StoreExtension {
              * `radiusAniso: [x, y, z]` in place of `radius`).
              * @param params.residueEnvironmentOptions - Options for residue-environment
              * (neighbourhood) rendering.
-             * @param params.nonCustomOpacity - Opacity applied when a non-custom (multi-colour)
-             * mode is in use.
+             * @param params.nonCustomOpacity - Opacity of the representation, 0 to 1 (default 1),
+             * whatever its colours are.
              * @param params.hbondedTo - Only represent atoms hydrogen-bonded to the
              * `neighboursCid` selection (default false).
              * @param hideFromInterface - If true the representation is created and drawn but
@@ -1868,6 +1869,7 @@ export class MoorhenInstance extends StoreExtension {
              * @param params.colourMode - Colour mode: "custom" or a multi-colour mode
              * (e.g. "b-factor", "secondary-structure", "mol-symm").
              * @param params.colour - Hex colour (e.g. "#FF8800") used when `colourMode` is "custom".
+             * A colour has no alpha (that of a "#rrggbbaa" is dropped): see `nonCustomOpacity`.
              * @param params.applyColourToNonCarbonAtoms - Whether the colour also applies to
              * non-carbon atoms.
              * @param params.ncsColourRule - Colour rule used by the "mol-symm" colour mode.
@@ -1881,7 +1883,7 @@ export class MoorhenInstance extends StoreExtension {
              * `radiusAniso: [x, y, z]` in place of `radius`).
              * @param params.residueEnvironmentOptions - Options for residue-environment
              * (neighbourhood) rendering.
-             * @param params.nonCustomOpacity - Opacity used with non-custom colour modes.
+             * @param params.nonCustomOpacity - Opacity of the representation, 0 to 1, whatever its colours are.
              * @param params.surfaceChainsSeparate - Surfaces: build each chain's smooth surface from its own atoms.
              * @param params.surfaceExcludeBondedLigands - Surfaces: leave out the ligands covalently bound to the polymer.
              * @param params.surfaceExcludeFreeLigands - Surfaces: leave out the other ligands (default true).

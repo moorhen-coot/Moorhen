@@ -29,8 +29,10 @@ describe("leaving things alone", () => {
         // working.
         const drawCore = readFileSync(
             join(__dirname, "../../src/WebGLgComponents/mgWebGLParts/drawCore.ts"), "utf8");
+        // The buffer's own two flags: the switch, and only where the buffer is see-through - a
+        // solid one that carries it (the popups tick it before the opacity is lowered) is solid.
         expect(drawCore).toContain(
-            "const bufferViewDependent = !!displayBuffers[idx].viewDependentTransparency;");
+            "const bufferViewDependent = !!displayBuffers[idx].viewDependentTransparency && !!displayBuffers[idx].transparent;");
         expect(drawCore).not.toContain("viewDependentTransparencySetting");
     });
 

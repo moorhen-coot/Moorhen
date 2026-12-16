@@ -74,6 +74,15 @@ export const M2T_REPRESENTATIONS = ["CRs", "DishyBases", "StickBases", "VdWSurfa
  */
 export const M2T_SURFACE_REPRESENTATIONS = ["MolecularSurface", "VdWSurface", "AccessibleSurface"];
 
+/**
+ * The styles whose "Denser at edges" switch starts ticked in the representation popups (molecule
+ * card, ligand list): the closed shells - molecular and gaussian surfaces, MetaBalls - which read
+ * much better see-through with their outline thickened. The popups' default only: a representation
+ * made any other way (loading, the API, a scene) has it off unless asked (viewDependentTransparency).
+ */
+export const EDGE_DENSE_BY_DEFAULT_REPRESENTATIONS = [...M2T_SURFACE_REPRESENTATIONS, "gaussian", "MetaBalls"];
+export const denserAtEdgesByDefault = (style: string): boolean => EDGE_DENSE_BY_DEFAULT_REPRESENTATIONS.includes(style);
+
 /** The names of the surface types in the representation dialogs. */
 export const surfaceTypeLabelMapping = Object.freeze({
     MolecularSurface: "Molecular",
