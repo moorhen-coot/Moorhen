@@ -3,7 +3,7 @@
  * and both thinner zoomed out, in proportion to an ångström's size on screen, to no less than `thinnest`.
  */
 import { describe, expect, test } from "@jest/globals";
-import { hoverOutlineSettings, outlineWidths } from "../../src/WebGLgComponents/hoverOutline";
+import { hoverOutlineSettings, outlineWidths, selectionOutlineColour } from "../../src/WebGLgComponents/hoverOutline";
 import { visibleHeight } from "../../src/utils/pickLevel";
 import { screenRect, sectionsBox } from "../../src/WebGLgComponents/instanceRuns";
 
@@ -13,8 +13,8 @@ describe("outline widths", () => {
     const close = 12 * s.fullWidthAt * 2;
 
     test("close up, as set; the selection thinner than the hover", () => {
-        expect(outlineWidths("hover", 0.25, close)).toEqual({ width: s.width, softness: s.softness });
-        expect(outlineWidths("selection", 0.25, close)).toEqual({ width: s.selectionWidth, softness: s.selectionSoftness });
+        expect(outlineWidths("hover", 0.25, close)).toEqual({ width: s.width, softness: s.softness, rim: 0 });
+        expect(outlineWidths("selection", 0.25, close)).toEqual({ width: s.selectionWidth, softness: s.selectionSoftness, rim: s.selectionRim });
         expect(s.selectionWidth + s.selectionSoftness).toBeLessThan(s.width + s.softness);
     });
 
@@ -27,10 +27,29 @@ describe("outline widths", () => {
         expect(outlineWidths("hover", 1000, height).width).toBeCloseTo(s.width * s.thinnest, 6);
     });
 
+    test("the selection's dark rim thins too, but keeps most of a pixel, and is never more than half the line", () => {
+        const far = outlineWidths("selection", 1000, 1000);
+        expect(far.width).toBeCloseTo(s.selectionWidth * s.thinnest, 6);
+        expect(far.rim).toBeCloseTo(Math.min(far.width / 2, Math.max(s.selectionRim * s.thinnest, Math.min(s.selectionRim, 0.75))), 6);
+        const rim = s.selectionRim;
+        s.selectionRim = 10;
+        try {
+            expect(outlineWidths("selection", 0.25, close).rim).toBeCloseTo(s.selectionWidth / 2, 6);
+        } finally {
+            s.selectionRim = rim;
+        }
+    });
+
+    test("the selection's green is lightened on a dark background, not on a light one", () => {
+        expect(selectionOutlineColour([1, 1, 1, 1])).toEqual(s.selectionColour);
+        const onBlack = selectionOutlineColour([0, 0, 0, 1]);
+        for (let k = 0; k < 3; k++) expect(onBlack[k]).toBeGreaterThan(s.selectionColour[k]);
+    });
+
     test("not thinned when that is off", () => {
         s.zoomThinning = false;
         try {
-            expect(outlineWidths("hover", 1000, 1000)).toEqual({ width: s.width, softness: s.softness });
+            expect(outlineWidths("hover", 1000, 1000)).toEqual({ width: s.width, softness: s.softness, rim: 0 });
         } finally {
             s.zoomThinning = true;
         }

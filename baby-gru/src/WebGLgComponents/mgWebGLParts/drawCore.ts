@@ -20,7 +20,11 @@ import { SCREENSHOT_HARD_SHADOW_RADIUS_TEXELS, SCREENSHOT_SOFT_SHADOW_TARGET_TEX
 import { anaglyphChannels } from '../anaglyph';
 import { leftOutOfPicture } from '../hoverSuppression';
 import { instanceRunToLight } from '../instanceRuns';
-import { type HoverOutlineSource, drawHoverOutline, hoverOutlineSettings } from '../hoverOutline';
+import { type HoverOutlineSource, drawHoverOutline, hoverOutlineSettings, selectionFillColour } from '../hoverOutline';
+import { SELECTED_MASK, SELECTED_POINT, selectionTextures } from '../meshSelection';
+
+/** A mesh's influence lists as WebGL textures, and each texture's width */
+type InfluenceTextures = { point: unknown; pointWidth: number; weight: unknown; weightWidth: number; offset: unknown; offsetWidth: number };
 import { anyOverlayBehindScene } from '../../store/overlaysSlice';
 
 /**
@@ -1696,6 +1700,86 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
         const hoveredWholeMesh = !hoveredHasInfluenceTextures
             && !!hoveredBuffer?.pick_info?.highlight_whole
 
+        /**
+         * A mesh drawn again over itself, blended, each vertex as opaque as the share of it the given point has (summed
+         * over the points whose code matches under the mask), in `colour`: the hover's orange, or the selection's fill.
+         * `textures`: the influence lists to sum over; null for a whole mesh, every vertex fully.
+         */
+        const drawInfluenceOverlay = (target: number, textures: InfluenceTextures | null, code: number, mask: number, colour: number[]) => {
+                 const triangleVertexNormalBuffer = displayBuffers[target].triangleVertexNormalBuffer
+                 const triangleVertexPositionBuffer = displayBuffers[target].triangleVertexPositionBuffer
+                 const triangleVertexIndexBuffer = displayBuffers[target].triangleVertexIndexBuffer
+                 const theShader = self.shaderProgram
+                 self.gl.useProgram(theShader)
+                 // Only for the smooth-mesh case; the whole-mesh one has no such textures and
+                 // must not be handed undefined ones.
+                 if(textures){
+                 if(theShader.uPointTex !== null){
+                     self.gl.uniform1i(theShader.uPointTex, 7);
+                     self.gl.activeTexture(self.gl.TEXTURE7);
+                     self.gl.bindTexture(self.gl.TEXTURE_2D, textures.point);
+                     self.gl.uniform1ui(theShader.uPointTexWidth, textures.pointWidth);
+                 }
+                 if(theShader.uWeightTex !== null){
+                     self.gl.uniform1i(theShader.uWeightTex, 8);
+                     self.gl.activeTexture(self.gl.TEXTURE8);
+                     self.gl.bindTexture(self.gl.TEXTURE_2D, textures.weight);
+                     self.gl.uniform1ui(theShader.uWeightTexWidth, textures.weightWidth);
+                 }
+                 if(theShader.uOffsetTex !== null){
+                     self.gl.uniform1i(theShader.uOffsetTex, 9);
+                     self.gl.activeTexture(self.gl.TEXTURE9);
+                     self.gl.bindTexture(self.gl.TEXTURE_2D, textures.offset);
+                     self.gl.uniform1ui(theShader.uOffsetTexWidth, textures.offsetWidth);
+                 }
+                 }
+                 self.gl.uniform1ui(theShader.uHoveredPoint, code >>> 0);
+                 if(theShader.uHoverMask){
+                     self.gl.uniform1ui(theShader.uHoverMask, mask >>> 0);
+                 }
+                 self.hoverBuffer ??= self.gl.createBuffer()
+                 self.gl.enableVertexAttribArray(theShader.vertexNormalAttribute)
+                 self.gl.bindBuffer(self.gl.ARRAY_BUFFER, triangleVertexNormalBuffer[0])
+                 self.gl.vertexAttribPointer(theShader.vertexNormalAttribute, triangleVertexNormalBuffer[0].itemSize, self.gl.FLOAT, false, 0, 0)
+
+                 self.gl.enableVertexAttribArray(theShader.vertexPositionAttribute)
+                 self.gl.bindBuffer(self.gl.ARRAY_BUFFER, triangleVertexPositionBuffer[0])
+                 self.gl.vertexAttribPointer(theShader.vertexPositionAttribute, triangleVertexPositionBuffer[0].itemSize, self.gl.FLOAT, false, 0, 0)
+
+                 // Blending is the whole mechanism by which this overlay leaves the rest of the
+                 // mesh alone: where the influence weight is low it emits an alpha of nearly
+                 // zero and so contributes nothing. The depth-peel and G-buffer passes disable
+                 // BLEND, and with blending off the overlay stops blending over the surface and
+                 // *replaces* it - writing that near-zero alpha across the whole mesh and leaving
+                 // only the hovered region visible. So do not inherit the pass's blend state;
+                 // set it here and put it back afterwards.
+                 const blendWasEnabled = self.gl.isEnabled(self.gl.BLEND);
+                 self.gl.enable(self.gl.BLEND);
+                 self.gl.enable(self.gl.DEPTH_TEST);
+                 self.gl.depthFunc(self.gl.LEQUAL);
+                 self.gl.depthMask(false);
+                 self.gl.disableVertexAttribArray(theShader.vertexColourAttribute);
+                 self.gl.vertexAttrib4f(theShader.vertexColourAttribute, colour[0], colour[1], colour[2], colour[3])
+
+                 self.gl.bindBuffer(self.gl.ELEMENT_ARRAY_BUFFER, triangleVertexIndexBuffer[0]);
+                 self.drawMaxElementsUInt(self.gl.TRIANGLES, triangleVertexIndexBuffer[0].numItems)
+                 self.gl.enable(self.gl.DEPTH_TEST);
+                 self.gl.depthFunc(self.gl.LESS);
+                 self.gl.depthMask(true);
+                 if(!blendWasEnabled) self.gl.disable(self.gl.BLEND);
+        }
+
+        // The residue selection on ribbons and surfaces (meshSelection.ts): a pale fill in its colour, under the hover's,
+        // and outlined (hoverOutline.ts). Not in a picture, as the selection's balls are not.
+        if(drawingVisibleImage && !hoverSuppressed){
+            const colour = selectionFillColour()
+            displayBuffers.forEach((buffer, target) => {
+                if(!buffer?.visible || buffer.bufferTypes?.[0] !== "TRIANGLES" || !buffer.pick_info?.selected_owners) return
+                const textures = selectionTextures(self.gl as WebGL2RenderingContext, buffer.pick_info)
+                if(textures) drawInfluenceOverlay(target, textures, SELECTED_POINT, SELECTED_MASK, colour)
+            })
+        }
+
         if(drawingVisibleImage && hoveredBuffer && overlayPoint>-1
            && (hoveredHasInfluenceTextures || hoveredWholeMesh)
            && displayBuffers[overlayIdx].bufferTypes[0]==="TRIANGLES"){
@@ -1725,79 +1809,18 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                 && !!displayBuffers[idx].pick_info?.influence_point_indexes_texture
                 && !!displayBuffers[idx].pick_info?.influence_index_offsets_texture
                 && displayBuffers[idx].bufferTypes?.[0]==="TRIANGLES")]
+            // Fainter where an outline marks the hovered part too (hoverOutline.ts)
+            const fill = hoverOutlineSettings.enabled && hoverOutlineSettings.meshes ? hoverOutlineSettings.meshFill : 1.0
             for(const target of targets){
-                 const targetHasInfluenceTextures = target === overlayIdx ? hoveredHasInfluenceTextures : true
-                 const triangleVertexNormalBuffer = displayBuffers[target].triangleVertexNormalBuffer
-                 const triangleVertexPositionBuffer = displayBuffers[target].triangleVertexPositionBuffer
-                 const triangleVertexIndexBuffer = displayBuffers[target].triangleVertexIndexBuffer
-                 const influence_weights_texture = displayBuffers[target].pick_info.influence_weights_texture
-                 const influence_point_indexes_texture = displayBuffers[target].pick_info.influence_point_indexes_texture
-                 const influence_index_offsets_texture = displayBuffers[target].pick_info.influence_index_offsets_texture
-                 const influence_weights_width = displayBuffers[target].pick_info.influence_weights_width
-                 const influence_point_indexes_width = displayBuffers[target].pick_info.influence_point_indexes_width
-                 const influence_index_offsets_width = displayBuffers[target].pick_info.influence_index_offsets_width
-                 const theShader = self.shaderProgram
-                 self.gl.useProgram(theShader)
-                 // Only for the smooth-mesh case; the whole-mesh one has no such textures and
-                 // must not be handed undefined ones.
-                 if(targetHasInfluenceTextures){
-                 if(theShader.uPointTex !== null){
-                     self.gl.uniform1i(theShader.uPointTex, 7);
-                     self.gl.activeTexture(self.gl.TEXTURE7);
-                     self.gl.bindTexture(self.gl.TEXTURE_2D, influence_point_indexes_texture);
-                     self.gl.uniform1ui(theShader.uPointTexWidth, influence_point_indexes_width);
-                 }
-                 if(theShader.uWeightTex !== null){
-                     self.gl.uniform1i(theShader.uWeightTex, 8);
-                     self.gl.activeTexture(self.gl.TEXTURE8);
-                     self.gl.bindTexture(self.gl.TEXTURE_2D, influence_weights_texture);
-                     self.gl.uniform1ui(theShader.uWeightTexWidth, influence_weights_width);
-                 }
-                 if(theShader.uOffsetTex !== null){
-                     self.gl.uniform1i(theShader.uOffsetTex, 9);
-                     self.gl.activeTexture(self.gl.TEXTURE9);
-                     self.gl.bindTexture(self.gl.TEXTURE_2D, influence_index_offsets_texture);
-                     self.gl.uniform1ui(theShader.uOffsetTexWidth, influence_index_offsets_width);
-                 }
-                 }
-                 self.gl.uniform1ui(theShader.uHoveredPoint,
-                                    hoveredWholeMesh ? 0xFFFFFFFF : hoveredCode);
-                 if(theShader.uHoverMask){
-                     self.gl.uniform1ui(theShader.uHoverMask,
-                                        hoveredWholeMesh ? 0xFFFFFFFF : hoverMask);
-                 }
-                 self.hoverBuffer ??= self.gl.createBuffer()
-                 self.gl.enableVertexAttribArray(theShader.vertexNormalAttribute)
-                 self.gl.bindBuffer(self.gl.ARRAY_BUFFER, triangleVertexNormalBuffer[0])
-                 self.gl.vertexAttribPointer(theShader.vertexNormalAttribute, triangleVertexNormalBuffer[0].itemSize, self.gl.FLOAT, false, 0, 0)
-
-                 self.gl.enableVertexAttribArray(theShader.vertexPositionAttribute)
-                 self.gl.bindBuffer(self.gl.ARRAY_BUFFER, triangleVertexPositionBuffer[0])
-                 self.gl.vertexAttribPointer(theShader.vertexPositionAttribute, triangleVertexPositionBuffer[0].itemSize, self.gl.FLOAT, false, 0, 0)
-
-                 // Blending is the whole mechanism by which this overlay leaves the rest of the
-                 // mesh alone: where the influence weight is low it emits an alpha of nearly
-                 // zero and so contributes nothing. The depth-peel and G-buffer passes disable
-                 // BLEND, and with blending off the overlay stops blending over the surface and
-                 // *replaces* it - writing that near-zero alpha across the whole mesh and leaving
-                 // only the hovered region visible. So do not inherit the pass's blend state;
-                 // set it here and put it back afterwards.
-                 const blendWasEnabled = self.gl.isEnabled(self.gl.BLEND);
-                 self.gl.enable(self.gl.BLEND);
-                 self.gl.enable(self.gl.DEPTH_TEST);
-                 self.gl.depthFunc(self.gl.LEQUAL);
-                 self.gl.depthMask(false);
-                 self.gl.disableVertexAttribArray(theShader.vertexColourAttribute);
-                 // Fainter where an outline marks the hovered part too (hoverOutline.ts)
-                 const fill = hoverOutlineSettings.enabled && hoverOutlineSettings.meshes ? hoverOutlineSettings.meshFill : 1.0
-                 self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.9, 0.5, 0.0, fill)
-
-                 self.gl.bindBuffer(self.gl.ELEMENT_ARRAY_BUFFER, triangleVertexIndexBuffer[0]);
-                 self.drawMaxElementsUInt(self.gl.TRIANGLES, triangleVertexIndexBuffer[0].numItems)
-                 self.gl.enable(self.gl.DEPTH_TEST);
-                 self.gl.depthFunc(self.gl.LESS);
-                 self.gl.depthMask(true);
-                 if(!blendWasEnabled) self.gl.disable(self.gl.BLEND);
+                const targetHasInfluenceTextures = target === overlayIdx ? hoveredHasInfluenceTextures : true
+                const info = displayBuffers[target].pick_info
+                drawInfluenceOverlay(target,
+                    targetHasInfluenceTextures ? {
+                        point: info.influence_point_indexes_texture, pointWidth: info.influence_point_indexes_width,
+                        weight: info.influence_weights_texture, weightWidth: info.influence_weights_width,
+                        offset: info.influence_index_offsets_texture, offsetWidth: info.influence_index_offsets_width,
+                    } : null,
+                    hoveredWholeMesh ? 0xFFFFFFFF : hoveredCode, hoveredWholeMesh ? 0xFFFFFFFF : hoverMask, [0.9, 0.5, 0.0, fill])
             }
         }
 

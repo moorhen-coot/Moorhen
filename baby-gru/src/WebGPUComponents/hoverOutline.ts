@@ -25,13 +25,31 @@ export interface OutlineRect { x: number; y: number; width: number; height: numb
 /** The most outlines in a frame: the residue selection's and the hover's */
 const MAX_GROUPS = 2;
 
-/** An outline: the runs of instances it goes round, and its colour */
+/** An outline: the runs of instances and the parts of meshes it goes round, and its colour */
 export interface OutlineGroup {
     kind: "hover" | "selection";
     /** Round what it goes round, for the area its passes need; null where not known (the whole view) */
     box: WorldBox | null;
     runs: readonly OutlineRun[];
+    meshes: readonly OutlineMesh[];
     colour: [number, number, number, number];
+}
+
+/**
+ * The lit part of a mesh lit through its owners' weights (a ribbon's or surface's hovered or selected residues): drawn
+ * as its overlay draws it (hoverOverlay.ts), with its chunks, their Draw blocks and the overlay's group 2
+ */
+export interface OutlineMesh {
+    chunks: readonly { position: GPUBuffer; normal: GPUBuffer; index: GPUBuffer; indexCount: number; baseVertex: number; firstVertex: number | null }[];
+    drawGroups: readonly GPUBindGroup[];
+    group: GPUBindGroup;
+}
+
+/** What the mesh mask is drawn with: the preview shaders (vs_hover_overlay, fs_outline_mesh_mask) and their layouts */
+export interface MeshMaskSource {
+    module: GPUShaderModule;
+    drawLayout: GPUBindGroupLayout;
+    overlayLayout: GPUBindGroupLayout;
 }
 
 /** A run of one instanced sub-buffer's instances, and what it is drawn from (previewRenderer's resources) */
@@ -103,7 +121,7 @@ fn fs_rows(@builtin(position) at: vec4f) -> @location(0) vec4f {
 
 // The distance to the residue's edge down the column, and the outline it makes
 const COMPOSITE_WGSL = FULL_SCREEN_WGSL + /* wgsl */ `
-struct Params { colour: vec4f, width: f32, softness: f32, pad0: f32, pad1: f32 };
+struct Params { colour: vec4f, rimColour: vec4f, width: f32, softness: f32, rim: f32, pad0: f32 };
 @group(0) @binding(0) var rows: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> params: Params;
 
@@ -134,7 +152,9 @@ fn fs_outline(@builtin(position) at: vec4f) -> @location(0) vec4f {
     // Where the residue's own (antialiased) edge covers part of the pixel, under it
     alpha *= 1.0 - own;
     if (alpha <= 0.0) { discard; }
-    return vec4f(params.colour.rgb, params.colour.a * alpha);
+    // Two-tone: next to what it goes round, the rim's colour, then the outline's, the change antialiased over a pixel
+    let colour = select(params.colour, mix(params.rimColour, params.colour, smoothstep(params.rim - 0.5, params.rim + 0.5, nearest)), params.rim > 0.0);
+    return vec4f(colour.rgb, colour.a * alpha);
 }
 `;
 
@@ -152,6 +172,7 @@ export const outlineColour = (background: ArrayLike<number> | undefined): [numbe
 
 export class HoverOutlineLayer {
     private readonly maskPipelines: { depth: GPURenderPipeline; through: GPURenderPipeline };
+    private readonly meshMaskPipelines: { depth: GPURenderPipeline; through: GPURenderPipeline } | null;
     private readonly rowsPipeline: GPURenderPipeline;
     private readonly outlinePipeline: GPURenderPipeline;
     /** One an outline, as each reaches as far as it is wide */
@@ -166,7 +187,7 @@ export class HoverOutlineLayer {
     private areas: OutlineRect[] = [];
 
     constructor(private readonly device: GPUDevice, colourFormat: GPUTextureFormat, frameLayout: GPUBindGroupLayout,
-                private readonly sampleCount: number, depthFormat: GPUTextureFormat) {
+                private readonly sampleCount: number, depthFormat: GPUTextureFormat, meshes?: MeshMaskSource) {
         const maskModule = device.createShaderModule({ label: "hover outline mask", code: MASK_WGSL });
         const float3 = (location: number, stepMode: GPUVertexStepMode): GPUVertexBufferLayout =>
             ({ arrayStride: 12, stepMode, attributes: [{ shaderLocation: location, offset: 0, format: "float32x3" }] });
@@ -189,6 +210,17 @@ export class HoverOutlineLayer {
             multisample: { count: sampleCount },
         });
         this.maskPipelines = { depth: mask(true), through: mask(false) };
+        // A mesh's part, by the same vertex shader as its overlay and so as the mesh itself: level with its own depth
+        const meshMask = (honourDepth: boolean) => device.createRenderPipeline({
+            label: `hover outline mesh mask${honourDepth ? "" : " (through)"}`,
+            layout: device.createPipelineLayout({ bindGroupLayouts: [frameLayout, meshes!.drawLayout, meshes!.overlayLayout] }),
+            vertex: { module: meshes!.module, entryPoint: "vs_hover_overlay", buffers: [float3(0, "vertex"), float3(1, "vertex")] },
+            fragment: { module: meshes!.module, entryPoint: "fs_outline_mesh_mask", targets: [{ format: "r8unorm" }] },
+            primitive: { topology: "triangle-list", cullMode: "none" },
+            depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: honourDepth ? "less-equal" : "always" },
+            multisample: { count: sampleCount },
+        });
+        this.meshMaskPipelines = meshes ? { depth: meshMask(true), through: meshMask(false) } : null;
 
         const rowsModule = device.createShaderModule({ label: "hover outline rows", code: HORIZONTAL_WGSL });
         this.rowsPipeline = device.createRenderPipeline({
@@ -212,7 +244,7 @@ export class HoverOutlineLayer {
         this.rowsParams = Array.from({ length: MAX_GROUPS }, (_, i) =>
             device.createBuffer({ label: `hover outline rows ${i}`, size: 16, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST }));
         this.outlineParams = Array.from({ length: MAX_GROUPS }, (_, i) =>
-            device.createBuffer({ label: `hover outline ${i}`, size: 32, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST }));
+            device.createBuffer({ label: `hover outline ${i}`, size: 48, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST }));
     }
 
     private ensure(width: number, height: number) {
@@ -245,7 +277,8 @@ export class HoverOutlineLayer {
     encodeMask(encoder: GPUCommandEncoder, frameGroup: GPUBindGroup, depth: GPUTextureView, width: number, height: number,
                groups: readonly OutlineGroup[], zoom: number, camera: { projection: ArrayLike<number>; view: ArrayLike<number> },
                view?: OutlineRect): void {
-        const drawn = hoverOutlineSettings.enabled ? groups.filter(group => group.runs.length > 0).slice(0, MAX_GROUPS) : [];
+        const hasMeshes = (group: OutlineGroup) => group.meshes.length > 0 && !!this.meshMaskPipelines;
+        const drawn = hoverOutlineSettings.enabled ? groups.filter(group => group.runs.length > 0 || hasMeshes(group)).slice(0, MAX_GROUPS) : [];
         this.pending = drawn.length;
         if (!this.pending) return;
         const t = this.ensure(width, height);
@@ -264,7 +297,8 @@ export class HoverOutlineLayer {
             this.areas.push(area);
             if (area.width <= 0 || area.height <= 0) return;
             this.device.queue.writeBuffer(this.rowsParams[i], 0, new Int32Array([reach, 0, 0, 0]));
-            this.device.queue.writeBuffer(this.outlineParams[i], 0, new Float32Array([...group.colour, lineWidth, softness, 0, 0]));
+            this.device.queue.writeBuffer(this.outlineParams[i], 0,
+                new Float32Array([...group.colour, ...hoverOutlineSettings.selectionRimColour, lineWidth, softness, widths.rim * scale, 0]));
 
             const mask = encoder.beginRenderPass({
                 label: "hover outline mask",
@@ -276,6 +310,23 @@ export class HoverOutlineLayer {
             mask.setScissorRect(area.x, area.y, area.width, area.height);
             mask.setPipeline(hoverOutlineSettings.honourDepth ? this.maskPipelines.depth : this.maskPipelines.through);
             mask.setBindGroup(0, frameGroup);
+            if (hasMeshes(group)) {
+                const pipelines = this.meshMaskPipelines!;
+                mask.setPipeline(hoverOutlineSettings.honourDepth ? pipelines.depth : pipelines.through);
+                for (const mesh of group.meshes) {
+                    mask.setBindGroup(2, mesh.group);
+                    mesh.chunks.forEach((chunk, c) => {
+                        // A gathered chunk's vertex numbers are not the mesh's, so its lists cannot be found (as its overlay)
+                        if (chunk.firstVertex === null || !mesh.drawGroups[c]) return;
+                        mask.setBindGroup(1, mesh.drawGroups[c]);
+                        mask.setVertexBuffer(0, chunk.position);
+                        mask.setVertexBuffer(1, chunk.normal);
+                        mask.setIndexBuffer(chunk.index, "uint32");
+                        mask.drawIndexed(chunk.indexCount, 1, 0, chunk.baseVertex);
+                    });
+                }
+                mask.setPipeline(hoverOutlineSettings.honourDepth ? this.maskPipelines.depth : this.maskPipelines.through);
+            }
             for (const run of group.runs) {
                 mask.setVertexBuffer(1, run.origin);
                 mask.setVertexBuffer(2, run.size);

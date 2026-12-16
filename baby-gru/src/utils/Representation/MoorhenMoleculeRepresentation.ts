@@ -10,7 +10,7 @@ import { moorhen } from "../../types/moorhen";
 import { ColourRule, ColourRuleType } from "../MoorhenColourRule";
 import { createRepresentation, extractRepresentationParams, neighbourResidues, withCidModel } from "./RepresentationBuilder";
 import type { BuildRepresentationParams, CreateRepresentationParams, RepresentationBackup } from "./RepresentationBuilder";
-import { COOT_BOND_REPRESENTATIONS, M2T_REPRESENTATIONS, M2T_SURFACE_REPRESENTATIONS } from "../enums";
+import { COOT_BOND_REPRESENTATIONS, M2T_REPRESENTATIONS, M2T_SURFACE_REPRESENTATIONS, MOORHEN_MESH_RESIDUE_TAG_KIND } from "../enums";
 import { LINK_BOND_STYLES } from "./crossRepresentationLinks";
 import { defaultWormOptions, wormM2tIntParameters, wormOptions, wormResidueProperties, wormResidueRadii } from "./wormRadii";
 import { centreOnGemmiAtoms, cidToSpec, copyStructureSelection, countResiduesInSelection, gemmiAtomPairsToCylindersInfo, gemmiAtomsToCirclesSpheresInfo, getCubeLines, guid, hexToRGB } from "../utils";
@@ -55,6 +55,22 @@ import { surfaceChainGroups } from "../surfaceChainGroups";
 import { type AtomColourRule, colourAtomsByRules } from "../colourRuleAtoms";
 import { type BondArgs, drawOwnBonds, ownBondsDraw, selectedSections } from "../bonds/moorhenBonds";
 import { residueKeyOf } from "../drawnResidues";
+
+/** What a buffer's pick_info carries of the residue selection: own bonds' sections, or a mesh's owners */
+type SelectionMarks = {
+    section_tags?: string[];
+    selected_sections?: Int32Array | null;
+    pick_point_tags?: string[];
+    pick_tag_kind?: string;
+    influence?: unknown;
+    pending_influence?: unknown;
+    selected_owners?: Int32Array | null;
+};
+
+/** A ribbon's or surface's owners (its pick points' residue CIDs), when it is lit through their weights; else null */
+const meshSelectionOwners = (pickInfo: SelectionMarks | undefined): string[] | null =>
+    pickInfo?.pick_point_tags && pickInfo.pick_tag_kind === MOORHEN_MESH_RESIDUE_TAG_KIND && !pickInfo.section_tags
+    && (pickInfo.influence || pickInfo.pending_influence) ? pickInfo.pick_point_tags : null;
 
 /**
  * For the catches that turn a failed mesh into an empty one: a mesh read squashed by a newer draw of the same
@@ -948,6 +964,10 @@ export class MoleculeRepresentation {
                 buf.multiViewGroup = this.parentMolecule.molNo;
                 buf.statsLabel = this.style;
             });
+            // The residue selection, on ribbons and surfaces drawn again while there is one
+            if (this.style !== "hover" && this.style !== "residueSelection" && this.parentMolecule.residueSelectionCid) {
+                this.markSelectedResidues(this.parentMolecule.residueSelectionCid);
+            }
             this.parentMolecule.store.dispatch(setDisplayBuffers([...displayBuffers, ...newBuffers]));
         } else {
             this.buffers = [];
@@ -2670,19 +2690,30 @@ export class MoleculeRepresentation {
     markSelectedResidues(cid: string | null): boolean {
         let marked = false;
         for (const buffer of this.buffers ?? []) {
-            const pickInfo = (buffer as { pick_info?: { section_tags?: string[]; selected_sections?: Int32Array | null } })?.pick_info;
-            if (!pickInfo?.section_tags) continue;
-            pickInfo.selected_sections = selectedSections(pickInfo.section_tags, cid);
-            marked = true;
+            const pickInfo = (buffer as { pick_info?: SelectionMarks })?.pick_info;
+            if (pickInfo?.section_tags) {
+                pickInfo.selected_sections = selectedSections(pickInfo.section_tags, cid);
+                marked = true;
+            }
+            // A ribbon or surface: its owners, lit through their weights (meshSelection.ts)
+            const owners = meshSelectionOwners(pickInfo);
+            if (owners) {
+                pickInfo.selected_owners = selectedSections(owners, cid);
+                marked = true;
+            }
         }
         return marked;
     }
 
-    /** The residues (residueKeyOf: chain and number) this representation's own bonds draw, if it is visible */
-    residuesLitByOwnBonds(): string[] {
+    /**
+     * The residues (residueKeyOf: chain and number) this representation shows the residue selection on itself, if it
+     * is visible: those its own bonds draw (outlined), and those of its ribbons and surfaces (filled and outlined).
+     */
+    residuesShowingSelection(): string[] {
         if (!this.visible) return [];
         return (this.buffers ?? []).flatMap(buffer => {
-            const tags = (buffer as { pick_info?: { section_tags?: string[] } })?.pick_info?.section_tags ?? [];
+            const pickInfo = (buffer as { pick_info?: SelectionMarks })?.pick_info;
+            const tags = pickInfo?.section_tags ?? meshSelectionOwners(pickInfo) ?? [];
             return tags.map(tag => {
                 const parts = tag.split("/");
                 return residueKeyOf(parts[2] ?? "", parts[3] ?? "");

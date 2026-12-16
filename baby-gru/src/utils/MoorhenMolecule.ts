@@ -2526,9 +2526,12 @@ export class MoorhenMolecule {
         if (marked.some(Boolean)) this.store.dispatch(setRequestDrawScene(true));
     }
 
-    /** The residues (residueKeyOf) the residue selection is outlined on rather than drawn with balls: own bonds' */
+    /**
+     * The residues (residueKeyOf) the residue selection is shown on by the representations themselves rather than drawn
+     * with balls: own bonds' (outlined), ribbons' and surfaces' (filled and outlined)
+     */
     residuesOutlinedBySelection(): Set<string> {
-        return new Set((this.representations ?? []).flatMap(representation => representation.residuesLitByOwnBonds?.() ?? []));
+        return new Set((this.representations ?? []).flatMap(representation => representation.residuesShowingSelection?.() ?? []));
     }
 
     /**

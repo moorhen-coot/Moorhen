@@ -47,10 +47,11 @@ import { DepthPeel, PEEL_COLOUR_FORMAT, PEEL_DEPTH_FORMAT, type PeelTargets, tra
 import { DepthBlur, depthBlurMargin } from './depthBlur';
 import { AnaglyphCombine, anaglyphUniforms } from './anaglyphCombine';
 import { type HoverHighlight, type HoverOverlay, NO_HIGHLIGHT, NO_HOVER, type SubBufferHighlight, hoverHighlight } from './hoverHighlight';
-import { HoverOverlayLayer } from './hoverOverlay';
-import { HoverOutlineLayer, type OutlineGroup, type OutlineRun, outlineColour } from './hoverOutline';
+import { HOVER_ORANGE, HoverOverlayLayer } from './hoverOverlay';
+import { HoverOutlineLayer, type OutlineGroup, type OutlineMesh, type OutlineRun, outlineColour } from './hoverOutline';
 import { type WorldBox, sectionsBox, selectedInstanceRuns, unionBox } from '../WebGLgComponents/instanceRuns';
-import { hoverOutlineSettings } from '../WebGLgComponents/hoverOutline';
+import { hoverOutlineSettings, meshPartBox, selectionFillColour, selectionOutlineColour } from '../WebGLgComponents/hoverOutline';
+import { SELECTED_MASK, SELECTED_POINT, selectionBox, selectionInfluence } from '../WebGLgComponents/meshSelection';
 import {
     ColourSource, FRAME_FLOATS, MeshChunk, PreviewCameraSource, PreviewDraw, PreviewPlan, PreviewView, effectSettings, frameUniforms, hoverSphereRadius, interactiveGlow, interactiveModel, planMeshChunks, planFrame, previewViews, shadingDebug, symmetryCopyGrey, viewShows,
 } from './previewScene';
@@ -391,6 +392,10 @@ export class WebGPUPreviewRenderer {
     private readonly fieldPipelineLayout: GPUPipelineLayout;
     /** The smooth mesh hover overlay (MetaBalls, surfaces): drawn after the scene. */
     private readonly hoverOverlay: HoverOverlayLayer;
+    /** The residue selection on ribbons and surfaces (meshSelection.ts): a pale fill, drawn as the hover overlay is, under it */
+    private readonly selectionOverlay: HoverOverlayLayer;
+    /** Whether the frame being drawn shows the residue selection: not in a picture; set by drawFrame. */
+    private selectionShown = true;
     /** The outline round a hovered residue of instances lit by residue (Moorhen's own bonds) */
     private readonly hoverOutline: HoverOutlineLayer;
     /** What the hover lights in the frame being drawn (hoverHighlight.ts); set by drawFrame. */
@@ -519,7 +524,11 @@ export class WebGPUPreviewRenderer {
         });
         this.hoverOverlay = new HoverOverlayLayer(device, this.module, this.frameLayout, this.drawLayout,
             this.colourTargetState(true), DEPTH_FORMAT, SAMPLE_COUNT, maxBufferBytes);
-        this.hoverOutline = new HoverOutlineLayer(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
+        this.selectionOverlay = new HoverOverlayLayer(device, this.module, this.frameLayout, this.drawLayout,
+            this.colourTargetState(true), DEPTH_FORMAT, SAMPLE_COUNT, maxBufferBytes,
+            { layout: this.hoverOverlay.layout, fieldLayout: this.hoverOverlay.fieldLayout });
+        this.hoverOutline = new HoverOutlineLayer(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT,
+            { module: this.module, drawLayout: this.drawLayout, overlayLayout: this.hoverOverlay.layout });
     }
 
     /**
@@ -708,6 +717,7 @@ export class WebGPUPreviewRenderer {
         const uploads = this.syncResources(displayBuffers, plan.draws);
         // What the hover lights: read by writeDrawBlocks and drawHoverOverlay, in every view.
         this.hover = hoverHighlight(camera, displayBuffers);
+        this.selectionShown = !camera.hoverSuppressed;
         // Whether smooth surfaces with a field are shaded and coloured from it in this frame: read at
         // draw time, so switching either costs a frame, not a new surface.
         this.perPixel = {
@@ -1146,7 +1156,7 @@ export class WebGPUPreviewRenderer {
                 inView(composite);
                 this.depthPeel.composite(composite, peel);
                 composite.end();
-                if (this.hoverOverlayItems(items).length > 0) {
+                if (this.anyOverlay(items)) {
                     const over = encoder.beginRenderPass({
                         label: "hover overlay (view)",
                         colorAttachments: [{ view: target.colour.createView(), loadOp: "load", storeOp: "store" }],
@@ -1283,6 +1293,7 @@ export class WebGPUPreviewRenderer {
         this.surfaceTextures.destroy();
         this.fieldShading.destroy();
         this.hoverOverlay.destroy();
+        this.selectionOverlay.destroy();
         this.hoverOutline.destroy();
         this.effects.destroy();
         if (canvasOwners.get(this.context) === this) {
@@ -1515,19 +1526,64 @@ export class WebGPUPreviewRenderer {
     }
 
     /**
+     * The draws the residue selection lights (meshSelection.ts): each ribbon's or surface's first sub-buffer with any of
+     * its residues selected, lit by the selection's lists as the hover's overlay is by the hovered point.
+     */
+    private selectionOverlayItems(items: readonly PreviewDraw[]): { overlay: HoverOverlay; item: PreviewDraw }[] {
+        if (!this.selectionShown) return [];
+        return items.flatMap(item => {
+            if (item.index !== 0 || item.primitive !== "triangles" || item.instanced || !item.buffer.pick_info?.selected_owners) return [];
+            const influence = selectionInfluence(item.buffer.pick_info);
+            return influence
+                ? [{ overlay: { buffer: item.buffer, point: SELECTED_POINT, mask: SELECTED_MASK, whole: false, influence }, item }]
+                : [];
+        });
+    }
+
+    /** Whether there is any overlay to draw over `items`: the selection's or the hover's */
+    private anyOverlay(items: readonly PreviewDraw[]): boolean {
+        return this.selectionOverlayItems(items).length > 0 || this.hoverOverlayItems(items).length > 0;
+    }
+
+    /**
      * The smooth mesh hover overlays (hoverOverlay.ts), over what `pass` has drawn, each with its
      * mesh's own Draw blocks (written by its draw this frame): the original, each chunk. All of a
      * frame's overlays share the hovered point and mask, so one uniform does for them all.
      */
     private drawHoverOverlay(pass: GPURenderPassEncoder, items: readonly PreviewDraw[]): void {
+        // The selection's pale fill first, under the hover's orange (as drawCore draws them)
+        const selectionColour = selectionFillColour();
+        for (const { overlay, item } of this.selectionOverlayItems(items)) {
+            const sub = this.resources.get(item.buffer)?.[0];
+            if (!sub || sub.chunks.length === 0) continue;
+            const copies = 1 + item.copies.length;
+            this.selectionOverlay.draw(pass, overlay, sub.chunks, sub.chunks.map((_, c) => sub.bindGroups[c * copies]),
+                { transparent: item.transparent, field: !item.material ? this.fieldOf(item) : null, colour: selectionColour, pixelShare: false });
+        }
+        // Fainter where an outline marks the hovered part too (hoverOutline.ts), as in WebGL
+        const fill = hoverOutlineSettings.enabled && hoverOutlineSettings.meshes ? hoverOutlineSettings.meshFill : 1.0;
+        const hoverColour = [HOVER_ORANGE[0], HOVER_ORANGE[1], HOVER_ORANGE[2], fill];
         for (const { overlay, item } of this.hoverOverlayItems(items)) {
             const sub = this.resources.get(item.buffer)?.[0];
             if (!sub || sub.chunks.length === 0) continue;
             const copies = 1 + item.copies.length;
             // Lit as the mesh under it is: per pixel from its field, if it is drawn that way.
             this.hoverOverlay.draw(pass, overlay, sub.chunks, sub.chunks.map((_, c) => sub.bindGroups[c * copies]),
-                { transparent: item.transparent, field: !item.material ? this.fieldOf(item) : null });
+                { transparent: item.transparent, field: !item.material ? this.fieldOf(item) : null, colour: hoverColour });
         }
+    }
+
+    /** The lit part of each overlay's mesh, for the outline's mask: drawn as `layer` draws its overlay */
+    private outlineMeshes(layer: HoverOverlayLayer, lit: readonly { overlay: HoverOverlay; item: PreviewDraw }[],
+                          colour: readonly number[]): OutlineMesh[] {
+        return lit.flatMap(({ overlay, item }) => {
+            const sub = this.resources.get(item.buffer)?.[0];
+            if (!sub || sub.chunks.length === 0) return [];
+            const group = layer.groupFor(overlay, colour);
+            if (!group) return [];
+            const copies = 1 + item.copies.length;
+            return [{ chunks: sub.chunks, drawGroups: sub.chunks.map((_, c) => sub.bindGroups[c * copies]), group }];
+        });
     }
 
     /**
@@ -1570,10 +1626,27 @@ export class WebGPUPreviewRenderer {
                 hoveredBox = add(hoveredBox, residueLevel && section > -1 ? sectionsBox(item.buffer, [section]) : null);
             }
         }
+        // Ribbons and surfaces: the selection's part and the hover's, as their overlays light them
+        const selectedLit = this.selectionOverlayItems(items);
+        const selectedMeshes = this.outlineMeshes(this.selectionOverlay, selectedLit, selectionFillColour());
+        for (const { item } of selectedLit) selectedBox = add(selectedBox, selectionBox(item.buffer.pick_info));
+        let hoveredMeshes: OutlineMesh[] = [];
+        if (hoverOutlineSettings.meshes) {
+            const lit = this.hoverOverlayItems(items);
+            const fill = hoverOutlineSettings.meshFill;
+            hoveredMeshes = this.outlineMeshes(this.hoverOverlay, lit, [HOVER_ORANGE[0], HOVER_ORANGE[1], HOVER_ORANGE[2], fill]);
+            if (hoveredMeshes.length) {
+                const first = this.hover.overlays[0];
+                const point = first && displayBuffers[hoveridx] === first.buffer && hoverPoint > -1 ? hoverPoint
+                    : first && asked && first.buffer.id === asked.bufferId ? asked.section : -1;
+                hoveredBox = add(hoveredBox, first && !first.whole && point > -1
+                    ? meshPartBox(first.buffer.pick_info, point, camera.pickLevel ?? 0, this.hover.overlays.length > 1) : null);
+            }
+        }
         return [
-            { kind: "selection" as const, runs: selected, colour: hoverOutlineSettings.selectionColour, box: selectedBox ?? null },
-            { kind: "hover" as const, runs: hovered, colour: outlineColour(background), box: hoveredBox ?? null },
-        ].filter(group => group.runs.length > 0);
+            { kind: "selection" as const, runs: selected, meshes: selectedMeshes, colour: selectionOutlineColour(background), box: selectedBox ?? null },
+            { kind: "hover" as const, runs: hovered, meshes: hoveredMeshes, colour: outlineColour(background), box: hoveredBox ?? null },
+        ].filter(group => group.runs.length > 0 || group.meshes.length > 0);
     }
 
     /** The field `item` is shaded per pixel from in this frame (perPixel), or null: drawn per vertex. */
@@ -1635,6 +1708,7 @@ export class WebGPUPreviewRenderer {
             }
         }
         this.hoverOverlay.forget(present);
+        this.selectionOverlay.forget(present);
 
         let uploads = 0;
         for (const item of draws) {

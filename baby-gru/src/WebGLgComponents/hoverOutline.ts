@@ -20,6 +20,7 @@
 import { type PixelRect, type WorldBox, instanceRunToLight, screenRect, sectionsBox, selectedInstanceRuns, unionBox } from "./instanceRuns";
 import { highlightSiblings } from "./highlightGroup";
 import { ownerMaskForLevel, visibleHeight } from "../utils/pickLevel";
+import { SELECTED_MASK, SELECTED_POINT, type SelectionTextures, selectionBox, selectionTextures } from "./meshSelection";
 
 /** What the outline looks like. Live: a change shows at the next redraw (window.moorhenHoverOutline). */
 export const hoverOutlineSettings = {
@@ -41,8 +42,28 @@ export const hoverOutlineSettings = {
     /** The residue selection's outline (drawResidueSelection), the same but in this colour: RGBA 0-1 */
     selectionColour: [0.15, 0.68, 0.35, 1] as [number, number, number, number],
     /** The selection's outline is thinner than the hover's, as it can cover much more: in CSS pixels */
-    selectionWidth: 2,
+    selectionWidth: 5,
     selectionSoftness: 5,
+    /**
+     * The selection's outline is two-tone: next to what it goes round, this much of its width (CSS pixels) is in
+     * selectionRimColour, dark, so that it shows against a molecule of any colour - the green alone vanishes on a
+     * pale green one. The green beyond shows against the background.
+     */
+    selectionRim: 2.5,
+    selectionRimColour: [0.04, 0.2, 0.09, 1] as [number, number, number, number],
+    /**
+     * On a dark background the green beyond the rim is lightened this much towards white (0-1), so that it stands out
+     * from the background as the dark rim stands out from the (lightened) residues. The rim is never more than half the
+     * line, so there is always some of the green.
+     */
+    selectionOnDarkLighten: 0.35,
+    /**
+     * A ribbon's or surface's selected residues are lightened, as the hover lightens bonds, rather than tinted, which
+     * vanishes on a molecule near the selection's colour: by this much, 0-1, towards white with a touch of the
+     * selection's colour (selectionFillWhiteness of the way from it to white; meshSelection.ts, selectionFillColour)
+     */
+    selectionFill: 0.7,
+    selectionFillWhiteness: 0.75,
     /**
      * Zoomed out, both thin: in proportion once an ångström is fewer than `fullWidthAt` CSS pixels on screen, to
      * no less than `thinnest` of their width. A fixed width would be wider than the sticks it goes round.
@@ -52,19 +73,40 @@ export const hoverOutlineSettings = {
     thinnest: 0.35,
 };
 
+/** The selection outline's colour against `background`: its own, lightened on a dark background (selectionOnDarkLighten) */
+export const selectionOutlineColour = (background: ArrayLike<number> | undefined): [number, number, number, number] => {
+    const { selectionColour: [r, g, b, a], selectionOnDarkLighten: k } = hoverOutlineSettings;
+    const [br, bg, bb] = background ? [background[0], background[1], background[2]] : [1, 1, 1];
+    if (0.2126 * br + 0.7152 * bg + 0.0722 * bb > 0.5) return [r, g, b, a];
+    return [r + (1 - r) * k, g + (1 - g) * k, b + (1 - b) * k, a];
+};
+
+/**
+ * The fill of a ribbon's or surface's selected residues, blended over them: white with a touch of the selection's colour
+ * (selectionFillWhiteness of the way to white), as opaque as they are to be lightened (selectionFill)
+ */
+export const selectionFillColour = (): [number, number, number, number] => {
+    const { selectionColour: [r, g, b], selectionFillWhiteness: w, selectionFill } = hoverOutlineSettings;
+    return [r + (1 - r) * w, g + (1 - g) * w, b + (1 - b) * w, selectionFill];
+};
+
 /**
  * An outline's width and softness in CSS pixels, for the hover's or the selection's, at a zoom (MGWebGL's) and in
  * a view this many CSS pixels high. Shared by the WebGL and WebGPU outlines.
  */
-export const outlineWidths = (kind: "hover" | "selection", zoom: number, viewHeight: number): { width: number; softness: number } => {
+export const outlineWidths = (kind: "hover" | "selection", zoom: number, viewHeight: number): { width: number; softness: number; rim: number } => {
     const s = hoverOutlineSettings;
     const [width, softness] = kind === "selection" ? [s.selectionWidth, s.selectionSoftness] : [s.width, s.softness];
+    // The selection's dark rim, thinned with the rest
+    const rim = kind === "selection" ? Math.max(0, s.selectionRim) : 0;
     let factor = 1;
     if (s.zoomThinning && zoom > 0 && viewHeight > 0 && s.fullWidthAt > 0) {
         const pixelsPerAngstrom = viewHeight / visibleHeight(zoom);
         factor = Math.min(1, Math.max(s.thinnest, pixelsPerAngstrom / s.fullWidthAt));
     }
-    return { width: Math.max(0, width) * factor, softness: Math.max(0, softness) * factor };
+    const w = Math.max(0, width) * factor;
+    // At least most of a pixel, or it greys out - but never more than half the line, which stays partly green
+    return { width: w, softness: Math.max(0, softness) * factor, rim: rim > 0 ? Math.min(w / 2, Math.max(rim * factor, Math.min(rim, 0.75))) : 0 };
 };
 
 if (typeof window !== "undefined") (window as unknown as { moorhenHoverOutline?: typeof hoverOutlineSettings }).moorhenHoverOutline = hoverOutlineSettings;
@@ -203,6 +245,8 @@ uniform ivec2 uOrigin;
 uniform float uWidth;
 uniform float uSoftness;
 uniform vec4 uColour;
+uniform float uRim;
+uniform vec4 uRimColour;
 out vec4 fragColor;
 float rowDistance(ivec2 q) {
     vec4 t = texelFetch(uRows, q, 0);
@@ -234,7 +278,9 @@ void main(void) {
     // Where the residue's own (antialiased) edge covers part of the pixel, under it
     alpha *= 1.0 - own;
     if (alpha <= 0.0) discard;
-    fragColor = vec4(uColour.rgb, uColour.a * alpha);
+    // Two-tone: next to what it goes round, the rim's colour, then the outline's, the change antialiased over a pixel
+    vec4 colour = uRim > 0.0 ? mix(uRimColour, uColour, smoothstep(uRim - 0.5, uRim + 0.5, nearest)) : uColour;
+    fragColor = vec4(colour.rgb, colour.a * alpha);
 }`;
 
 /** A depth format to copy the scene's depth into: it has to be exactly the framebuffer's */
@@ -326,7 +372,7 @@ const outlineGL = (gl: WebGL2RenderingContext): OutlineGL => {
                 "uHoveredPoint", "uHoverMask", "uPointTexWidth", "uOffsetTexWidth", "uWeightTexWidth"]),
             depthFill: uniformsOf(gl, depthFill, ["uDepth"]),
             horizontal: uniformsOf(gl, horizontal, ["uMask", "uReach"]),
-            composite: uniformsOf(gl, composite, ["uRows", "uOrigin", "uWidth", "uSoftness", "uColour"]),
+            composite: uniformsOf(gl, composite, ["uRows", "uOrigin", "uWidth", "uSoftness", "uColour", "uRim", "uRimColour"]),
         },
         attributes: {
             position: gl.getAttribLocation(mask, "aVertexPosition"),
@@ -459,6 +505,7 @@ type OutlinedBuffer = {
         selected_sections?: ArrayLike<number> | null;
         owner_codes?: ArrayLike<number>;
         highlight_whole?: boolean;
+        selected_owners?: ArrayLike<number> | null;
         influence_weights_texture?: WebGLTexture;
         influence_point_indexes_texture?: WebGLTexture;
         influence_index_offsets_texture?: WebGLTexture;
@@ -474,8 +521,11 @@ type OutlinedBuffer = {
 };
 
 type Run = { buffer: OutlinedBuffer; j: number; from: number; to: number };
-/** A mesh lit through its owners' weights: the code of the point it lights by, and the bits of codes that count */
-type MeshPart = { buffer: OutlinedBuffer; point: number; mask: number };
+/**
+ * A mesh lit through its owners' weights: the code of the point it lights by, and the bits of codes that count;
+ * `textures`: the lists to sum over, where not its own (the selection's: meshSelection.ts)
+ */
+type MeshPart = { buffer: OutlinedBuffer; point: number; mask: number; textures?: SelectionTextures };
 
 /** An outline: the runs of instances it goes round, and its colour */
 /** `box`: round what it goes round, for the area its passes need (null: not known, the whole view) */
@@ -519,11 +569,19 @@ const hoveredMeshes = (self: HoverOutlineSource, displayBuffers: OutlinedBuffer[
     const siblings = highlightSiblings(displayBuffers as never, overlayIdx)
         .map(idx => displayBuffers[idx])
         .filter(buffer => buffer?.visible && hasInfluenceTextures(buffer) && buffer.bufferTypes?.[0] === "TRIANGLES");
-    // A residue's part lies near its pick point; a chain's or more, anywhere
-    const at = Math.round(self.pickLevel) === 0 && !siblings.length ? (hovered as { pick_info?: { pick_points?: number[][] } }).pick_info?.pick_points?.[overlayPoint] : undefined;
-    const r = MESH_PART_REACH;
-    const box: WorldBox | null = at ? [at[0] - r, at[1] - r, at[2] - r, at[0] + r, at[1] + r, at[2] + r] : null;
+    const box = meshPartBox(hovered.pick_info as { pick_points?: number[][] }, overlayPoint, self.pickLevel, siblings.length > 0);
     return { parts: [hovered, ...siblings].map(buffer => ({ buffer, point, mask })), box };
+};
+
+/**
+ * Round the hovered part of a mesh lit through its owners' weights, for the outline's area: a residue's part lies near
+ * its pick point; a chain's or more (or one lit with others of its highlight group), anywhere (null). Shared with WebGPU.
+ */
+export const meshPartBox = (pickInfo: { pick_points?: ArrayLike<ArrayLike<number>> } | null | undefined, point: number,
+                            level: number, withSiblings: boolean): WorldBox | null => {
+    const at = Math.round(level) === 0 && !withSiblings ? pickInfo?.pick_points?.[point] : undefined;
+    const r = MESH_PART_REACH;
+    return at ? [at[0] - r, at[1] - r, at[2] - r, at[0] + r, at[1] + r, at[2] + r] : null;
 };
 
 /**
@@ -565,8 +623,19 @@ const outlineGroups = (self: HoverOutlineSource): OutlineGroup[] => {
     });
     const meshes = hoverOutlineSettings.meshes ? hoveredMeshes(self, displayBuffers, hoveredSection) : { parts: [], box: undefined };
     if (meshes.parts.length) hoveredBox = addBox(hoveredBox, meshes.box);
+    // The selection on ribbons and surfaces (meshSelection.ts), by the lists it is lit by
+    const selectedMeshes: MeshPart[] = [];
+    if (self.WEBGL2) {
+        for (const buffer of displayBuffers) {
+            if (!buffer?.visible || buffer.bufferTypes?.[0] !== "TRIANGLES" || !buffer.pick_info?.selected_owners) continue;
+            const textures = selectionTextures(self.gl as WebGL2RenderingContext, buffer.pick_info as never);
+            if (!textures) continue;
+            selectedMeshes.push({ buffer, point: SELECTED_POINT, mask: SELECTED_MASK, textures });
+            selectedBox = addBox(selectedBox, selectionBox(buffer.pick_info as never));
+        }
+    }
     return [
-        { kind: "selection" as const, runs: selected, meshes: [], colour: hoverOutlineSettings.selectionColour, box: selectedBox ?? null },
+        { kind: "selection" as const, runs: selected, meshes: selectedMeshes, colour: selectionOutlineColour(self.background_colour), box: selectedBox ?? null },
         { kind: "hover" as const, runs: hovered, meshes: meshes.parts, colour: outlineColour(self.background_colour), box: hoveredBox ?? null },
     ].filter(group => group.runs.length > 0 || group.meshes.length > 0);
 };
@@ -590,15 +659,19 @@ const drawMeshes = (gl: WebGL2RenderingContext, o: OutlineGL, meshes: MeshPart[]
     gl.uniform4fv(U.clipPlane0, self.gl_clipPlane0 ?? [0, 0, 0, 1]);
     gl.uniform4fv(U.clipPlane1, self.gl_clipPlane1 ?? [0, 0, 0, 1]);
     gl.bindVertexArray(o.vao);
-    for (const { buffer, point, mask } of meshes) {
+    for (const part of meshes) {
+        const { buffer, point, mask } = part;
         const vertices = buffer.triangleVertexPositionBuffer?.[0];
         const indices = buffer.triangleVertexIndexBuffer?.[0];
         if (!vertices || !indices) continue;
         const info = buffer.pick_info!;
         // Each sampler on its own unit, even for a whole mesh that reads none of them: left unset, all three are on
         // unit 0, an integer sampler and a float one on one texture, and WebGL refuses the draw
-        const whole = point === 0xFFFFFFFF;
-        const textures = whole ? [null, null, null] : [info.influence_point_indexes_texture, info.influence_weights_texture, info.influence_index_offsets_texture];
+        const whole = point === 0xFFFFFFFF && !part.textures;
+        const own = part.textures;
+        const textures = whole ? [null, null, null]
+            : own ? [own.point, own.weight, own.offset]
+            : [info.influence_point_indexes_texture, info.influence_weights_texture, info.influence_index_offsets_texture];
         textures.forEach((texture, k) => {
             gl.activeTexture(gl.TEXTURE0 + INFLUENCE_UNITS[k]);
             gl.bindTexture(gl.TEXTURE_2D, texture ?? null);
@@ -607,9 +680,9 @@ const drawMeshes = (gl: WebGL2RenderingContext, o: OutlineGL, meshes: MeshPart[]
         gl.uniform1i(U.uPointTex, INFLUENCE_UNITS[0]);
         gl.uniform1i(U.uWeightTex, INFLUENCE_UNITS[1]);
         gl.uniform1i(U.uOffsetTex, INFLUENCE_UNITS[2]);
-        gl.uniform1ui(U.uPointTexWidth, info.influence_point_indexes_width ?? 1);
-        gl.uniform1ui(U.uWeightTexWidth, info.influence_weights_width ?? 1);
-        gl.uniform1ui(U.uOffsetTexWidth, info.influence_index_offsets_width ?? 1);
+        gl.uniform1ui(U.uPointTexWidth, own ? own.pointWidth : info.influence_point_indexes_width ?? 1);
+        gl.uniform1ui(U.uWeightTexWidth, own ? own.weightWidth : info.influence_weights_width ?? 1);
+        gl.uniform1ui(U.uOffsetTexWidth, own ? own.offsetWidth : info.influence_index_offsets_width ?? 1);
         gl.uniform1ui(U.uHoveredPoint, point >>> 0);
         gl.uniform1ui(U.uHoverMask, mask >>> 0);
         for (let a = 0; a < 16; a++) gl.disableVertexAttribArray(a);
@@ -719,9 +792,10 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
             const widths = outlineWidths(group.kind, self.zoom, height / scale);
             const lineWidth = widths.width * scale;
             const softness = widths.softness * scale;
+            const rim = widths.rim * scale;
             const reach = Math.min(Math.ceil(lineWidth + softness + 0.5), MAX_REACH);
             const area = group.box ? screenRect(group.box, self.pMatrix, self.mvMatrix, width, height, reach + 2, 1) ?? whole : whole;
-            return { group, lineWidth, softness, reach, area };
+            return { group, lineWidth, softness, rim, reach, area };
         }).filter(({ area }) => area.width > 0 && area.height > 0);
         if (sized.length === 0) return;
         const left = Math.min(...sized.map(({ area }) => area.x)), bottom = Math.min(...sized.map(({ area }) => area.y));
@@ -732,7 +806,7 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
         // The scene's depth, where it can be had
         const depth = hoverOutlineSettings.honourDepth && copySceneDepth(gl, o, target, vx, vy, either);
 
-        for (const { group, lineWidth, softness, reach, area } of sized) {
+        for (const { group, lineWidth, softness, rim, reach, area } of sized) {
             // Each from where the last left the GL: offscreen, unblended, uncut
             gl.disable(gl.SCISSOR_TEST);
             gl.disable(gl.BLEND);
@@ -816,6 +890,8 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
             gl.uniform1f(U.composite.uWidth, lineWidth);
             gl.uniform1f(U.composite.uSoftness, softness);
             gl.uniform4fv(U.composite.uColour, group.colour);
+            gl.uniform1f(U.composite.uRim, rim);
+            gl.uniform4fv(U.composite.uRimColour, hoverOutlineSettings.selectionRimColour);
             gl.enable(gl.BLEND);
             gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
             gl.depthMask(false);

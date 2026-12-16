@@ -467,6 +467,8 @@ struct Hover {
     mask: u32,
     whole: u32,
     pixelShare: u32,
+    // The hover's orange, or the residue selection's pale fill (meshSelection.ts); alpha as opaque as it is at most
+    colour: vec4f,
 };
 
 @group(2) @binding(12) var<uniform> hover: Hover;
@@ -489,9 +491,20 @@ fn hoverWeight(v: u32) -> f32 {
 @vertex
 fn vs_hover_overlay(@location(0) position: vec3f, @location(1) normal: vec3f,
                     @builtin(vertex_index) vertex: u32) -> VOut {
-    var out = finish(vec4f(position, 1.0), normal, vec4f(0.9, 0.5, 0.0, 1.0));
+    var out = finish(vec4f(position, 1.0), normal, hover.colour);
     out.highlight = hoverWeight(u32(i32(vertex) + draw.highlight.w));
     return out;
+}
+
+// The hover's (or the selection's) part of a mesh as the outline's mask (hoverOutline.ts): where its share passes a
+// half, the edge there antialiased over a pixel by the share's slope, as WebGL's MESH_MASK_FS
+@fragment
+fn fs_outline_mesh_mask(in: VOut) -> @location(0) vec4f {
+    let w = in.highlight;
+    let slope = fwidth(w);
+    let a = select(step(0.5, w), clamp((w - 0.5) / slope + 0.5, 0.0, 1.0), slope > 0.0);
+    if (a <= 0.0) { discard; }
+    return vec4f(a);
 }
 
 // The g-buffer (effectPasses.ts): the surface's normal in eye space, w = 1 where anything is drawn.
@@ -802,7 +815,7 @@ ${ATOM_SHARE_WGSL}
 @vertex
 fn vs_hover_overlay_field(@location(0) position: vec3f, @location(1) normal: vec3f,
                           @builtin(vertex_index) vertex: u32) -> FieldOut {
-    var out = fielded(position, normal, vec4f(0.9, 0.5, 0.0, 1.0));
+    var out = fielded(position, normal, hover.colour);
     out.highlight = hoverWeight(u32(i32(vertex) + draw.highlight.w));
     return out;
 }
