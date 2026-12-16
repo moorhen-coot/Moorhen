@@ -6,7 +6,7 @@ import { setHoveredAtom } from "../../store/hoveringStatesSlice";
 import { libcootApi } from "../../types/libcoot";
 import { moorhen } from "../../types/moorhen";
 import { convertRemToPx } from "../../utils/utils";
-import { MoorhenMoleculeSelect } from "../inputs";
+import { MoorhenMoleculeSelect, MoorhenNumberInput } from "../inputs";
 import { MoorhenChainSelect } from "../inputs/Selector/MoorhenChainSelect";
 import { MoorhenStack } from "../interface-base";
 
@@ -55,6 +55,7 @@ export const MoorhenRamachandran = (props: MoorhenRamachandranProps) => {
     const [ramaPlotDimensions, setRamaPlotDimensions] = useState<number>(230);
     const [ramaPlotData, setRamaPlotData] = useState<null | libcootApi.RamaDataJS[]>(null);
     const [selectedModel, setSelectedModel] = useState<null | number>(null);
+    const [selectedModelNumber, setSelectedModelNumber] = useState<number>(1);
     const [selectedChain, setSelectedChain] = useState<string | null>(null);
     const [molName, setMolName] = useState<null | string>(null);
     const [chainId, setChainId] = useState<null | string>(null);
@@ -65,6 +66,8 @@ export const MoorhenRamachandran = (props: MoorhenRamachandranProps) => {
     const width = useSelector((state: moorhen.State) => state.sceneSettings.width);
     const height = useSelector((state: moorhen.State) => state.sceneSettings.height);
     const molecules = useSelector((state: moorhen.State) => state.molecules.moleculeList);
+    const selectedMolecule = molecules.find(molecule => molecule.molNo === selectedModel);
+    const numberOfModels = selectedMolecule?.numberOfModels ?? 1;
     const dispatch = useDispatch();
 
     const getMolName = useCallback(
@@ -463,13 +466,43 @@ export const MoorhenRamachandran = (props: MoorhenRamachandranProps) => {
             setRamaPlotData(null);
             return;
         }
+
         const molNo = parseInt(moleculeSelectRef.current.value);
         const chainId = chainSelectRef.current.value;
+        const molecule = molecules.find(mol => mol.molNo === molNo);
+
         await ramaRun.run(async options => {
-            const ramaData = await moorhenInstance.workerCommand.ramachandran_validation(molNo, chainId, options);
-            setRamaPlotData(ramaData);
+            let validationMolNo = molNo;
+            let fragment: moorhen.Molecule | null = null;
+
+            if (molecule && molecule.numberOfModels > 1) {
+                fragment = await molecule.copyFragmentUsingCid(
+                    `/${selectedModelNumber}/*/*/*`,
+                    false
+                );
+                validationMolNo = fragment.molNo;
+            }
+
+            try {
+                const ramaData = await moorhenInstance.workerCommand.ramachandran_validation(
+                    validationMolNo,
+                    chainId,
+                    options
+                );
+
+                setRamaPlotData(ramaData);
+            } finally {
+                if (fragment) {
+                    await molecule.commandCentre.cootCommand({
+                        message: "coot_command",
+                        command: "close_molecule",
+                        returnType: "status",
+                        commandArgs: [fragment.molNo]
+                    }, false);
+                }
+            }
         });
-    }, []);
+    }, [molecules, moorhenInstance, ramaRun, selectedModelNumber]);
 
     useEffect(() => {
         fetchRamaData();
@@ -546,6 +579,10 @@ export const MoorhenRamachandran = (props: MoorhenRamachandranProps) => {
             return;
         }
 
+    useEffect(() => {
+        setSelectedModelNumber(1);
+        }, [selectedModel]);
+
         doAnimation(hitRef.current, newHit);
         hitRef.current = newHit;
     }, [hoveredAtom]);
@@ -553,15 +590,34 @@ export const MoorhenRamachandran = (props: MoorhenRamachandranProps) => {
     return (
         <div>
             <MoorhenStack inputGrid>
-            <MoorhenMoleculeSelect onSelect={sel => setSelectedModel(sel)} ref={moleculeSelectRef} />
-            <MoorhenChainSelect
-                width=""
-                molecules={molecules}
-                onChange={handleChainChange}
-                selectedCoordMolNo={selectedModel}
-                ref={chainSelectRef}
-                allowedTypes={[1, 2]}
-            />
+                <MoorhenMoleculeSelect
+                    onSelect={sel => setSelectedModel(sel)}
+                    ref={moleculeSelectRef}
+                />
+
+                {numberOfModels > 1 && (
+                    <MoorhenNumberInput
+                        value={selectedModelNumber}
+                        setValue={setSelectedModelNumber}
+                        integer
+                        type="number"
+                        allowNegativeValues={false}
+                        style={{ backgroundColor: "transparent" }}
+                        width={"4ch"}
+                        tooltip={"Model Selector"}
+                        minMax={[1, numberOfModels]}
+                        className="moorhen__model-selector-input"
+                    />
+                )}
+
+                <MoorhenChainSelect
+                    width=""
+                    molecules={molecules}
+                    onChange={handleChainChange}
+                    selectedCoordMolNo={selectedModel}
+                    ref={chainSelectRef}
+                    allowedTypes={[1, 2]}
+                />
             </MoorhenStack>
             <MoorhenStack direction="horizontal" align="center" justify="center">
                 <canvas
