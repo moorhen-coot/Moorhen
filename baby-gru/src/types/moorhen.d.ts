@@ -200,6 +200,8 @@ export namespace moorhen {
         atom: AtomInfo;
         isResidueSelection: boolean;
         label: string;
+        /** The residue the hover shows, when that is a drawn mesh's residue rather than the atom's (eventHandlers doClick) */
+        residue?: { cid: string; buffer: { id: string } } | null;
     }>;
 
     type NewMapContourEvent = CustomEvent<{
