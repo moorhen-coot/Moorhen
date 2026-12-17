@@ -1,13 +1,11 @@
 import { useEffect, useState } from "react";
-import { useCommandCentre, useMoorhenInstance } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
 import { webGPUAdapterSummary, webGPUUnavailableReason } from "../../WebGPUComponents/gpu";
-import { moorhen } from "../../types/moorhen";
 import { version } from "../../version";
 
 export const About = () => {
     const [is64Bit, setIs64Bit] = useState<boolean>(false);
     const [adapter, setAdapter] = useState<string | null>(null);
-    const commandCentre = useCommandCentre();
     const moorhenInstance = useMoorhenInstance();
 
     // Who draws the main view as the menu opens, and why WebGL if it does.
@@ -27,15 +25,7 @@ export const About = () => {
 
     useEffect(() => {
         const getIs64bit = async () => {
-            const is64bit = (await commandCentre.current.cootCommand(
-                {
-                    returnType: "boolean",
-                    command: "is64bit",
-                    commandArgs: [],
-                },
-                false
-            )) as moorhen.WorkerResponse<boolean>;
-            setIs64Bit(is64bit.data.result.result);
+            setIs64Bit(await moorhenInstance.workerCommand.is64bit());
         };
         getIs64bit();
     }, []);

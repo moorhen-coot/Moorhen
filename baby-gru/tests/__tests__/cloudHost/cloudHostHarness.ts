@@ -19,8 +19,8 @@ import { getCloudExitData, type CloudExitData } from "./referenceHost";
 const fs = require("fs");
 const path = require("path");
 const { ungzip } = require("node-gzip");
-const createCootModule = require("../../../public/MoorhenAssets/wasm/moorhen");
-const createGemmiModule = require("../../../public/MoorhenAssets/wasm/gemmi");
+const { createCootModule } = require("../../wasmModules.cjs");
+const { createGemmiModule } = require("../../wasmModules.cjs");
 
 export const TEST_DATA = path.join(__dirname, "..", "..", "test_data");
 /** Where the fake CCP4 Cloud server serves the job files from */
@@ -168,27 +168,35 @@ export class CloudTestCommandCentre {
         return this.commands.slice(mark).map(entry => entry.command);
     }
 
-    private async runCommand(kwargs: any, doJournal: boolean) {
+    private runOnly(kwargs: any, doJournal: boolean) {
         this.commands.push({ command: kwargs.command, commandArgs: kwargs.commandArgs, doJournal });
         // The worker code holds a single module-level container: point it at ours, so two live instances
         // (e.g. a fresh instance restoring a backup) don't run each other's commands
         setModules(this.moleculesContainer, cootModule);
-        const data = doCootCommand(kwargs);
-        // Journal after running, as CommandCentre.cootCommand does, so automatic backups include this edit
+        return doCootCommand(kwargs);
+    }
+
+    /**
+     * As CommandCentre.cootCommand: `onReplied` once the command has run, then journal it, so automatic backups
+     * include this edit. The queue (WorkerQueue.ts) sends its next command on `onReplied`: without it, an automatic
+     * backup's own commands wait behind the command whose journaling is waiting for them.
+     */
+    async cootCommand(kwargs: any, doJournal: boolean = true, onReplied?: () => void) {
+        const data = this.runOnly(kwargs, doJournal);
+        onReplied?.();
         if (doJournal) {
             await this.history.addEntry(kwargs);
         }
-        return data;
-    }
-
-    async cootCommand(kwargs: any, doJournal: boolean = true) {
-        return { data: await this.runCommand(kwargs, doJournal) };
+        return { data };
     }
 
     /** As the worker's coot_command_list: one message, one result per command in `data.resultList` */
-    async cootCommandList(commandList: any[], doJournal: boolean = true, _asOneJob: boolean = false) {
-        const resultList = [];
-        for (const kwargs of commandList) resultList.push(await this.runCommand(kwargs, doJournal));
+    async cootCommandList(commandList: any[], doJournal: boolean = true, _asOneJob: boolean = false, onReplied?: () => void) {
+        const resultList = commandList.map(kwargs => this.runOnly(kwargs, doJournal));
+        onReplied?.();
+        if (doJournal) {
+            for (const kwargs of commandList) await this.history.addEntry(kwargs);
+        }
         return { data: { resultList } };
     }
 
@@ -285,6 +293,60 @@ export async function createCloudInstance(
             moleculesContainer.delete?.();
         },
     };
+}
+
+// ------------------------------------------------------------------
+// Audit: what each command says it changes, against what it changed
+// ------------------------------------------------------------------
+
+export type ChangedMoleculesAudit = {
+    /** Commands that changed the atoms of a molecule they did not name in `changesMolecules`, once per command and molecule */
+    undeclared: { command: string; molNo: number }[];
+    /** Names of the commands seen changing the atoms of a molecule (declared or not) */
+    changing: Set<string>;
+    /** Names of all the commands seen */
+    seen: Set<string>;
+    stop: () => void;
+};
+
+/**
+ * Compare the atoms of every model molecule in Coot before and after each command sent to this instance's
+ * worker, and record the commands that change a molecule without saying so (`changesMolecules`): those would
+ * leave the molecule's revision, and with it its gemmi structure, behind (.roadmaps/worker-state.md, phase 1).
+ * Molecules a command makes or closes are not compared.
+ */
+export function auditChangedMolecules(cloud: CloudInstance): ChangedMoleculesAudit {
+    const commandCentre = cloud.commandCentre as any;
+    const container = commandCentre.moleculesContainer;
+    const atomTexts = () => {
+        const texts = new Map<number, string>();
+        const count = container.get_number_of_molecules();
+        for (let molNo = 0; molNo < count; molNo++) {
+            if (container.is_valid_model_molecule(molNo)) texts.set(molNo, container.molecule_to_PDB_string(molNo));
+        }
+        return texts;
+    };
+    const audit: ChangedMoleculesAudit = { undeclared: [], changing: new Set(), seen: new Set(), stop: () => {} };
+    // runOnly: what runs one command in the worker, for single commands and for each command of a list
+    const runOnly = commandCentre.runOnly;
+    commandCentre.runOnly = function (kwargs: any, doJournal: boolean) {
+        const before = atomTexts();
+        const data = runOnly.call(this, kwargs, doJournal);
+        const after = atomTexts();
+        audit.seen.add(kwargs.command);
+        before.forEach((text, molNo) => {
+            if (!after.has(molNo) || after.get(molNo) === text) return;
+            audit.changing.add(kwargs.command);
+            const declared = kwargs.changesMolecules?.includes(molNo);
+            const known = audit.undeclared.some(item => item.command === kwargs.command && item.molNo === molNo);
+            if (!declared && !known) audit.undeclared.push({ command: kwargs.command, molNo });
+        });
+        return data;
+    };
+    audit.stop = () => {
+        commandCentre.runOnly = runOnly;
+    };
+    return audit;
 }
 
 // ------------------------------------------------------------------

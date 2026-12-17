@@ -58,9 +58,18 @@ export function doClick(self: MGWebGL, event) {
         const [minidx, minj, mindist, minsym, minx, miny, minz, minidx_pi,minj_pi,mindist_pi,minsym_pi,minx_pi,miny_pi,minz_pi] = self.getAtomFomMouseXY(event, self);
         if (minidx > -1) {
             const atomLabel = parseAtomInfoLabel(displayBuffers[minidx].atoms[minj]);
+            // A symmetry copy is the same atom record drawn somewhere else: the pick gives the
+            // copy's index (minsym) and where it is (minx, miny, minz). Labels and measurements
+            // are about the point clicked, so they take that position - centring already does.
+            // The atomClicked event and dragging below still get the real atom, which is what
+            // anything that edits the model needs. The label names the copy by its operator, in the
+            // PDB's n_klm form, when the operator is known (symmetryOperatorCode.ts).
+            const onSymmetryCopy = minsym > -1
+            const symop = onSymmetryCopy ? displayBuffers[minidx].symmetryOperators?.[minsym] : null
             const theAtom : webGL.clickAtom = {
                ...displayBuffers[minidx].atoms[minj],
-               label: atomLabel,
+               ...(onSymmetryCopy ? { x: minx, y: miny, z: minz } : {}),
+               label: symop ? `${atomLabel} ${symop}` : atomLabel,
                displayBuffer: displayBuffers[minidx]
             };
             const atomClicked: moorhen.AtomClickedEvent = new CustomEvent("atomClicked", {
@@ -77,7 +86,7 @@ export function doClick(self: MGWebGL, event) {
             }
             if (self.keysDown['label_atom']) {
                 if(self.drawEnvBOcc) {
-                    theAtom.label = displayBuffers[minidx].atoms[minj].tempFactor.toFixed(2) + " " + displayBuffers[minidx].atoms[minj].occupancy.toFixed(2) + " " + atomLabel
+                    theAtom.label = displayBuffers[minidx].atoms[minj].tempFactor.toFixed(2) + " " + displayBuffers[minidx].atoms[minj].occupancy.toFixed(2) + " " + theAtom.label
                 }
                 updateLabels = true
                 if (self.labelledAtoms.length === 0) {
@@ -417,11 +426,21 @@ export function doMouseUp(self: MGWebGL, event) {
         // apart. A press on a manipulation handle never reaches here at all - the claim at the
         // top of this function has already returned.
         if (Math.abs(event_x - self.mouseDown_x) < 5 && Math.abs(event_y - self.mouseDown_y) < 5) {
-            const [minidx, , , , , , , minidx_pi, minj_pi] = self.getAtomFomMouseXY(event, self)
+            const [minidx, , , , , , , minidx_pi, minj_pi, , , , , , onMesh] = self.getAtomFomMouseXY(event, self)
+            const picked = pickedInstanceTag(displayBuffers, minidx_pi, minj_pi)
             // Atoms take precedence, as they do when hovering and when centring: where both are
             // under the pointer, the atom is the finer thing to have been aiming at.
-            if (minidx < 0) {
-                const picked = pickedInstanceTag(displayBuffers, minidx_pi, minj_pi)
+            //
+            // Except over a labelled object the pointer is genuinely on (an exact hit, not a
+            // near miss). An atom counts as under the pointer anywhere within a few ångströms of
+            // the ray at any depth - 3.65 x zoom, so more the further out - and a ribbon carries
+            // its atoms for picking. A sphere drawn round a molecule could then only be clicked
+            // where no atom was anywhere along the ray behind it: almost nowhere. A plain click
+            // on an atom does nothing here anyway, so nothing is lost by letting the object
+            // speak; and an atom drawn in front of the object's face has already taken the pick
+            // from it (getAtomFomMouseXY), as has anything genuinely under the pointer inside a
+            // see-through one.
+            if (minidx < 0 || (onMesh && picked)) {
                 document.dispatchEvent(new CustomEvent("meshClicked", {
                     // Null for empty space, and null too for a mesh carrying no label of its
                     // own. Both say the same thing to a listener: nothing of yours was clicked.
@@ -559,6 +578,14 @@ export function doMouseMove(self: MGWebGL, event) {
         self.init_y = event.pageY;
         self.doHover(event, self);
         return;
+    }
+    // A drag picks nothing, so whatever was lit when it began would stay lit for all of it - lit where
+    // the pointer no longer is - and a lit smooth mesh (a surface) is drawn again over itself every
+    // frame, which slows the whole drag. Dropped until the button is released, when doMouseUp hovers
+    // again. A hover still waiting on its debounce would bring it back mid-drag: cancelled too.
+    if (self.state.hoveridx > -1 || self.state.hoverIndices?.length) {
+        clearTimeout(self.hoverDebounceTimeout);
+        self.setState({ hoveridx: -1, hover_point: -1, hoverIndices: [] });
     }
     self.dx = (event.pageX - self.init_x) * self.props.mouseSensitivityFactor;
     self.dy = (event.pageY - self.init_y) * self.props.mouseSensitivityFactor;

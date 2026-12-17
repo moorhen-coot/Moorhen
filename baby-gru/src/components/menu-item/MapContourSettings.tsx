@@ -1,6 +1,6 @@
-import { useDispatch, useSelector } from "react-redux";
+import { useDispatch, useSelector, useStore } from "react-redux";
 import { useEffect, useState } from "react";
-import { useCommandCentre } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
 import {
     setDefaultMapLitLines,
     setDefaultMapSamplingRate,
@@ -8,6 +8,7 @@ import {
     setMapLineWidth,
     setReContourMapOnlyOnMouseUp,
 } from "../../store/mapContourSettingsSlice";
+import { selectIsMapVisible } from "../../store/mapRepresentationsSlice";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenSlider, MoorhenToggle } from "../inputs";
 import { MoorhenStack } from "../interface-base";
@@ -18,11 +19,11 @@ export const MapContourSettings = () => {
     const maps = useSelector((state: moorhen.State) => state.maps);
     const defaultMapSamplingRate = useSelector((state: moorhen.State) => state.mapContourSettings.defaultMapSamplingRate);
     const mapLineWidth = useSelector((state: moorhen.State) => state.mapContourSettings.mapLineWidth);
-    const visibleMaps = useSelector((state: moorhen.State) => state.mapContourSettings.visibleMaps);
     const defaultMapLitLines = useSelector((state: moorhen.State) => state.mapContourSettings.defaultMapLitLines);
     const defaultMapSurface = useSelector((state: moorhen.State) => state.mapContourSettings.defaultMapSurface);
     const reContourMapOnlyOnMouseUp = useSelector((state: moorhen.State) => state.mapContourSettings.reContourMapOnlyOnMouseUp);
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
+    const store = useStore<moorhen.State>();
 
     const [mapSampling, setMapSampling] = useState<number>(defaultMapSamplingRate);
 
@@ -33,14 +34,7 @@ export const MapContourSettings = () => {
             const newSamplingRate = mapSampling;
 
             if (newSamplingRate !== defaultMapSamplingRate) {
-                await commandCentre.current.cootCommand(
-                    {
-                        command: "set_map_sampling_rate",
-                        commandArgs: [newSamplingRate],
-                        returnType: "status",
-                    },
-                    false
-                );
+                await moorhenInstance.workerCommand.set_map_sampling_rate(newSamplingRate);
 
                 dispatch(setDefaultMapSamplingRate(newSamplingRate));
 
@@ -49,16 +43,10 @@ export const MapContourSettings = () => {
                         maps
                             .filter(map => !map.isEM && map.hasReflectionData)
                             .map(async (map: moorhen.Map) => {
-                                const reflectionData = await map.fetchReflectionData();
-                                (await commandCentre.current.cootCommand(
-                                    {
-                                        returnType: "status",
-                                        command: "shim_replace_map_by_mtz_from_file",
-                                        commandArgs: [map.molNo, reflectionData.data.result.mtzData, map.selectedColumns],
-                                    },
-                                    true
-                                )) as moorhen.WorkerResponse<number>;
-                                if (visibleMaps.includes(map.molNo)) {
+                                const mtzData = await moorhenInstance.workerCommand.get_mtz_data(map.molNo, map.associatedReflectionFileName);
+                                await moorhenInstance.workerCommand.replace_map_by_mtz_from_file(map.molNo, mtzData, map.selectedColumns);
+                                // Shown: any of its representations is
+                                if (selectIsMapVisible(store.getState(), map.uniqueId)) {
                                     return map.redrawWithNewData();
                                 } else {
                                     // Contoured when shown; the GPU contours fetch it then.

@@ -1,0 +1,37 @@
+/**
+ * Forget what the pointer is over, in the renderer.
+ *
+ * The renderer keeps its own hover (hoveridx, hover_point, hoverIndices: the lit ribbon section,
+ * the lit instance, the overlay on a surface), and only doHover ever writes it. doHover does
+ * nothing once the hover callbacks are taken away, which is what turning atom hovering off does,
+ * so without this whatever was lit at that moment stays lit until hovering is turned back on.
+ * The same goes for the pointer leaving the canvas.
+ *
+ * The pending hover goes too. doHover is debounced, so a move made just before would otherwise
+ * fire after this and put the highlight straight back.
+ */
+export interface HoverHolder {
+    state: { hoveridx: number; hover_point: number; hoverIndices?: number[] };
+    setState(state: { hoveridx: number; hover_point: number; hoverIndices: number[] }, callback?: () => void): void;
+    drawScene(): void;
+    hoverDebounceTimeout: ReturnType<typeof setTimeout> | null;
+}
+
+/**
+ * @returns whether anything was lit, and so whether a redraw was asked for
+ */
+export function clearRendererHover(gl: HoverHolder): boolean {
+    if (gl.hoverDebounceTimeout) {
+        clearTimeout(gl.hoverDebounceTimeout);
+        gl.hoverDebounceTimeout = null;
+    }
+    const wasHovering = gl.state.hoveridx > -1
+        || gl.state.hover_point > -1
+        || (gl.state.hoverIndices?.length ?? 0) > 0;
+    if (wasHovering) {
+        // Drawn from the callback, once the cleared state has landed: drawn straight after
+        // setState, the frame could still come from the old state (see doHover's setHover).
+        gl.setState({ hoveridx: -1, hover_point: -1, hoverIndices: [] }, () => gl.drawScene());
+    }
+    return wasHovering;
+}

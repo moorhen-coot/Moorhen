@@ -247,8 +247,8 @@ describe("the start-up scene", () => {
     test("only a built-in scene can be the start-up scene", async () => {
         const { instance } = await start();
         const customId = await instance.userScene.create("Figure");
-        expect(await instance.userScene.setStartupScene(customId)).toBe(false);
-        expect(await instance.userScene.setStartupScene("no-such-scene")).toBe(false);
+        expect(await instance.userScene.setStartupScene(customId as never)).toBe(false);
+        expect(await instance.userScene.setStartupScene("no-such-scene" as never)).toBe(false);
         expect(instance.userScene.startupScene).toBe("General");
     });
 });

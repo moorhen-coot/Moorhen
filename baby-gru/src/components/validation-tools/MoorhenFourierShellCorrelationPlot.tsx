@@ -48,14 +48,9 @@ export const MoorhenFourierShellCorrelationPlot = () => {
             return
         }
 
-        const response = await moorhenInstance.commandCentre.cootCommand({
-            message: 'coot_command',
-            command: 'fourier_shell_correlation',
-            returnType: 'fsc_result',
-            commandArgs: [parseInt(map1SelectRef.current.value), parseInt(map2SelectRef.current.value) ],
-        }, false) as moorhen.WorkerResponse<{x:number,y:number}[]>
+        const fsc = await moorhenInstance.workerCommand.fourier_shell_correlation(parseInt(map1SelectRef.current.value), parseInt(map2SelectRef.current.value))
 
-        const data = response.data.result.result.filter((f)=>{return (!Number.isNaN(f.x)&&!Number.isNaN(f.y)) ? f : null})
+        const data = fsc.filter((f)=>{return (!Number.isNaN(f.x)&&!Number.isNaN(f.y)) ? f : null})
 
         setPlotData(data)
 

@@ -49,6 +49,8 @@ const formatCommandArgsString = (command: string, commandArgs: (number | string)
             formattedString = `${commandArgs[0]},  ${commandArgs[1]},  ${commandArgs[2]}`;
             break;
         case 'mutate':
+        case 'mutate_base':
+        case 'replace_residue':
         case 'refine_residues_using_atom_cid':
         case 'rename_chain':
             formattedString = `${commandArgs[1]},  ${commandArgs[2]}`;

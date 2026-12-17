@@ -15,7 +15,7 @@ _chem_comp.group
 _chem_comp.number_atoms_all
 _chem_comp.number_atoms_nh
 _chem_comp.desc_level
-LIG      LIG 'UNKNOWN LIGAND                      ' non-polymer        12 6 .
+LIG      LIG 'UNKNOWN LIGAND                      ' non-polymer        12 6 M
 # ------------------------------------------------------
 # ------------------------------------------------------
 #

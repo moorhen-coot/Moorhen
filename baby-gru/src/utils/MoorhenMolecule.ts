@@ -4,6 +4,16 @@ import * as mat4 from "gl-matrix/mat4";
 import * as quat4 from "gl-matrix/quat";
 import * as vec3 from "gl-matrix/vec3";
 import "pako";
+import { CommandSquashedError, throwIfModelNotReplaced } from "@/InstanceManager/CommandCentre/CootCommandError";
+import { LatestRun } from "@/InstanceManager/CommandCentre/LatestRun";
+import type { WorkerCommandOptions } from "@/InstanceManager/CommandCentre/WorkerQueue";
+import type { WorkerWrapper } from "@/InstanceManager/CommandCentre/WorkerWrapper";
+import { CommandCentre, CootCommandError } from "@/InstanceManager/CommandCentre/index";
+import { MoleculeRevisions } from "@/InstanceManager/MoleculeRevisions";
+import { MoorhenInstance } from "@/InstanceManager/index";
+import { SeqElement } from "@/components/sequence-viewer/MoorhenSeqViewTypes";
+import { MoleculeToSeqViewerSequences } from "@/components/sequence-viewer/utils";
+import type { LoadedDictionary } from "@/store/dictionariesSlice";
 import { quatToMat4 } from "../WebGLgComponents/quatToMat4.js";
 import { isDarkBackground } from "../WebGLgComponents/webGLUtils";
 import { enqueueSnackbar, setOrigin, setQuat, setRequestDrawScene, setZoom } from "../store";
@@ -13,10 +23,33 @@ import { libcootApi } from "../types/libcoot";
 import { webGL } from "../types/mgWebGL";
 import { moorhen } from "../types/moorhen";
 import { privateer } from "../types/privateer";
+import { version as moorhenVersion } from "../version";
 import { ColourRule, ColourRuleType } from "./MoorhenColourRule";
-import { MoleculeRepresentation, RepresentationStyles, gaussianSurfSettings, m2tParameters, residueEnvironmentOptions } from "./Representation/MoorhenMoleculeRepresentation";
-import type { wormOptions } from "./Representation/wormRadii";
+import {
+    MoleculeRepresentation,
+    RepresentationStyles,
+    defaultRibbonLookParams,
+    gaussianSurfSettings,
+    m2tParameters,
+    residueEnvironmentOptions,
+} from "./Representation/MoorhenMoleculeRepresentation";
 import { cidBuildParams } from "./Representation/RepresentationBuilder";
+import { groupLinksForCoot, planCrossRepresentationLinks, readConnections } from "./Representation/crossRepresentationLinks";
+import type { PlannedLink } from "./Representation/crossRepresentationLinks";
+import type { wormOptions } from "./Representation/wormRadii";
+import {
+    ALL_MOLECULES,
+    findLoadedDictionary,
+    flushDictionaryRecords,
+    isReadForEveryMolecule,
+    readDictionary,
+    splitDictionary,
+} from "./dictionaries";
+import { ZOOM_DIVISOR, moleculeDiameter } from "./moleculeExtent";
+import { queueMoleculeRecord, queuedMoleculeRecord } from "./moleculeRecords";
+import { fetchMonomerDictionary } from "./monomerLibrary";
+import { symmetryOperatorCode } from "./symmetryOperatorCode";
+import { yieldToBrowser } from "./timeSlicing";
 import {
     centreOnGemmiAtoms,
     doDownload,
@@ -31,14 +64,6 @@ import {
     readGemmiStructure,
     restrictCidToAltConf,
 } from "./utils";
-import { ZOOM_DIVISOR, moleculeDiameter } from "./moleculeExtent";
-import { SeqElement } from "@/components/sequence-viewer/MoorhenSeqViewTypes";
-import { MoleculeToSeqViewerSequences } from "@/components/sequence-viewer/utils";
-import { MoorhenInstance } from "@/InstanceManager/index";
-import { CommandCentre } from "@/InstanceManager/CommandCentre/index";
-import { fetchMonomerDictionary } from "./monomerLibrary";
-import { queueMoleculeRecord, queuedMoleculeRecord } from "./moleculeRecords";
-import { ALL_MOLECULES, readDictionary, splitDictionary } from "./dictionaries";
 
 export type ResidueInfo = {
     resCode: string;
@@ -52,10 +77,31 @@ export type LigandInfo = {
     resNum: string;
     modelName: string;
     cid: string;
+    /** Covalently bound to the polymer, directly or through other ligands (LigandBonding). */
+    covalent?: boolean;
     svg?: string;
     flev_svg?: string;
     smiles?: string;
     chem_comp_info?: { first: string; second: string }[];
+};
+
+/**
+ * A ligand - any residue neither polymer nor water: small molecules, sugars, ions - and whether it is
+ * covalently bound to the polymer (wasm_src/ligand-bonding.hh): bonded to a polymer residue, or to a
+ * ligand that is, so every sugar of an N-linked glycan is bound through the NAG on its Asn. Bonded:
+ * a covalent or disulphide LINK in the file, or two atoms within the sum of their covalent radii plus
+ * 0.4 A (hydrogens, metals and symmetry copies left out).
+ */
+export type LigandBonding = {
+    /** /model/chain/seqid(NAME), as LigandInfo.cid */
+    cid: string;
+    resName: string;
+    chainName: string;
+    resNum: string;
+    modelName: string;
+    covalent: boolean;
+    /** The polymer residue it is bound to (through other ligands, the one their chain is bound to); "" if none. */
+    anchor: string;
 };
 
 export type Sequence = {
@@ -75,7 +121,7 @@ export type ChemShift = {
     chemshift: number;
     uncertainty?: number;
     ambiguityFlag: boolean;
-}
+};
 
 export type NEFRestraint = {
     atom1: string;
@@ -88,7 +134,7 @@ export type NEFRestraint = {
     name2: number;
     ambiguityFlag: boolean;
     restraintID: number;
-}
+};
 
 /**
  * Whether a representation's buffer is a mesh, rather than one of the plain records appendOtherData
@@ -104,11 +150,25 @@ export const FIT_CORRELATION_KEY = "Fit correlation";
 /** The metadata key of the volume of the density blob a ligand pose was fitted into */
 export const FIT_CLUSTER_VOLUME_KEY = "Fitted density volume";
 
+
+// Selections that are the whole molecule, every atom in every alternate location, as gemmi reads them: the same
+// atoms, in the same order, as "/*/*/*/*" (checked on 5a3h, which has alternate locations, and 1ibm). "/*/*/*/*:*" is
+// a representation's default selection and "/*/*/*/:*" what the representation builder makes for a whole molecule.
+const WHOLE_MOLECULE_CIDS = new Set(["/*/*/*/*:*", "/*/*/*/:*", "/*/*/*/", "/*/*/*"]);
+
+/**
+ * The record of a structure: a gemmi structure holding models (chains, residues, atoms), with the cell and space
+ * group, the links and the cis peptides, and no metadata. What `MoorhenMolecule.editStructureRecord` hands out and
+ * takes back.
+ */
+export type GemmiStructureRecord = gemmi.Structure;
+
 /**
  * Represents a molecule
  * @property {string} name - The name assigned to this molecule instance
  * @property {number} molNo - The imol assigned to this molecule instance
- * @property {boolean} atomsDirty - Whether the cached atoms are outdated
+ * @property {boolean} gemmiStructureStale - Whether the gemmi structure is older than the molecule's atoms
+ * @property {number} revision - Raised each time the atoms are changed
  * @property {boolean} symmetryOn - Whether the symmetry is currently being displayed
  * @property {object} sequences - List of sequences present in the molecule
  * @property {object} gemmiStructure - Object representation of the cached gemmi structure for this molecule
@@ -148,15 +208,26 @@ export class MoorhenMolecule {
     atomCount: number;
     moorhenInstance: MoorhenInstance;
     commandCentre: CommandCentre;
-    atomsDirty: boolean;
     name: string;
-    molNo: number | null;
+    private _molNo: number | null = null;
+    /** Revisions for a molecule whose instance keeps none (a stand-in instance in a test) */
+    private ownRevisions: MoleculeRevisions<MoorhenMolecule> | null = null;
     gemmiStructure: gemmi.Structure;
     private _numberOfModels: number;
     gemmiDocument: gemmi.cifDocument;
+    /**
+     * The {@link revision} at which the structure and its document were read from a file. At another revision the
+     * atoms have changed since, and the file written says so ({@link writeStructure}). It follows the revision
+     * over changes that changed nothing ({@link updateAtoms}): the structure is then still the file's.
+     */
+    private fileRevision = 0;
+    /** The revision of an edited structure the worker could not read ({@link sendGemmiStructureToWorker}) */
+    private workerRefusedRevision: number | null = null;
     sequences: Sequence[];
     representations: moorhen.MoleculeRepresentation[];
     ligands: LigandInfo[];
+    /** Every ligand and whether it is covalently bound to the polymer; updated with `ligands`. */
+    ligandBonding: LigandBonding[];
     ligandDicts: { [comp_id: string]: string };
     /**
      * Facts about the molecule as plain strings, by name: what a file said about it that is not a
@@ -172,6 +243,8 @@ export class MoorhenMolecule {
     biomolOn: boolean;
     symmetryRadius: number;
     symmetryMatrices: number[][][];
+    /** PDB-style n_klm name of each of symmetryMatrices ("" where there is none, e.g. assemblies). */
+    symmetryOperators: string[];
     gaussianSurfaceSettings: gaussianSurfSettings;
     isDarkBackground: boolean;
     defaultBondOptions: moorhen.cootBondOptions;
@@ -189,6 +262,7 @@ export class MoorhenMolecule {
     hasGlycans: boolean;
     hasDNA: boolean;
     restraints: { maxRadius: number; cid: string }[];
+    // Used by CCP4 Cloud (its exit data leaves ligands out): keep the name and meaning
     isLigand: boolean;
     coordsFormat: moorhen.coorFormats;
     cachedPrivateerValidation: privateer.ResultsEntry[];
@@ -199,13 +273,30 @@ export class MoorhenMolecule {
     adaptativeBondsEnabled: boolean;
     store: Store;
     headerInfo: libcootApi.headerInfoJS;
+    // Used by CCP4 Cloud (its exit data always includes MR search models): keep the name and meaning
     isMRSearchModel: boolean;
     chemShifts: ChemShift[];
     NEFRestraints: NEFRestraint[];
     NEFRestraintRepresentation: moorhen.MoleculeRepresentation;
     moleculeCardState: { showXpidList: boolean };
-    private _seqViewerData: SeqElement[]
+    private _seqViewerData: SeqElement[];
     moleculeChangedCallbacks: ((molecule: string, changeType: string) => void)[];
+    /**
+     * Links drawn between two bond representations, one internal layer per representation whose
+     * style they take (see crossRepresentationLinks.ts). Not in `representations`: they are not
+     * something to list, edit or delete, and follow the representations they join.
+     */
+    crossRepresentationLinkLayers: Map<string, { layer: moorhen.MoleculeRepresentation; signature: string }> = new Map();
+    /**
+     * The representations that held an end of a link at the last look. They are asked to report
+     * their changes whatever their style now is (see notifyCrossRepresentationLinks).
+     */
+    crossRepresentationLinkParticipants: Set<string> = new Set();
+    private crossLinksTimer: ReturnType<typeof setTimeout> | null = null;
+    private crossLinksRunning: Promise<void> | null = null;
+    private crossLinksAgain = false;
+    private crossLinksDisposed = false;
+    private cootColourStateQueue: Promise<unknown> = Promise.resolve();
 
     constructor(moorhenInstance: MoorhenInstance) {
         this.type = "molecule";
@@ -213,7 +304,6 @@ export class MoorhenMolecule {
         this.store = moorhenInstance.store;
         this.commandCentre = moorhenInstance.commandCentre;
         this.monomerLibraryPath = moorhenInstance.paths.monomerLibraryPath;
-        this.atomsDirty = true;
         this.name = "unnamed";
         this.molNo = null;
         this.coordsFormat = null;
@@ -225,6 +315,7 @@ export class MoorhenMolecule {
         this.cachedLigandSVGs = null;
         this.cachedPrivateerValidation = null;
         this.ligands = null;
+        this.ligandBonding = null;
         this.ligandDicts = {};
         this.metadata = {};
         this.connectedToMaps = null;
@@ -235,6 +326,7 @@ export class MoorhenMolecule {
         this.biomolOn = false;
         this.symmetryRadius = 25;
         this.symmetryMatrices = [];
+        this.symmetryOperators = [];
         this.isDarkBackground = false;
         this.atomCount = null;
         this.gaussianSurfaceSettings = {
@@ -268,6 +360,7 @@ export class MoorhenMolecule {
             nucleotideRibbonStyle: "StickBases",
             dishStyleAngularSampling: 32,
             ssUsageScheme: 2,
+            ...defaultRibbonLookParams(),
         };
         this.defaultResidueEnvironmentOptions = {
             maxDist: 3.5,
@@ -306,6 +399,294 @@ export class MoorhenMolecule {
         this.NEFRestraintRepresentation.setParentMolecule(this);
     }
 
+    /** The typed, queued worker commands of this molecule's instance */
+    private get workerCommand(): WorkerWrapper {
+        return this.moorhenInstance.workerCommand;
+    }
+
+    /** Where the revisions of the instance's molecules are kept */
+    private get revisions(): MoleculeRevisions<MoorhenMolecule> {
+        return this.moorhenInstance?.moleculeRevisions ?? (this.ownRevisions ??= new MoleculeRevisions<MoorhenMolecule>());
+    }
+
+    /** The number of this molecule in the worker; null until the worker has read it */
+    get molNo(): number | null {
+        return this._molNo;
+    }
+
+    set molNo(molNo: number | null) {
+        this._molNo = molNo;
+        // From now on, what worker commands change under this number is this molecule, and the worker's copy is
+        // at the molecule's revision (-1: a file the worker could not read)
+        if (typeof molNo === "number" && molNo >= 0) {
+            this.revisions.bind(molNo, this);
+        } else {
+            this.revisions.unbind(this);
+        }
+    }
+
+    /**
+     * The revision of this molecule's atoms: 0 when the molecule is made, raised by one each time its atoms change.
+     * Worker commands sent through `moorhenInstance.workerCommand` raise it themselves (they report the molecules
+     * they change), and so does {@link editStructureRecord}.
+     *
+     * The atoms exist twice, in the worker and as the gemmi structure. A change is made in one, and the other is
+     * stale ({@link gemmiStructureStale}, {@link workerCopyStale}) until it is brought up to date, which happens
+     * by itself: the gemmi structure is given the worker's atoms when it is needed, the worker is sent the structure ahead of
+     * its next command.
+     */
+    get revision(): number {
+        return this.revisions.get(this);
+    }
+
+    /**
+     * Whether the atoms changed since the molecule was last read from a file or text: loaded, replaced
+     * (`files.replace`), or restored from a session or backup. Undoing back to that state makes it false again; a
+     * change that changed nothing leaves it false. A molecule made in Moorhen (a monomer, a copy) is unmodified until
+     * its atoms change.
+     */
+    get isModified(): boolean {
+        return this.revision !== this.fileRevision;
+    }
+
+    /**
+     * Whether the gemmi structure (and what is cached from it) is older than the molecule's atoms: read at another
+     * {@link revision}, or never read. {@link updateAtoms} reads it again.
+     */
+    get gemmiStructureStale(): boolean {
+        return this.revisions.isStale(this, "gemmi");
+    }
+
+    /**
+     * Whether the worker's copy of the atoms is older than the molecule's: the gemmi structure was edited
+     * ({@link editStructureRecord}) and no worker command was sent since. The structure is sent ahead of the next one.
+     */
+    get workerCopyStale(): boolean {
+        return this.revisions.isStale(this, "worker");
+    }
+
+    /**
+     * The molecule's atoms changed in the worker without the worker queue knowing: raises its {@link revision}, so
+     * the gemmi structure is stale and the next redraw fetches new bonds.
+     *
+     * Not needed after a command sent through `moorhenInstance.workerCommand`: those report the molecules they
+     * change. For the command centre called directly, or a command run with the generic `command` without
+     * `changesMolecules`. To change the atoms on the main thread, use {@link editStructureRecord}.
+     * @returns The new revision
+     */
+    markAtomsChanged(): number {
+        return this.revisions.recordChange(this, "worker");
+    }
+
+    /**
+     * The gemmi structure was just made from the molecule's current atoms (e.g. parsed from the text the worker is
+     * given), so it does not need reading again.
+     */
+    markGemmiStructureCurrent(): void {
+        // Whatever commands changed the worker's atoms since they were last read are no step of the history
+        this.moorhenInstance?.structureHistory?.noChange(this);
+        this.revisions.markCurrent(this, "gemmi");
+    }
+
+    /**
+     * Change the molecule's atoms on the main thread. `edit` is given the structure record: a gemmi structure
+     * holding this molecule's models (with its cell and space group, its links and cis peptides) and none of its
+     * metadata. It changes the record in place or returns another one, and only the record is put back into the
+     * molecule's gemmi structure: an edit cannot reach the metadata, which stays as the file had it
+     * (.roadmaps/structure-record.md). Residues that are still there keep their entity, subchain and
+     * `label_seq_id`; new ones are given them.
+     *
+     * Raises the {@link revision}; the worker is sent the record ahead of its next command, or by the instance once
+     * its queue has nothing to do (MoorhenInstance.catchUp), so several edits in a row cost one transfer. The
+     * molecule's sequences and ligands are read again. Those who listen for molecule changes are told once the
+     * worker has the record too.
+     *
+     * Waits for the worker to have replied to everything queued, so that no command changes the worker's copy of
+     * the atoms meanwhile. `edit` runs without interruption (it cannot be async); if it throws, the molecule is
+     * left as it was.
+     */
+    async editStructureRecord(edit: (record: GemmiStructureRecord) => GemmiStructureRecord | void): Promise<void> {
+        const queue = this.moorhenInstance?.workerCommand;
+        // Until the structure is the molecule's atoms and nothing is on its way that could change them
+        for (;;) {
+            if (this.gemmiStructureStale) {
+                if (typeof this.molNo !== "number" || this.molNo < 0) {
+                    throw new Error(`Molecule ${this.name} has no structure to edit`);
+                }
+                await this.updateAtoms();
+            } else if (queue && !queue.idle) {
+                await queue.whenIdle();
+            } else {
+                break;
+            }
+        }
+        if (!this.gemmiStructure || this.gemmiStructure.isDeleted()) {
+            throw new Error(`Molecule ${this.name} has no structure to edit`);
+        }
+        const record: GemmiStructureRecord = window.gemmiModule.structure_record(this.gemmiStructure);
+        let edited: GemmiStructureRecord = record;
+        let changed: boolean;
+        try {
+            edited = edit(record) || record;
+            changed = this.putStructureRecord(edited, false);
+        } finally {
+            if (edited !== record && !edited.isDeleted()) edited.delete();
+            if (!record.isDeleted()) record.delete();
+        }
+        // An edit that left the record as it was is no change
+        if (changed) this.revisions.recordChange(this, "gemmi");
+    }
+
+    /**
+     * Put the record of `incoming` (its models, links and cis peptides) into this molecule's gemmi structure, whose
+     * metadata stays: see `replace_structure_record` (wasm_src/gemmi-wrappers-helpers.h). Then what is read from
+     * the structure (sequences, ligands) is read again.
+     * @param askWorker - Whether the worker has these atoms, and can be asked about their dictionaries
+     * @returns Whether anything was replaced: false when the incoming record is the one the structure has (the
+     * serial numbers of the atoms aside), and the structure and what was read from it are then left as they are
+     */
+    private putStructureRecord(incoming: gemmi.Structure, askWorker: boolean): boolean {
+        // Whether the record about to be replaced is the one the file was read with
+        const restoresFile = this.fileRevision === this.revisions.revisionOf(this, "gemmi");
+        // What the replacement takes out, as what puts it back: the step of the history this change is
+        const diff = window.gemmiModule.replace_structure_record(this.gemmiStructure, incoming);
+        const history = this.moorhenInstance?.structureHistory;
+        if (!diff.changed) {
+            diff.delete();
+            history?.noChange(this);
+            return false;
+        }
+        if (history) {
+            try {
+                // From the worker's atoms, the step is named after the commands that changed them
+                history.record(this, diff, restoresFile, askWorker ? undefined : "structure edit");
+            } catch (err) {
+                // The structure has the new record whatever happened to the step: a failure here is not one to read
+                // the atoms (updateAtoms would take it for one, and free the structure). The molecule's steps may not
+                // be whole any more, so they all go, and the diff with them if it was not kept
+                console.error(`Molecule ${this.name}: the change could not be kept in the history, whose steps for it are dropped`, err);
+                history.forget(this.uniqueId);
+                if (!diff.isDeleted()) diff.delete();
+            }
+        } else {
+            diff.delete();
+        }
+        this.structureRecordChanged(askWorker);
+        return true;
+    }
+
+    /** What is read from the gemmi structure (sequences, ligands, cached atoms) is read again: its record changed */
+    private structureRecordChanged(askWorker: boolean): void {
+        this.cachedGemmiAtoms = null;
+        this.cachedPrivateerValidation = null;
+        this.cachedPrivateerCremerPopleParameters = null;
+        this.parseSequences();
+        void this.updateLigands(askWorker);
+    }
+
+    /**
+     * Put the molecule's record back as it was before a change, from the diff that change left
+     * (InstanceManager/StructureHistory.ts, which is what calls this: use `undo()` and `redo()`). An edit of the
+     * gemmi structure on the main thread, as {@link editStructureRecord}: the {@link revision} is raised, the
+     * worker is sent the record, those who listen for molecule changes are told once it has it.
+     *
+     * Not async, so that nothing changes the molecule between the choice of the diff and its use. Throws when the
+     * structure is not the molecule's atoms (a worker command changed them, or is on its way), and when the diff
+     * was not made from the record the structure holds; the structure is then as it was.
+     * @param diff - Emptied by this; still to be deleted by the caller
+     * @param restoresFile - Whether the record the diff puts back is the one the molecule's file was read with:
+     * the molecule is then written as its file again
+     * @returns The diff that undoes this, to be deleted by the caller, and whether the record it puts back is the
+     * file's
+     */
+    applyStructureRecordDiff(
+        diff: gemmi.StructureRecordDiff,
+        restoresFile: boolean
+    ): { diff: gemmi.StructureRecordDiff; restoresFile: boolean } {
+        const queue = this.moorhenInstance?.workerCommand;
+        if (!this.gemmiStructure || this.gemmiStructure.isDeleted()) {
+            throw new Error(`Molecule ${this.name} has no structure to put a change back into`);
+        }
+        if (this.gemmiStructureStale || (queue && !queue.idle)) {
+            throw new Error(`Molecule ${this.name}: its structure is not up to date with the worker's atoms`);
+        }
+        const wasFile = this.fileRevision === this.revision;
+        const back = window.gemmiModule.apply_structure_record_diff(this.gemmiStructure, diff);
+        this.structureRecordChanged(false);
+        const revision = this.revisions.recordChange(this, "gemmi");
+        if (restoresFile) this.fileRevision = revision;
+        return { diff: back, restoresFile: wasFile };
+    }
+
+    /**
+     * Give the worker the gemmi structure, when its copy is stale ({@link workerCopyStale}): queued as a worker
+     * command, in the format the molecule was read in. Called before any worker command is queued
+     * (MoorhenInstance); nothing else needs to call it.
+     *
+     * The whole structure, not its record alone: the worker orders the chains by the first line that names each,
+     * which in a PDB file is a header line (SEQRES, DBREF, HELIX), so without the header the chains change
+     * order; and the header panel still reads the worker's copy.
+     * @returns Once the worker has the structure; logs if it could not read it
+     */
+    async sendGemmiStructureToWorker(): Promise<void> {
+        if (!this.workerCopyStale) return;
+        if (!this.gemmiStructure || this.gemmiStructure.isDeleted()) {
+            console.warn(`Molecule ${this.name}: the edited structure is gone before the worker was given it`);
+            this.revisions.markCurrent(this, "worker");
+            return;
+        }
+        const revision = this.revision;
+        // Refused already: not sent again until the structure changes
+        if (this.workerRefusedRevision === revision) return;
+        try {
+            const text =
+                this.coordsFormat === "mmcif"
+                    ? window.gemmiModule.get_mmcif_string_from_gemmi_struct(this.gemmiStructure)
+                    : window.gemmiModule.get_pdb_string_from_gemmi_struct(this.gemmiStructure);
+            // Now, not on the reply: the command is queued ahead of whatever follows, so the worker's copy is at
+            // this revision for every command queued from here on
+            this.revisions.sentToWorker(this, revision);
+            // The generic command: the typed one reports a change, and this is the worker catching up with one
+            const status = await this.workerCommand.command<number>({
+                command: "replace_molecule_by_model_from_string",
+                commandArgs: [this.molNo, text],
+                returnType: "status",
+            });
+            // Coot says nothing when it cannot read the structure, and keeps the atoms from before: the status tells
+            throwIfModelNotReplaced(status);
+            // Both copies have the edit: those who listen for molecule changes are told
+            this.revisions.workerAnswered(this, revision);
+            void this.refreshMissingDictionaries();
+        } catch (err) {
+            console.error(`Molecule ${this.name}: the worker could not read the edited structure`, err);
+            // The worker still has the atoms from before the edit, and is not said to have these: its copy is at
+            // the revision before, unless a command has changed its atoms since
+            this.workerRefusedRevision = revision;
+            if (this.revision === revision) this.revisions.markCurrent(this, "worker", revision - 1);
+            this.revisions.workerAnswered(this, revision);
+            this.store.dispatch(
+                enqueueSnackbar({
+                    message: `The change made to ${this.name} could not be given to Coot: its commands still run on the atoms from before`,
+                    variant: "warning",
+                })
+            );
+        }
+    }
+
+    private _symmetryRun: LatestRun | null = null;
+
+    /**
+     * Fetching the symmetry mates about the origin and drawing them, latest wins: redone on every view move
+     * (MoleculesOriginListener), so a fetch still waiting when the view moves again is replaced by the newer one.
+     */
+    private get symmetryRun(): LatestRun {
+        const key = `symmetry:${this.uniqueId}`;
+        if (this._symmetryRun?.squashKey !== key) {
+            this._symmetryRun = new LatestRun(key);
+        }
+        return this._symmetryRun;
+    }
+
     /**
      * Replace the current molecule with the model in a file
      * @param {string} fileUrl - The uri to the file with the new model
@@ -330,30 +711,80 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Replace the current molecule some file contents
+     * Replace the current molecule with the contents of another file, whole: its atoms in the worker, and the
+     * structure and document that hold what the file says beside them
      * @param {string} coordData - The coord data for new model
      */
     async replaceModelWithCoordData(coordData: string): Promise<void> {
-        const cootResponse = await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "replace_molecule_by_model_from_string",
-                commandArgs: [this.molNo, coordData],
-                changesMolecules: [this.molNo],
-            },
-            true
-        );
-
-        if (cootResponse.data.result.status === "Completed") {
-            this.atomsDirty = true;
-            return this.redraw().then(() => {
-                // as these call are often chained, we should do the trigger refine from the caller, not here
-                // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "new"));
-            });
+        // The file is exchanged whole, not its atoms alone: the structure and the document are read from the new
+        // text, as at load, so that what the molecule writes is the new file and not the new atoms in the old one.
+        // Before the worker is given the text: the backup that journaling the command can make is then written
+        // from the new file already. The old ones are kept until the worker has accepted it.
+        // Once the worker has nothing left to do: a command still on its way would change the atoms of the old
+        // file after the new one is in place, and the revision the new file is at would not be the next one
+        const queue = this.moorhenInstance?.workerCommand;
+        while (queue && !queue.idle) await queue.whenIdle();
+        const previous = {
+            structure: this.gemmiStructure,
+            document: this.gemmiDocument,
+            coordsFormat: this.coordsFormat,
+            fileRevision: this.fileRevision,
+            gemmiRevision: this.revisions.revisionOf(this, "gemmi"),
+        };
+        this.gemmiStructure = null;
+        this.gemmiDocument = null;
+        try {
+            this.gemmiDocument = readGemmiCifDocument(coordData);
+        } catch (err) {
+            // Not CIF: a PDB file
         }
-
-        return Promise.reject(cootResponse.data.result.status);
-        
+        this.coordsFormat = this.gemmiDocument ? "mmcif" : "pdb";
+        try {
+            await this.updateGemmiStructure(coordData);
+        } catch (err) {
+            // As at load: Coot may read what gemmi cannot. The structure is then made from the worker's text
+            console.warn(`Replacing ${this.name}: gemmi could not read the new coordinates`, err);
+        }
+        // An edit of the old structure the worker was not given yet is of no use to it now. Sent, not current: the
+        // new file is what the worker is given for it, and there is nothing to tell of the edit by itself
+        if (this.workerCopyStale) this.revisions.sentToWorker(this);
+        // The revision the command raises the molecule to is the one of this file
+        this.fileRevision = this.revision + 1;
+        // The structure is the new file's from here on, and no revision of the molecule's atoms until the worker
+        // has taken the text: whoever reads the atoms meanwhile (a backup made as the command is journalled)
+        // reads them from the worker, and is not to conclude that nothing changed
+        this.revisions.gemmiStructureExchanged(this);
+        try {
+            // Rejects with a CootCommandError if Coot cannot read it
+            await this.workerCommand.replace_molecule_by_model_from_string(this.molNo, coordData);
+        } catch (err) {
+            // The molecule is as it was
+            this.freeGemmiStructure();
+            this.freeGemmiDocument();
+            this.gemmiStructure = previous.structure;
+            this.gemmiDocument = previous.document;
+            this.coordsFormat = previous.coordsFormat;
+            this.fileRevision = previous.fileRevision;
+            this.cachedGemmiAtoms = null;
+            if (this.gemmiStructure && !this.gemmiStructure.isDeleted()) {
+                if (previous.gemmiRevision !== null) this.revisions.markCurrent(this, "gemmi", previous.gemmiRevision);
+                this.parseSequences();
+                void this.updateLigands();
+            }
+            throw err;
+        }
+        if (previous.structure && !previous.structure.isDeleted()) previous.structure.delete();
+        if (previous.document && !previous.document.isDeleted()) previous.document.delete();
+        // As at load: the structure was read from the text the worker has just taken, and is at the revision that
+        // made. Said here, not found by reading the atoms back: they would be found to be the ones the structure
+        // has, which is what a change that changed nothing looks like
+        if (this.gemmiStructure && !this.gemmiStructure.isDeleted()) this.markGemmiStructureCurrent();
+        await this.readDictionariesOfFileOrWarn();
+        // What the worker says of the atoms, asked again now that it has the new ones: the structure asked as it
+        // was read, which the worker answered for the old file
+        void this.refreshMissingDictionaries();
+        await this.checkHasGlycans();
+        await this.redraw();
     }
 
     /**
@@ -403,6 +834,7 @@ export class MoorhenMolecule {
      */
     fetchBiomoleculeMatrix(): void {
         this.symmetryMatrices = [];
+        this.symmetryOperators = [];
         if (this.biomolOn) {
             const assemblies = this.gemmiStructure.assemblies;
             const n_assembly = assemblies.size();
@@ -482,6 +914,7 @@ export class MoorhenMolecule {
                         mat16.push(matrot[15]);
 
                         this.symmetryMatrices.push(mat16);
+                        this.symmetryOperators.push("");
                         transform.delete();
                         vec.delete();
                         mat.delete();
@@ -503,21 +936,21 @@ export class MoorhenMolecule {
     /**
      * Fetch the symmetry matrix for the current model from libcoot api
      */
-    async fetchSymmetryMatrix(): Promise<void> {
+    async fetchSymmetryMatrix(options?: WorkerCommandOptions): Promise<void> {
         if (!this.symmetryOn) {
             this.symmetryMatrices = [];
+            this.symmetryOperators = [];
         } else {
             const originState = this.store.getState().sceneSettings.origin;
             const selectionCentre: number[] = originState.map(coord => -coord);
-            const response = (await this.commandCentre.cootCommand(
-                {
-                    returnType: "symmetry",
-                    command: "get_symmetry_with_matrices",
-                    commandArgs: [this.molNo, this.symmetryRadius, ...selectionCentre],
-                },
-                false
-            )) as moorhen.WorkerResponse<{ matrix: number[][] }[]>;
-            this.symmetryMatrices = response.data.result.result.map(symm => symm.matrix);
+            const mates = await this.workerCommand.get_symmetry_with_matrices(
+                this.molNo,
+                this.symmetryRadius,
+                selectionCentre as [number, number, number],
+                options
+            );
+            this.symmetryMatrices = mates.map(symm => symm.matrix);
+            this.symmetryOperators = mates.map(symm => symmetryOperatorCode(symm) ?? "");
         }
     }
 
@@ -542,6 +975,7 @@ export class MoorhenMolecule {
         if (this.adaptativeBondsEnabled) {
             this.adaptativeBondsRepresentation.drawSymmetry();
         }
+        this.store.dispatch(setRequestDrawScene(true));
     }
 
     /**
@@ -553,12 +987,23 @@ export class MoorhenMolecule {
             console.warn("Crystal symmetry will not be drawn when biomolecule is being shown.");
             return;
         }
+        const draw = () => {
+            this.representations.forEach(representation => representation.drawSymmetry());
+            if (this.adaptativeBondsEnabled) {
+                this.adaptativeBondsRepresentation.drawSymmetry();
+            }
+            // The mates only change the buffers' matrices: ask for a frame, or they show at the next
+            // redraw something else triggers (a mouse move), not as the radius slider moves
+            this.store.dispatch(setRequestDrawScene(true));
+        };
         if (fetchSymMatrix) {
-            await this.fetchSymmetryMatrix();
-        }
-        this.representations.forEach(representation => representation.drawSymmetry());
-        if (this.adaptativeBondsEnabled) {
-            this.adaptativeBondsRepresentation.drawSymmetry();
+            // A fetch squashed by a newer one stops here, and resolves once the newer one has drawn
+            await this.symmetryRun.run(async options => {
+                await this.fetchSymmetryMatrix(options);
+                draw();
+            });
+        } else {
+            draw();
         }
     }
 
@@ -642,21 +1087,21 @@ export class MoorhenMolecule {
      * @param {number} radius - The radius used in the search
      * @param {number} minDist - Minimum distance for the serch
      * @param {number} maxDist - Maximum distance for the search
+     * @param [options] - For a draw that a newer draw may squash (see LatestRun); none for every other use
      * @returns {Promise<string[]>} List of CIDs with the residues found within the radius of search
      */
-    async getNeighborResiduesCids(selectionCid: string, maxDist: number): Promise<string[]> {
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "get_neighbours_cid",
-                commandArgs: [this.molNo, selectionCid, maxDist],
-            },
-            false
-        )) as moorhen.WorkerResponse<string>;
+    async getNeighborResiduesCids(selectionCid: string, maxDist: number, options?: WorkerCommandOptions): Promise<string[]> {
+        let rawResult: string;
+        try {
+            rawResult = await this.workerCommand.get_neighbours_cid(this.molNo, selectionCid, maxDist, options);
+        } catch (err) {
+            // Squashed (options from a draw that a newer draw replaced): not "no neighbours", the draw stops
+            if (!(err instanceof CootCommandError) || err instanceof CommandSquashedError) throw err;
+            return [];
+        }
 
         // Guard against a missing/empty backend response so callers get an empty
         // list to handle rather than a thrown "cannot read .split of undefined".
-        const rawResult = response?.data?.result?.result;
         if (typeof rawResult !== "string" || rawResult.length === 0) {
             return [];
         }
@@ -717,9 +1162,7 @@ export class MoorhenMolecule {
     get seqViewerData(): SeqElement[] {
         const cachedMolNo = this._seqViewerData?.[0]?.molNo;
         const needsRefresh =
-            !this._seqViewerData ||
-            this._seqViewerData.length === 0 ||
-            (this.molNo !== null && cachedMolNo !== this.molNo);
+            !this._seqViewerData || this._seqViewerData.length === 0 || (this.molNo !== null && cachedMolNo !== this.molNo);
         if (needsRefresh) {
             this.updateSeqViewerData();
         }
@@ -730,7 +1173,7 @@ export class MoorhenMolecule {
         this._seqViewerData = newData;
     }
 
-        /**
+    /**
      * Check if the molecule instance consists of a ligand
      * @returns {boolean} True if the molecule is a ligand
      */
@@ -755,7 +1198,11 @@ export class MoorhenMolecule {
      * @param {boolean} [popBackImol=false] - Indicates whether the imol for this molecule instance should be popped back (useful for ephemeral molecules)
      * @param {boolean} [doJournal=true] - Record the deletion in the command history (false for a molecule that never made it into the session, e.g. a file a batch failed to load)
      */
-    async delete(popBackImol: boolean = false, doJournal: boolean = true): Promise<moorhen.WorkerResponse> {
+    async delete(popBackImol: boolean = false, doJournal: boolean = true): Promise<void> {
+        this.crossLinksDisposed = true;
+        if (this.crossLinksTimer) clearTimeout(this.crossLinksTimer);
+        this.crossRepresentationLinkLayers.forEach(({ layer }) => layer.deleteBuffers());
+        this.crossRepresentationLinkLayers.clear();
         this.hoverRepresentation?.deleteBuffers();
         this.unitCellRepresentation?.deleteBuffers();
         this.environmentRepresentation?.deleteBuffers();
@@ -764,16 +1211,14 @@ export class MoorhenMolecule {
         this.representations.forEach(representation => representation.deleteBuffers());
         this.closeRecord();
         this.store.dispatch(setRequestDrawScene(true));
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: popBackImol ? "pop_back" : "close_molecule",
-                commandArgs: popBackImol ? [] : [this.molNo],
-            },
-            doJournal
-        )) as moorhen.WorkerResponse<number>;
+        if (popBackImol) {
+            await this.workerCommand.pop_back({ journal: doJournal });
+        } else {
+            await this.workerCommand.close_molecule(this.molNo, { journal: doJournal });
+        }
+        this.revisions.unbind(this);
         this.freeGemmiStructure();
-        return response;
+        this.freeGemmiDocument();
     }
 
     /**
@@ -782,7 +1227,9 @@ export class MoorhenMolecule {
      */
     forget(): void {
         this.closeRecord();
+        this.revisions.unbind(this);
         this.freeGemmiStructure();
+        this.freeGemmiDocument();
     }
 
     /**
@@ -795,10 +1242,20 @@ export class MoorhenMolecule {
      * track - it walks inherited enumerable keys, which embind getters are.
      */
     private freeGemmiStructure(): void {
+        // The steps of the history were made from this structure, and fit no other
+        this.moorhenInstance?.structureHistory?.forget(this.uniqueId);
         if (this.gemmiStructure && !this.gemmiStructure.isDeleted()) {
             this.gemmiStructure.delete();
         }
         this.gemmiStructure = null;
+    }
+
+    /** Free the document the molecule was read from and drop the reference to it, as {@link freeGemmiStructure} */
+    private freeGemmiDocument(): void {
+        if (this.gemmiDocument && !this.gemmiDocument.isDeleted()) {
+            this.gemmiDocument.delete();
+        }
+        this.gemmiDocument = null;
     }
 
     /** No more record for this molecule, and none written back by a refresh still in flight */
@@ -843,36 +1300,33 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Copy molecule into a new instance
+     * Copy molecule into a new instance. The copy is read from the file {@link writeStructureForSession} gives,
+     * so it has what this molecule's file said beside the atoms, and is written with it in turn.
      * @returns {moorhen.Molecule} New molecule instance
      */
     async copyMolecule(doRedraw: boolean = true): Promise<moorhen.Molecule> {
         const state = this.store.getState();
         const useGemmi = state.generalStates.useGemmi;
-        const use_gemmi_response = await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "set_use_gemmi",
-                commandArgs: [useGemmi],
-            },
-            true
-        );
-        const coordString = await this.getAtoms();
+        await this.workerCommand.set_use_gemmi(useGemmi);
+        const { text: coordString, written } = await this.writeStructureForSession();
         const newMolecule = new MoorhenMolecule(this.moorhenInstance);
         newMolecule.name = `${this.name}-copy`;
 
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "read_coords_string",
-                commandArgs: [coordString, newMolecule.name],
-            },
-            true
-        )) as moorhen.WorkerResponse<libcootApi.PairType<number, moorhen.coorFormats>>;
-
-        newMolecule.molNo = response.data.result.result.first;
+        if (written) {
+            // The copy's own structure and document, from the text the worker is given: as when a file is loaded
+            try {
+                await newMolecule.updateGemmiStructure(coordString);
+                newMolecule.markGemmiStructureCurrent();
+            } catch (err) {
+                console.warn(`Copy of ${this.name}: its structure will be read from the worker`, err);
+            }
+        }
+        const readResult = await this.workerCommand.read_coords_string(coordString, newMolecule.name);
+        newMolecule.molNo = readResult.first;
 
         await this.transferMetaData(newMolecule);
+        // The format of the text the copy was read from, not of the file this molecule was
+        newMolecule.coordsFormat = readResult.second as moorhen.coorFormats;
         await newMolecule.fetchDefaultColourRules();
         if (doRedraw) {
             await newMolecule.fetchIfDirtyAndDraw("CBs");
@@ -892,21 +1346,13 @@ export class MoorhenMolecule {
         doRecentre: boolean = true,
         style: moorhen.RepresentationStyles = "CBs"
     ): Promise<moorhen.Molecule> {
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "copy_fragment_using_cid",
-                commandArgs: [this.molNo, cid],
-            },
-            true
-        )) as moorhen.WorkerResponse<number>;
+        const fragmentMolNo = await this.workerCommand.copy_fragment_using_cid(this.molNo, cid);
         const newMolecule = new MoorhenMolecule(this.moorhenInstance);
         newMolecule.name = `${this.name} fragment`;
-        newMolecule.molNo = response.data.result.result;
+        newMolecule.molNo = fragmentMolNo;
         await this.transferMetaData(newMolecule);
         await newMolecule.fetchDefaultColourRules();
         if (doRecentre) {
-            newMolecule.setAtomsDirty(true);
             await newMolecule.fetchIfDirtyAndDraw(style);
             await newMolecule.centreOn("/*/*/*/*", true, true);
         }
@@ -928,40 +1374,22 @@ export class MoorhenMolecule {
         redrawFragmentFirst: boolean = true
     ): Promise<moorhen.Molecule> {
         const newMolecule = new MoorhenMolecule(this.moorhenInstance);
-        const copyResult = await this.commandCentre.cootCommand(
-            {
-                returnType: "int",
-                command: "copy_fragment_for_refinement_using_cid",
-                commandArgs: [this.molNo, cid.join("||")],
-            },
-            false
-        );
+        const fragmentMolNo = await this.workerCommand.copy_fragment_for_refinement_using_cid(this.molNo, cid.join("||"));
 
-        if (copyResult.data.result.result !== -1) {
-            newMolecule.molNo = copyResult.data.result.result;
+        if (fragmentMolNo !== -1) {
+            newMolecule.molNo = fragmentMolNo;
             // Coot keeps dictionaries per molecule, and the copy is a new one: it needs the ligand
             // dictionaries before its refinement is set up, or a ligand is refined with no restraints
             await this.transferLigandDicts(newMolecule);
-            await this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "init_refinement_of_molecule_as_fragment_based_on_reference",
-                    commandArgs: [newMolecule.molNo, this.molNo, refinementMap.molNo],
-                },
-                false
+            await this.workerCommand.init_refinement_of_molecule_as_fragment_based_on_reference(
+                newMolecule.molNo,
+                this.molNo,
+                refinementMap.molNo
             );
-            newMolecule.setAtomsDirty(true);
             if (redraw) {
                 const drawMissingLoops = this.store.getState().sceneSettings.drawMissingLoops;
                 if (drawMissingLoops) {
-                    await this.commandCentre.cootCommand(
-                        {
-                            command: "set_draw_missing_residue_loops",
-                            returnType: "status",
-                            commandArgs: [false],
-                        },
-                        false
-                    );
+                    await this.workerCommand.set_draw_missing_residue_loops(false);
                 }
                 await Promise.all(
                     cid.map(cid => {
@@ -998,45 +1426,20 @@ export class MoorhenMolecule {
     ) {
         const drawMissingLoops = this.store.getState().sceneSettings.drawMissingLoops;
         if (drawMissingLoops) {
-            await this.commandCentre.cootCommand(
-                {
-                    command: "set_draw_missing_residue_loops",
-                    returnType: "status",
-                    commandArgs: [true],
-                },
-                false
-            );
+            await this.workerCommand.set_draw_missing_residue_loops(true);
         }
 
-        await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "clear_refinement",
-                commandArgs: [this.molNo],
-            },
-            false
-        );
+        await this.workerCommand.clear_refinement(this.molNo);
 
         if (acceptTransform) {
-            await this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "replace_fragment",
-                    commandArgs: [this.molNo, fragmentMolecule.molNo, cid],
-                    changesMolecules: [this.molNo],
-                },
-                !refineAfterMerge
-            );
+            await this.workerCommand.replace_fragment(this.molNo, fragmentMolecule.molNo, cid, { journal: !refineAfterMerge });
             if (refineAfterMerge) {
                 await this.refineResiduesUsingAtomCid(cid, "LITERAL", 4000, false);
             }
-            this.setAtomsDirty(true);
         }
 
         await this.unhideAll();
         await fragmentMolecule.delete(true);
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "new")
     }
 
     /**
@@ -1044,15 +1447,22 @@ export class MoorhenMolecule {
      * @param {string} url - The url to the path with the data for the new molecule
      * @param {string} molName - The new molecule name
      * @param {object} [options] - Options passed to fetch API
+     * @param {object} [loadOptions] - As for {@link loadToCootFromString}: `readDictionaries: false` leaves the
+     * dictionaries the file carries unread
      * @returns {Promise<moorhen.Molecule>} The new molecule
      */
-    async loadToCootFromURL(url: RequestInfo | URL, molName: string, options?: RequestInit): Promise<moorhen.Molecule> {
+    async loadToCootFromURL(
+        url: RequestInfo | URL,
+        molName: string,
+        options?: RequestInit,
+        loadOptions: { readDictionaries?: boolean } = {}
+    ): Promise<moorhen.Molecule> {
         console.log(url);
         const response = await fetch(url, options);
         try {
             if (response.ok) {
                 const coordData = await response.text();
-                return this.loadToCootFromString(coordData, molName);
+                return this.loadToCootFromString(coordData, molName, loadOptions);
             } else {
                 return Promise.reject(`Error fetching data from url ${url}`);
             }
@@ -1074,16 +1484,9 @@ export class MoorhenMolecule {
             // whichever way it arrives, so a file opened from the menu, a dropped file, a URL and
             // a string all load the same way.
             if (lowerName.endsWith(".mol")) {
-                const response = (await this.commandCentre.cootCommand(
-                    {
-                        command: "mol_text_to_pdb",
-                        commandArgs: [coordData, "UNL", 10, 100, true, false],
-                        returnType: "str_str_pair",
-                    },
-                    true
-                )) as moorhen.WorkerResponse<libcootApi.PairType<string, string>>;
-                const pdb = response.data.result.result.first;
-                const dict = response.data.result.result.second;
+                const converted = await this.workerCommand.mol_text_to_pdb(coordData, "UNL", 10, 100, true, false);
+                const pdb = converted.first;
+                const dict = converted.second;
                 const mol = await this.loadToCootFromString(pdb, source.name);
                 await readDictionary(this, dict, mol, source.name);
                 return mol;
@@ -1147,22 +1550,16 @@ export class MoorhenMolecule {
      * Turn a small-molecule CIF into an mmCIF that Coot and gemmi can read, and give Coot the
      * restraint dictionary that comes with it.
      *
-     * The structure becomes one residue in chain A, named after the CIF's data block. Coot alone
+     * The structure becomes one residue per molecule of its asymmetric unit, in chain A (a co-crystal:
+     * one residue each, with a dictionary each; see SmallMoleculeCifToMMCif). Coot alone
      * cannot read the original: it fails, and the loader then tries the file as a monomer
      * dictionary, which fails with a gemmi binding error instead of a useful message.
      * @returns {Promise<string>} The mmCIF text
      */
     private async smallMoleculeCifToMMCif(coordData: string, name: string): Promise<string> {
-        const response = (await this.commandCentre.cootCommand(
-            {
-                command: "SmallMoleculeCifToMMCif",
-                commandArgs: [coordData],
-                returnType: "str_str_pair",
-            },
-            true
-        )) as moorhen.WorkerResponse<libcootApi.PairType<string, string>>;
-        const coordContent = response.data.result.result.first;
-        const dictContent = response.data.result.result.second;
+        const converted = await this.workerCommand.SmallMoleculeCifToMMCif(coordData);
+        const coordContent = converted.first;
+        const dictContent = converted.second;
         //FIXME - I think I want specific molecule, but there is a circular dependency between mol and dicts
         // Read for every molecule, through readDictionary: recorded in the instance's list, so sessions save it
         await readDictionary(this, dictContent, null, name);
@@ -1173,10 +1570,19 @@ export class MoorhenMolecule {
      * Load a new molecule from a string: PDB, mmCIF, or a small-molecule CIF (made into mmCIF first)
      * @param {string} coordData - The molecule data
      * @param {string} name - The new molecule name
+     * @param options.readDictionaries - false to leave the dictionaries the file carries unread
+     * ({@link readDictionariesOfFile}): for a caller that restores the instance's dictionaries itself, as a
+     * session does
      * @returns {Promise<moorhen.Molecule>} The new molecule
      */
-    async loadToCootFromString(coordData: ArrayBuffer | string, name: string): Promise<moorhen.Molecule> {
+    async loadToCootFromString(
+        coordData: ArrayBuffer | string,
+        name: string,
+        options: { readDictionaries?: boolean } = {}
+    ): Promise<moorhen.Molecule> {
         this.freeGemmiStructure();
+        // Of a file read into this molecule before: the document is the one of the file read now
+        this.freeGemmiDocument();
 
         if (MoorhenMolecule.isSmallMoleculeCif(coordData)) {
             coordData = await this.smallMoleculeCifToMMCif(coordData as string, name);
@@ -1187,14 +1593,7 @@ export class MoorhenMolecule {
         try {
             const state = this.store.getState();
             const useGemmi = state.generalStates.useGemmi;
-            const use_gemmi_response = await this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "set_use_gemmi",
-                    commandArgs: [useGemmi],
-                },
-                true
-            );
+            await this.workerCommand.set_use_gemmi(useGemmi);
             // Awaited so that a string gemmi cannot read is reported here rather than as an
             // unhandled rejection. It does not stop the load: Coot may still read what gemmi
             // cannot, and whether it did is what the caller checks, through molNo. Not a structure
@@ -1206,17 +1605,14 @@ export class MoorhenMolecule {
             } catch (err) {
                 gemmiParseError = err;
             }
-            this.atomsDirty = false;
-            const response = (await this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "read_coords_string",
-                    commandArgs: [coordData, this.name],
-                },
-                true
-            )) as moorhen.WorkerResponse<libcootApi.PairType<number, moorhen.coorFormats>>;
-            this.molNo = response.data.result.result.first;
-            this.coordsFormat = response.data.result.result.second;
+            // Only a structure that was read: without one the molecule's structure is made from the worker's atoms
+            // the first time it is needed (updateAtoms), where Coot could read what gemmi could not
+            if (gemmiParseError === null) this.markGemmiStructureCurrent();
+            this.fileRevision = this.revision;
+            if (options.readDictionaries !== false) await this.readDictionariesOfFileOrWarn();
+            const readResult = await this.workerCommand.read_coords_string(coordData as string, this.name);
+            this.molNo = readResult.first;
+            this.coordsFormat = readResult.second as moorhen.coorFormats;
             // Not a structure (e.g. a ligand dictionary): the caller checks molNo === -1 and tries
             // something else, so don't query Coot about a molecule that does not exist.
             if (this.molNo === -1) {
@@ -1242,23 +1638,33 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Load a the missing dictionary for a monomer. First attempts to load it from the monomer library, if it fails it will load from the EBI.
-     * @param {string} newTlc - Three letter code for the monomer
+     * Load the missing dictionary for a monomer: the one the instance already has for another
+     * molecule if any (its list of loaded dictionaries, store `dictionaries`), else from the monomer
+     * library, else from the EBI.
+     * @param {string} newTlc - The monomer's code
      * @param {number} attachToMolecule - Molecule number for which the dicitonary will be associated
      */
     async loadMissingMonomer(newTlc: string, attachToMolecule: number): Promise<string> {
-        const dictContent = await fetchMonomerDictionary(newTlc, this.monomerLibraryPath);
+        const molecule =
+            attachToMolecule === ALL_MOLECULES
+                ? null
+                : attachToMolecule === this.molNo
+                  ? this
+                  : this.store.getState().molecules.moleculeList.find(other => other.molNo === attachToMolecule);
+        // The instance's own dictionaries first: one a user brought in for another molecule stands
+        // over the library's of the same code, and may be the only one there is
+        const loaded = findLoadedDictionary(this.store, newTlc, molecule?.uniqueId);
+        const dictContent = loaded?.content ?? (await fetchMonomerDictionary(newTlc, this.monomerLibraryPath));
 
         if (dictContent) {
-            const molecule =
-                attachToMolecule === ALL_MOLECULES
-                    ? null
-                    : attachToMolecule === this.molNo
-                      ? this
-                      : this.store.getState().molecules.moleculeList.find(other => other.molNo === attachToMolecule);
             // A molecule number not in the store (a host's addLigandOfType) is still that molecule's,
             // not every molecule's
-            await readDictionary(this, dictContent, molecule ?? (attachToMolecule === ALL_MOLECULES ? null : { molNo: attachToMolecule }), "monomer library");
+            await readDictionary(
+                this,
+                dictContent,
+                molecule ?? (attachToMolecule === ALL_MOLECULES ? null : { molNo: attachToMolecule }),
+                loaded ? loaded.source : "monomer library"
+            );
         }
 
         return dictContent;
@@ -1269,24 +1675,23 @@ export class MoorhenMolecule {
      * @returns {Promise<moorhen.Molecule>} This molecule instance
      */
     async loadMissingMonomers(): Promise<void> {
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "string_array",
-                command: "get_residue_names_with_no_dictionary",
-                commandArgs: [this.molNo],
-            },
-            false
-        )) as moorhen.WorkerResponse<string[]>;
+        let missingTlcs: string[];
+        try {
+            missingTlcs = await this.workerCommand.get_residue_names_with_no_dictionary(this.molNo);
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
+            missingTlcs = null;
+        }
 
-        if (response.data.result.status === "Completed") {
+        if (missingTlcs !== null) {
             // Nothing missing: that is the record's answer, no need to ask again
-            if (response.data.result.result.length === 0) {
+            if (missingTlcs.length === 0) {
                 this.refreshRecord([]);
                 return;
             }
             try {
                 const ligandDicts = await Promise.all(
-                    response.data.result.result.map(newTlc => {
+                    missingTlcs.map(newTlc => {
                         return this.loadMissingMonomer(newTlc, this.molNo);
                     })
                 );
@@ -1303,15 +1708,6 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Set the cached molecule atoms as "dirty". This means new bond representations need to be fetched
-     * next time the molecule is redrawn.
-     * @param {boolean} state - Indicate whether the current atom representation is dirty
-     */
-    setAtomsDirty(state: boolean): void {
-        this.atomsDirty = state;
-    }
-
-    /**
      * Get a string with the PDB file contents of the molecule in its current state
      * @param {string} [format='pdb'] - File format will match the one of the original file unless specified here
      * @returns {string}  A string representation file contents
@@ -1319,31 +1715,131 @@ export class MoorhenMolecule {
     async getAtoms(format?: moorhen.coorFormats): Promise<string> {
         const state = this.store.getState();
         const useGemmi = state.generalStates.useGemmi;
-        let cootCommand = "molecule_to_PDB_string";
-        if (format) {
-            cootCommand = format === "mmcif" ? "molecule_to_mmCIF_string" : "molecule_to_PDB_string";
-        } else if (this.coordsFormat) {
-            cootCommand = this.coordsFormat === "mmcif" ? "molecule_to_mmCIF_string" : "molecule_to_PDB_string";
+        const asMmcif = (format || this.coordsFormat) === "mmcif";
+        if (!asMmcif) {
+            return this.workerCommand.molecule_to_PDB_string(this.molNo);
         }
-        if (useGemmi && cootCommand === "molecule_to_mmCIF_string") cootCommand = "molecule_to_mmCIF_string_with_gemmi";
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "string",
-                command: cootCommand,
-                commandArgs: [this.molNo],
-            },
-            false
-        )) as moorhen.WorkerResponse<string>;
-        return response.data.result.result;
+        return useGemmi
+            ? this.workerCommand.molecule_to_mmCIF_string_with_gemmi(this.molNo)
+            : this.workerCommand.molecule_to_mmCIF_string(this.molNo);
     }
 
     /**
-     * Download the PDB file contents of the molecule in its current state
-     * @param {string} [format='pdb'] - File format will match the one of the original file unless specified here
+     * The molecule as an mmCIF file, in its current state: the one way Moorhen writes a structure
+     * (.roadmaps/structure-record.md, Phase 2). Written from the gemmi structure and the document the molecule was
+     * read from, so what the file said beside the atoms is still there:
+     *  - a molecule whose atoms have not changed is written as it was read;
+     *  - one whose atoms changed has the categories that follow from them brought up to date, the categories
+     *    known to stay true whatever the atoms (entry, cell, experiment, sample...) as they were, no other
+     *    (`stays_true_when_the_atoms_change` in wasm_src/gemmi-wrappers-helpers.h), and a row of `_software`
+     *    saying Moorhen changed it, with Moorhen's version;
+     *  - one that came from a PDB file is written by gemmi from what it read, remarks included.
+     * Then the dictionaries of its residue types, from the instance's list of them (`dictionaries.loaded`: the
+     * one read for this molecule, else the one read for every molecule), as further blocks.
+     *
+     * The gemmi structure is read from the worker first if the worker has the newer atoms.
+     * @param options.dictionaries - false for the structure alone
+     */
+    async writeStructure(options: { dictionaries?: boolean } = {}): Promise<string> {
+        if (this.gemmiStructureStale && typeof this.molNo === "number" && this.molNo >= 0) await this.updateAtoms();
+        if (!this.gemmiStructure || this.gemmiStructure.isDeleted()) {
+            throw new Error(`Molecule ${this.name} has no structure to write`);
+        }
+        const document = this.gemmiDocument && !this.gemmiDocument.isDeleted() ? this.gemmiDocument : null;
+        const dictionaries = new window.gemmiModule.VectorString();
+        try {
+            if (options.dictionaries !== false) this.dictionariesToWrite().forEach(text => dictionaries.push_back(text));
+            const changed = this.revision !== this.fileRevision;
+            return window.gemmiModule.write_structure(this.gemmiStructure, document, changed, "Moorhen", moorhenVersion, dictionaries);
+        } finally {
+            dictionaries.delete();
+        }
+    }
+
+    /**
+     * The molecule as text for what Moorhen itself reads back: a session, a backup, a copy. The file
+     * {@link writeStructure} gives, so that the molecule read back has what the file said beside the atoms, without
+     * the dictionaries of the instance's list: a session saves that list, with which molecule each dictionary was
+     * read for (which a file cannot say), and a copy is given its dictionaries.
+     *
+     * A molecule gemmi has no structure of (or cannot write) is given as the worker writes it, as before, so that
+     * a backup never fails on one molecule.
+     * @returns The text, its format, and whether the writer wrote it
+     */
+    async writeStructureForSession(): Promise<{ text: string; format: MoorhenMolecule["coordsFormat"]; written: boolean }> {
+        try {
+            return { text: await this.writeStructure({ dictionaries: false }), format: "mmcif", written: true };
+        } catch (err) {
+            console.warn(`Molecule ${this.name} is saved as the worker writes it, without what its file said beside the atoms`, err);
+            return { text: await this.getAtoms(), format: this.coordsFormat, written: false };
+        }
+    }
+
+    /**
+     * A coordinate file that carries the dictionaries of its ligands, as {@link writeStructure} writes them (the
+     * blocks after the structure): read for every molecule and recorded in the instance's list, before the
+     * worker reads the coordinates, so that the ligands are restrained from the start. Not read again when the
+     * list has the same text already (a thousand poses saved with the one dictionary). Called by what loads a
+     * molecule, after {@link updateGemmiStructure}.
+     */
+    async readDictionariesOfFile(): Promise<void> {
+        if (!this.gemmiDocument || this.gemmiDocument.isDeleted()) return;
+        const dictionaries = window.gemmiModule.document_dictionaries(this.gemmiDocument);
+        if (dictionaries && !isReadForEveryMolecule(this.store, dictionaries)) await readDictionary(this, dictionaries, null, this.name);
+    }
+
+    /**
+     * {@link readDictionariesOfFile} for a load: a dictionary that cannot be read is no reason not to read the
+     * coordinates. The ligand is then looked for like any other without a dictionary.
+     */
+    private async readDictionariesOfFileOrWarn(): Promise<void> {
+        try {
+            await this.readDictionariesOfFile();
+        } catch (err) {
+            console.warn(`The dictionaries in the file of ${this.name} could not be read: its coordinates are read without them`, err);
+        }
+    }
+
+    /**
+     * The dictionaries a file of this molecule carries: those of the instance's list for the residue types it
+     * has, the ones read for this molecule before the ones read for every molecule (the writer takes the first
+     * of each type).
+     */
+    private dictionariesToWrite(): string[] {
+        flushDictionaryRecords(this.store);
+        const loaded: LoadedDictionary[] = Object.values(this.store.getState().dictionaries?.loaded ?? {});
+        const names = window.gemmiModule.structure_residue_names(this.gemmiStructure);
+        const types = new Set<string>();
+        for (let i = 0; i < names.size(); i++) types.add(names.get(i));
+        names.delete();
+        const mine = loaded.filter(dictionary => dictionary.moleculeUid === this.uniqueId);
+        const everyones = loaded.filter(dictionary => dictionary.moleculeUid === null);
+        const chosen = [...mine, ...everyones].filter(dictionary => types.has(dictionary.compId));
+        const texts = chosen.map(dictionary => dictionary.content);
+        // The list of a dictionary file (data_comp_list: the group of each compound) is kept with the first
+        // compound of the file only: for one chosen without its list, the texts that have one are passed too,
+        // and the writer takes the rows it needs from them
+        if (chosen.some(dictionary => !dictionary.content.includes("data_comp_list"))) {
+            for (const dictionary of [...mine, ...everyones]) {
+                if (!chosen.includes(dictionary) && dictionary.content.includes("data_comp_list")) texts.push(dictionary.content);
+            }
+        }
+        return texts;
+    }
+
+    /**
+     * Download the molecule in its current state, as an mmCIF file with its dictionaries ({@link writeStructure}),
+     * named `.mmcif`: the file is mmCIF (the PDBx/mmCIF dictionary), of which CIF is only the syntax
+     * @param format - "pdb" for a PDB file of the atoms instead, as the worker writes it: without what the
+     * file said beside the atoms, and without dictionaries
+     * @param fileName - The name of the file, without extension; the molecule's name if omitted
      */
     async downloadAtoms(format?: moorhen.coorFormats, fileName?: string) {
-        const coordsString = await this.getAtoms(format);
-        doDownload([coordsString], `${fileName ?? this.name}.${format ? format : this.coordsFormat ? this.coordsFormat : "pdb"}`);
+        if (format === "pdb") {
+            doDownload([await this.getAtoms("pdb")], `${fileName ?? this.name}.pdb`);
+            return;
+        }
+        doDownload([await this.writeStructure()], `${fileName ?? this.name}.mmcif`);
     }
 
     /**
@@ -1352,15 +1848,7 @@ export class MoorhenMolecule {
      */
     async checkHasGlycans(): Promise<boolean> {
         this.cachedPrivateerValidation = null;
-        const result = (await this.commandCentre.cootCommand(
-            {
-                returnType: "boolean",
-                command: "model_has_glycans",
-                commandArgs: [this.molNo],
-            },
-            false
-        )) as moorhen.WorkerResponse<boolean>;
-        this.hasGlycans = result.data.result.result;
+        this.hasGlycans = await this.workerCommand.model_has_glycans(this.molNo);
         return this.hasGlycans;
     }
 
@@ -1369,33 +1857,50 @@ export class MoorhenMolecule {
      * @returns {number} The molecule diameter
      */
     async getMoleculeDiameter(): Promise<number> {
-        const diameter = (await this.commandCentre.cootCommand(
-            {
-                returnType: "int",
-                command: "get_molecule_diameter",
-                commandArgs: [this.molNo],
-            },
-            false
-        )) as moorhen.WorkerResponse<number>;
-
-        this.moleculeDiameter = diameter.data.result.result;
-
-        return diameter.data.result.result;
+        this.moleculeDiameter = await this.workerCommand.get_molecule_diameter(this.molNo);
+        return this.moleculeDiameter;
     }
 
     /**
-     * Update the cached atoms with the latest information from the libcoot api
+     * Bring the gemmi structure up to date with the worker's atoms. The structure is kept: the atoms the worker
+     * returns replace its record (models, links, cis peptides) and nothing else, so what the file said beside
+     * its atoms stays, and residues that are still there keep their entity, subchain and `label_seq_id`
+     * (.roadmaps/structure-record.md). A molecule with no structure yet (one the worker made) gets one from the
+     * worker's text.
      */
     async updateAtoms() {
-        this.freeGemmiStructure();
+        // What the atoms fetched below are at least as new as: a command that changes them while this waits for the
+        // worker raises the revision past it, and the molecule stays out of date
+        const revision = this.revision;
+        const structure = this.gemmiStructure;
+        // The structure is the copy with the newer atoms: the worker gets them first
+        if (this.workerCopyStale) void this.sendGemmiStructureToWorker();
         // The diameter used to be fetched here too, on every atom update. It fed only the initial
         // zoom, which now measures the atoms directly, so this is one fewer round trip to the
         // worker after every modification.
         const [_hasGlycans, coordString] = await Promise.all([this.checkHasGlycans(), this.getAtoms()]);
+        // The structure was changed on the main thread while this waited (editStructureRecord, a file read): it
+        // is the newer copy, and the atoms fetched are from before it
+        if (this.revision !== revision && !this.gemmiStructureStale) return;
+        // The structure was exchanged for another while this waited (a file read in place of the molecule's,
+        // replaceModelWithCoordData): the atoms fetched are the old file's, and not to be put into the new one
+        if (this.gemmiStructure !== structure) return;
+        const kept = Boolean(this.gemmiStructure) && !this.gemmiStructure.isDeleted();
+        // Whether the worker's atoms are other than the ones the structure had
+        let changed = true;
         try {
-            // Awaited: updateGemmiStructure is async, so without it an error from gemmi escaped
-            // this catch as an unhandled rejection instead of the warning and toast below.
-            await this.updateGemmiStructure(coordString);
+            if (kept) {
+                const incoming = readGemmiStructure(coordString, this.name);
+                try {
+                    changed = this.putStructureRecord(incoming, true);
+                } finally {
+                    incoming.delete();
+                }
+            } else {
+                // Awaited: updateGemmiStructure is async, so without it an error from gemmi escaped
+                // this catch as an unhandled rejection instead of the warning and toast below.
+                await this.updateGemmiStructure(coordString);
+            }
         } catch (err) {
             // The text Coot handed back is the useful thing to see when this happens.
             console.warn("Coordinates gemmi could not parse:", coordString);
@@ -1405,11 +1910,32 @@ export class MoorhenMolecule {
             // count is fetched only on this path, so a normal update costs nothing extra.
             if ((await this.getNumberOfAtoms()) > 0) {
                 this.warnGemmiParseFailure(err);
+                // The structure does not have these atoms: none is better than one that would be written,
+                // edited or read as if it had them. The next change reads it again from the worker's text
+                this.freeGemmiStructure();
+                this.cachedGemmiAtoms = null;
             } else {
                 console.warn("Issue parsing coordinates into Gemmi structure (molecule has no atoms)", err);
+                // The kept structure has no atoms either then; its metadata stays
+                if (kept && !this.gemmiStructure.isDeleted()) {
+                    const empty = this.gemmiStructure.empty_copy();
+                    try {
+                        this.putStructureRecord(empty, true);
+                    } finally {
+                        empty.delete();
+                    }
+                }
             }
         }
-        this.atomsDirty = false;
+        if (changed) {
+            this.revisions.markCurrent(this, "gemmi", revision);
+        } else {
+            // What was recorded since the structure was last read changed nothing: a command that failed or had
+            // nothing to do, an edit and its undo. The file the structure was read from is still what it holds,
+            // and nobody is told of a change
+            if (this.fileRevision === this.revisions.revisionOf(this, "gemmi")) this.fileRevision = revision;
+            this.revisions.sameAtoms(this, revision);
+        }
     }
 
     /**
@@ -1428,7 +1954,7 @@ export class MoorhenMolecule {
     }
 
     async fetchIfDirtyAndDraw(style: moorhen.RepresentationStyles): Promise<void> {
-        if (this.atomsDirty) {
+        if (this.gemmiStructureStale) {
             await this.updateAtoms();
         }
 
@@ -1447,7 +1973,7 @@ export class MoorhenMolecule {
      * @param {number} [zoomLevel=0.3] - Indicates the zoom level to use
      */
     async centreAndAlignViewOn(selectionCid: string, alignWithCB: boolean = false, zoomLevel: number = 0.3): Promise<void> {
-        if (this.atomsDirty) {
+        if (this.gemmiStructureStale) {
             await this.updateAtoms();
         }
 
@@ -1530,7 +2056,7 @@ export class MoorhenMolecule {
      * @param {boolean} [animate=true] - Indicates whether the change will be animated
      */
     async centreOn(selectionCid: string = "/*/*/*/*", animate: boolean = true, doSetZoom: boolean = true): Promise<void> {
-        if (this.atomsDirty) {
+        if (this.gemmiStructureStale) {
             await this.updateAtoms();
         }
 
@@ -1551,11 +2077,7 @@ export class MoorhenMolecule {
             // thousand random pairs from a global stream that nothing seeds, so its answer depended
             // on what else had drawn random numbers first - and since zoom sets clipStart, the front
             // clip plane moved with it between one load and the next. See utils/moleculeExtent.
-            this.moleculeDiameter = moleculeDiameter(selectionAtoms, [
-                -selectionCentre[0],
-                -selectionCentre[1],
-                -selectionCentre[2],
-            ]);
+            this.moleculeDiameter = moleculeDiameter(selectionAtoms, [-selectionCentre[0], -selectionCentre[1], -selectionCentre[2]]);
             // A single atom has no extent. Falling back to the same zoom a residue selection uses
             // beats dividing zero by the divisor; coot returned -1 here, which was worse.
             zoomLevel = this.moleculeDiameter > 0 ? this.moleculeDiameter / ZOOM_DIVISOR : 0.4;
@@ -1632,6 +2154,9 @@ export class MoorhenMolecule {
      * @param {moorhen.m2tParameters} [m2tParams=undefined] - An object that describes ribbon width, nucleotide style and other ribbon settings.
      * @param {string} [neighboursMoleculeUid=""] - The molecule neighboursCid is in (uniqueId), if not this one.
      * @param {wormOptions} [wormOptions=undefined] - A "Worm"'s own options (see wormRadii.ts); none: the general ones.
+     * @param surface - Surfaces: `chainsSeparate`, each chain's smooth surface from its own atoms;
+     * `excludeBondedLigands` / `excludeFreeLigands`, leave out the ligands covalently bound to the
+     * polymer (default false) / the rest (default true) (LigandBonding).
      * @deprecated Use MoleculeRepresentation.create() instead.
      */
     async addRepresentation(
@@ -1650,7 +2175,8 @@ export class MoorhenMolecule {
         hbondedTo: boolean = false,
         neighboursDistance: number = 6.0,
         neighboursMoleculeUid: string = "",
-        wormOptions?: Partial<wormOptions>
+        wormOptions?: Partial<wormOptions>,
+        surface: { chainsSeparate?: boolean; excludeBondedLigands?: boolean; excludeFreeLigands?: boolean } = {}
     ) {
         if (!this.defaultColourRules) {
             await this.fetchDefaultColourRules();
@@ -1672,6 +2198,9 @@ export class MoorhenMolecule {
         representation.neighboursDistance = neighboursDistance;
         representation.neighboursMoleculeUid = neighboursMoleculeUid;
         representation.setWormOptions(wormOptions);
+        representation.surfaceChainsSeparate = !!surface.chainsSeparate;
+        representation.surfaceExcludeBondedLigands = !!surface.excludeBondedLigands;
+        representation.surfaceExcludeFreeLigands = surface.excludeFreeLigands ?? true;
         representation.interfaceOption = { visible: undefined, selectionType: cid === "/*/*/*/*:*" ? "molecule" : "cid" };
         representation.buildParams = cidBuildParams(representation);
 
@@ -1763,13 +2292,146 @@ export class MoorhenMolecule {
             this.selectionRepresentation?.deleteBuffers();
         } else if (style === "adaptativeBonds") {
             this.adaptativeBondsRepresentation?.deleteBuffers();
-         } else if (style === "NEFRestraints") {
+        } else if (style === "NEFRestraints") {
             this.NEFRestraintRepresentation?.deleteBuffers();
-                       
         } else {
             this.representations.forEach(representation => (representation.style === style ? representation.deleteBuffers() : null));
             this.representations = this.representations.filter(representation => representation.style !== style);
         }
+    }
+
+    /**
+     * Run `work` with this molecule's colour state in Coot to itself.
+     *
+     * Coot keeps one set of user colour rules per molecule, and a representation sets its own just
+     * before asking for its mesh (applyColourRules, then getBufferObjects). Two of those running at
+     * once can each set their rules and then build with the other's. Taking turns here keeps each
+     * set of rules with the mesh it was set for.
+     */
+    withCootColourState<T>(work: () => Promise<T>): Promise<T> {
+        const run = this.cootColourStateQueue.then(work, work);
+        this.cootColourStateQueue = run.catch(() => undefined);
+        return run;
+    }
+
+    /**
+     * Look again, shortly, at which links need drawing between bond representations. Called by a
+     * bond representation whenever it is drawn, shown, hidden or cleared; the short wait turns the
+     * several calls of one change (a redraw clears, then builds) into one look.
+     */
+    scheduleCrossRepresentationLinksUpdate(): void {
+        if (this.crossLinksDisposed) return;
+        if (this.crossLinksTimer) clearTimeout(this.crossLinksTimer);
+        this.crossLinksTimer = setTimeout(() => {
+            this.crossLinksTimer = null;
+            if (this.crossLinksRunning) {
+                this.crossLinksAgain = true;
+                return;
+            }
+            this.crossLinksRunning = this.updateCrossRepresentationLinks()
+                .catch(err => console.warn("Drawing links between representations failed", err))
+                .finally(() => {
+                    this.crossLinksRunning = null;
+                    if (this.crossLinksAgain) {
+                        this.crossLinksAgain = false;
+                        this.scheduleCrossRepresentationLinksUpdate();
+                    }
+                });
+        }, 30);
+    }
+
+    /**
+     * Draw the links whose two atoms are in different visible bond representations and in no one
+     * of them, each in the style of the representation that owns it (see crossRepresentationLinks.ts),
+     * and take away those that no longer qualify.
+     */
+    async updateCrossRepresentationLinks(): Promise<void> {
+        if (this.crossLinksDisposed) return;
+        if (this.gemmiStructureStale) await this.updateAtoms();
+        if (!this.gemmiStructure || this.gemmiStructure.isDeleted()) return;
+
+        const participants = new Set<string>();
+        const plan = planCrossRepresentationLinks(
+            readConnections(this.gemmiStructure),
+            this.representations.map(representation => ({
+                uniqueId: representation.uniqueId,
+                style: representation.style,
+                visible: representation.visible,
+                restrictToNeighbours: representation.restrictToNeighbours,
+                hbondedTo: representation.hbondedTo,
+                atoms: representation.buffers?.[0]?.atoms,
+            })),
+            participants
+        );
+        this.crossRepresentationLinkParticipants = participants;
+
+        const byOwner = new Map<string, PlannedLink[]>();
+        for (const planned of plan) {
+            if (!byOwner.has(planned.ownerId)) byOwner.set(planned.ownerId, []);
+            byOwner.get(planned.ownerId).push(planned);
+        }
+
+        let changed = false;
+        for (const [ownerId, { layer }] of this.crossRepresentationLinkLayers) {
+            if (!byOwner.has(ownerId)) {
+                layer.deleteBuffers();
+                this.crossRepresentationLinkLayers.delete(ownerId);
+                changed = true;
+            }
+        }
+
+        for (const [ownerId, links] of byOwner) {
+            const owner = this.representations.find(representation => representation.uniqueId === ownerId);
+            if (!owner) continue;
+            const selections = groupLinksForCoot(links);
+            // The owner's last build stands for its colours and bond options: when it is rebuilt,
+            // its links are too.
+            const signature = `${owner.buildCount}|${selections.join(" ")}`;
+            let entry = this.crossRepresentationLinkLayers.get(ownerId);
+            let rebuilt = false;
+
+            if (!entry || entry.signature !== signature) {
+                const objects = await this.withCootColourState(async () => {
+                    await owner.applyColourRules();
+                    const bondArgs = owner.getBondArgs(owner.style);
+                    const meshes = [];
+                    for (const cid of selections) {
+                        const mesh = await this.workerCommand.get_bonds_mesh_for_selection_instanced(
+                            this.molNo,
+                            cid,
+                            bondArgs,
+                            "instanced_mesh_bonds_only"
+                        );
+                        if (mesh?.instance_origins?.[0]?.some((origins: number[]) => origins.length > 0)) {
+                            meshes.push({ ...mesh, pick_info: {} });
+                        }
+                    }
+                    return meshes;
+                });
+                if (this.crossLinksDisposed) return;
+                if (!entry) {
+                    const layer = new MoleculeRepresentation("crossRepresentationLinks", null, this.commandCentre);
+                    layer.setParentMolecule(this);
+                    entry = { layer, signature };
+                    this.crossRepresentationLinkLayers.set(ownerId, entry);
+                }
+                entry.signature = signature;
+                entry.layer.deleteBuffers();
+                entry.layer.buildBuffers(objects);
+                entry.layer.visible = true;
+                changed = rebuilt = true;
+            }
+            // Like the representation it belongs to. Fresh buffers are opaque, whatever the layer
+            // was set to before.
+            if ((rebuilt && owner.nonCustomOpacity < 0.99) || entry.layer.nonCustomOpacity !== owner.nonCustomOpacity) {
+                entry.layer.setNonCustomOpacity(owner.nonCustomOpacity);
+            }
+            if (owner.viewDependentTransparency !== entry.layer.viewDependentTransparency) {
+                entry.layer.setViewDependentTransparency(owner.viewDependentTransparency);
+            }
+        }
+
+        if (changed) this.store.dispatch(setRequestDrawScene(true));
     }
 
     /**
@@ -1924,16 +2586,14 @@ export class MoorhenMolecule {
             if (molecule?.molNo === this.molNo && cid) {
                 this.NEFRestraintRepresentation.cid = cid;
                 await this.NEFRestraintRepresentation.redraw();
-
             }
         }
-
     }
     /**
      * Redraw the molecule representations
      */
     async redraw(): Promise<void> {
-        if (this.atomsDirty) {
+        if (this.gemmiStructureStale) {
             try {
                 await this.updateAtoms();
             } catch (err) {
@@ -1944,7 +2604,12 @@ export class MoorhenMolecule {
 
         for (const representation of this.representations) {
             if (representation.visible) {
-                await this.redrawRepresentation(representation.uniqueId);
+                // One representation Coot fails to draw (its command throws a CootCommandError) must not stop the others
+                try {
+                    await this.redrawRepresentation(representation.uniqueId);
+                } catch (err) {
+                    console.error(`Could not draw representation ${representation.style} (${representation.cid}) of ${this.name}`, err);
+                }
             } else {
                 representation.deleteBuffers();
             }
@@ -2065,22 +2730,11 @@ export class MoorhenMolecule {
      * @param {moorhen.AtomInfo[][]} movedResidues - Set of moved residues
      */
     async updateWithMovedAtoms(movedResidues: moorhen.AtomInfo[][]): Promise<void> {
-        await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "shim_new_positions_for_residue_atoms",
-                commandArgs: [this.molNo, movedResidues],
-                changesMolecules: [this.molNo],
-            },
-            true
-        );
+        await this.workerCommand.new_positions_for_residue_atoms(this.molNo, movedResidues);
         this.displayObjectsTransformation.origin = [0, 0, 0];
         this.displayObjectsTransformation.quat = null;
         this.displayObjectsTransformation.centre = [0, 0, 0];
-        this.setAtomsDirty(true);
         await this.redraw();
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
     }
 
     /**
@@ -2123,15 +2777,7 @@ export class MoorhenMolecule {
     async mergeMolecules(otherMolecules: moorhen.Molecule[], doHide: boolean = false, doRedraw: boolean = true): Promise<void> {
         try {
             const prevChainNames = this.getChainNames();
-            await this.commandCentre.cootCommand(
-                {
-                    command: "merge_molecules",
-                    commandArgs: [this.molNo, `${otherMolecules.map(molecule => molecule.molNo).join(":")}`],
-                    returnType: "merge_molecules_return",
-                    changesMolecules: [this.molNo],
-                },
-                true
-            );
+            await this.workerCommand.merge_molecules(this.molNo, `${otherMolecules.map(molecule => molecule.molNo).join(":")}`);
 
             await Promise.all(
                 otherMolecules.map(molecule => {
@@ -2153,8 +2799,6 @@ export class MoorhenMolecule {
             if (doRedraw) {
                 await this.redraw();
             }
-                    // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
         } catch (err) {
             console.log(err);
         }
@@ -2165,29 +2809,38 @@ export class MoorhenMolecule {
      * @param {string} resType - Three letter code for the ligand of interest
      * @param {number} [fromMolNo=-999999] - Indicate the molecule number to which the ligand dictionary was associated (use -999999 for "any")
      */
-    async addLigandOfType(resType: string, fromMolNo: number = -999999): Promise<moorhen.WorkerResponse> {
+    async addLigandOfType(resType: string, fromMolNo: number = -999999): Promise<void> {
         const originState = this.store.getState().sceneSettings.origin;
-        const getMonomer = () => {
-            return this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "get_monomer_and_position_at",
-                    commandArgs: [resType.toUpperCase(), fromMolNo, ...originState.map(coord => -coord)],
-                },
-                true
-            ) as Promise<moorhen.WorkerResponse<number>>;
+        /** The new monomer's molecule number, -1 if Coot has no dictionary for it, null if the command failed */
+        const getMonomer = async (): Promise<number | null> => {
+            try {
+                return await this.workerCommand.get_monomer_and_position_at(
+                    resType.toUpperCase(),
+                    fromMolNo,
+                    -originState[0],
+                    -originState[1],
+                    -originState[2]
+                );
+            } catch (err) {
+                if (!(err instanceof CootCommandError)) throw err;
+                return null;
+            }
         };
 
-        let result = await getMonomer();
+        let monomerMolNo = await getMonomer();
 
-        if (result.data.result.result === -1) {
+        if (monomerMolNo === -1) {
             await this.loadMissingMonomer(resType.toUpperCase(), fromMolNo);
-            result = await getMonomer();
+            monomerMolNo = await getMonomer();
         }
-        if (result.data.result.status === "Completed" && result.data.result.result !== -1) {
+        if (monomerMolNo !== null && monomerMolNo !== -1) {
+            if (["HOH", "WAT", "H2O"].includes(resType.toUpperCase())) {
+                // The dictionary monomer for water has its two hydrogens. Add hydrogens never
+                // puts hydrogens on waters, so a water placed by hand should be the oxygen alone.
+                await this.workerCommand.delete_hydrogen_atoms(monomerMolNo);
+            }
             const newMolecule = new MoorhenMolecule(this.moorhenInstance);
-            newMolecule.setAtomsDirty(true);
-            newMolecule.molNo = result.data.result.result;
+            newMolecule.molNo = monomerMolNo;
             newMolecule.name = resType.toUpperCase();
             newMolecule.defaultBondOptions = this.defaultBondOptions;
             newMolecule.defaultM2tParams = this.defaultM2tParams;
@@ -2224,7 +2877,9 @@ export class MoorhenMolecule {
         for (const [compId, block] of splitDictionary(fileContent)) {
             this.ligandDicts[compId] = block;
         }
-        this.moorhenInstance.triggerMoleculeChanged(this.uniqueId)
+        // Not a change of the atoms, which is told by itself (MoleculeRevisions.onChangeResolved): what is drawn
+        // of the molecule's ligands depends on its dictionaries too
+        this.moorhenInstance.triggerMoleculeChanged(this.uniqueId);
     }
 
     /**
@@ -2244,47 +2899,27 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Undo last action performed on this molecule
+     * Undo the last change made to this molecule's atoms, whatever made it, and redraw the molecule. Does nothing
+     * when there is none to undo. From the instance's history (`instance.structureHistory`), which also undoes
+     * the changes of all the molecules in the order they were made.
      */
     async undo(): Promise<void> {
-        await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "undo",
-                commandArgs: [this.molNo],
-                changesMolecules: [this.molNo],
-            },
-            true
-        );
-        this.setAtomsDirty(true);
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
-        return this.redraw();
+        if (await this.moorhenInstance.structureHistory.undo(this.uniqueId)) await this.redraw();
     }
 
     /**
-     * Redo last action performed on this molecule
+     * Redo the last change undone on this molecule, and redraw it. Does nothing when there is none to redo.
      */
     async redo(): Promise<void> {
-        await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "redo",
-                commandArgs: [this.molNo],
-                changesMolecules: [this.molNo],
-            },
-            true
-        );
-        this.setAtomsDirty(true);
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
-        return this.redraw();
+        if (await this.moorhenInstance.structureHistory.redo(this.uniqueId)) await this.redraw();
     }
 
     /**
      * Update the ligand dictionaries for this molecule instance
+     * @param askWorker - Also ask the worker which residue types have no dictionary (default). False when the
+     * worker does not have these atoms yet: it is asked once it does (sendGemmiStructureToWorker).
      */
-    async updateLigands(): Promise<void> {
+    async updateLigands(askWorker: boolean = true): Promise<void> {
         this.cachedLigandSVGs = null;
         const ligandList: LigandInfo[] = [];
         const ligandInfoVec = window.gemmiModule.get_ligand_info_for_structure(this.gemmiStructure);
@@ -2295,10 +2930,18 @@ export class MoorhenMolecule {
         }
         ligandInfoVec.delete();
 
+        const bondingVec = window.gemmiModule.get_ligand_bonding_for_structure(this.gemmiStructure);
+        const bonding: LigandBonding[] = [];
+        for (let i = 0; i < bondingVec.size(); i++) bonding.push({ ...bondingVec.get(i) });
+        bondingVec.delete();
+        const covalent = new Map(bonding.map(ligand => [ligand.cid, ligand.covalent]));
+        for (const ligand of ligandList) ligand.covalent = covalent.get(ligand.cid) ?? false;
+
         this.ligands = ligandList;
+        this.ligandBonding = bonding;
         this.checkIsLigand();
         this.refreshRecord();
-        void this.refreshMissingDictionaries();
+        if (askWorker) void this.refreshMissingDictionaries();
     }
 
     /** Set once deleted: a refresh still in flight must not write the record back */
@@ -2317,7 +2960,13 @@ export class MoorhenMolecule {
         const record: MoleculeRecord = {
             uniqueId: this.uniqueId,
             isLigandOnly: this.isLigandOnly(),
-            ligands: (this.ligands ?? []).map(({ resName, chainName, resNum, modelName, cid }) => ({ resName, chainName, resNum, modelName, cid })),
+            ligands: (this.ligands ?? []).map(({ resName, chainName, resNum, modelName, cid }) => ({
+                resName,
+                chainName,
+                resNum,
+                modelName,
+                cid,
+            })),
             missingDictionaries: missingDictionaries ?? previous?.missingDictionaries ?? [],
         };
         if (JSON.stringify(record) !== JSON.stringify(previous)) queueMoleculeRecord(this.store, this.uniqueId, record);
@@ -2333,7 +2982,7 @@ export class MoorhenMolecule {
         if (this.recordClosed || typeof this.molNo !== "number" || this.molNo < 0) return;
         let missing: string[] = [];
         try {
-            missing = (await this.moorhenInstance?.cootCommand?.get_residue_names_with_no_dictionary(this.molNo)) ?? [];
+            missing = (await this.moorhenInstance?.workerCommand?.get_residue_names_with_no_dictionary(this.molNo)) ?? [];
         } catch {
             // Not known: the record keeps what it had
             return;
@@ -2342,16 +2991,38 @@ export class MoorhenMolecule {
     }
 
     /**
+     * Whether the residue `cid` (/model/chain/seqid(NAME), or /model/chain/seqid) is a ligand covalently
+     * bound to the polymer (LigandBonding); false for a ligand that is not, undefined for a residue
+     * that is no ligand (polymer, water) or not there.
+     */
+    isCovalentlyBound(cid: string): boolean | undefined {
+        const key = cid.replace(/\/\*$/, "");
+        const found = (this.ligandBonding ?? []).find(ligand => ligand.cid === key || ligand.cid.replace(/\(.*\)$/, "") === key);
+        return found?.covalent;
+    }
+
+    /**
      * Get atom information for a given CID selection
      * @param {string} cid - The CID selection
+     * @param {boolean} omitExcludedCids - Leave out the hidden atoms (excludedSelections)
+     * @param {string[]} excludedCids - With omitExcludedCids, the selections to leave out in place of excludedSelections
+     *   (an adaptive draw's background leaves out its focus residues instead)
      * @returns {Promise<moorhen.AtomInfo[]>} JS objects containing atom information
      */
-    async gemmiAtomsForCid(cid: string, omitExcludedCids: boolean = false): Promise<moorhen.AtomInfo[]> {
-        if (this.atomsDirty || !this.gemmiStructure || this.gemmiStructure.isDeleted()) {
+    async gemmiAtomsForCid(cid: string, omitExcludedCids: boolean = false, excludedCids?: string[]): Promise<moorhen.AtomInfo[]> {
+        if (this.gemmiStructureStale || !this.gemmiStructure || this.gemmiStructure.isDeleted()) {
             await this.updateAtoms();
         }
 
-        if (this.cachedGemmiAtoms && (cid === "/*/*/*/*" || cid === "//")) {
+        // Every way of writing the whole molecule (WHOLE_MOLECULE_CIDS: a representation's default selection, and the
+        // one the representation builder makes) shares the whole-molecule cache - unless atoms are to be left out, when
+        // what is read is not the whole molecule and must neither come from the cache nor go into it. Without the
+        // cache, every redraw of a whole-molecule representation read every atom out of gemmi again: about 140 ms a
+        // redraw for a ribosome (1ibm), most of the time a slider drag took.
+        const excluded = omitExcludedCids ? (excludedCids ?? this.excludedSelections).filter(selection => selection) : [];
+        const wholeMolecule = (cid === "/*/*/*/*" || cid === "//" || WHOLE_MOLECULE_CIDS.has(cid)) && excluded.length === 0;
+
+        if (this.cachedGemmiAtoms && wholeMolecule) {
             return this.cachedGemmiAtoms;
         }
 
@@ -2359,16 +3030,24 @@ export class MoorhenMolecule {
         const atomInfoVec = window.gemmiModule.get_atom_info_for_selection(
             this.gemmiStructure,
             cid,
-            omitExcludedCids ? this.excludedSelections.join("||") : ""
+            excluded.join("||")
         );
         const atomInfoVecSize = atomInfoVec.size();
+        // Each atom comes over as an object, a few microseconds each: on a large structure, about a
+        // tenth of a second - so the browser gets a turn every 10 ms (timeSlicing.ts). The vector
+        // is a copy, independent of the structure, so it stays valid across the turns.
+        let slice = performance.now();
         for (let i = 0; i < atomInfoVecSize; i++) {
+            if ((i & 1023) === 1023 && performance.now() - slice > 10) {
+                await yieldToBrowser();
+                slice = performance.now();
+            }
             const atomInfo = atomInfoVec.get(i);
             result.push(atomInfo);
         }
         atomInfoVec.delete();
 
-        if (cid === "/*/*/*/*" || cid === "//") {
+        if (wholeMolecule) {
             this.cachedGemmiAtoms = result;
         }
 
@@ -2406,18 +3085,10 @@ export class MoorhenMolecule {
             return;
         }
 
-        const response = (await this.commandCentre.cootCommand(
-            {
-                message: "coot_command",
-                command: "get_colour_rules",
-                returnType: "colour_rules",
-                commandArgs: [this.molNo],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.PairType<string, string>[]>;
+        const rules = await this.workerCommand.get_colour_rules(this.molNo);
 
         this.defaultColourRules = [];
-        for (const rule of response.data.result.result) {
+        for (const rule of rules) {
             this.addColourRule("chain", rule.first, rule.second);
         }
     }
@@ -2429,29 +3100,9 @@ export class MoorhenMolecule {
      */
     async hideCid(cid: string, redraw: boolean = true): Promise<void> {
         if (cid.includes("||")) {
-            await Promise.all(
-                cid.split("||").map(i => {
-                    this.commandCentre.cootCommand(
-                        {
-                            message: "coot_command",
-                            command: "add_to_non_drawn_bonds",
-                            returnType: "status",
-                            commandArgs: [this.molNo, i],
-                        },
-                        false
-                    );
-                })
-            );
+            await Promise.all(cid.split("||").map(i => this.workerCommand.add_to_non_drawn_bonds(this.molNo, i)));
         } else {
-            await this.commandCentre.cootCommand(
-                {
-                    message: "coot_command",
-                    command: "add_to_non_drawn_bonds",
-                    returnType: "status",
-                    commandArgs: [this.molNo, cid],
-                },
-                false
-            );
+            await this.workerCommand.add_to_non_drawn_bonds(this.molNo, cid);
         }
 
         // We want a list with the CID ranges (e.g. //A/1-10)
@@ -2481,15 +3132,7 @@ export class MoorhenMolecule {
      * @param {boolean} [redraw=true] - Indicates if the molecule should be redrawn
      */
     async unhideAll(redraw: boolean = true) {
-        await this.commandCentre.cootCommand(
-            {
-                message: "coot_command",
-                command: "clear_non_drawn_bonds",
-                returnType: "status",
-                commandArgs: [this.molNo],
-            },
-            false
-        );
+        await this.workerCommand.clear_non_drawn_bonds(this.molNo);
         this.excludedSelections = [];
         this.excludedCids = [];
         if (redraw) {
@@ -2503,22 +3146,11 @@ export class MoorhenMolecule {
      * @param {number} mapNo - Map number that should be used
      */
     async rigidBodyFit(cidsString: string, mapNo: number, redraw: boolean = true): Promise<void> {
-        await this.commandCentre.cootCommand(
-            {
-                command: "rigid_body_fit",
-                returnType: "status",
-                commandArgs: [this.molNo, cidsString, mapNo],
-                changesMolecules: [this.molNo],
-            },
-            true
-        );
+        await this.workerCommand.rigid_body_fit(this.molNo, cidsString, mapNo);
 
-        this.setAtomsDirty(true);
         if (redraw) {
             await this.redraw();
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
     }
 
     /**
@@ -2527,30 +3159,16 @@ export class MoorhenMolecule {
      * @param {number} [maxRadius=4.2] The maximum radius for the restraints
      */
     async generateSelfRestraints(cid: string = "//", maxRadius: number = 4.2): Promise<void> {
-        await this.commandCentre.cootCommand(
-            {
-                command: "generate_local_self_restraints",
-                returnType: "status",
-                commandArgs: [this.molNo, maxRadius, cid],
-            },
-            false
-        );
+        await this.workerCommand.generate_local_self_restraints(this.molNo, maxRadius, cid);
         this.restraints.push({ maxRadius, cid });
     }
 
     /**
      * Clear all additional restraints
      */
-    clearExtraRestraints(): Promise<moorhen.WorkerResponse> {
+    clearExtraRestraints(): Promise<void> {
         this.restraints = [];
-        return this.commandCentre.cootCommand(
-            {
-                command: "clear_extra_restraints",
-                returnType: "status",
-                commandArgs: [this.molNo],
-            },
-            false
-        );
+        return this.workerCommand.clear_extra_restraints(this.molNo);
     }
 
     /**
@@ -2562,15 +3180,8 @@ export class MoorhenMolecule {
      * @returns {Promise<boolean>} True if the residue has missing atoms
      */
     async residueHasMissingAtoms(chainId: string, resNo: number, insCode: string = ""): Promise<boolean> {
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "residue_specs",
-                command: "residues_with_missing_atoms",
-                commandArgs: [this.molNo],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.ResidueSpecJS[]>;
-        return (response.data.result.result ?? []).some(
+        const residues = await this.workerCommand.residues_with_missing_atoms(this.molNo);
+        return (residues ?? []).some(
             residue => residue.chainId === chainId && residue.resNum === resNo && (residue.insCode ?? "") === (insCode ?? "")
         );
     }
@@ -2590,67 +3201,28 @@ export class MoorhenMolecule {
      */
     async autoFitRotamer(chainId: string, resNo: number, insCode: string, altConf: string, map: moorhen.Map): Promise<number> {
         if (!altConf) {
-            const result = (await this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "auto_fit_rotamer",
-                    commandArgs: [this.molNo, chainId, resNo, insCode, "", map.molNo],
-                    changesMolecules: [this.molNo],
-                },
-                true
-            )) as moorhen.WorkerResponse<number>;
-            this.setAtomsDirty(true);
-            return result.data.result.result;
+            return this.workerCommand.auto_fit_rotamer(this.molNo, chainId, resNo, insCode, "", map.molNo);
         }
 
         // The flanking residues give the fit its backrub neighbours
         const residue = `${resNo - 1}-${resNo + 1}`;
         const fragmentCid = restrictCidToAltConf(`//${chainId}/${residue}`, altConf);
-        const copyResult = (await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "copy_fragment_using_cid",
-                commandArgs: [this.molNo, fragmentCid],
-            },
-            false
-        )) as moorhen.WorkerResponse<number>;
-        const fragmentMolNo = copyResult.data.result.result;
+        const fragmentMolNo = await this.workerCommand.copy_fragment_using_cid(this.molNo, fragmentCid, { journal: false });
         if (fragmentMolNo === -1) {
             return 0;
         }
 
         try {
-            const fitResult = (await this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "auto_fit_rotamer",
-                    commandArgs: [fragmentMolNo, chainId, resNo, insCode, altConf, map.molNo],
-                },
-                false
-            )) as moorhen.WorkerResponse<number>;
-            if (fitResult.data.result.result !== 1) {
+            const fitStatus = await this.workerCommand.auto_fit_rotamer(fragmentMolNo, chainId, resNo, insCode, altConf, map.molNo, {
+                journal: false,
+            });
+            if (fitStatus !== 1) {
                 return 0;
             }
-            await this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "replace_fragment",
-                    commandArgs: [this.molNo, fragmentMolNo, fragmentCid],
-                    changesMolecules: [this.molNo],
-                },
-                true
-            );
-            this.setAtomsDirty(true);
+            await this.workerCommand.replace_fragment(this.molNo, fragmentMolNo, fragmentCid);
             return 1;
         } finally {
-            await this.commandCentre.cootCommand(
-                {
-                    returnType: "status",
-                    command: "close_molecule",
-                    commandArgs: [fragmentMolNo],
-                },
-                false
-            );
+            await this.workerCommand.close_molecule(fragmentMolNo, { journal: false });
         }
     }
 
@@ -2701,34 +3273,16 @@ export class MoorhenMolecule {
             const fragmentCid = residueCids.map(residueCid => restrictCidToAltConf(residueCid, altConf)).join("||");
             const fragment = await this.copyFragmentForRefinement([fragmentCid], refinementMap, false);
             if (fragment.molNo !== null) {
-                await this.commandCentre.cootCommand(
-                    {
-                        returnType: "status_instanced_mesh_pair",
-                        command: "refine",
-                        commandArgs: [fragment.molNo, ncyc],
-                    },
-                    false
-                );
+                await this.workerCommand.refine(fragment.molNo, ncyc);
                 await this.mergeFragmentFromRefinement(fragmentCid, fragment, true, false);
             }
         } else {
-            await this.commandCentre.cootCommand(
-                {
-                    command: "refine_residues_using_atom_cid",
-                    returnType: "status",
-                    commandArgs: [this.molNo, cid, mode, ncyc],
-                    changesMolecules: [this.molNo],
-                },
-                true
-            );
+            await this.workerCommand.refine_residues_using_atom_cid(this.molNo, cid, mode, ncyc);
         }
 
-        this.setAtomsDirty(true);
         if (redraw) {
             await this.redraw();
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "refine", cid)
     }
 
     /**
@@ -2740,22 +3294,11 @@ export class MoorhenMolecule {
      * @param {boolean} [redraw=true] - Indicates if the molecule should be redrawn
      */
     async refineResidueRange(chainId: string, start: number, stop: number, ncyc: number = 4000, redraw: boolean = true): Promise<void> {
-        await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "refine_residue_range",
-                commandArgs: [this.molNo, chainId, start, stop, ncyc],
-                changesMolecules: [this.molNo],
-            },
-            true
-        );
+        await this.workerCommand.refine_residue_range(this.molNo, chainId, start, stop, ncyc);
 
-        this.setAtomsDirty(true);
         if (redraw) {
             await this.redraw();
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "refine", `//${chainId}/${start}-${stop}`)
     }
 
     /**
@@ -2788,10 +3331,7 @@ export class MoorhenMolecule {
         const newMolecule = await this.copyFragmentForRefinement(cidList, activeMap, redraw, redrawFragmentFirst);
         await newMolecule.animateRefine(50, 30, 50);
         await this.mergeFragmentFromRefinement(cidList.join("||"), newMolecule, true, true);
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "refine", cidList.join("||"))
     }
-    
 
     /**
      * Refine a molecule with animation effect
@@ -2801,24 +3341,16 @@ export class MoorhenMolecule {
      */
     async animateRefine(n_cyc: number, n_iteration: number, final_n_cyc: number = 100) {
         for (let i = 0; i <= n_iteration; i++) {
-            const result = (await this.commandCentre.cootCommand(
-                {
-                    returnType: "status_instanced_mesh_pair",
-                    command: "refine",
-                    commandArgs: [this.molNo, i !== n_iteration ? n_cyc : final_n_cyc],
-                },
-                false
-            )) as moorhen.WorkerResponse<{ status: number; mesh: libcootApi.InstancedMeshJS[] }>;
+            const result = await this.workerCommand.refine(this.molNo, i !== n_iteration ? n_cyc : final_n_cyc);
 
-            if (result.data.result.result.status !== -2) {
+            if (result.status !== -2) {
                 return;
             }
 
             if (i !== n_iteration) {
-                await this.drawWithStyleFromMesh("CBs", [result.data.result.result.mesh]);
+                await this.drawWithStyleFromMesh("CBs", [result.mesh]);
             }
         }
-        this.setAtomsDirty(true);
         await this.fetchIfDirtyAndDraw("CBs");
     }
 
@@ -2829,25 +3361,13 @@ export class MoorhenMolecule {
      * @returns {object} - A pair where first is the return status and second is the atom count of the molecule after deletion
      */
     async deleteCid(cid: string, redraw: boolean = true): Promise<libcootApi.PairType<number, number>> {
-        const result = (await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "delete_using_cid",
-                commandArgs: [this.molNo, cid, "LITERAL"],
-                changesMolecules: [this.molNo],
-            },
-            true
-        )) as moorhen.WorkerResponse<libcootApi.PairType<number, number>>;
+        const result = await this.workerCommand.delete_using_cid(this.molNo, cid, "LITERAL");
 
-        this.setAtomsDirty(true);
         if (redraw) {
             await this.redraw();
         }
 
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "delete", cid)
-
-        return result.data.result.result;
+        return result;
     }
 
     /**
@@ -2858,30 +3378,14 @@ export class MoorhenMolecule {
      * @param {boolean} [redraw=true] - Indicates if the molecule should be redrawn
      */
     async SSMSuperpose(movChainId: string, refMolNo: number, refChainId: string, redraw: boolean = true): Promise<void> {
-        // This was previously fire-and-forget: a failure in coot was neither awaited
-        // nor inspected, so the caller carried on redrawing a molecule that had not
-        // moved and had no way to report the failure.
-        const response = await this.commandCentre.cootCommand(
-            {
-                command: "SSM_superpose",
-                returnType: "superpose_results",
-                commandArgs: [refMolNo, refChainId, this.molNo, movChainId],
-                changesMolecules: [this.molNo],
-            },
-            true
-        );
+        // Rejects with a CootCommandError if the superposition fails, so that the caller can
+        // report it rather than redraw a molecule that has not moved.
+        await this.workerCommand.SSM_superpose(refMolNo, refChainId, this.molNo, movChainId);
 
-        if (response?.data?.result?.status === "Exception") {
-            return Promise.reject(new Error(response.data.consoleMessage ?? "SSM superposition failed"));
-        }
-
-        this.setAtomsDirty(true);
         if (redraw) {
             await this.redraw();
             await this.centreOn("/*/*/*/*", true);
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "modify")
     }
 
     /**
@@ -2897,38 +3401,24 @@ export class MoorhenMolecule {
         matchType: number = 1,
         redraw: boolean = true
     ): Promise<void> {
-        await this.commandCentre.cootCommand(
-            {
-                command: "clear_lsq_matches",
-                commandArgs: [],
-                returnType: "status",
-            },
-            false
-        );
+        await this.workerCommand.clear_lsq_matches();
 
         await Promise.all(
             residueMatches.map(item => {
-                return this.commandCentre.cootCommand(
-                    {
-                        command: "add_lsq_superpose_match",
-                        commandArgs: [item.refChainId, ...item.refResidueRange, item.movChainId, ...item.movResidueRange, matchType],
-                        returnType: "status",
-                    },
-                    false
+                return this.workerCommand.add_lsq_superpose_match(
+                    item.refChainId,
+                    item.refResidueRange[0],
+                    item.refResidueRange[1],
+                    item.movChainId,
+                    item.movResidueRange[0],
+                    item.movResidueRange[1],
+                    matchType
                 );
             })
         );
 
-        await this.commandCentre.cootCommand(
-            {
-                command: "lsq_superpose",
-                commandArgs: [refMolNo, this.molNo],
-                returnType: "status",
-            },
-            false
-        );
+        await this.workerCommand.lsq_superpose(refMolNo, this.molNo);
 
-        this.setAtomsDirty(true);
         if (redraw) {
             await this.redraw();
             await this.centreOn("/*/*/*/*", true);
@@ -2957,36 +3447,47 @@ export class MoorhenMolecule {
     ): Promise<moorhen.Molecule[]> {
         const originState = this.store.getState().sceneSettings.origin;
         let newMolecules: moorhen.Molecule[] = [];
-        const command = fitRightHere ? "fit_ligand_right_here" : "fit_ligand";
-        const returnType = fitRightHere ? "int_array" : "fit_ligand_info_array";
-        const eigen_orientation_search_mode = 2
+        const eigen_orientation_search_mode = 2;
 
-        const commandArgs = fitRightHere
-            ? [this.molNo, mapMolNo, ligandMolNo, ...originState.map(coord => -coord), 1, useConformers, conformerCount, eigen_orientation_search_mode]
-            : [this.molNo, mapMolNo, ligandMolNo, 1, useConformers, conformerCount, eigen_orientation_search_mode];
+        let fits: { imol: number; info: libcootApi.fitLigandInfo | null }[] | null = null;
+        try {
+            if (fitRightHere) {
+                const imols = await this.workerCommand.fit_ligand_right_here(
+                    this.molNo,
+                    mapMolNo,
+                    ligandMolNo,
+                    -originState[0],
+                    -originState[1],
+                    -originState[2],
+                    1,
+                    useConformers,
+                    conformerCount,
+                    eigen_orientation_search_mode
+                );
+                fits = imols.map(imol => ({ imol, info: null }));
+            } else {
+                const infos = await this.workerCommand.fit_ligand(
+                    this.molNo,
+                    mapMolNo,
+                    ligandMolNo,
+                    1,
+                    useConformers,
+                    conformerCount,
+                    eigen_orientation_search_mode
+                );
+                // Coot lists the poses cluster by cluster, biggest blob of density first, and sorts by
+                // correlation only within a cluster: the best pose of the biggest blob need not be the
+                // best fit. Best correlation first across all of them, so that #1 is the best fit.
+                fits = [...infos].sort((a, b) => b.fitting_score - a.fitting_score).map(info => ({ imol: info.imol, info }));
+            }
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
+        }
 
-        const result = (await this.commandCentre.cootCommand(
-            {
-                returnType: returnType,
-                command: command,
-                commandArgs: commandArgs,
-                changesMolecules: [this.molNo],
-            },
-            true
-        )) as moorhen.WorkerResponse<number[] | libcootApi.fitLigandInfo[]>;
-
-        if (result.data.result.status === "Completed") {
+        if (fits !== null) {
             const ligandMolecule: moorhen.Molecule = this.store
                 .getState()
                 .molecules.moleculeList.find((molecule: moorhen.Molecule) => molecule.molNo === ligandMolNo);
-            // Coot lists the poses cluster by cluster, biggest blob of density first, and sorts by
-            // correlation only within a cluster: the best pose of the biggest blob need not be the
-            // best fit. Best correlation first across all of them, so that #1 is the best fit.
-            const fits = fitRightHere
-                ? (result.data.result.result as number[]).map(imol => ({ imol, info: null as libcootApi.fitLigandInfo | null }))
-                : [...(result.data.result.result as libcootApi.fitLigandInfo[])]
-                      .sort((a, b) => b.fitting_score - a.fitting_score)
-                      .map(info => ({ imol: info.imol, info }));
             newMolecules = await Promise.all(
                 fits.map(async ({ imol, info }, idx: number) => {
                     const newMolecule = new MoorhenMolecule(this.moorhenInstance);
@@ -3010,8 +3511,6 @@ export class MoorhenMolecule {
         } else {
             console.warn("Something went wrong when finding ligands...");
         }
-                // as these call are often chhained, we should do the trigger refine from the caller, not here
-        // this.moorhenInstance.triggerMoleculeChanged(this.uniqueId, "new")(this.uniqueId, "add")
         return newMolecules;
     }
 
@@ -3038,41 +3537,35 @@ export class MoorhenMolecule {
         const models = this.gemmiStructure.models;
 
         for (let modelIndex = 0; modelIndex < models.size(); modelIndex++) {
-
             const model = models.get(modelIndex);
             const chains = model.chains;
 
             for (let chainIndex = 0; chainIndex < chains.size(); chainIndex++) {
-
                 const chain = chains.get(chainIndex);
                 const residues = chain.residues;
 
                 for (let residueIndex = 0; residueIndex < residues.size(); residueIndex++) {
-
                     const residue = residues.get(residueIndex);
 
-                    const residueKey =
-                        `${chain.name}/${residue.seqid.str()}`;
+                    const residueKey = `${chain.name}/${residue.seqid.str()}`;
 
                     const atoms = residue.atoms;
 
                     for (let atomIndex = 0; atomIndex < atoms.size(); atomIndex++) {
-
                         const atom = atoms.get(atomIndex);
 
                         if (atom.name.trim() === "CA") {
-
                             if (!residueMap.has(residueKey)) {
                                 residueMap.set(residueKey, {
                                     cid: residueKey,
-                                    positions: []
+                                    positions: [],
                                 });
                             }
 
                             residueMap.get(residueKey).positions.push({
                                 x: atom.pos.x,
                                 y: atom.pos.y,
-                                z: atom.pos.z
+                                z: atom.pos.z,
                             });
                         }
 
@@ -3101,77 +3594,60 @@ export class MoorhenMolecule {
      */
     getRMSFs() {
         const result: { cid: string; RMSF: number }[] = [];
-        const residueMap = this.getResidueCAPositions()
+        const residueMap = this.getResidueCAPositions();
         const averagePositions = [];
         for (const [cid, residue] of residueMap.entries()) {
-
             const n = residue.positions.length;
 
-            const avgX =
-                residue.positions.reduce((s,p)=>s+p.x,0) / n;
+            const avgX = residue.positions.reduce((s, p) => s + p.x, 0) / n;
 
-            const avgY =
-                residue.positions.reduce((s,p)=>s+p.y,0) / n;
+            const avgY = residue.positions.reduce((s, p) => s + p.y, 0) / n;
 
-            const avgZ =
-                residue.positions.reduce((s,p)=>s+p.z,0) / n;
+            const avgZ = residue.positions.reduce((s, p) => s + p.z, 0) / n;
 
             averagePositions.push({
                 cid,
                 x: avgX,
                 y: avgY,
-                z: avgZ
+                z: avgZ,
             });
         }
         const rmsfValues = [];
         for (const [cid, residue] of residueMap.entries()) {
-
             const n = residue.positions.length;
 
-            const avgX =
-                residue.positions.reduce((s,p)=>s+p.x,0) / n;
+            const avgX = residue.positions.reduce((s, p) => s + p.x, 0) / n;
 
-            const avgY =
-                residue.positions.reduce((s,p)=>s+p.y,0) / n;
+            const avgY = residue.positions.reduce((s, p) => s + p.y, 0) / n;
 
-            const avgZ =
-                residue.positions.reduce((s,p)=>s+p.z,0) / n;
+            const avgZ = residue.positions.reduce((s, p) => s + p.z, 0) / n;
 
             let sumSq = 0;
 
             residue.positions.forEach(pos => {
-
                 const dx = pos.x - avgX;
                 const dy = pos.y - avgY;
                 const dz = pos.z - avgZ;
 
-                sumSq += dx*dx + dy*dy + dz*dz;
+                sumSq += dx * dx + dy * dy + dz * dz;
             });
 
             const RMSF = Math.sqrt(sumSq / n);
 
             rmsfValues.push({
                 cid,
-                RMSF
+                RMSF,
             });
         }
         return rmsfValues;
-        }
+    }
 
     /**
      * Get chain IDs that are related by NCS or molecular symmetry
      * @returns {string[][]} An array of arrays where chain IDs are grouped together
      */
     async getNcsRelatedChains(): Promise<string[][]> {
-        const result = (await this.commandCentre.cootCommand(
-            {
-                returnType: "string_array_array",
-                command: "get_ncs_related_chains",
-                commandArgs: [this.molNo],
-            },
-            false
-        )) as moorhen.WorkerResponse<string[][]>;
-        return result.data.result.result;
+        return this.workerCommand.get_ncs_related_chains(this.molNo);
     }
 
     /**
@@ -3179,16 +3655,8 @@ export class MoorhenMolecule {
      * @returns {Promise<number>} The number of atoms in the molecule
      */
     async getNumberOfAtoms(): Promise<number> {
-        const result = (await this.commandCentre.cootCommand(
-            {
-                returnType: "int",
-                command: "get_number_of_atoms",
-                commandArgs: [this.molNo],
-            },
-            false
-        )) as moorhen.WorkerResponse<number>;
-        this.atomCount = result.data.result.result;
-        return result.data.result.result;
+        this.atomCount = await this.workerCommand.get_number_of_atoms(this.molNo);
+        return this.atomCount;
     }
 
     /**
@@ -3198,15 +3666,7 @@ export class MoorhenMolecule {
      * @param {number} z - Coordinate Z
      */
     async moveMoleculeHere(x: number, y: number, z: number): Promise<void> {
-        (await this.commandCentre.cootCommand(
-            {
-                returnType: "int",
-                command: "move_molecule_to_new_centre",
-                commandArgs: [this.molNo, x, y, z],
-            },
-            false
-        )) as moorhen.WorkerResponse<number>;
-        this.setAtomsDirty(true);
+        await this.workerCommand.move_molecule_to_new_centre(this.molNo, x, y, z);
         await this.redraw();
     }
 
@@ -3273,16 +3733,7 @@ export class MoorhenMolecule {
      * @returns {object[]} An array of objects containing the secondary structure information for each residue
      */
     async getSecondaryStructInfo(modelNumber: number = 1): Promise<libcootApi.ResidueSpecJS[]> {
-        const secondaryStructInfoVec = (await this.commandCentre.cootCommand(
-            {
-                returnType: "residue_specs",
-                command: "GetSecondaryStructure",
-                commandArgs: [this.molNo, modelNumber],
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.ResidueSpecJS[]>;
-
-        return secondaryStructInfoVec.data.result.result;
+        return this.workerCommand.GetSecondaryStructure(this.molNo, modelNumber);
     }
 
     /**
@@ -3306,26 +3757,18 @@ export class MoorhenMolecule {
      * @returns {Promise<privateer.ResultsEntry[]>} A list of results from privateer validation
      */
     async getPrivateerValidation(useCache: boolean = false): Promise<privateer.ResultsEntry[]> {
-        if (useCache && this.cachedPrivateerValidation && !this.atomsDirty) {
+        if (useCache && this.cachedPrivateerValidation && !this.gemmiStructureStale) {
             return this.cachedPrivateerValidation;
         }
 
-        const input_cif_string = window.gemmiModule.get_mmcif_string_from_gemmi_struct(this.gemmiStructure)
-        const result = (await this.commandCentre.cootCommand(
-            {
-                command: "privateer_validate",
-                message: "privateer_validate",
-                commandArgs: [input_cif_string],
-                returnType: "privateer_results",
-            },
-            false
-        )) as moorhen.WorkerResponse<privateer.ResultsEntry[]>;
+        const input_cif_string = window.gemmiModule.get_mmcif_string_from_gemmi_struct(this.gemmiStructure);
+        const result = await this.workerCommand.privateer_validate(input_cif_string);
 
         if (useCache) {
-            this.cachedPrivateerValidation = result.data.result.result;
+            this.cachedPrivateerValidation = result;
         }
 
-        return result.data.result.result;
+        return result;
     }
 
     /**
@@ -3334,28 +3777,19 @@ export class MoorhenMolecule {
      * @returns {Promise<privateer.CremerPopleParameters[]>} A list of results from privateer validation
      */
     async getPrivateerCremerPopleParameters(useCache: boolean = false): Promise<privateer.CremerPopleParameters[]> {
-        if (useCache && this.cachedPrivateerCremerPopleParameters && !this.atomsDirty) {
+        if (useCache && this.cachedPrivateerCremerPopleParameters && !this.gemmiStructureStale) {
             return this.cachedPrivateerCremerPopleParameters;
         }
 
-        const input_cif_string = window.gemmiModule.get_mmcif_string_from_gemmi_struct(this.gemmiStructure)
-        const result = (await this.commandCentre.cootCommand(
-            {
-                command: "privateer_calculate_cremer_pople_parameters",
-                message: "privateer_calculate_cremer_pople_parameters",
-                commandArgs: [input_cif_string],
-                returnType: "privateer_cremer_pople_parameters",
-            },
-            false
-        )) as moorhen.WorkerResponse<privateer.CremerPopleParameters[]>;
+        const input_cif_string = window.gemmiModule.get_mmcif_string_from_gemmi_struct(this.gemmiStructure);
+        const result = await this.workerCommand.privateer_calculate_cremer_pople_parameters(input_cif_string);
 
         if (useCache) {
-            this.cachedPrivateerCremerPopleParameters = result.data.result.result;
+            this.cachedPrivateerCremerPopleParameters = result;
         }
 
-        return result.data.result.result;
+        return result;
     }
-
 
     /**
      * Get SVG descriptions for the ligand environment
@@ -3363,16 +3797,7 @@ export class MoorhenMolecule {
      */
     async getFLEVSVG(cid: string): Promise<string> {
         if (window.gemmiModule.has_hydrogen(this.gemmiStructure.first_model())) {
-            const flev_result = (await this.commandCentre.cootCommand(
-                {
-                    returnType: "string",
-                    command: "get_svg_for_2d_ligand_environment_view",
-                    commandArgs: [this.molNo, cid, true],
-                },
-                false
-            )) as moorhen.WorkerResponse<string>;
-            const ligandSVG = flev_result.data.result.result;
-            return ligandSVG;
+            return this.workerCommand.get_svg_for_2d_ligand_environment_view(this.molNo, cid, true);
         } else {
             const placeHolderSVG = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="-12.000000 -2.000000 22.000000 2.000000" width="100%" height="100%">
 <!-- Substitution Contour -->
@@ -3391,7 +3816,7 @@ export class MoorhenMolecule {
      * @returns {Promise<string[]>} A list of SVG descriptions for the ligands in this molecule instance
      */
     async getLigandSVG(resName: string, useCache: boolean = false): Promise<string> {
-        if (useCache && this.cachedLigandSVGs && !this.atomsDirty && resName in this.cachedLigandSVGs) {
+        if (useCache && this.cachedLigandSVGs && !this.gemmiStructureStale && resName in this.cachedLigandSVGs) {
             return this.cachedLigandSVGs[resName];
         }
 
@@ -3403,16 +3828,9 @@ export class MoorhenMolecule {
 
         const use_rdkit = true;
 
-        const result = (await this.commandCentre.cootCommand(
-            {
-                returnType: "string",
-                command: "get_svg_for_residue_type",
-                commandArgs: [this.molNo, resName, use_rdkit, coot_bg_type],
-            },
-            false
-        )) as moorhen.WorkerResponse<string>;
+        const svg = await this.workerCommand.get_svg_for_residue_type(this.molNo, resName, use_rdkit, coot_bg_type);
 
-        const ligandSVG = formatLigandSVG(result.data.result.result, false);
+        const ligandSVG = formatLigandSVG(svg, false);
 
         if (useCache && ligandSVG !== `No dictionary for ${resName}`) {
             this.cachedLigandSVGs = { ...this.cachedLigandSVGs, [resName]: ligandSVG };
@@ -3430,24 +3848,16 @@ export class MoorhenMolecule {
      * @returns {number} - Status code -1 on a conflict, 1 on good, 0 on did nothing
      */
     async changeChainId(oldId: string, newId: string, redraw: boolean = false, startResNo?: number, endResNo?: number): Promise<number> {
-        const status = (await this.commandCentre.cootCommand(
-            {
-                returnType: "pair_int_str",
-                command: "change_chain_id",
-                commandArgs: [
-                    this.molNo,
-                    oldId,
-                    newId,
-                    startResNo !== undefined && endResNo !== undefined,
-                    startResNo ? startResNo : 0,
-                    endResNo ? endResNo : 0,
-                ],
-            },
-            false
-        )) as moorhen.WorkerResponse<{ first: number; second: string }>;
+        const status = await this.workerCommand.change_chain_id(
+            this.molNo,
+            oldId,
+            newId,
+            startResNo !== undefined && endResNo !== undefined,
+            startResNo ? startResNo : 0,
+            endResNo ? endResNo : 0
+        );
 
-        if (status.data.result.result.first === 1) {
-            this.setAtomsDirty(true);
+        if (status.first === 1) {
             // If the chain is new, then we need to create a random colour rule for it...
             const selectedColour = getRandomMoleculeColour();
             this.addColourRule("chain", `//${newId}`, selectedColour);
@@ -3455,10 +3865,10 @@ export class MoorhenMolecule {
                 await this.redraw();
             }
         } else {
-            console.warn(status.data.result.result.second);
-            console.warn(`change_chain_id returned status ${status.data.result.result.first}`);
+            console.warn(status.second);
+            console.warn(`change_chain_id returned status ${status.first}`);
         }
-        return status.data.result.result.first;
+        return status.first;
     }
 
     /**
@@ -3470,16 +3880,8 @@ export class MoorhenMolecule {
         const coordString = await this.gemmiStructure.as_string();
         const newMolecule = new MoorhenMolecule(this.moorhenInstance);
         newMolecule.name = `${this.name}-assembly-${assemblyNumber}`;
-        const response = (await this.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "shim_generate_assembly",
-                commandArgs: [coordString, assemblyNumber, newMolecule.name],
-            },
-            true
-        )) as moorhen.WorkerResponse<libcootApi.PairType<number, moorhen.coorFormats>>;
-
-        newMolecule.molNo = response.data.result.result.first;
+        const assembly = await this.workerCommand.generate_assembly(coordString, assemblyNumber, newMolecule.name);
+        newMolecule.molNo = assembly.first;
 
         await this.transferMetaData(newMolecule);
         await newMolecule.fetchDefaultColourRules();
@@ -3494,36 +3896,31 @@ export class MoorhenMolecule {
      * @returns {moorhen.Molecule[]} - A list with the new molecules
      */
     async splitMultiModels(draw: boolean = false, transferDicts: boolean = true): Promise<moorhen.Molecule[]> {
-        const result = (await this.commandCentre.cootCommand(
-            {
-                returnType: "int_array",
-                command: "split_multi_model_molecule",
-                commandArgs: [this.molNo],
-            },
-            false
-        )) as moorhen.WorkerResponse<number[]>;
-
-        if (result.data.result.status === "Completed") {
-            if (draw) {
-                this.store.dispatch(hideMolecule(this));
-            }
-            return await Promise.all(
-                result.data.result.result.map(async (molNo, index) => {
-                    const newMolecule = new MoorhenMolecule(this.moorhenInstance);
-                    newMolecule.name = `${this.name}-${index + 1}`;
-                    newMolecule.molNo = molNo;
-                    await this.transferMetaData(newMolecule, transferDicts);
-                    newMolecule.setAtomsDirty(true);
-                    await newMolecule.fetchDefaultColourRules();
-                    if (draw) {
-                        await newMolecule.fetchIfDirtyAndDraw("CBs");
-                    }
-                    return newMolecule;
-                })
-            );
-        } else {
-            console.warn(result.data.consoleMessage);
+        let molNos: number[];
+        try {
+            molNos = await this.workerCommand.split_multi_model_molecule(this.molNo);
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
+            console.warn(err.consoleMessage ?? err.message);
+            return;
         }
+
+        if (draw) {
+            this.store.dispatch(hideMolecule(this));
+        }
+        return await Promise.all(
+            molNos.map(async (molNo, index) => {
+                const newMolecule = new MoorhenMolecule(this.moorhenInstance);
+                newMolecule.name = `${this.name}-${index + 1}`;
+                newMolecule.molNo = molNo;
+                await this.transferMetaData(newMolecule, transferDicts);
+                await newMolecule.fetchDefaultColourRules();
+                if (draw) {
+                    await newMolecule.fetchIfDirtyAndDraw("CBs");
+                }
+                return newMolecule;
+            })
+        );
     }
 
     /**
@@ -3545,24 +3942,24 @@ export class MoorhenMolecule {
         useTorsionRestraints: boolean,
         torsionWeight: number
     ) {
-        const commandArgs = [this.molNo, cid, ncyc, useRamaRestraints, ramaWeight, useTorsionRestraints, torsionWeight, true];
         for (let i = 0; i < nIterations; i++) {
-            const result = (await this.commandCentre.cootCommand(
-                {
-                    command: "minimize_energy",
-                    commandArgs: commandArgs,
-                    returnType: "status_instanced_mesh_pair",
-                },
-                false
-            )) as moorhen.WorkerResponse<{ status: number; mesh: libcootApi.InstancedMeshJS }>;
+            const result = await this.workerCommand.minimize_energy(
+                this.molNo,
+                cid,
+                ncyc,
+                useRamaRestraints,
+                ramaWeight,
+                useTorsionRestraints,
+                torsionWeight,
+                true
+            );
 
-            if (result.data.result.result.status !== -2) {
+            if (result.status !== -2) {
                 break;
             } else {
-                await this.drawWithStyleFromMesh("CBs", [result.data.result.result.mesh]);
+                await this.drawWithStyleFromMesh("CBs", [result.mesh]);
             }
         }
-        this.setAtomsDirty(true);
         await this.redraw();
     }
 
@@ -3580,55 +3977,38 @@ export class MoorhenMolecule {
 
         const dummy_name = this.gemmiDocument ? "dummy.cif" : "dummy.pdb";
 
-        const headerInfoGemmi = this.gemmiDocument
-            ? ((await this.commandCentre.cootCommand(
-                  {
-                      command: "get_coord_header_info",
-                      commandArgs: [docString, dummy_name],
-                      returnType: "header_info_gemmi_t",
-                  },
-                  true
-              )) as moorhen.WorkerResponse<libcootApi.headerInfoGemmiJS>)
-            : ((await this.commandCentre.cootCommand(
-                  {
-                      command: "get_coord_header_info",
-                      commandArgs: [coordString, dummy_name],
-                      returnType: "header_info_gemmi_t",
-                  },
-                  true
-              )) as moorhen.WorkerResponse<libcootApi.headerInfoGemmiJS>);
+        // Null if gemmi could not read the header: Coot's header info is used instead
+        let headerInfoGemmi: libcootApi.headerInfoGemmiJS | null = null;
+        try {
+            headerInfoGemmi = await this.workerCommand.get_coord_header_info(this.gemmiDocument ? docString : coordString, dummy_name);
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
+        }
 
         if (useCache && this.headerInfo !== null) {
             return this.headerInfo;
         }
 
-        const headerInfo = (await this.commandCentre.cootCommand(
-            {
-                command: "get_header_info",
-                commandArgs: [this.molNo],
-                returnType: "header_info_t",
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.headerInfoJS>;
+        const headerInfo = await this.workerCommand.get_header_info(this.molNo);
 
         if (useCache) {
-            this.headerInfo = headerInfo.data.result.result;
-            if (this.gemmiDocument && headerInfoGemmi.data.result.status === "Completed") {
-                this.headerInfo.title = headerInfoGemmi.data.result.result.title;
-                this.headerInfo.author_journal = headerInfoGemmi.data.result.result.author_journal;
-                this.headerInfo.compound_lines = headerInfoGemmi.data.result.result.compound.split("\n");
+            this.headerInfo = headerInfo;
+            if (this.gemmiDocument && headerInfoGemmi !== null) {
+                this.headerInfo.title = headerInfoGemmi.title;
+                this.headerInfo.author_journal = headerInfoGemmi.author_journal;
+                this.headerInfo.compound_lines = headerInfoGemmi.compound.split("\n");
             } else {
-                if (headerInfoGemmi.data.result.result.title.length > headerInfo.data.result.result.title.length) {
-                    this.headerInfo.title = headerInfoGemmi.data.result.result.title;
+                if ((headerInfoGemmi?.title.length ?? -1) > headerInfo.title.length) {
+                    this.headerInfo.title = headerInfoGemmi.title;
                 } else {
-                    this.headerInfo.title = headerInfo.data.result.result.title;
+                    this.headerInfo.title = headerInfo.title;
                 }
-                this.headerInfo.author_journal = headerInfo.data.result.result.author_journal;
-                this.headerInfo.compound_lines = headerInfo.data.result.result.compound_lines;
+                this.headerInfo.author_journal = headerInfo.author_journal;
+                this.headerInfo.compound_lines = headerInfo.compound_lines;
             }
         }
 
-        return headerInfo.data.result.result;
+        return headerInfo;
     }
 
     /**
@@ -3637,15 +4017,11 @@ export class MoorhenMolecule {
      * @param {moorhen.Map} activeMap - The map instance used in the refinement
      */
     async calculateQscore(activeMap: moorhen.Map, cid?: string) {
-        const result = (await this.commandCentre.cootCommand(
-            {
-                command: cid ? "get_q_score_for_cid" : "get_q_score",
-                commandArgs: cid ? [this.molNo, cid, activeMap.molNo] : [this.molNo, activeMap.molNo],
-                returnType: "validation_data",
-            },
-            false
-        )) as moorhen.WorkerResponse<libcootApi.ValidationInformationJS[]>;
-        return result.data.result.result;
+        if (cid) {
+            return this.workerCommand.get_q_score_for_cid(this.molNo, cid, activeMap.molNo);
+        }
+        // getQScore is typed CootValidationData, but returns Coot's validation_data as is
+        return (await this.workerCommand.getQScore(this.molNo, activeMap.molNo)) as unknown as libcootApi.ValidationInformationJS[];
     }
 
     get numberOfModels() {

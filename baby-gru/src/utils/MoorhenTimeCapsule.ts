@@ -1,46 +1,34 @@
 import { AnyAction, Dispatch, Store } from "@reduxjs/toolkit";
+import { Root } from "protobufjs";
 import { batch } from "react-redux";
-import { moorhensession } from "../protobuf/MoorhenSession";
-import { cameraFromSession, sessionFromCamera } from "./sessionCamera";
+import { MoorhenInstance } from "@/InstanceManager";
+import { USER_SCENE_FORMAT_VERSION, type UserSceneState } from "@/store/userSceneFormat";
+import { whileRestoringSession } from "../InstanceManager/StoreSync";
 import { slabFromCamera } from "../WebGLgComponents/slab";
-import { setActiveMap } from "../store/generalStatesSlice";
+import { moorhensession } from "../protobuf/MoorhenSession";
 import {
-    setAmbient,
-    setClipEnd,
-    setClipStart,
-    setDiffuse,
-    setFogClipOffset,
-    setFogEnd,
-    setFogStart,
-    setLightPosition,
-    setOrigin,
-    setQuat,
-    setSpecular,
-    setSpecularPower,
-    setZoom, setContourLevel,
-    setMapAlpha,
-    setMapColours,
-    setMapRadius,
-    setMapStyle,
-    setCameraSnap,
-    setMapSlice,
-    setMapViewDependentTransparency,
-    setMapSliceNodalLines,
-    setMapSliceContourSpacing,
-    setNegativeMapColours,
-    setPositiveMapColours, addMap, emptyMaps, enableUpdatingMaps,
-    setConnectedMoleculeMolNo,
-    setFoFcMapMolNo,
-    setReflectionMapMolNo,
-    setTwoFoFcMapMolNo, addCustomRepresentation, addMolecule, emptyMolecules, addFracPathOverlay,
+    MoorhenReduxStoreType,
+    addCustomRepresentation,
+    addFracPathOverlay,
     addImageOverlay,
     addLatexOverlay,
+    addMap,
+    addMolecule,
     addSvgPathOverlay,
     addTextOverlay,
-    emptyOverlays, setBackgroundColor,
+    emptyMaps,
+    emptyMolecules,
+    emptyOverlays,
+    enableUpdatingMaps,
+    setAmbient,
+    setBackgroundColor,
+    setCameraSnap,
+    setClipEnd,
+    setClipStart,
+    setConnectedMoleculeMolNo,
     setDepthBlurDepth,
-    setPerspectiveEyeDistance,
     setDepthBlurRadius,
+    setDiffuse,
     setDoEdgeDetect,
     setDoPerspectiveProjection,
     setDoSSAO,
@@ -49,43 +37,57 @@ import {
     setEdgeDetectDepthThreshold,
     setEdgeDetectNormalScale,
     setEdgeDetectNormalThreshold,
+    setFoFcMapMolNo,
+    setFogClipOffset,
+    setFogEnd,
+    setFogStart,
+    setLightPosition,
+    setOrigin,
+    setPerspectiveEyeDistance,
+    setQuat,
+    setReflectionMapMolNo,
+    setSpecular,
+    setSpecularPower,
     setSsaoBias,
     setSsaoRadius,
+    setTwoFoFcMapMolNo,
     setUseOffScreenBuffers,
-    MoorhenReduxStoreType,
+    setZoom,
 } from "../store";
+import { MoorhenAnnotation, addAnnotations, emptyAnnotations, newAnnotation } from "../store/annotationsSlice";
+import { type LoadedDictionary, emptyDictionaries } from "../store/dictionariesSlice";
+import { setActiveMap } from "../store/generalStatesSlice";
+import { showErrorReport } from "../store/globalUISlice";
+import type { MapStyle } from "../store/mapContourSettingsSlice";
+import { selectIsMapVisible, selectPrimaryMapRepresentation } from "../store/mapRepresentationsSlice";
 import { newMovie } from "../store/movieSlice";
-
-import { addShapeOverlay, shapesFromSession } from "../store/overlaysSlice";
+import { addShapeOverlay, setOverlayDrawOrder, shapesFromSession } from "../store/overlaysSlice";
 import type {
     Overlay2DCircle,
-    Overlay2DLine,
-    Overlay2DPolygon,
     Overlay2DFracPath,
     Overlay2DImageSrcFrac,
     Overlay2DLatexSrcFrac,
+    Overlay2DLine,
+    Overlay2DPolygon,
     Overlay2DSvgPath,
     Overlay2DTextFrac,
 } from "../store/overlaysSlice";
-import { MoorhenVector, addVector, emptyVectors, migrateVectorLatexLabel } from "../store/vectorsSlice";
-import { MoorhenAnnotation, addAnnotations, emptyAnnotations, newAnnotation } from "../store/annotationsSlice";
-import { type LoadedDictionary, emptyDictionaries } from "../store/dictionariesSlice";
-import { isReadForEveryMolecule, readDictionary } from "./dictionaries";
-import { whileRestoringSession } from "../InstanceManager/StoreSync";
 import { ThreeDObject, addObject, emptyObjects } from "../store/threeDObjectsSlice";
-import { withMigratedTags } from "./tags";
+import { MoorhenVector, addVector, emptyVectors, migrateVectorLatexLabel } from "../store/vectorsSlice";
 import { moorhen } from "../types/moorhen";
 import { ColourRule } from "./MoorhenColourRule";
 import { MoorhenMap } from "./MoorhenMap";
 import { MoorhenMolecule } from "./MoorhenMolecule";
 import { m2tParameters, residueEnvironmentOptions } from "./Representation/MoorhenMoleculeRepresentation";
+import { currentAlpha, currentRadius } from "./Representation/mapRepresentationData";
 import type { wormOptions } from "./Representation/wormRadii";
-import { guid } from "./utils";
+import { isReadForEveryMolecule, readDictionary } from "./dictionaries";
+import { errorReportOf, errorText } from "./errorReports";
+import { DEFAULT_SLICE_CONTOUR_SPACING } from "./mapSlice/mapSlice";
+import { cameraFromSession, sessionFromCamera } from "./sessionCamera";
 import { representationIdForRestore } from "./sessionRepresentation";
-import { MoorhenInstance } from "@/InstanceManager";
-import { USER_SCENE_FORMAT_VERSION, type UserSceneState } from "@/store/userSceneFormat";
-import { Root } from "protobufjs";
-import type { MapStyle } from "../store/mapContourSettingsSlice";
+import { withMigratedTags } from "./tags";
+import { guid } from "./utils";
 
 export interface backupKey {
     name?: string;
@@ -97,6 +99,41 @@ export interface backupKey {
     mapNames?: string[];
     mtzNames?: string[];
 }
+
+/** A molecule or map a saved session is without, or a map it is saved without the reflection data of, and why */
+export type SessionSaveFailure = {
+    /** "reflectionData": the map is saved, without its reflection data (no live map updates or R-factors) */
+    kind: "molecule" | "map" | "reflectionData";
+    uniqueId: string;
+    name: string;
+    error: unknown;
+};
+
+/** What a session is saved with of a map */
+type SavedMap = {
+    map: moorhen.Map;
+    /** Its grid (a CCP4 map file); null in a backup, which keeps it beside the session in the browser */
+    mapData: Uint8Array | null;
+    /** Its MTZ; null without one, and in a backup */
+    reflectionData: Uint8Array | null;
+    /** False when its reflection data could not be saved */
+    hasReflectionData: boolean;
+};
+
+/** The paragraph of an error report about a failure, in a session saved as `savedAs` */
+const saveFailureMessage = (failure: SessionSaveFailure, savedAs: string): string => {
+    switch (failure.kind) {
+        case "molecule":
+            return `An error occurred when saving ${failure.name}, the ${savedAs} will be missing this molecule.`;
+        case "map":
+            return `An error occurred when saving ${failure.name}, the ${savedAs} will be missing this map.`;
+        case "reflectionData":
+            return (
+                `An error occurred when saving the reflection data of ${failure.name}, the ${savedAs} will have this map ` +
+                `without it: no live map updates or R-factors once loaded.`
+            );
+    }
+};
 
 export type moleculeSessionData = {
     name: string;
@@ -120,6 +157,11 @@ export type moleculeSessionData = {
         /** A "Worm"'s own options; absent for a worm with the general ones, other styles and sessions written before them. */
         wormOptions?: Partial<wormOptions> | null;
         nonCustomOpacity: number;
+        /** Absent in sessions saved before it existed. */
+        surfaceChainsSeparate?: boolean;
+        /** Surfaces: leave out bonded / other ligands. Absent in older sessions: everything surfaced. */
+        surfaceExcludeBondedLigands?: boolean;
+        surfaceExcludeFreeLigands?: boolean;
         /**
          * Whether the surface thickens where it is seen edge-on. Absent in sessions written
          * before it existed, which read as off.
@@ -255,6 +297,8 @@ export type Overlay2DSessionData = {
     circle2D?: Overlay2DCircle[];
     polygon2D?: Overlay2DPolygon[];
     line2D?: Overlay2DLine[];
+    /** uniqueIds bottom first, with OVERLAY_SCENE_ID for the 3D scene. Older sessions have none. */
+    drawOrder?: string[];
 };
 
 export type Moorhen3DObjectSessionData = {
@@ -291,6 +335,10 @@ export class MoorhenTimeCapsule {
     onIsBusyChange: (arg0: boolean) => void;
     /** Provides the scenes to save in sessions (set by MoorhenInstance) */
     getSceneData: (() => string) | null = null;
+    /** Failures shown already, by kind and uid: automatic backups show each once, not every few edits */
+    private readonly failuresShown = new Set<string>();
+    /** Whether an automatic backup failed as a whole and the user was told, which is done once */
+    private backupFailureShown = false;
 
     /** Status returned by the session loaders for a session saved by a more recent version of Moorhen */
     static readonly NEWER_VERSION_STATUS = -2;
@@ -369,154 +417,219 @@ export class MoorhenTimeCapsule {
         }
     }
 
-    /**
-     * Update metadata files currently stored in the local storage. It might be required to call this function before
-     * using MoorhenTimeCapsule.fetchSession
-     * @returns {Promise<string[]>} Backup keys for the new metadata files that were created if any
-     */
-    async updateDataFiles(): Promise<(string | void)[]> {
-        const allKeyStrings = await this.storageInstance.keys();
-        const allKeys: backupKey[] = allKeyStrings.map((keyString: string) => JSON.parse(keyString));
-        const currentMtzFiles = allKeys.filter((key: backupKey) => key.type === "mtzData").map(key => key.name);
-        const currentMapData = allKeys.filter((key: backupKey) => key.type === "mapData").map(key => key.name);
-
-        const promises: Promise<string | void>[] = [];
-        this.mapsRef.current.map(async (map: moorhen.Map) => {
-            const fileName = map.associatedReflectionFileName;
-            if (fileName && !currentMtzFiles.includes(fileName)) {
-                const key = JSON.stringify({ type: "mtzData", name: fileName });
-                promises.push(
-                    map.fetchReflectionData().then(reflectionData => {
-                        this.createBackup(key, reflectionData.data.result.mtzData);
-                    })
-                );
-            }
-            if (map.uniqueId && !currentMapData.includes(map.uniqueId)) {
-                const key = JSON.stringify({
-                    type: "mapData",
-                    name: map.uniqueId,
-                });
-                promises.push(
-                    map.getMap().then(mapData => {
-                        this.createBackup(key, mapData.data.result.mapData);
-                    })
-                );
-            }
-        });
-
-        return Promise.all(promises);
+    /** The names map data is stored under in the browser, beside the backups that read it */
+    private async storedMapDataNames(): Promise<{ mapData: Set<string>; mtzData: Set<string> }> {
+        const keys: backupKey[] = (await this.storageInstance.keys()).map((keyString: string) => JSON.parse(keyString));
+        const named = (type: string) => new Set(keys.filter(key => key.type === type).map(key => key.name));
+        return { mapData: named("mapData"), mtzData: named("mtzData") };
     }
 
     /**
-     * Fetch a backup session
-     * @param {boolean} [includeAdditionalMapData=true] - True if map data should be fetched and included in the resulting session
+     * Store each map's grid, and its reflection data if it has some, in the browser beside the backups, which read
+     * them from there, unless they are stored already. A map whose data cannot be had fails alone.
+     */
+    private async storeMapData(): Promise<{ keys: (string | void)[]; failures: SessionSaveFailure[] }> {
+        const stored = await this.storedMapDataNames();
+        const keys: (string | void)[] = [];
+        const failures: SessionSaveFailure[] = [];
+        await Promise.all(
+            this.mapsRef.current.map(async (map: moorhen.Map) => {
+                if (!stored.mapData.has(map.uniqueId)) {
+                    try {
+                        const mapData = await map.getMap();
+                        keys.push(
+                            await this.createBackup(JSON.stringify({ type: "mapData", name: map.uniqueId }), mapData.data.result.mapData)
+                        );
+                    } catch (error) {
+                        failures.push({ kind: "map", uniqueId: map.uniqueId, name: map.name, error });
+                        return;
+                    }
+                }
+                const fileName = map.associatedReflectionFileName;
+                if (map.hasReflectionData && fileName && !stored.mtzData.has(fileName)) {
+                    try {
+                        const reflectionData = await map.fetchReflectionData();
+                        keys.push(
+                            await this.createBackup(JSON.stringify({ type: "mtzData", name: fileName }), reflectionData.data.result.mtzData)
+                        );
+                    } catch (error) {
+                        failures.push({ kind: "reflectionData", uniqueId: map.uniqueId, name: map.name, error });
+                    }
+                }
+            })
+        );
+        return { keys, failures };
+    }
+
+    /**
+     * Store the maps' data in the browser, where backups read it from. fetchSession(false) does it itself; a map whose
+     * data cannot be had is only said in the console here.
+     * @returns {Promise<string[]>} Backup keys for the new metadata files that were created if any
+     */
+    async updateDataFiles(): Promise<(string | void)[]> {
+        const { keys, failures } = await this.storeMapData();
+        failures.forEach(failure => console.warn(`The data of map ${failure.name} could not be stored in the browser`, failure.error));
+        return keys;
+    }
+
+    /**
+     * Fetch a backup session. A molecule or a map that cannot be saved is left out, a map whose reflection data cannot
+     * be saved is saved without it, and the user is shown which (an error report over Moorhen, ErrorReportOverlay).
+     * @param {boolean} [includeAdditionalMapData=true] - True if map data should be fetched and included in the resulting
+     * session. False for a backup: the maps' data is then stored beside it in the browser, which this does first.
      * @returns {Promise<backupSession>} A backup for the current session
      */
     async fetchSession(includeAdditionalMapData: boolean = true, embedData: boolean = true): Promise<backupSession> {
+        const wasBusy = this.busy;
         this.setBusy(true);
-        const keyStrings = await this.storageInstance.keys();
-        const mtzFileNames = keyStrings
-            .map((keyString: string) => JSON.parse(keyString))
-            .filter((key: backupKey) => key.type === "mtzData")
-            .map((key: backupKey) => key.name);
-        const mapNames = keyStrings
-            .map((keyString: string) => JSON.parse(keyString))
-            .filter((key: backupKey) => key.type === "mapData")
-            .map((key: backupKey) => key.name);
+        try {
+            const { session, failures } = await this.collectSession(includeAdditionalMapData, embedData);
+            this.showSaveFailures(failures, includeAdditionalMapData ? "session file" : "backup");
+            return session;
+        } finally {
+            this.setBusy(wasBusy);
+        }
+    }
+
+    /**
+     * Show the user what a saved session is without, over the whole of Moorhen (ErrorReportOverlay)
+     * @param onlyNew - Leave out what was shown already: for automatic backups, which would show it every few edits
+     */
+    private showSaveFailures(failures: SessionSaveFailure[], savedAs: "session file" | "backup", onlyNew: boolean = false) {
+        failures.forEach(failure => console.error(`${failure.name} could not be saved in the ${savedAs}`, failure.error));
+        const keyOf = (failure: SessionSaveFailure) => `${failure.kind}:${failure.uniqueId}`;
+        const shown = onlyNew ? failures.filter(failure => !this.failuresShown.has(keyOf(failure))) : failures;
+        failures.forEach(failure => this.failuresShown.add(keyOf(failure)));
+        if (shown.length === 0) return;
+        this.store.dispatch(
+            showErrorReport({
+                id: guid(),
+                title: `Error while saving the ${savedAs}`,
+                messages: shown.map(failure => saveFailureMessage(failure, savedAs)),
+                details: shown.map(failure => `${failure.name}: ${errorText(failure.error)}`),
+            })
+        );
+    }
+
+    /** The molecule's coordinates as a session holds them, or null with a failure when they cannot be written */
+    private async writeMoleculeForSession(molecule: moorhen.Molecule, failures: SessionSaveFailure[]) {
+        try {
+            // The file the one writer gives (metadata kept), not the worker's text of the atoms
+            const { text, format } = await molecule.writeStructureForSession();
+            return { molecule, text, format };
+        } catch (error) {
+            failures.push({ kind: "molecule", uniqueId: molecule.uniqueId, name: molecule.name, error });
+            return null;
+        }
+    }
+
+    /**
+     * What a session file holds of a map, read back from the browser where a backup stored it already, else from the
+     * worker. Null with a failure without its grid; without its reflection data (and a failure) when only that fails.
+     */
+    private async fetchMapForSession(
+        map: moorhen.Map,
+        stored: { mapData: Set<string>; mtzData: Set<string> },
+        failures: SessionSaveFailure[]
+    ): Promise<SavedMap | null> {
+        let mapData: Uint8Array;
+        try {
+            const kept = stored.mapData.has(map.uniqueId)
+                ? await this.retrieveBackup(JSON.stringify({ type: "mapData", name: map.uniqueId }))
+                : null;
+            mapData = new Uint8Array(kept ?? (await map.getMap()).data.result.mapData);
+        } catch (error) {
+            failures.push({ kind: "map", uniqueId: map.uniqueId, name: map.name, error });
+            return null;
+        }
+        let reflectionData: Uint8Array | null = null;
+        if (map.hasReflectionData) {
+            const fileName = map.associatedReflectionFileName;
+            try {
+                const kept = stored.mtzData.has(fileName)
+                    ? await this.retrieveBackup(JSON.stringify({ type: "mtzData", name: fileName }))
+                    : null;
+                reflectionData = (kept ?? (await map.fetchReflectionData()).data.result.mtzData) as Uint8Array;
+            } catch (error) {
+                failures.push({ kind: "reflectionData", uniqueId: map.uniqueId, name: map.name, error });
+            }
+        }
+        return { map, mapData, reflectionData, hasReflectionData: reflectionData !== null };
+    }
+
+    /**
+     * What a backup holds of a map: its data is read from the browser, so without its grid stored there it is left
+     * out, and without its reflection data stored there it is saved without. A failure for each, unless storing it
+     * failed already (`failures`). With backups off nothing is stored, and the map is kept as it is.
+     */
+    private backupMapForSession(
+        map: moorhen.Map,
+        stored: { mapData: Set<string>; mtzData: Set<string> },
+        failures: SessionSaveFailure[]
+    ): SavedMap | null {
+        const saved: SavedMap = { map, mapData: null, reflectionData: null, hasReflectionData: map.hasReflectionData };
+        if (this.disableBackups) return saved;
+        // Not stored, and no error said why: createBackup says it in the console (the browser's storage is full...)
+        const notStored = (kind: SessionSaveFailure["kind"]) => {
+            if (!failures.some(failure => failure.kind === kind && failure.uniqueId === map.uniqueId)) {
+                failures.push({ kind, uniqueId: map.uniqueId, name: map.name, error: new Error("It could not be stored in the browser") });
+            }
+        };
+        if (!stored.mapData.has(map.uniqueId)) {
+            notStored("map");
+            return null;
+        }
+        if (map.hasReflectionData && !stored.mtzData.has(map.associatedReflectionFileName)) {
+            notStored("reflectionData");
+            saved.hasReflectionData = false;
+        }
+        return saved;
+    }
+
+    /** The session fetchSession gives, and what it is without */
+    private async collectSession(
+        includeAdditionalMapData: boolean,
+        embedData: boolean
+    ): Promise<{ session: backupSession; failures: SessionSaveFailure[] }> {
+        const failures: SessionSaveFailure[] = [];
+        // A backup keeps the maps' data beside it in the browser: stored first (nothing is stored with backups off)
+        if (!includeAdditionalMapData && !this.disableBackups) {
+            failures.push(...(await this.storeMapData()).failures);
+        }
+        const stored = await this.storedMapDataNames();
         const state = this.store.getState();
 
-        const promises = await Promise.all([
-            ...this.moleculesRef.current.map(molecule => {
-                return molecule.getAtoms().then(result => {
-                    return {
-                        data: {
-                            message: "get_atoms",
-                            result: { result: result },
-                        },
-                    };
-                });
-            }),
-            ...this.mapsRef.current.map(map => {
-                if (!includeAdditionalMapData) {
-                    return Promise.resolve("map_data");
-                } else if (mapNames.includes(map.uniqueId)) {
-                    return this.retrieveBackup(
-                        JSON.stringify({
-                            type: "mapData",
-                            name: map.uniqueId,
-                        })
-                    ).then(result => {
-                        return {
-                            data: {
-                                message: "get_map",
-                                result: { mapData: result },
-                            },
-                        };
-                    });
-                } else {
-                    return map.getMap();
-                }
-            }),
-            ...this.mapsRef.current.map(map => {
-                if (!map.hasReflectionData || !includeAdditionalMapData) {
-                    return Promise.resolve("reflection_data");
-                } else if (mtzFileNames.includes(map.associatedReflectionFileName)) {
-                    return this.retrieveBackup(
-                        JSON.stringify({
-                            type: "mtzData",
-                            name: map.associatedReflectionFileName,
-                        })
-                    ).then(result => {
-                        return {
-                            data: {
-                                message: "get_mtz_data",
-                                result: { mtzData: result },
-                            },
-                        };
-                    });
-                } else {
-                    return map.fetchReflectionData();
-                }
-            }),
+        const [writtenMolecules, savedMapsOrNull] = await Promise.all([
+            Promise.all(this.moleculesRef.current.map(molecule => this.writeMoleculeForSession(molecule, failures))),
+            Promise.all(
+                this.mapsRef.current.map(map =>
+                    includeAdditionalMapData
+                        ? this.fetchMapForSession(map, stored, failures)
+                        : this.backupMapForSession(map, stored, failures)
+                )
+            ),
         ]);
+        const writtenMoleculeList = writtenMolecules.filter(written => written !== null);
+        const savedMaps = savedMapsOrNull.filter(saved => saved !== null);
+        // In the order of the molecules and maps, whichever finished first
+        const order = [...this.moleculesRef.current, ...this.mapsRef.current].map(item => item.uniqueId);
+        failures.sort((a, b) => order.indexOf(a.uniqueId) - order.indexOf(b.uniqueId));
 
-        const moleculeDataPromises: string[] = [];
-        const mapDataPromises: Uint8Array[] = [];
-        const reflectionDataPromises: Uint8Array[] = [];
-        promises.forEach((promise: string | moorhen.WorkerResponse) => {
-            if (typeof promise === "string" && promise === "reflection_data") {
-                reflectionDataPromises.push(null);
-            } else if (promise === "map_data") {
-                mapDataPromises.push(null);
-            } else if (typeof promise === "object" && promise.data.message === "get_mtz_data") {
-                if (embedData) {
-                    reflectionDataPromises.push(promise.data.result.mtzData);
-                } else {
-                    reflectionDataPromises.push(new TextEncoder().encode("NODATA"));
-                }
-            } else if (typeof promise === "object" && promise.data.message === "get_atoms") {
-                if (embedData) {
-                    moleculeDataPromises.push(promise.data.result.result);
-                } else {
-                    moleculeDataPromises.push("NODATA");
-                }
-            } else if (typeof promise === "object" && promise.data.message === "get_map") {
-                if (embedData) {
-                    mapDataPromises.push(new Uint8Array(promise.data.result.mapData));
-                } else {
-                    mapDataPromises.push(new TextEncoder().encode("NODATA"));
-                }
-            } else {
-                console.log(`Unrecognised promise type when fetching session... ${promise}`);
-            }
-        });
+        // Updating maps are restored from the maps a molecule is connected to (restoreSessionData), which is not
+        // possible without one of them, or without the first's reflection data
+        const savedMapMolNos = new Set(savedMaps.map(saved => saved.map.molNo));
+        const withReflectionData = new Set(savedMaps.filter(saved => saved.hasReflectionData).map(saved => saved.map.molNo));
+        const connectableMaps = (molNos: number[]) =>
+            molNos?.length > 0 && !(molNos.every(molNo => savedMapMolNos.has(molNo)) && withReflectionData.has(molNos[0])) ? [] : molNos;
+        const noData = () => new TextEncoder().encode("NODATA");
 
-        const moleculeData: moleculeSessionData[] = this.moleculesRef.current.map((molecule, index) => {
+        const moleculeData: moleculeSessionData[] = writtenMoleculeList.map(({ molecule, text, format }) => {
             return {
                 name: molecule.name,
                 molNo: molecule.molNo,
-                coordFormat: molecule.coordsFormat,
-                coordString: moleculeDataPromises[index],
+                // Of the text saved (mmCIF, as the writer gives it), not of the file the molecule was read from
+                coordFormat: format,
+                coordString: embedData ? text : "NODATA",
                 uniqueId: molecule.uniqueId,
                 // The shown ones: the session's scenes keep every representation, hidden ones included,
                 // and loading shows the selected scene (UserSceneManager.importState)
@@ -533,6 +646,9 @@ export class MoorhenTimeCapsule {
                             m2tParams: item.useDefaultM2tParams ? null : item.m2tParams,
                             wormOptions: item.style === "Worm" && !item.useDefaultWormOptions ? item.wormOptions : null,
                             nonCustomOpacity: item.nonCustomOpacity,
+                            surfaceChainsSeparate: item.surfaceChainsSeparate,
+                            surfaceExcludeBondedLigands: item.surfaceExcludeBondedLigands,
+                            surfaceExcludeFreeLigands: item.surfaceExcludeFreeLigands,
                             viewDependentTransparency: item.viewDependentTransparency,
                             resEnvOptions: item.useDefaultResidueEnvironmentOptions ? null : item.residueEnvironmentOptions,
                             neighboursCid: item.neighboursCid,
@@ -548,7 +664,7 @@ export class MoorhenTimeCapsule {
                 defaultBondOptions: molecule.defaultBondOptions,
                 defaultM2tParams: molecule.defaultM2tParams,
                 defaultResEnvOptions: molecule.defaultResidueEnvironmentOptions,
-                connectedToMaps: molecule.connectedToMaps,
+                connectedToMaps: connectableMaps(molecule.connectedToMaps),
                 ligandDicts: molecule.ligandDicts,
                 symmetryOn: molecule.symmetryOn,
                 biomolOn: molecule.biomolOn,
@@ -557,39 +673,46 @@ export class MoorhenTimeCapsule {
             };
         });
 
-        const mapData: mapDataSession[] = this.mapsRef.current.map((map, index) => {
+        const mapData: mapDataSession[] = savedMaps.map(saved => {
+            const { map } = saved;
+            // The map's display record (map-display.md), in the format sessions have always had: one radius (the draw
+            // mode's in use), one alpha (the style's in use), colours 0-255 and only where set. The whole record is
+            // saved in Phase 5.
+            const record = selectPrimaryMapRepresentation(state, map.uniqueId);
+            const to255 = (colour: { r: number; g: number; b: number } | null) =>
+                colour ? { r: Math.round(colour.r * 255), g: Math.round(colour.g * 255), b: Math.round(colour.b * 255) } : undefined;
             return {
                 name: map.name,
                 molNo: map.molNo,
                 uniqueId: map.uniqueId,
-                mapData: mapDataPromises[index],
-                reflectionData: reflectionDataPromises[index],
-                showOnLoad: state.mapContourSettings.visibleMaps.includes(map.molNo),
-                contourLevel: state.mapContourSettings.contourLevels.find(item => item.molNo === map.molNo)?.contourLevel,
-                radius: state.mapContourSettings.mapRadii.find(item => item.molNo === map.molNo)?.radius,
+                mapData: includeAdditionalMapData ? (embedData ? saved.mapData : noData()) : null,
+                reflectionData: includeAdditionalMapData && saved.hasReflectionData ? (embedData ? saved.reflectionData : noData()) : null,
+                // The map is shown when any of its representations is
+                showOnLoad: selectIsMapVisible(state, map.uniqueId),
+                contourLevel: record?.contourLevel,
+                radius: record ? currentRadius(record) : undefined,
                 rgba: {
-                    a: state.mapContourSettings.mapAlpha.find(item => item.molNo === map.molNo)?.alpha,
-                    mapColour: state.mapContourSettings.mapColours.find(item => item.molNo === map.molNo)?.rgb,
-                    positiveDiffColour: state.mapContourSettings.positiveMapColours.find(item => item.molNo === map.molNo)?.rgb,
-                    negativeDiffColour: state.mapContourSettings.negativeMapColours.find(item => item.molNo === map.molNo)?.rgb,
+                    a: record ? currentAlpha(record) : undefined,
+                    mapColour: to255(record?.colour ?? null),
+                    positiveDiffColour: to255(record?.positiveColour ?? null),
+                    negativeDiffColour: to255(record?.negativeColour ?? null),
                 },
-                style: state.mapContourSettings.mapStyles.find(item => item.molNo === map.molNo)?.style,
+                style: record?.style,
                 isDifference: map.isDifference,
                 isCube: map.isCube,
-                viewDependentTransparency:
-                    state.mapContourSettings.mapViewDependentTransparency.includes(map.molNo),
-                slice: (() => {
-                    const slice = state.mapContourSettings.mapSlices.find(item => item.molNo === map.molNo);
-                    return slice ? {
-                        origin: [...slice.origin],
-                        orientation: [...slice.orientation],
-                        nodalLines: state.mapContourSettings.mapSliceNodalLines.includes(map.molNo),
-                        contourSpacing: state.mapContourSettings.mapSliceContourSpacings.find(item => item.molNo === map.molNo)?.spacing,
-                    } : null;
-                })(),
+                // Thickens where seen edge-on (main's #794): the first record's
+                viewDependentTransparency: record?.viewDependentTransparency ?? false,
+                slice: record?.slice
+                    ? {
+                          origin: [...record.slice.origin],
+                          orientation: [...record.slice.orientation],
+                          nodalLines: record.slice.nodalLines,
+                          contourSpacing: record.slice.contourSpacing,
+                      }
+                    : null,
                 selectedColumns: map.selectedColumns,
-                hasReflectionData: map.hasReflectionData,
-                associatedReflectionFileName: map.associatedReflectionFileName,
+                hasReflectionData: saved.hasReflectionData,
+                associatedReflectionFileName: saved.hasReflectionData ? map.associatedReflectionFileName : null,
             };
         });
 
@@ -679,6 +802,7 @@ export class MoorhenTimeCapsule {
             circle2D: this.store.getState().overlays.shapeOverlayList.filter((s): s is Overlay2DCircle => s.type === "Circle"),
             polygon2D: this.store.getState().overlays.shapeOverlayList.filter((s): s is Overlay2DPolygon => s.type === "Polygon"),
             line2D: this.store.getState().overlays.shapeOverlayList.filter((s): s is Overlay2DLine => s.type === "Line"),
+            drawOrder: this.store.getState().overlays.drawOrder,
         };
 
         const session: backupSession = {
@@ -686,7 +810,11 @@ export class MoorhenTimeCapsule {
             moleculeData: moleculeData,
             mapData: mapData,
             viewData: viewData,
-            activeMapIndex: this.mapsRef.current.findIndex(map => map.molNo === this.activeMapRef.current?.molNo),
+            // The store's active map: the ref this was read from is one MoorhenInstance makes and nothing writes to,
+            // so every session was saved without its active map
+            activeMapIndex: savedMaps.findIndex(
+                saved => saved.map.molNo === (state.generalStates.activeMap ?? this.activeMapRef.current)?.molNo
+            ),
             version: this.version,
             dataIsEmbedded: embedData,
             overlay2dData: overlay2dData,
@@ -698,7 +826,7 @@ export class MoorhenTimeCapsule {
         const sceneData = this.getSceneData?.();
         if (sceneData) session.sceneData = sceneData;
 
-        return session;
+        return { session, failures };
     }
 
     /**
@@ -708,29 +836,43 @@ export class MoorhenTimeCapsule {
      */
     async addModification(): Promise<string> {
         this.modificationCount += 1;
-        if (this.modificationCount >= this.modificationCountBackupThreshold && !this.disableBackups) {
-            this.setBusy(true);
-            this.modificationCount = 0;
-
-            await this.updateDataFiles();
-            const session: backupSession = await this.fetchSession(false);
-            const sessionString: string = JSON.stringify(session);
-
+        if (this.modificationCount < this.modificationCountBackupThreshold || this.disableBackups) return;
+        this.setBusy(true);
+        this.modificationCount = 0;
+        try {
+            const { session, failures } = await this.collectSession(false, true);
+            this.showSaveFailures(failures, "backup", true);
             const key: backupKey = {
                 dateTime: `${Date.now()}`,
                 type: "automatic",
                 serNo: guid(),
-                molNames: this.moleculesRef.current.map(mol => mol.name),
-                mapNames: this.mapsRef.current.map(map => map.uniqueId),
-                mtzNames: this.mapsRef.current.filter(map => map.hasReflectionData).map(map => map.associatedReflectionFileName),
+                molNames: session.moleculeData.map(mol => mol.name),
+                mapNames: session.mapData.map(map => map.uniqueId),
+                mtzNames: session.mapData.filter(map => map.hasReflectionData).map(map => map.associatedReflectionFileName),
             };
-
             const keyString: string = JSON.stringify({
                 ...key,
                 label: MoorhenTimeCapsule.getBackupLabel(key),
             });
-
-            return this.createBackup(keyString, sessionString);
+            return await this.createBackup(keyString, JSON.stringify(session));
+        } catch (error) {
+            // Not a failure of the edit that asked for the backup: history.addEntry awaits this once the worker has
+            // made the edit, and what follows it (the molecule redrawn...) would not run
+            console.error("The automatic backup failed", error);
+            if (!this.backupFailureShown) {
+                this.backupFailureShown = true;
+                this.store.dispatch(
+                    showErrorReport(
+                        errorReportOf(
+                            "Error while saving the backup",
+                            "An error occurred when making an automatic backup, recent changes may not be backed up in the browser.",
+                            error
+                        )
+                    )
+                );
+            }
+        } finally {
+            this.setBusy(false);
         }
     }
 
@@ -784,7 +926,6 @@ export class MoorhenTimeCapsule {
         if (!this.disableBackups) {
             try {
                 await this.storageInstance.setItem(key, value);
-                console.log(`Created backup with value: ${value}`);
                 await this.cleanupIfFull();
                 this.setBusy(false);
                 return key;
@@ -905,10 +1046,8 @@ export class MoorhenTimeCapsule {
     static async loadSessionData(
         sessionData: backupSession,
         moorhenInstance: MoorhenInstance,
-        fetchExternalUrl?: (uniqueId: string) => Promise<string>,
-
+        fetchExternalUrl?: (uniqueId: string) => Promise<string>
     ): Promise<number> {
-
         const timeCapsuleRef = moorhenInstance.getTimeCapsuleRef();
         const store = moorhenInstance.store;
 
@@ -975,7 +1114,6 @@ export class MoorhenTimeCapsule {
         const timeCapsuleRef = moorhenInstance.getTimeCapsuleRef();
         const molecules = moorhenInstance.getMoleculeList();
         const maps = moorhenInstance.getMapList();
-        const commandCentre = moorhenInstance.getCommandCentreRef();
         const store = moorhenInstance.store;
         const dispatch = moorhenInstance.dispatch;
         const monomerLibraryPath = moorhenInstance.paths.monomerLibraryPath;
@@ -1019,12 +1157,17 @@ export class MoorhenTimeCapsule {
                 newMolecule.metadata = { ...(storedMoleculeData.metadata ?? {}) };
                 if (sessionData.dataIsEmbedded || sessionData.dataIsEmbedded === undefined) {
                     newMolecule.uniqueId = storedMoleculeData.uniqueId;
-                    return newMolecule.loadToCootFromString(storedMoleculeData.coordString, storedMoleculeData.name);
+                    // The session's own list of dictionaries is what is restored (above and below, each for the
+                    // molecules it was read for): a dictionary block the molecule's file carries is not read
+                    return newMolecule.loadToCootFromString(storedMoleculeData.coordString, storedMoleculeData.name, {
+                        readDictionaries: false,
+                    });
                 } else {
                     if (fetchExternalUrl) {
                         newMolecule.uniqueId = storedMoleculeData.uniqueId;
                         const doppioUrl = await fetchExternalUrl(storedMoleculeData.uniqueId);
-                        return newMolecule.loadToCootFromURL(doppioUrl, storedMoleculeData.name);
+                        // As for a session that holds its files: the session's list of dictionaries is what is restored
+                        return newMolecule.loadToCootFromURL(doppioUrl, storedMoleculeData.name, undefined, { readDictionaries: false });
                     }
                     console.warn("No function provided for fetchExternalUrl");
                 }
@@ -1035,13 +1178,26 @@ export class MoorhenTimeCapsule {
             sessionData.mapData?.map(async storedMapData => {
                 if (sessionData.includesAdditionalMapData) {
                     if (sessionData.dataIsEmbedded || sessionData.dataIsEmbedded === undefined) {
-                        return MoorhenMap.loadToCootFromMapData(storedMapData.mapData, storedMapData.name, storedMapData.isDifference, moorhenInstance);
+                        return MoorhenMap.loadToCootFromMapData(
+                            storedMapData.mapData,
+                            storedMapData.name,
+                            storedMapData.isDifference,
+                            moorhenInstance,
+                            storedMapData.uniqueId
+                        );
                     } else {
                         if (fetchExternalUrl) {
-
                             const doppioUrl = await fetchExternalUrl(storedMapData.uniqueId);
-                            const newMap = MoorhenMap.loadToCootFromMapURL(doppioUrl, storedMapData.name, moorhenInstance, storedMapData.isDifference, false, undefined, storedMapData.uniqueId);
-                            return newMap
+                            const newMap = MoorhenMap.loadToCootFromMapURL(
+                                doppioUrl,
+                                storedMapData.name,
+                                moorhenInstance,
+                                storedMapData.isDifference,
+                                false,
+                                undefined,
+                                storedMapData.uniqueId
+                            );
+                            return newMap;
                         }
                         console.warn("No function provided for fetchExternalUrl");
                     }
@@ -1066,7 +1222,15 @@ export class MoorhenTimeCapsule {
                     } else {
                         if (fetchExternalUrl) {
                             const doppioUrl = await fetchExternalUrl(storedMapData.uniqueId);
-                            return MoorhenMap.loadToCootFromMapURL(doppioUrl, storedMapData.name, moorhenInstance, storedMapData.isDifference, false, undefined, storedMapData.uniqueId);
+                            return MoorhenMap.loadToCootFromMapURL(
+                                doppioUrl,
+                                storedMapData.name,
+                                moorhenInstance,
+                                storedMapData.isDifference,
+                                false,
+                                undefined,
+                                storedMapData.uniqueId
+                            );
                         }
                         console.warn("No function provided for fetchExternalUrl");
                     }
@@ -1136,22 +1300,24 @@ export class MoorhenTimeCapsule {
                         item.hbondedTo,
                         item.neighboursDistance,
                         item.neighboursMoleculeUid ?? "",
-                        item.wormOptions ?? undefined
+                        item.wormOptions ?? undefined,
+                        {
+                            chainsSeparate: !!item.surfaceChainsSeparate,
+                            excludeBondedLigands: !!item.surfaceExcludeBondedLigands,
+                            excludeFreeLigands: !!item.surfaceExcludeFreeLigands,
+                        }
                     );
                     // Its identity, back as it was saved. A session written before the format
                     // carried this keeps the guid minted a moment ago, which is what has always
                     // happened.
-                    representation.uniqueId = representationIdForRestore(
-                        item.uniqueId, representationIdsTaken, representation.uniqueId,
-                    );
+                    representation.uniqueId = representationIdForRestore(item.uniqueId, representationIdsTaken, representation.uniqueId);
                     representationIdsTaken.add(representation.uniqueId);
 
                     // After the representation exists rather than through addRepresentation,
                     // which takes its arguments positionally and is long enough already. It is a
                     // uniform, so setting it afterwards costs nothing: the buffers are drawn and
                     // the next frame reads it. Coerced because it is absent in older sessions.
-                    representation.setViewDependentTransparency(
-                        Boolean(item.viewDependentTransparency));
+                    representation.setViewDependentTransparency(Boolean(item.viewDependentTransparency));
 
                     if (item.isCustom) {
                         dispatch(addCustomRepresentation(representation));
@@ -1170,7 +1336,9 @@ export class MoorhenTimeCapsule {
         await Promise.all(
             newMaps.map((map, index) => {
                 const storedMapData = sessionData.mapData[index];
-                if (sessionData.includesAdditionalMapData && storedMapData.reflectionData) {
+                // Only with MTZ columns to read it with, and data: a map saved with an empty reflection data field (an
+                // EM map) used to stop the whole load
+                if (sessionData.includesAdditionalMapData && storedMapData.reflectionData?.length > 0 && storedMapData.selectedColumns) {
                     return map.associateToReflectionData(storedMapData.selectedColumns, storedMapData.reflectionData);
                 } else if (storedMapData.associatedReflectionFileName && storedMapData.selectedColumns) {
                     return timeCapsuleRef.current
@@ -1197,78 +1365,43 @@ export class MoorhenTimeCapsule {
         newMaps.forEach((map, index) => {
             const storedMapData = sessionData.mapData[index];
             map.showOnLoad = storedMapData.showOnLoad;
-            map.suggestedRadius = storedMapData.radius;
-            map.suggestedContourLevel = storedMapData.contourLevel;
+            // Not into suggestedContourLevel: the map worked that out when it was loaded (initialise), and the map
+            // wizard multiplies it (defaultContourLevel). The saved level goes into the record (initialDisplay below).
             // Absent in sessions written before cubes were readable, which is why it is coerced
             // rather than assigned: those maps are not orbitals and should get the full map card.
             map.isCube = Boolean(storedMapData.isCube);
+            // What the map showed, as its first display record (map-display.md): sessions hold one radius (the draw
+            // mode's in use when saved), one opacity (the style's in use) and colours 0-255 where set. The saved
+            // radius no longer overwrites the map's suggested one, which the other draw mode still starts from.
+            const toUnit = (rgb: { r: number; g: number; b: number } | null | undefined) =>
+                rgb ? { r: rgb.r / 255, g: rgb.g / 255, b: rgb.b / 255 } : null;
+            map.initialDisplay = {
+                visible: Boolean(storedMapData.showOnLoad),
+                ...(storedMapData.contourLevel !== undefined &&
+                    storedMapData.contourLevel !== null && { contourLevel: storedMapData.contourLevel }),
+                ...(storedMapData.style && { style: storedMapData.style as MapStyle }),
+                ...(storedMapData.radius && { currentRadius: storedMapData.radius }),
+                // proto3 has no unset float: a session without alpha reads back 0, which means the default
+                currentAlpha: storedMapData.rgba?.a || 1,
+                // Only colours the file has: without, the map keeps the default it was given (its record holds it)
+                ...(storedMapData.rgba?.mapColour && { colour: toUnit(storedMapData.rgba.mapColour) }),
+                ...(storedMapData.rgba?.positiveDiffColour && { positiveColour: toUnit(storedMapData.rgba.positiveDiffColour) }),
+                ...(storedMapData.rgba?.negativeDiffColour && { negativeColour: toUnit(storedMapData.rgba.negativeDiffColour) }),
+                // Absent in sessions written before it existed, which read as off
+                viewDependentTransparency: Boolean(storedMapData.viewDependentTransparency),
+            };
+            // A map saved as a slice is drawn where it was rather than through the centre of the view
+            const storedSlice = storedMapData.slice;
+            if (storedSlice?.origin?.length === 3 && storedSlice.orientation?.length === 16) {
+                const spacing = storedSlice.contourSpacing;
+                map.initialDisplay.slice = {
+                    origin: storedSlice.origin as [number, number, number],
+                    orientation: [...storedSlice.orientation],
+                    nodalLines: Boolean(storedSlice.nodalLines),
+                    contourSpacing: spacing === "linear" || spacing === "geometric" ? spacing : DEFAULT_SLICE_CONTOUR_SPACING,
+                };
+            }
             batch(() => {
-                dispatch(
-                    setMapColours({
-                        molNo: map.molNo,
-                        rgb: storedMapData.rgba.mapColour,
-                    })
-                );
-                dispatch(
-                    setNegativeMapColours({
-                        molNo: map.molNo,
-                        rgb: storedMapData.rgba.negativeDiffColour,
-                    })
-                );
-                dispatch(
-                    setPositiveMapColours({
-                        molNo: map.molNo,
-                        rgb: storedMapData.rgba.positiveDiffColour,
-                    })
-                );
-                dispatch(
-                    setMapRadius({
-                        molNo: map.molNo,
-                        radius: storedMapData.radius,
-                    })
-                );
-                dispatch(
-                    setContourLevel({
-                        molNo: map.molNo,
-                        contourLevel: storedMapData.contourLevel,
-                    })
-                );
-                dispatch(
-                    setMapAlpha({
-                        molNo: map.molNo,
-                        alpha: storedMapData.rgba.a,
-                    })
-                );
-                // Coerced rather than assigned: absent in any session written before the switch
-                // existed, and those maps are not edge-dense.
-                dispatch(
-                    setMapViewDependentTransparency({
-                        molNo: map.molNo,
-                        enabled: Boolean(storedMapData.viewDependentTransparency),
-                    })
-                );
-                // Before the style, so that a map saved as a slice is drawn where it was rather than
-                // through the centre of the view.
-                if (storedMapData.slice?.origin?.length === 3 && storedMapData.slice.orientation?.length === 16) {
-                    dispatch(
-                        setMapSlice({
-                            molNo: map.molNo,
-                            origin: storedMapData.slice.origin as [number, number, number],
-                            orientation: storedMapData.slice.orientation,
-                        })
-                    );
-                    dispatch(setMapSliceNodalLines({ molNo: map.molNo, show: Boolean(storedMapData.slice.nodalLines) }));
-                    const spacing = storedMapData.slice.contourSpacing;
-                    if (spacing === "linear" || spacing === "geometric") {
-                        dispatch(setMapSliceContourSpacing({ molNo: map.molNo, spacing }));
-                    }
-                }
-                dispatch(
-                    setMapStyle({
-                        molNo: map.molNo,
-                        style: storedMapData.style,
-                    })
-                );
                 dispatch(addMap(map));
             });
         });
@@ -1342,6 +1475,11 @@ export class MoorhenTimeCapsule {
                     dispatch(addImageOverlay(d));
                 });
             }
+            // Added in any order, each was placed by its depth and kind, which is how a session
+            // saved before the draw order looks. A saved order replaces that.
+            if (sessionData.overlay2dData.drawOrder?.length) {
+                dispatch(setOverlayDrawOrder(sessionData.overlay2dData.drawOrder));
+            }
         }
 
         // Set camera details
@@ -1353,7 +1491,7 @@ export class MoorhenTimeCapsule {
                 }
                 dispatch(action(data));
             }
-        }
+        };
 
         guardedDispatch(setOrigin, sessionData.viewData.origin);
         guardedDispatch(setAmbient, sessionData.viewData.ambientLight);
@@ -1415,7 +1553,6 @@ export class MoorhenTimeCapsule {
         // merge it would have run after - so it goes rather than being left to mean the opposite
         // of what it says.
 
-
         // Set connected maps and molecules if any
         const connectedMoleculeIndex = sessionData.moleculeData?.findIndex(molecule => molecule.connectedToMaps?.length > 0);
         if (sessionData.mapData && sessionData.moleculeData && connectedMoleculeIndex !== -1) {
@@ -1424,26 +1561,8 @@ export class MoorhenTimeCapsule {
             const [reflectionMap, twoFoFcMap, foFcMap] = oldConnectedMolecule.connectedToMaps.map(
                 item => newMaps[sessionData.mapData.findIndex(map => map.molNo === item)].molNo
             );
-            const connectMapsArgs = [molecule, reflectionMap, twoFoFcMap, foFcMap];
-            const sFcalcArgs = [molecule, twoFoFcMap, foFcMap, reflectionMap];
-
-            await commandCentre.current.cootCommand(
-                {
-                    command: "connect_updating_maps",
-                    commandArgs: connectMapsArgs,
-                    returnType: "status",
-                },
-                false
-            );
-
-            await commandCentre.current.cootCommand(
-                {
-                    command: "sfcalc_genmaps_using_bulk_solvent",
-                    commandArgs: sFcalcArgs,
-                    returnType: "status",
-                },
-                false
-            );
+            await moorhenInstance.workerCommand.connect_updating_maps(molecule, reflectionMap, twoFoFcMap, foFcMap);
+            await moorhenInstance.workerCommand.sfcalc_genmaps_using_bulk_solvent(molecule, twoFoFcMap, foFcMap, reflectionMap);
             // The 2Fo-Fc and Fo-Fc maps were made again in place, perhaps after they were first
             // fetched for the GPU contours.
             newMaps.filter(map => map.molNo === twoFoFcMap || map.molNo === foFcMap).forEach(map => map.markDataChanged());
@@ -1480,10 +1599,7 @@ export class MoorhenTimeCapsule {
      * @returns {number} Returns 0 on success, -1 if there was an error loading the session, or
      * NEWER_VERSION_STATUS if the session is from a more recent Moorhen
      */
-    static async loadSessionFromArrayBuffer(
-        sessionArrayBuffer: ArrayBuffer,
-        moorhenInstance: MoorhenInstance
-    ): Promise<number> {
+    static async loadSessionFromArrayBuffer(sessionArrayBuffer: ArrayBuffer, moorhenInstance: MoorhenInstance): Promise<number> {
         const timeCapsuleRef = moorhenInstance.getTimeCapsuleRef();
         timeCapsuleRef.current.setBusy(true);
         try {
@@ -1508,10 +1624,7 @@ export class MoorhenTimeCapsule {
      * @param {Dispatch<AnyAction>} dispatch - Dispatch method for the MoorhenReduxStore
      * @returns {number} Returns -1 if there was an error loading the session otherwise 0
      */
-    static async loadSessionFromProtoMessage(
-        sessionProtoMessage: any,
-        moorhenInstance: MoorhenInstance
-    ): Promise<number> {
+    static async loadSessionFromProtoMessage(sessionProtoMessage: any, moorhenInstance: MoorhenInstance): Promise<number> {
         const timeCapsuleRef = moorhenInstance.getTimeCapsuleRef();
         timeCapsuleRef.current.setBusy(true);
         try {
@@ -1535,10 +1648,7 @@ export class MoorhenTimeCapsule {
      * @param {Dispatch<AnyAction>} dispatch - Dispatch method for the MoorhenReduxStore
      * @returns {number} Returns -1 if there was an error loading the session otherwise 0
      */
-    static async loadSessionFromJsonString(
-        sessionDataString: string,
-        moorhenInstance: MoorhenInstance
-    ): Promise<number> {
+    static async loadSessionFromJsonString(sessionDataString: string, moorhenInstance: MoorhenInstance): Promise<number> {
         const timeCapsuleRef = moorhenInstance.getTimeCapsuleRef();
         timeCapsuleRef.current.setBusy(true);
         try {

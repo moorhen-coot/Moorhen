@@ -6,6 +6,29 @@ import { gemmi } from "../../types/gemmi";
 let cootModule: libcootApi.CootModule;
 let molecules_container: libcootApi.MoleculesContainerJS;
 
+
+/**
+ * Set Coot's colour map for maps coloured by another map, from a gradient as the gradient picker gives it (stops
+ * 0-1, colours 0-255).
+ */
+const setColourMapForMapColouredByOtherMap = (colourTable: [number, [number, number, number]][]) => {
+    const theVector = new cootModule.vector_pair_double_vector_double()
+    const colours: emscriptem.vector<number>[] = []
+    colourTable.forEach(([stop, [r, g, b]]) => {
+        const colour = new cootModule.VectorDouble()
+        colour.push_back(r / 255)
+        colour.push_back(g / 255)
+        colour.push_back(b / 255)
+        colours.push(colour)
+        theVector.push_back({ first: stop, second: colour } as libcootApi.DoublePairDoubleJS)
+    })
+    const result = molecules_container.set_colour_map_for_map_coloured_by_other_map(theVector)
+    // Copied by Coot
+    colours.forEach(colour => colour.delete())
+    theVector.delete()
+    return result
+}
+
 const guid = () => {
     var d = Date.now();
     var uuid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
@@ -246,7 +269,12 @@ const detectXhpiInteractions = (imol: number, ligandDicts: Record<string, string
     }
 }
 
-const instancedMeshToMeshData = (instanceMesh: libcootApi.InstancedMeshT, perm: boolean, toSpheres: boolean = false, maxZSize: number = 10000.0): libcootApi.InstancedMeshJS => {
+/**
+ * @param keepGeometry - Which of the mesh's named geometries to convert. Coot names them ("atoms",
+ * "cylinder-00" ... "cylinder-11", ...), and the names do not survive the conversion, so a caller
+ * that wants only some of them has to say so here. Everything is kept when left out.
+ */
+const instancedMeshToMeshData = (instanceMesh: libcootApi.InstancedMeshT, perm: boolean, toSpheres: boolean = false, maxZSize: number = 10000.0, keepGeometry?: (name: string) => boolean): libcootApi.InstancedMeshJS => {
     //maxZSize is arguably a hack to deal with overlong bonds. It is set to 5 incall to this function.
 
     let totIdxs: number[][] = []
@@ -274,6 +302,7 @@ const instancedMeshToMeshData = (instanceMesh: libcootApi.InstancedMeshT, perm: 
         let thisInstance_origins: number[] = []
         let thisInstance_orientations: number[] = []
         const inst = geom.get(i);
+        if (keepGeometry && !keepGeometry(inst.name)) continue
         if (inst.name === "spherical-atoms") thisToSpheres = true;
         totNames.push(inst.name);
         const vertices = inst.vertices;
@@ -791,7 +820,13 @@ const getMapUnitCellGrid = (imol: number) => {
     const [nu, nv, nw] = info;
     const data = new Float32Array(nu * nv * nw);
     container.get_map_unit_cell_grid(imol, data);
-    return { nu, nv, nw, orth: info.slice(3, 12), isEM: info[12] !== 0, data };
+    // For an EM map read from a file, the grid points its data covered (first, and one past the
+    // last): the grid is periodic and cannot say. Builds before this have no such numbers.
+    const emRange = info.length >= 19 ? {
+        min: info.slice(13, 16) as [number, number, number],
+        max: info.slice(16, 19) as [number, number, number],
+    } : undefined;
+    return { nu, nv, nw, orth: info.slice(3, 12), isEM: info[12] !== 0, data, ...(emRange ? { emRange } : {}) };
 }
 
 const textureAsFloatsToJSTextureAsFloats = (data: libcootApi.textureAsFloats): libcootApi.textureAsFloatsJS => {
@@ -1525,8 +1560,15 @@ const read_mtz = (mapData: ArrayBufferLike, name: string, selectedColumns: { F: 
 
 const associate_data_mtz_file_with_map = (iMol: number, mtzData: { data: ArrayBufferLike; fileName: string; }, F: string, SIGF: string, FREE: string) => {
     const asUint8Array = new Uint8Array(mtzData.data)
-    cootModule.FS_createDataFile(".", `${mtzData.fileName}.mtz`, asUint8Array, true, true);
     const mtzFilename = `./${mtzData.fileName}.mtz`
+    // Named after the map's unique ID: already there when the map's MTZ is replaced (files.replace) or a
+    // unique ID is reused, and FS_createDataFile refuses an existing file. Replaced with the new data.
+    try {
+        cootModule.FS_unlink(mtzFilename)
+    } catch {
+        // Not there yet
+    }
+    cootModule.FS_createDataFile(".", `${mtzData.fileName}.mtz`, asUint8Array, true, true);
     const args: [number, string, string, string, string] = [iMol, mtzFilename, F, SIGF, FREE]
     molecules_container.associate_data_mtz_file_with_map(...args)
     return mtzFilename
@@ -1947,6 +1989,71 @@ const describeError = (err: any): string => {
     return String(err)
 }
 
+type SmoothSurfaceOptions = Record<string, number | boolean>
+type SmoothAtomSurface = { positions: Float32Array; normals: Float32Array; indices: Uint32Array; atom: Int32Array; other: Int32Array; weight: Float32Array; near: Int32Array; nearGap: Float32Array }
+/** What the C++ smoothSurfaceUnblurredFieldFromAtoms returns: the opened field before the blur, and what the blur needs. */
+type SmoothNativeUnblurred = {
+    field: Float32Array; changed: Uint8Array | null; interior: number; clamp: number
+    nx: number; ny: number; nz: number; origin: number[]; spacing: number
+    timings: { sas: number; seeds: number; transform: number; distance: number }
+}
+/** What the C++ smoothSurfaceFieldFromAtoms returns: the field ready to contour, its grid, and timings. */
+type SmoothNativeField = {
+    input: Float32Array; nx: number; ny: number; nz: number; origin: number[]; spacing: number
+    timings: { sas: number; seeds: number; transform: number; distance: number; blur: number }
+}
+/** What the C++ smoothSurfaceFromAtoms (moorhen-wrappers-helpers.h) returns: the surface, its grid and timings. */
+type SmoothNativeSurface = SmoothAtomSurface & {
+    grid: { nx: number; ny: number; nz: number; spacing: number }
+    timings: { sas: number; seeds: number; transform: number; distance: number; blur: number; contour: number; atoms: number }
+}
+
+/**
+ * Moorhen's smooth surface of atoms packed x, y, z, r (wasm_src/smooth-surface.cc, threaded): the mesh
+ * and each vertex's atoms, for colouring afterwards on the main thread (colours and residue owners
+ * come from each vertex's atoms). `residueOf`: each atom's residue, as an index. { surface }, or
+ * { surface: null } if there is nothing to contour.
+ */
+const smoothSurfaceFromAtoms = (packedAtoms: Float32Array, residueOf: Int32Array, probe: number, options: SmoothSurfaceOptions) => {
+    const native = (cootModule as unknown as { smoothSurfaceFromAtoms?: (atoms: Float32Array, residueOf: Int32Array, probe: number,
+        options: SmoothSurfaceOptions) => SmoothNativeSurface | null }).smoothSurfaceFromAtoms
+    if (!native) throw new Error("This build of the Coot WASM has no smoothSurfaceFromAtoms: rebuild it with the current wasm_src")
+    const surface = native(packedAtoms, residueOf, probe, options)
+    if (!surface) return { surface: null }
+    const t = surface.timings
+    const field = t.sas + t.seeds + t.transform + t.distance + t.blur
+    console.debug(`Smooth surface: ${packedAtoms.length / 4} atoms, grid ${surface.grid.nx}x${surface.grid.ny}x${surface.grid.nz} ` +
+        `at ${surface.grid.spacing.toFixed(2)} Å, σ ${options.sigma} Å, max shift ${options.maxShift} Å; ` +
+        `${surface.positions.length / 3} vertices, ${surface.indices.length / 3} triangles; field ${field.toFixed(0)} ms ` +
+        `(sas ${t.sas.toFixed(0)}, seeds ${t.seeds.toFixed(0)}, transform ${t.transform.toFixed(0)}, distance ${t.distance.toFixed(0)}, ` +
+        `blur ${t.blur.toFixed(0)}), contour (C++) ${(t.contour + t.atoms).toFixed(0)} ms`)
+    const { grid, timings, ...arrays } = surface
+    return { surface: arrays as SmoothAtomSurface }
+}
+
+/**
+ * The smooth surface's field only (C++ smoothSurfaceFieldFromAtoms), for the rest of the surface to be
+ * made on the GPU on the main thread (src/WebGPUComponents/smoothSurface): { field } with the field
+ * ready to contour and its grid, or { field: null }.
+ */
+const smoothSurfaceFieldFromAtoms = (packedAtoms: Float32Array, probe: number, options: SmoothSurfaceOptions) => {
+    const native = (cootModule as unknown as { smoothSurfaceFieldFromAtoms?: (atoms: Float32Array, probe: number,
+        options: SmoothSurfaceOptions) => SmoothNativeField | null }).smoothSurfaceFieldFromAtoms
+    if (!native) throw new Error("This build of the Coot WASM has no smoothSurfaceFieldFromAtoms: rebuild it with the current wasm_src")
+    return { field: native(packedAtoms, probe, options) }
+}
+
+/**
+ * The smooth surface's field up to the opening, unblurred (C++ smoothSurfaceUnblurredFieldFromAtoms),
+ * for the GPU to blur and finish on the main thread (stage 2): { field } or { field: null }.
+ */
+const smoothSurfaceUnblurredFieldFromAtoms = (packedAtoms: Float32Array, probe: number, options: SmoothSurfaceOptions) => {
+    const native = (cootModule as unknown as { smoothSurfaceUnblurredFieldFromAtoms?: (atoms: Float32Array, probe: number,
+        options: SmoothSurfaceOptions) => SmoothNativeUnblurred | null }).smoothSurfaceUnblurredFieldFromAtoms
+    if (!native) throw new Error("This build of the Coot WASM has no smoothSurfaceUnblurredFieldFromAtoms: rebuild it with the current wasm_src")
+    return { field: native(packedAtoms, probe, options) }
+}
+
 const doCootCommand = (messageData: {
     myTimeStamp: number;
     chainID?: string;
@@ -1965,19 +2072,16 @@ const doCootCommand = (messageData: {
         let cootResult
         switch (command) {
             case 'shim_set_colour_map_for_map_coloured_by_other_map':
-                const theVector = new cootModule.vector_pair_double_vector_double()
-                console.log(commandArgs)
-                commandArgs.forEach((cp) => {
-                    const thePair: libcootApi.DoublePairDoubleJS = {first:0,second:null}
-                    thePair.first = cp[0]
-                    thePair.second = new cootModule.VectorDouble()
-                    thePair.second.push_back(cp[1][0]/256)
-                    thePair.second.push_back(cp[1][1]/256)
-                    thePair.second.push_back(cp[1][2]/256)
-                    theVector.push_back(thePair)
-                })
-                cootResult = molecules_container.set_colour_map_for_map_coloured_by_other_map(theVector)
+                cootResult = setColourMapForMapColouredByOtherMap(commandArgs as [number, [number, number, number]][])
                 break
+            case 'shim_get_map_contours_mesh_coloured_by_other_map': {
+                // The colour map is one setting for all maps in Coot: set and used in one command, so that maps
+                // coloured with different gradients cannot use each other's (map-display.md)
+                const [colourTable, ...contourArgs] = commandArgs as [[number, [number, number, number]][], ...unknown[]]
+                setColourMapForMapColouredByOtherMap(colourTable)
+                cootResult = molecules_container.get_map_contours_mesh_using_other_map_for_colours(...(contourArgs as Parameters<typeof molecules_container.get_map_contours_mesh_using_other_map_for_colours>))
+                break
+            }
             case 'shim_generate_assembly':
                 cootResult = generate_assembly(...commandArgs as [string, string, string])
                 break
@@ -2041,6 +2145,9 @@ const doCootCommand = (messageData: {
             case "is64bit":
                 cootResult = cootModule.is64bit()
                 break
+            case "shim_get_memory_stats":
+                cootResult = workerMemoryStats()
+                break
             case "get_coord_header_info":
                 cootResult = cootModule.get_coord_header_info(...commandArgs as [string,string])
                 break
@@ -2049,6 +2156,15 @@ const doCootCommand = (messageData: {
                 break
             case "shim_get_map_unit_cell_grid":
                 cootResult = getMapUnitCellGrid(...commandArgs as [number])
+                break
+            case "shim_smooth_surface_from_atoms":
+                cootResult = smoothSurfaceFromAtoms(...commandArgs as [Float32Array, Int32Array, number, SmoothSurfaceOptions])
+                break
+            case "shim_smooth_surface_field_from_atoms":
+                cootResult = smoothSurfaceFieldFromAtoms(...commandArgs as [Float32Array, number, SmoothSurfaceOptions])
+                break
+            case "shim_smooth_surface_unblurred_field_from_atoms":
+                cootResult = smoothSurfaceUnblurredFieldFromAtoms(...commandArgs as [Float32Array, number, SmoothSurfaceOptions])
                 break
             default:
                 console.log("Calling",command)
@@ -2105,6 +2221,11 @@ const doCootCommand = (messageData: {
                 break;
             case 'instanced_mesh':
                 returnResult = instancedMeshToMeshData(cootResult, false, false, 5)
+                break;
+            case 'instanced_mesh_bonds_only':
+                // The bond cylinders of a bonds mesh without its atoms: what a link between two
+                // representations needs, since each end's atom is already drawn by its own.
+                returnResult = instancedMeshToMeshData(cootResult, false, false, 5, name => name.startsWith("cylinder-"))
                 break;
             case 'mesh_perm3':
                 returnResult = simpleMeshToMeshData(cootResult, true, true)
@@ -2273,6 +2394,42 @@ onmessage = function (e) {
 
 // The libcoot module, loaded once. Started by CootLoadModule, or by CootInitialize for a host
 // that sends only that.
+/**
+ * The worker's memory, for the Dev menu's Memory section: the wasm heap (get_heap_stats_json, null in a
+ * module built before it), and the files Coot keeps in its in-memory filesystem (undo backups among
+ * them), whose contents are in the worker's JS heap rather than the wasm heap.
+ */
+function workerMemoryStats(): { heap: Record<string, number> | null; memfsBytes: number; memfsFiles: number; memfsByDir: Record<string, number> } {
+    const heap = typeof cootModule.get_heap_stats_json === "function" ? JSON.parse(cootModule.get_heap_stats_json()) : null
+    let memfsBytes = 0
+    let memfsFiles = 0
+    const memfsByDir: Record<string, number> = {}
+    const fs = cootModule.FS
+    const walk = (dir: string) => {
+        for (const name of fs.readdir?.(dir) ?? []) {
+            if (name === "." || name === "..") continue
+            const path = dir === "/" ? `/${name}` : `${dir}/${name}`
+            if (["/dev", "/proc", "/sys"].includes(path)) continue
+            const stat = fs.stat?.(path)
+            if (!stat) continue
+            if (fs.isDir?.(stat.mode)) {
+                walk(path)
+            } else if (fs.isFile?.(stat.mode)) {
+                memfsBytes += stat.size
+                memfsFiles++
+                const key = path.split("/").slice(0, 3).join("/") || "/"
+                memfsByDir[key] = (memfsByDir[key] ?? 0) + stat.size
+            }
+        }
+    }
+    try {
+        walk("/")
+    } catch (err) {
+        console.warn("Could not walk the in-memory filesystem:", err)
+    }
+    return { heap, memfsBytes, memfsFiles, memfsByDir }
+}
+
 let cootModulePromise: Promise<{ returnedModule: libcootApi.CootModule; scriptName: string; memory64: boolean }> | null = null
 
 type LoadedCootModule = { returnedModule: libcootApi.CootModule; scriptName: string; memory64: boolean }
@@ -2284,7 +2441,13 @@ const createModuleFrom = async (scriptName: string, memory64: boolean): Promise<
     // in the Network panel as one more download for each worker, competing with the WASM). The glue still finds
     // moorhen64.wasm next to this worker, because it locates it from self.location, not from the
     // URL it was loaded from.
-    const response = await fetch(`./${scriptName}`)
+    //
+    // The page puts ?v=<asset version> on this worker's URL (versionedAssetUrl in
+    // src/utils/versionedUrl.ts), so that a new build is not served from the browser's cache of
+    // an older one. The same query goes on the glue and the WASM, which have the same problem
+    // and belong to the same build. It is empty for a host that starts the worker without one.
+    const assetQuery = self.location.search
+    const response = await fetch(`./${scriptName}${assetQuery}`)
     if (!response.ok) {
         throw new Error(`Could not fetch ${scriptName}: ${response.status} ${response.statusText}`)
     }
@@ -2296,7 +2459,7 @@ const createModuleFrom = async (scriptName: string, memory64: boolean): Promise<
         // A host page whose Content Security Policy forbids blob: scripts: load the glue by its
         // URL, as before, and let the thread workers fetch it too.
         console.warn(`Could not run ${scriptName} from a blob: URL; loading it from the server instead`, err)
-        glueUrl = `./${scriptName}`
+        glueUrl = `./${scriptName}${assetQuery}`
         // @ts-ignore
         importScripts(glueUrl);
     }
@@ -2308,6 +2471,9 @@ const createModuleFrom = async (scriptName: string, memory64: boolean): Promise<
     const returnedModule: libcootApi.CootModule = await mod({
         onRuntimeInitialized: () => { },
         mainScriptUrlOrBlob: glueUrl,
+        // Needs locateFile in the glue's INCOMING_MODULE_JS_API (wasm_src/CMakeLists.txt). A glue
+        // built without it ignores this and asks for the WASM without the query.
+        locateFile: (path: string, scriptDirectory: string) => `${scriptDirectory}${path}${assetQuery}`,
         print: print,
         printErr: printErr,
     })
@@ -2580,6 +2746,16 @@ const dispatchMessage = function (e: MessageEvent) {
         // A unit-cell map grid can be hundreds of MB: hand its buffer over rather than copy it.
         const grid = e.data.command === "shim_get_map_unit_cell_grid"
             ? (result as { result?: { result?: { data?: unknown } } }).result?.result?.data : null
-        postMessage(result, grid instanceof Float32Array ? [grid.buffer] : [])
+        // A smooth surface's arrays were made for this reply: hand them over too.
+        const surface = e.data.command === "shim_smooth_surface_from_atoms"
+            ? (result as { result?: { result?: { surface?: SmoothAtomSurface | null } } }).result?.result?.surface : null
+        const field = e.data.command === "shim_smooth_surface_field_from_atoms"
+            ? (result as { result?: { result?: { field?: SmoothNativeField | null } } }).result?.result?.field : null
+        const unblurred = e.data.command === "shim_smooth_surface_unblurred_field_from_atoms"
+            ? (result as { result?: { result?: { field?: SmoothNativeUnblurred | null } } }).result?.result?.field : null
+        const smoothed = surface ? [...new Set(Object.values(surface).map(v => v.buffer as ArrayBuffer))]
+            : field ? [field.input.buffer as ArrayBuffer]
+            : unblurred ? [unblurred.field.buffer as ArrayBuffer, ...(unblurred.changed ? [unblurred.changed.buffer as ArrayBuffer] : [])] : []
+        postMessage(result, grid instanceof Float32Array ? [grid.buffer] : smoothed)
     }
 }

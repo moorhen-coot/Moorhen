@@ -9,7 +9,7 @@ import mainConfig from "./vite.config.mts";
  * Defaults to ../../monomers; override with MOORHEN_TEST_MONOMERS_DIR.
  */
 const testMonomersPlugin = (): Plugin => {
-    const root = path.resolve(process.env.MOORHEN_TEST_MONOMERS_DIR ?? path.resolve(__dirname, "../../monomers"));
+    const root = path.resolve(process.env.MOORHEN_TEST_MONOMERS_DIR ?? path.resolve(import.meta.dirname, "../../monomers"));
     const prefix = "/test-monomers/";
     let index: string[] | null = null;
 

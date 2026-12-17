@@ -170,6 +170,9 @@ describe("the WebGPU shader", () => {
         // The textured path takes the mapped normal, as the WebGL one does: it applies this to
         // `norm` after mappedNormal has had it, so a bumped surface thickens along its bumps.
         expect(wgsl).toContain("viewDependentAlpha(in.colour.a, n)");
+        // And to a surface shaded per pixel (the smooth surface), along its field's normal
+        expect(wgsl).toContain("viewDependentAlpha(base.a, n)");
+        expect(wgsl.match(/viewDependentAlpha\(/g)).toHaveLength(5);
         // fs_line and fs_line_peel pass the alpha straight through, as WebGL's lines shader does.
         expect(wgsl).toContain("fn fs_line(in: VOut) -> @location(0) vec4f {\n    return fogged(in.colour, in.colour.a, in.eyeDistance);");
     });

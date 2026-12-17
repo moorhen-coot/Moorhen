@@ -16,6 +16,7 @@
  *   MOORHEN_BATCH_MAX_RATIO   slowest allowed ratio of late to early chunk time (default 1.5; flat runs give
  *                             about 1, the bug this guards against about 2 at 500 ligands)
  */
+import { MoorhenMolecule } from "@/utils/MoorhenMolecule";
 import { setJobProgress } from "@/store/generalStatesSlice";
 import { setBusy } from "@/store/globalUISlice";
 import { MoleculeRepresentation } from "@/utils/Representation/MoorhenMoleculeRepresentation";
@@ -181,6 +182,22 @@ describe("batchLoadLigands", () => {
         expect(loaded.map(entry => entry.fileName)).toEqual([poses[0].name, poses[1].name]);
         expect(failed.map(entry => entry.fileName).sort()).toEqual(["missing.pdb", "notes.pdb"]);
         expect(instance.getMoleculeList()).toHaveLength(2);
+    });
+
+    test("a ligand whose file carries a dictionary that cannot be read is loaded all the same", async () => {
+        const { instance } = cloud;
+        const poses = makePoses(3);
+        const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+        const read = jest.spyOn(MoorhenMolecule.prototype, "readDictionariesOfFile");
+        read.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("not a dictionary Coot reads"));
+        try {
+            const { loaded, failed } = await instance.files.batchLoadLigands(poses, { dictionaries: [jobUrl("nitrobenzene.cif")] });
+            expect(failed).toEqual([]);
+            expect(loaded.map(entry => entry.fileName)).toEqual(poses.map(pose => pose.name));
+        } finally {
+            read.mockRestore();
+            warn.mockRestore();
+        }
     });
 
     test("leaves nothing behind for the files it fails to load", async () => {

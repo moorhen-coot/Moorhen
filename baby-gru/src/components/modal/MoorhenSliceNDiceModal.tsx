@@ -1,6 +1,8 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useCommandCentre } from "../../InstanceManager";
+import { useCommandCentre, useMoorhenInstance } from "../../InstanceManager";
+import { CootCommandError } from "@/InstanceManager/CommandCentre/CootCommandError";
+import type { SliceNDiceResidue } from "@/InstanceManager/CommandCentre/WorkerWrapper";
 import { hideModal } from "../../store/modalsSlice";
 import { addMolecule, hideMolecule, showMolecule } from "../../store/moleculesSlice";
 import {
@@ -82,7 +84,7 @@ const MoorhenSliceNDiceCard = (props: { fragmentMolecule: moorhen.Molecule; labe
 
     const handleDownload = async () => {
         await deleteHiddenResidues(props.fragmentMolecule);
-        await props.fragmentMolecule.downloadAtoms(props.fragmentMolecule.coordsFormat, props.fragmentMolecule.name.replace(" #", "_"));
+        await props.fragmentMolecule.downloadAtoms(undefined, props.fragmentMolecule.name.replace(" #", "_"));
     };
 
     return (
@@ -158,6 +160,7 @@ export const MoorhenSliceNDiceModal = () => {
     const disableFileUploads = useSelector((state: moorhen.State) => state.generalStates.disableFileUpload);
 
     const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
 
     const dispatch = useDispatch();
 
@@ -186,7 +189,6 @@ export const MoorhenSliceNDiceModal = () => {
             prevSelectedMoleculeRef.current = molecule;
             selectedMoleculeCopyRef.current = await molecule.copyFragmentUsingCid("//", false);
             selectedMoleculeCopyRef.current.name = molecule.name;
-            selectedMoleculeCopyRef.current.setAtomsDirty(true);
             await selectedMoleculeCopyRef.current.updateAtoms();
             await setColourRule(selectedMoleculeCopyRef.current, thresholdTypeRef.current);
             dispatch(hideMolecule(molecule));
@@ -296,7 +298,7 @@ export const MoorhenSliceNDiceModal = () => {
             await Promise.all(slicingResults.map(sliceMolecule => sliceMolecule.delete()));
         }
 
-        let commandArgs: (string | number)[];
+        let commandArgs: [number, number, string, string];
         switch (clusteringTypeSelectRef.current.value) {
             case "kmeans":
             case "agglomerative":
@@ -320,17 +322,12 @@ export const MoorhenSliceNDiceModal = () => {
             return;
         }
 
-        const result = await commandCentre.current.cootCommand(
-            {
-                command: "slicendice_slice",
-                commandArgs: commandArgs,
-                returnType: "vector_pair_string_int",
-            },
-            false
-        );
-
-        if (result.data.result.status === "Exception") {
-            console.warn(result.data.consoleMessage);
+        let sliceResult: SliceNDiceResidue[];
+        try {
+            sliceResult = await moorhenInstance.workerCommand.slicendice_slice(...commandArgs);
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
+            console.warn(err.consoleMessage);
             setBusy(false);
             dispatch(setSlicingResults(null));
             setTimeout(() => setShowError(true), 500);
@@ -340,10 +337,10 @@ export const MoorhenSliceNDiceModal = () => {
 
         selectedMoleculeCopyRef.current?.hide?.("CRs", "/*/*/*/*");
 
-        const slices = [...new Set(result.data.result.result.filter(item => item.slice !== -1).map(item => item.slice))];
+        const slices = [...new Set(sliceResult.filter(item => item.slice !== -1).map(item => item.slice))];
         const newMolecules = await Promise.all(
             slices.map(async (slice: number, index: number) => {
-                const residueCids = result.data.result.result
+                const residueCids = sliceResult
                     .filter(item => item.slice === slice)
                     .map(item => item.residue)
                     .join("||");
@@ -354,7 +351,6 @@ export const MoorhenSliceNDiceModal = () => {
                 const newColourRule = new ColourRule("cid", "/*/*/*/*", selectedColour, commandCentre.current);
                 newColourRule.setParentMolecule(newMolecule);
                 newMolecule.defaultColourRules = [newColourRule];
-                newMolecule.setAtomsDirty(true);
                 if (clusteringTypeSelectRef.current.value === "pae") {
                     await newMolecule.updateAtoms();
                     const bFactors = newMolecule.getResidueBFactors();
@@ -374,7 +370,6 @@ export const MoorhenSliceNDiceModal = () => {
                             await newMolecule.delete();
                             return;
                         }
-                        newMolecule.setAtomsDirty(true);
                     }
                 }
                 await newMolecule.fetchIfDirtyAndDraw("CRs");
@@ -428,14 +423,7 @@ export const MoorhenSliceNDiceModal = () => {
                 }
             }
 
-            await commandCentre.current.cootCommand(
-                {
-                    command: "end_delete_closed_molecules",
-                    commandArgs: [],
-                    returnType: "void",
-                },
-                false
-            );
+            await moorhenInstance.workerCommand.end_delete_closed_molecules();
             dispatch(hideModal(modalKeys.SLICE_N_DICE));
         },
         [slicingResults, molecules]
@@ -451,24 +439,20 @@ export const MoorhenSliceNDiceModal = () => {
                 );
                 if (mergeSlices) {
                     const moleculeCopy = await slicingResults[0].copyMolecule(false);
-                    await commandCentre.current.cootCommand({
-                        command: "merge_molecules",
-                        commandArgs: [
-                            moleculeCopy.molNo,
-                            slicingResults
-                                .map(sliceMolecule => sliceMolecule.molNo)
-                                .slice(1)
-                                .join(":"),
-                        ],
-                        returnType: "merge_molecules_return",
-                    });
+                    await moorhenInstance.workerCommand.merge_molecules(
+                        moleculeCopy.molNo,
+                        slicingResults
+                            .map(sliceMolecule => sliceMolecule.molNo)
+                            .slice(1)
+                            .join(":")
+                    );
                     moleculeCopy.name = "slices";
                     await moleculeCopy.downloadAtoms();
                     await moleculeCopy.delete(true);
                 } else {
                     await Promise.all(
                         slicingResults.map(sliceMolecule =>
-                            sliceMolecule.downloadAtoms(sliceMolecule.coordsFormat, sliceMolecule.name.replace(" #", "_"))
+                            sliceMolecule.downloadAtoms(undefined, sliceMolecule.name.replace(" #", "_"))
                         )
                     );
                 }

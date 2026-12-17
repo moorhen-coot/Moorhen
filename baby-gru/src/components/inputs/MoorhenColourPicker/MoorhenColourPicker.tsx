@@ -26,6 +26,18 @@ type MoorhenColourPickerBase = {
     asPopoverButton?: boolean;
     hexFormat?: boolean;
     showColourSwatches?: boolean;
+    /** More in the popover, below the picker (e.g. a map's "Colour by another map") */
+    extra?: React.ReactNode;
+    /**
+     * Show "(Opacity 0.53)" beside the swatch while the colour is see-through.
+     *
+     * Part of the picker's own element, so swatch and note are one item wherever the picker is
+     * placed: in an input grid, a note given as a sibling took a cell of its own, which pushed the
+     * next row's items along a cell and changed the columns' widths - and the swatch moved under
+     * the pointer as the alpha slider crossed 1, so it was hard to slide back to 100%. The note
+     * is always there and only hidden when opaque, so its space never comes and goes.
+     */
+    showOpacity?: boolean;
 };
 
 type MoorhenColourPickerSingle = MoorhenColourPickerBase & {
@@ -56,6 +68,7 @@ export const MoorhenColourPicker = (props: MoorhenColourPickerType) => {
         useAlpha = false,
         asPopoverButton = true,
         showColourSwatches = true,
+        showOpacity = false,
     } = props;
 
     const [showColourPicker, setShowColourPickerState] = useState<boolean>(false);
@@ -114,6 +127,23 @@ export const MoorhenColourPicker = (props: MoorhenColourPickerType) => {
         </MoorhenTooltip>
     ) : null;
 
+    const opacity = toRgba(colour)[3];
+    const opacityNote = showOpacity ? (
+        <span
+            className="moorhen__colour-picker-opacity"
+            style={{ visibility: opacity < 0.99 ? "visible" : "hidden" }}
+            aria-hidden={opacity >= 0.99}
+        >
+            (Opacity {opacity.toFixed(2)})
+        </span>
+    ) : null;
+    const link = opacityNote && popoverLink ? (
+        <span className="moorhen__colour-picker-with-opacity">
+            {popoverLink}
+            {opacityNote}
+        </span>
+    ) : popoverLink;
+
     const content = (
        <> <MoorhenStack gap={3} direction="row">
                     {[{ c: colour, set: setColour, label }, colour2 && setColour2 ? { c: colour2, set: setColour2, label: label2 } : null]
@@ -166,6 +196,7 @@ export const MoorhenColourPicker = (props: MoorhenColourPickerType) => {
                         ))}
                 </MoorhenStack>
                 {onApply && <MoorhenButton onClick={() => onApply(internalColourRef.current)}>Apply</MoorhenButton>}
+                {props.extra}
         </> 
     );
 
@@ -173,7 +204,7 @@ export const MoorhenColourPicker = (props: MoorhenColourPickerType) => {
         <>
             <MoorhenPopover
                 linkRef={popoverRef}
-                link={popoverLink}
+                link={link}
                 isShown={showColourPicker}
                 setIsShown={setShowColourPicker}
                 popoverPlacement={position}

@@ -3,8 +3,7 @@ import React from "react";
 import type { ModalKey } from "@/components/interface-base/ModalBase/ModalsContainer";
 import { setSceneSelectorOpen, setShownControl } from "@/store";
 import { RootState } from "../../store/MoorhenReduxStore";
-import { setMakeBackups } from "../../store/backupSettingsSlice";
-import { setDefaultExpandDisplayCards, setDevMode, setTransparentModalsOnMouseOut } from "../../store/generalStatesSlice";
+import { setDefaultExpandDisplayCards, setDevMode, setTransparentModalsOnMouseOut, setUseSmoothSurface } from "../../store/generalStatesSlice";
 import { setEnableAtomHovering, setHoveredAtom } from "../../store/hoveringStatesSlice";
 import { setAtomLabelDepthMode } from "../../store/labelSettingsSlice";
 import {
@@ -727,18 +726,18 @@ export const subMenuMap: SubMenuMap = {
                 selector: (state: RootState) => state.shortcutSettings.showShortcutToast,
             },
             {
-                id: "make-backups",
-                label: "Enable molecule undo/redo backups",
-                type: "preferenceSwitch",
-                action: setMakeBackups,
-                selector: (state: RootState) => state.backupSettings.makeBackups,
-            },
-            {
                 id: "shortcut-hovered-atom",
                 label: "Hover on residue to use shortcuts",
                 type: "preferenceSwitch",
                 action: setShortcutOnHoveredAtom,
                 selector: (state: RootState) => state.shortcutSettings.shortcutOnHoveredAtom,
+            },
+            {
+                id: "smooth-surface",
+                label: "Use Moorhen smooth surfaces",
+                type: "preferenceSwitch",
+                action: setUseSmoothSurface,
+                selector: (state: RootState) => state.generalStates.useSmoothSurface,
             },
             {
                 id: "dev-mode",

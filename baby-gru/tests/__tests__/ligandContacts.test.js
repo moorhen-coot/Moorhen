@@ -7,7 +7,7 @@ jest.setTimeout(120000)
 const fs = require('fs')
 const path = require('path')
 const { ungzip } = require('node-gzip')
-const createCootModule = require('../../public/MoorhenAssets/wasm/moorhen')
+const { createCootModule } = require('../wasmModules.cjs')
 
 const TEST_FILES = ['5a3h.pdb', '5a3h_no_ligand.pdb', '5a3h-nitrobenzene.pdb', 'BGC.cif']
 const MONOMER_LIBRARY = 'data/ccp4_lib/data/monomers'

@@ -8,7 +8,7 @@ import "./testUtils";
 import { createMoorhenStore } from "@/store/MoorhenReduxStore";
 import { setGlViewportHeight, setGlViewportWidth } from "@/store/sceneSettingsSlice";
 import { setShownSidePanel } from "@/store/globalUISlice";
-import { setSelected2DObject } from "@/store/generalStatesSlice";
+import { setEdit2DPoints, setSelected2DObject } from "@/store/generalStatesSlice";
 import { addShapeOverlay, newCircleOverlay, newLineOverlay, newPolygonOverlay } from "@/store/overlaysSlice";
 import { addTextOverlay } from "@/store/overlaysSlice";
 
@@ -129,16 +129,47 @@ describe("2D handles", () => {
         await waitFor(() => expect((store.getState().overlays.shapeOverlayList[0] as { rotation: number }).rotation).toBeCloseTo(90));
     });
 
-    test("a square has corner, edge and vertex handles; once a vertex is dragged off square, the edge handles go", async () => {
+    test("a square has corner and edge handles, and its points only in Edit points; once off square, the edge handles go", async () => {
         const { store, svg } = setup();
         act(() => {
             store.dispatch(setSelected2DObject("square"));
         });
+        // Moving, resizing, turning: no corner points to take by mistake for a resize corner.
         expect(svg.querySelectorAll("rect")).toHaveLength(8);
-        const vertices = [...svg.querySelectorAll("circle")].filter(c => c.getAttribute("r") === "4.5");
+        expect(svg.querySelectorAll("circle[r='5.5']")).toHaveLength(0);
+
+        // A double-click switches to the points alone.
+        act(() => {
+            fireEvent.doubleClick(svg.querySelector("polygon") as Element);
+        });
+        expect(store.getState().generalStates.edit2DPoints).toBe(true);
+        expect(svg.querySelectorAll("rect")).toHaveLength(0);
+        const vertices = [...svg.querySelectorAll("circle[r='5.5']")];
         expect(vertices).toHaveLength(4);
         drag(svg, vertices[2], [210, 260], [230, 280]);
-        await waitFor(() => expect(svg.querySelectorAll("rect")).toHaveLength(4));
+        await waitFor(() => expect((store.getState().overlays.shapeOverlayList[1] as { points: number[] }).points).not.toEqual([-10, -10, 10, -10, 10, 10, -10, 10]));
+
+        // Escape goes back to the box, now without edge handles; a second one deselects.
+        act(() => {
+            fireEvent.keyDown(document, { key: "Escape" });
+        });
+        expect(store.getState().generalStates.edit2DPoints).toBe(false);
+        expect(store.getState().generalStates.selected2DObjectId).toBe("square");
+        expect(svg.querySelectorAll("rect")).toHaveLength(4);
+        act(() => {
+            fireEvent.keyDown(document, { key: "Escape" });
+        });
+        expect(store.getState().generalStates.selected2DObjectId).toBeNull();
+    });
+
+    test("Edit points goes off when another object is selected", () => {
+        const { store } = setup();
+        act(() => {
+            store.dispatch(setSelected2DObject("square"));
+            store.dispatch(setEdit2DPoints(true));
+            store.dispatch(setSelected2DObject("circle"));
+        });
+        expect(store.getState().generalStates.edit2DPoints).toBe(false);
     });
 
     test("a line's ends move", async () => {

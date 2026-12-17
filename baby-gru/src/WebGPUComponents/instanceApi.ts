@@ -18,7 +18,7 @@ import type { PreviewCameraSource } from "./previewScene";
 import { describeSkipped, effectSettings, planPreview } from "./previewScene";
 import { setUseWebGPU } from "../store/sceneSettingsSlice";
 import type { WebGPUMainViewRenderer } from "../components/webMG/MoorhenWebGPUMainView";
-import { gpuMapContourSetting, mapStyleOf } from "./mapContour/setting";
+import { gpuMapContourSetting } from "./mapContour/setting";
 import { formatRendererReport, median, slowFrames, type RendererReportFacts } from "./rendererReport";
 import { version as moorhenVersion } from "../version";
 
@@ -101,6 +101,89 @@ export interface WebGPUApiHost {
         dispatch(action: ReturnType<typeof setUseWebGPU>): unknown;
     };
     getVideoRecorderRef(): { readonly current: { glRef: { readonly current: unknown } } | null };
+    /** Draws the maps from their representation records (MapDisplayDriver); null before the instance starts */
+    readonly mapDisplay?: {
+        getRepresentations(mapUid: string): { readonly displayBuffers: DisplayBuffer[]; readonly data?: { visible: boolean; style: string } }[];
+    } | null;
+}
+
+export interface TimeFramesOptions {
+    /** Frames drawn one an animation frame (default 60). */
+    frames?: number;
+    /** Frames each drawn and waited for until the GPU is idle (default 20). */
+    idleFrames?: number;
+    /** Stop either loop once it has run this long, ms (default: no limit); at least one frame is timed. */
+    maxMs?: number;
+}
+
+/** What timeFrames() measured. */
+export interface FrameTiming {
+    /** Frames timed one an animation frame. */
+    count: number;
+    /** Between animation frames while drawing: the frame rate the user sees (the display's rate at best). */
+    medianMs: number;
+    worstMs: number;
+    /** The draw call itself, on the CPU. */
+    cpuMs: number;
+    /** The GPU's time per frame, where it can be timed (WebGPU with timestamp queries); else null. */
+    gpuMs: number | null;
+    /** Frames that took more than half as long again as the median: stalls. */
+    slow: number;
+    /** Frames timed from the draw until the GPU was done with it, and their median; null if none or not WebGPU. */
+    idleCount: number;
+    idleMs: number | null;
+}
+
+async function timeFrames(
+    view: { drawScene(): void },
+    external: WebGPUMainViewRenderer | null,
+    options: TimeFramesOptions,
+): Promise<FrameTiming> {
+    const nextFrame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
+    const wanted = Math.max(1, Math.round(options.frames ?? 60));
+    const wantedIdle = external ? Math.max(0, Math.round(options.idleFrames ?? 20)) : 0;
+    const maxMs = options.maxMs ?? Infinity;
+    // A few untimed: anything left over from before (uploads, pipelines made the first time).
+    for (let i = 0; i < 5; i++) {
+        view.drawScene();
+        await external?.gpuIdle();
+        await nextFrame();
+    }
+    external?.takeGpuTime();
+    const intervals: number[] = [];
+    const cpu: number[] = [];
+    let last = await nextFrame();
+    const began = performance.now();
+    for (let i = 0; i < wanted && (i === 0 || performance.now() - began < maxMs); i++) {
+        const started = performance.now();
+        view.drawScene();
+        cpu.push(performance.now() - started);
+        const now = await nextFrame();
+        intervals.push(now - last);
+        last = now;
+    }
+    // The GPU timings are read back a frame or two behind.
+    await nextFrame();
+    await nextFrame();
+    const gpu = external?.takeGpuTime() ?? null;
+    const idle: number[] = [];
+    const idleBegan = performance.now();
+    for (let i = 0; i < wantedIdle && (i === 0 || performance.now() - idleBegan < maxMs); i++) {
+        const started = performance.now();
+        view.drawScene();
+        await external!.gpuIdle();
+        idle.push(performance.now() - started);
+    }
+    return {
+        count: intervals.length,
+        medianMs: median(intervals),
+        worstMs: Math.max(...intervals),
+        cpuMs: median(cpu),
+        gpuMs: gpu && gpu.count > 0 ? gpu.meanMs : null,
+        slow: slowFrames(intervals),
+        idleCount: idle.length,
+        idleMs: idle.length ? median(idle) : null,
+    };
 }
 
 function webGLView(host: WebGPUApiHost): WebGLView {
@@ -150,6 +233,12 @@ export interface WebGPUApi {
      * none), each timed until its new contours are drawn. The origin is put back after.
      */
     report(options?: { frames?: number; mapWalk?: number }): Promise<string>;
+    /**
+     * Times frames of the scene as it is, as a moving view draws them: one an animation frame (the
+     * frame rate the user sees, at most the display's), then each drawn and waited for until the
+     * GPU is done (how long a frame takes, whatever the display's rate). Draws untimed frames first.
+     */
+    timeFrames(options?: TimeFramesOptions): Promise<FrameTiming>;
     /** What report() says, as it gathered it. */
     reportFacts(options?: { frames?: number; mapWalk?: number }): Promise<RendererReportFacts>;
     /** Ask for the main view to be drawn with WebGPU, or not (the preference, so it is remembered). */
@@ -161,8 +250,12 @@ export interface WebGPUApi {
     simulateDeviceLoss(): Promise<boolean>;
 }
 
-/** Who owns a DisplayBuffer: a molecule's representation or a map's display object, if either. */
-function ownerOf(host: WebGPUApiHost, buffer: DisplayBuffer): string {
+/** Who owns a DisplayBuffer: a molecule's representation, a map's representation (its contour) or a map's slice. */
+export function displayBufferOwner(host: Pick<WebGPUApiHost, "store" | "mapDisplay">, buffer: DisplayBuffer): string {
+    return ownerOf(host, buffer);
+}
+
+function ownerOf(host: Pick<WebGPUApiHost, "store" | "mapDisplay">, buffer: DisplayBuffer): string {
     type Named = { name?: string };
     const state = host.store.getState();
     for (const molecule of (state.molecules?.moleculeList ?? []) as (Named & { representations?: { style?: string; buffers?: unknown[] }[] })[]) {
@@ -170,10 +263,10 @@ function ownerOf(host: WebGPUApiHost, buffer: DisplayBuffer): string {
             if (representation.buffers?.includes(buffer)) return `${molecule.name ?? "molecule"} ${representation.style ?? "?"}`;
         }
     }
-    for (const map of (state.maps ?? []) as (Named & { displayObjects?: Record<string, unknown> })[]) {
-        for (const [key, objects] of Object.entries(map.displayObjects ?? {})) {
-            if (Array.isArray(objects) && objects.includes(buffer)) return `${map.name ?? "map"} ${key}`;
-        }
+    for (const map of (state.maps ?? []) as (Named & { uniqueId?: string; displayObjects?: { Slice?: unknown[] } })[]) {
+        const contours = map.uniqueId ? host.mapDisplay?.getRepresentations(map.uniqueId) ?? [] : [];
+        if (contours.some(representation => representation.displayBuffers.includes(buffer))) return `${map.name ?? "map"} contour`;
+        if (map.displayObjects?.Slice?.includes(buffer)) return `${map.name ?? "map"} slice`;
     }
     return buffer.statsLabel ?? "unknown";
 }
@@ -274,62 +367,33 @@ export function makeWebGPUApi(host: WebGPUApiHost): WebGPUApi {
                 build = undefined;
             }
 
-            // Frames of the scene as it is, one an animation frame, as a moving view draws them,
-            // after a few untimed (anything left over from before the report starts).
             const wanted = Math.max(0, Math.round(options.frames ?? 60));
             let frames: RendererReportFacts["frames"] = null;
             if (wanted > 0) {
-                for (let i = 0; i < 5; i++) {
-                    view.drawScene();
-                    await nextFrame();
-                }
-                external?.takeGpuTime();
-                const intervals: number[] = [];
-                const cpu: number[] = [];
-                let last = await nextFrame();
-                for (let i = 0; i < wanted; i++) {
-                    const started = performance.now();
-                    view.drawScene();
-                    cpu.push(performance.now() - started);
-                    const now = await nextFrame();
-                    intervals.push(now - last);
-                    last = now;
-                }
-                // The GPU timings are read back a frame or two behind.
-                await nextFrame();
-                await nextFrame();
-                const gpu = external?.takeGpuTime() ?? null;
-                frames = {
-                    count: wanted,
-                    medianMs: median(intervals),
-                    worstMs: Math.max(...intervals),
-                    cpuMs: median(cpu),
-                    gpuMs: gpu && gpu.count > 0 ? gpu.meanMs : null,
-                    slow: slowFrames(intervals),
-                };
+                const { count, medianMs, worstMs, cpuMs, gpuMs, slow } = await timeFrames(view, external, { frames: wanted, idleFrames: 0 });
+                frames = { count, medianMs, worstMs, cpuMs, gpuMs, slow };
             }
 
-            type WalkMap = { molNo: number; displayObjects?: { Coot?: DisplayBuffer[] } };
+            // The map representations shown as 3D contours (map-display.md): a slice is not contoured.
             const walkState = host.store.getState() as unknown as {
-                maps?: WalkMap[];
-                mapContourSettings?: {
-                    visibleMaps?: number[]; reContourMapOnlyOnMouseUp?: boolean;
-                    mapStyles?: { molNo: number; style: string }[]; defaultMapLitLines?: boolean; defaultMapSurface?: boolean;
-                };
+                maps?: { uniqueId: string }[];
+                mapContourSettings?: { reContourMapOnlyOnMouseUp?: boolean };
             };
-            const visibleMaps = (walkState.maps ?? []).filter(map => walkState.mapContourSettings?.visibleMaps?.includes(map.molNo));
+            const shownContours = (walkState.maps ?? [])
+                .flatMap(map => host.mapDisplay?.getRepresentations(map.uniqueId) ?? [])
+                .filter(representation => representation.data?.visible && representation.data.style !== "slice");
 
             // How much the maps shown draw: their contours' triangles and, in the line styles, lines.
             let mapCounts: RendererReportFacts["mapCounts"] = null;
-            if (visibleMaps.length > 0) {
-                const lineStyle = visibleMaps.some(map => mapStyleOf(walkState.mapContourSettings, map.molNo) !== "solid");
+            if (shownContours.length > 0) {
+                const lineStyle = shownContours.some(representation => representation.data?.style !== "solid");
                 if (external && gpuMapContourSetting.enabled) {
                     const last = external.lastFrame;
                     mapCounts = { triangles: last?.mapTriangles ?? 0, lines: lineStyle ? last?.mapLines ?? 0 : null };
                 } else {
                     let triangles = 0, lines = 0;
-                    for (const map of visibleMaps) {
-                        for (const buffer of map.displayObjects?.Coot ?? []) {
+                    for (const representation of shownContours) {
+                        for (const buffer of representation.displayBuffers) {
                             (buffer.bufferTypes ?? []).forEach((type, j) => {
                                 const indices = buffer.triangleIndexs?.[j]?.length ?? 0;
                                 if (type === "TRIANGLES") triangles += indices / 3;
@@ -349,7 +413,7 @@ export function makeWebGPUApi(host: WebGPUApiHost): WebGPUApi {
             // counted as timed out (a map with its origin locked, say).
             const walkSteps = Math.max(0, Math.round(options.mapWalk ?? 20));
             let mapWalk: RendererReportFacts["mapWalk"] = null;
-            if (walkSteps > 0 && visibleMaps.length > 0) {
+            if (walkSteps > 0 && shownContours.length > 0) {
                 const onGpu = !!external && gpuMapContourSetting.enabled;
                 const start = [view.origin[0], view.origin[1], view.origin[2]] as [number, number, number];
                 const steps: [number, number, number][] = [[1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]];
@@ -360,7 +424,7 @@ export function makeWebGPUApi(host: WebGPUApiHost): WebGPUApi {
                     const step = steps[i % steps.length];
                     for (let k = 0; k < 3; k++) position[k] += step[k];
                     const madeBefore = external?.mapContoursMade() ?? 0;
-                    const cootBefore = visibleMaps.map(map => map.displayObjects?.Coot?.[0] ?? null);
+                    const cootBefore = shownContours.map(representation => representation.displayBuffers[0] ?? null);
                     const started = performance.now();
                     view.setOrigin([...position] as [number, number, number], false, true);
                     // Contouring only on mouse up (a preference): as a pan ends.
@@ -372,7 +436,7 @@ export function makeWebGPUApi(host: WebGPUApiHost): WebGPUApi {
                             await external.gpuIdle();
                             done = external.mapContoursMade() > madeBefore;
                         } else {
-                            done = visibleMaps.every((map, k) => (map.displayObjects?.Coot?.[0] ?? null) !== cootBefore[k]);
+                            done = shownContours.every((representation, k) => (representation.displayBuffers[0] ?? null) !== cootBefore[k]);
                         }
                         if (!done) {
                             await nextFrame();
@@ -421,6 +485,12 @@ export function makeWebGPUApi(host: WebGPUApiHost): WebGPUApi {
                 mapCounts,
                 mapWalk,
             };
+        },
+
+        async timeFrames(options: TimeFramesOptions = {}): Promise<FrameTiming> {
+            const view = webGLView(host) as WebGLView & { externalRenderer?: WebGPUMainViewRenderer | null };
+            const external = view.externalRenderer?.name === "WebGPU" ? view.externalRenderer : null;
+            return await timeFrames(view, external, options);
         },
 
         async simulateDeviceLoss(): Promise<boolean> {

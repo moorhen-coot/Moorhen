@@ -8,8 +8,8 @@ declare global {
     function print(arg0: string): void;
     function createCoot64Module(arg0: any): Promise<libcootApi.CootModule>;
     function createCootModule(arg0: any): Promise<libcootApi.CootModule>;
-    function createGemmi64Module(arg0: any): Promise<any>; //FIXME
-    function createGemmiModule(arg0: any): Promise<any>; //FIXME
+    function createGemmi64Module(arg0: any): Promise<gemmi.MainModule>;
+    function createGemmiModule(arg0: any): Promise<gemmi.MainModule>;
 }
 
 export namespace libcootApi {
@@ -25,6 +25,16 @@ export namespace libcootApi {
             resNum: string;
             modelName: string;
             cid: string;
+        }>;
+        // Written out, not imported from MoorhenMolecule (LigandBonding): an import would pull the app into the worker's build.
+        get_ligand_bonding_for_structure(gemmiStructure: gemmi.Structure): emscriptem.vector<{
+            cid: string;
+            resName: string;
+            chainName: string;
+            resNum: string;
+            modelName: string;
+            covalent: boolean;
+            anchor: string;
         }>;
         guess_coord_data_format(coordDataString: string): number;
         get_structure_bfactors(gemmiStructure: gemmi.Structure): emscriptem.vector<{ cid: string; bFactor: number; normalised_bFactor }>;
@@ -81,8 +91,8 @@ export namespace libcootApi {
         metadata_has_string_field(metadata: gemmi.Metadata, fieldName: string): boolean;
         selection_get_models(selection: gemmi.Selection, structure: gemmi.Structure): emscriptem.vector<gemmi.Model>;
         selection_get_chains(selection: gemmi.Selection, model: gemmi.Model): emscriptem.vector<gemmi.Chain>;
-        selection_get_residues(selection: gemmi.Selection, chain: gemmi.Chain): emscriptem.vector<gemmi.Residue>;
-        selection_get_atoms(selection: gemmi.Selection, residue: gemmi.Residue): emscriptem.vector<gemmi.Atom>;
+        selection_get_residues(selection: gemmi.Selection, chain: gemmi.Chain): emscriptem.vector<gemmi.GemmiResidue>;
+        selection_get_atoms(selection: gemmi.Selection, residue: gemmi.GemmiResidue): emscriptem.vector<gemmi.GemmiAtom>;
         // Gemmi enums
         CoorFormat: { Unknown: number; UnknownAny: number; Pdb: number; Mmcif: number; Mmjson: number; ChemComp: number; };
         // Gemmi vector constructors
@@ -691,7 +701,17 @@ export namespace libcootApi {
             mkdir: (arg0: string) => void;
             /** Removes an empty directory. Throws if anything is still in it. */
             rmdir: (arg0: string) => void;
+            readdir?: (path: string) => string[];
+            stat?: (path: string) => { mode: number; size: number };
+            isDir?: (mode: number) => boolean;
+            isFile?: (mode: number) => boolean;
         };
+        /**
+         * The wasm heap (wasm_src/moorhen-wrappers-helpers.h): JSON of wasm_memory_bytes (the size
+         * wasm memory has grown to, never shrinking), and mallinfo's arena_bytes, in_use_bytes,
+         * free_bytes, mmap_bytes. Absent from a module built before it.
+         */
+        get_heap_stats_json?: () => string;
         FS_unlink(tempFilename: string): void;
         FS_createDataFile(arg0: string, arg1: string, arg2: Uint8Array | string, arg3: boolean, arg4: boolean, arg5?: boolean): void;
         testFloat32Array(arg0: any): Float32Array;
@@ -759,8 +779,8 @@ export namespace libcootApi {
         metadata_has_string_field(metadata: gemmi.Metadata, fieldName: string): boolean;
         selection_get_models(selection: gemmi.Selection, structure: gemmi.Structure): emscriptem.vector<gemmi.Model>;
         selection_get_chains(selection: gemmi.Selection, model: gemmi.Model): emscriptem.vector<gemmi.Chain>;
-        selection_get_residues(selection: gemmi.Selection, chain: gemmi.Chain): emscriptem.vector<gemmi.Residue>;
-        selection_get_atoms(selection: gemmi.Selection, residue: gemmi.Residue): emscriptem.vector<gemmi.Atom>;
+        selection_get_residues(selection: gemmi.Selection, chain: gemmi.Chain): emscriptem.vector<gemmi.GemmiResidue>;
+        selection_get_atoms(selection: gemmi.Selection, residue: gemmi.GemmiResidue): emscriptem.vector<gemmi.GemmiAtom>;
         // Gemmi enums
         CoorFormat: { Unknown: number; UnknownAny: number; Pdb: number; Mmcif: number; Mmjson: number; ChemComp: number; };
         // Gemmi vector/type constructors
@@ -799,6 +819,8 @@ export namespace libcootApi {
         /** Moorhen's (molecules_container_js): clear every residue's secondary structure, keeping it, for a worm */
         save_and_clear_residue_secondary_structure(imol: number): void;
         restore_residue_secondary_structure(imol: number): void;
+        /** Moorhen's (molecules_container_js): every residue's MMDB SSE code in int_user_data, all models, for flag 0 (header), 1 (none) or 2 (calculated) */
+        get_ribbon_secondary_structure(imol: number, flag: number): emscriptem.vector<ResidueSpecT>;
         export_molecular_representation_as_gltf(
             imol: number,
             cid: string,

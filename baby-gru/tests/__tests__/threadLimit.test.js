@@ -7,7 +7,7 @@
  * Under jest the pool itself is made smaller (tests/__mocks__/moorhenTransformer.cjs); these
  * tests are about the numbers that the module reports.
  */
-const createCootModule = require('../../public/MoorhenAssets/wasm/moorhen')
+const { createCootModule } = require('../wasmModules.cjs')
 
 jest.setTimeout(60000)
 

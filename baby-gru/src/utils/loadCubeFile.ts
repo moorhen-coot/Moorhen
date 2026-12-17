@@ -59,11 +59,10 @@ export async function loadCubeFile(
         // Stated outright rather than left to initialise(), which infers it from the same
         // "P1 and all angles 90" shape that the conversion has just had to step around. An orbital
         // is drawn whole, at its own centre, whatever the header now says about the cell.
-        map.isOriginLocked = true;
+        map.initialDisplay = { ...map.initialDisplay, originLock: { centre: [centre[0], centre[1], centre[2]] } };
         map.suggestedContourLevel = grid.suggestedLevel ?? defaultLevelFor(field.values);
         // Negated: Moorhen states a map's centre as the origin that puts it in view.
         map.mapCentre = centre.map(coord => -coord) as [number, number, number];
-        map.drawOrigin = map.mapCentre;
         // Not a preference but a limit - past this the cell repeats and the orbital is drawn
         // several times over. The map card has no radius slider for a cube for the same reason.
         map.suggestedRadius = safeRadius;

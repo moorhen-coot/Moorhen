@@ -13,10 +13,20 @@ export const AtomClickManager = () => {
     const isRotatingAtoms = useSelector((state: moorhen.State) => state.generalStates.isRotatingAtoms);
     const isDraggingAtoms = useSelector((state: moorhen.State) => state.generalStates.isDraggingAtoms);
     const residueSelection = useSelector((state: moorhen.State) => state.generalStates.residueSelection);
+    const viewOnly = useSelector((state: moorhen.State) => state.generalStates.viewOnly);
+
+    // Drop any selection already made when view-only is switched on
+    useEffect(() => {
+        if (viewOnly) {
+            molecules.forEach(molecule => molecule.clearBuffersOfStyle("residueSelection"));
+            dispatch(clearResidueSelection());
+        }
+    }, [viewOnly]);
 
     const handleAtomClicked = useCallback(
         async (evt: moorhen.AtomClickedEvent) => {
             if (
+                viewOnly ||
                 !evt.detail.isResidueSelection ||
                 evt.detail.buffer.id == null ||
                 isDraggingAtoms ||
@@ -76,7 +86,7 @@ export const AtomClickManager = () => {
                 dispatch(setShownControl({ name: "selectionTools" }));
             }
         },
-        [residueSelection, isRotatingAtoms, isChangingRotamers, isDraggingAtoms]
+        [residueSelection, isRotatingAtoms, isChangingRotamers, isDraggingAtoms, viewOnly]
     );
 
     useEffect(() => {

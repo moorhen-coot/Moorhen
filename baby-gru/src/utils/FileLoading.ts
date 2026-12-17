@@ -4,7 +4,9 @@ import { centreOfObject } from "../store/threeDObjectsSlice";
 import pako from "pako";
 import type { Dispatch, Store } from "redux";
 import { MoorhenInstance } from "@/InstanceManager";
-import { CommandCentre } from "@/InstanceManager/CommandCentre";
+import { CootCommandError } from "@/InstanceManager/CommandCentre/CootCommandError";
+import type { GltfGroupsJS } from "@/InstanceManager/CommandCentre/WorkerWrapper";
+import type { LoadFileSettings } from "@/InstanceManager/MoorhenInstance";
 import { MoorhenReduxStoreType, enqueueSnackbar, setSeqViewerOption, setShownBottomPanel } from "@/store";
 import { moorhensession } from "../protobuf/MoorhenSession";
 import { setActiveMap } from "../store/generalStatesSlice";
@@ -31,6 +33,7 @@ import { gltfMaterials } from "./gltfTextures";
 import { moleculeNameFromFileName } from "./utils";
 import { readDictionary } from "./dictionaries";
 import { drawLigandBonds } from "./Representation/defaultRepresentation";
+import { setMoleculeListVisible } from "./moleculeVisibility";
 // import { pdbqtToPdb } from "./pdbqtToPdb";
 
 interface MrParsePDBModelJson {
@@ -101,9 +104,14 @@ const readCoordsString = async (
     fileName: string,
     moorhenInstance: MoorhenInstance,
     backgroundColor: [number, number, number, number],
-    defaultBondSmoothness: number | null
+    defaultBondSmoothness: number | null,
+    uniqueId?: string
 ): Promise<moorhen.Molecule> => {
     const newMolecule = new MoorhenMolecule(moorhenInstance);
+    // Before the load: the dictionaries it fetches are recorded against the molecule's unique ID
+    if (uniqueId) {
+        newMolecule.uniqueId = uniqueId;
+    }
     newMolecule.setBackgroundColour(backgroundColor);
     newMolecule.defaultBondOptions.smoothness = defaultBondSmoothness;
     await newMolecule.loadToCootFromString(fileString, fileName);
@@ -394,7 +402,8 @@ const readCifDictionary = async (
     file: File,
     moorhenInstance: MoorhenInstance,
     backgroundColor: [number, number, number, number],
-    defaultBondSmoothness: number
+    defaultBondSmoothness: number,
+    uniqueId?: string
 ) => {
     const dictionary = await parseCifDict(file);
     if (dictionary.length === 0) {
@@ -403,24 +412,27 @@ const readCifDictionary = async (
     const newMonomers: MoorhenMolecule[] = [];
     for (const dict of dictionary) {
         const newMonomer = new MoorhenMolecule(moorhenInstance);
+        // Only for a file of one monomer, and before addDict, which records the dictionary against it
+        if (uniqueId && dictionary.length === 1) {
+            newMonomer.uniqueId = uniqueId;
+        }
         await readDictionary(moorhenInstance, dict.dict_contents, null, file.name);
         // dictionaryFilesContent.push(content);
         // const compIdsVector = window.gemmiModule.parse_ligand_dict_info(content);
 
-        const result: moorhen.WorkerResponse<number> = await moorhenInstance.commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "get_monomer_and_position_at",
-                commandArgs: [dict.comp_id, -999999, ...moorhenInstance.store.getState().sceneSettings.origin.map(coord => -coord)],
-            },
-            true
-        );
-        // "Completed" says only that the command ran. Coot answers -1 when it could not make the
-        // monomer - a CIF that is not really a dictionary, or one with no coordinates to place -
-        // and a molecule built on -1 has no atoms to fetch: drawing it failed with a gemmi
-        // binding error when its coordinates came back as nothing.
-        if (result.data.result.status === "Completed" && result.data.result.result !== -1) {
-            newMonomer.molNo = result.data.result.result;
+        const origin = moorhenInstance.store.getState().sceneSettings.origin;
+        let molNo = -1;
+        try {
+            molNo = await moorhenInstance.workerCommand.get_monomer_and_position_at(dict.comp_id, -999999, -origin[0], -origin[1], -origin[2]);
+        } catch (err) {
+            if (!(err instanceof CootCommandError)) throw err;
+        }
+        // Coot answers -1 when it could not make the monomer - a CIF that is not really a
+        // dictionary, or one with no coordinates to place - and a molecule built on -1 has no
+        // atoms to fetch: drawing it failed with a gemmi binding error when its coordinates came
+        // back as nothing.
+        if (molNo !== -1) {
+            newMonomer.molNo = molNo;
             newMonomer.name = moleculeNameFromFileName(file.name);
             newMonomer.setBackgroundColour(backgroundColor);
             newMonomer.defaultBondOptions.smoothness = defaultBondSmoothness;
@@ -452,7 +464,7 @@ const loadMapFile = async (
     source: File,
     isDiffMap: boolean = false,
     decompress: boolean = false,
-    commandCentre: CommandCentre,
+    moorhenInstance: MoorhenInstance,
     store: MoorhenReduxStoreType
 ): Promise<moorhen.Map> => {
     const arrayBuffer = await source.arrayBuffer();
@@ -467,22 +479,11 @@ const loadMapFile = async (
     }
 
     try {
-        const reply = await commandCentre.cootCommand(
-            {
-                returnType: "status",
-                command: "shim_read_ccp4_map",
-                commandArgs: [mapData, name, isDiffMap],
-            },
-            true
-        );
-        if (reply.data.result?.status === "Exception") {
-            console.warn("Exception raised when reading map");
-            return Promise.reject(reply.data.result.consoleMessage);
-        } else if (reply.data.result?.result === -1) {
+        const molNo = await moorhenInstance.workerCommand.read_ccp4_map(mapData, mapName, isDiffMap);
+        if (molNo === -1) {
             console.warn("Returned map has molNo -1");
-            return Promise.reject(reply.data.result.consoleMessage);
+            return Promise.reject("Returned map has molNo -1");
         }
-        const molNo = reply.data.result.result;
         const isDifference = isDiffMap;
     } catch (err) {
         console.warn(err);
@@ -668,19 +669,13 @@ export const loadGltfFile = async (
         new Map(payloadSidecars.map(sidecar => [sidecar.name, sidecar.data]))
     );
 
-    const reply = await moorhenInstance.commandCentre.cootCommand(
-        {
-            returnType: "status",
-            command: "shim_load_gltf_groups",
-            commandArgs: [payload, payloadName, payloadSidecars],
-        },
-        true
-    );
-
-    if (reply.data.result?.status === "Exception") {
-        return Promise.reject(reply.data.result.consoleMessage);
+    let mesh: GltfGroupsJS;
+    try {
+        mesh = await moorhenInstance.workerCommand.load_gltf_groups(payload, payloadName, payloadSidecars);
+    } catch (err) {
+        if (!(err instanceof CootCommandError)) throw err;
+        return Promise.reject(err.consoleMessage);
     }
-    const mesh = reply.data.result?.result;
 
     /**
      * How a failure is worded, wherever it is noticed.
@@ -764,16 +759,71 @@ export const loadGltfFile = async (
     return uniqueId;
 };
 
+/**
+ * The first `length` bytes of a gzipped file, decompressed. The file is read and inflated a few kB at a
+ * time, stopping once there are enough, so a large gzipped map is not read or decompressed whole just to
+ * see what it is. Null if the data are not valid gzip.
+ */
+const gunzipHead = async (file: File, length: number): Promise<Uint8Array | null> => {
+    const head = new Uint8Array(length);
+    let filled = 0;
+    // An output chunk of `length`: the first chunk handed over is then all that is needed
+    const inflator = new pako.Inflate({ chunkSize: length });
+    inflator.onData = (chunk: Uint8Array) => {
+        const count = Math.min(chunk.length, length - filled);
+        head.set(chunk.subarray(0, count), filled);
+        filled += count;
+    };
+    const step = 4096;
+    try {
+        for (let offset = 0; offset < file.size && filled < length && !inflator.ended; offset += step) {
+            const input = new Uint8Array(await file.slice(offset, offset + step).arrayBuffer());
+            // The last piece finishes the stream, so a file that inflates to less than `length` still hands it over
+            inflator.push(input, offset + step >= file.size);
+            if (inflator.err) return null;
+        }
+    } catch {
+        return null;
+    }
+    return head.subarray(0, filled);
+};
+
+/**
+ * What a file is, from its first bytes: an MTZ ("MTZ " at the start), a CCP4/MRC map ("MAP " at byte
+ * 208, gzipped or not), or text, read as coordinates. Null for anything else.
+ */
+export const fileKindFromContents = async (file: File): Promise<"structure" | "map" | "mtz" | null> => {
+    let head: Uint8Array = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
+    const isGzip = head.length > 2 && head[0] === 0x1f && head[1] === 0x8b;
+    if (isGzip) {
+        head = await gunzipHead(file, 1024);
+        if (head === null) return null;
+    }
+    const tagAt = (offset: number) => String.fromCharCode(...head.subarray(offset, offset + 4));
+    if (tagAt(208) === "MAP ") return "map";
+    // Only maps are read gzipped
+    if (isGzip) return null;
+    if (tagAt(0) === "MTZ ") return "mtz";
+    if (head.length > 0 && !head.includes(0)) return "structure";
+    return null;
+};
+
+/**
+ * Open files of any kind Moorhen reads, deciding from each file name what it is, or from its
+ * contents if the name has no extension or the file has options (see {@link fileKindFromContents}).
+ * @param fileOptions - For some of the files, what they are and what to call them, which then
+ * wins over what the file name says (see {@link LoadFileOptions}).
+ */
 export const autoOpenFiles = async (
     files: File[],
     moorhenInstance: MoorhenInstance,
     backgroundColor: [number, number, number, number],
-    defaultBondSmoothness: number
+    defaultBondSmoothness: number,
+    fileOptions?: Map<File, LoadFileSettings>
 ) => {
     const areThereMolecules = moorhenInstance.getMoleculeList().length > 0
     const store = moorhenInstance.store;
     const dispatch = moorhenInstance.dispatch;
-    const commandCentre = moorhenInstance.getCommandCentreRef();
     const monomerLibraryPath = moorhenInstance.paths.monomerLibraryPath;
 
     const molecules = store.getState().molecules.moleculeList;
@@ -833,8 +883,46 @@ export const autoOpenFiles = async (
     for (const file of files) {
         // Extensions compared in lower case, so TEST.PDB or MAP.MRC load like test.pdb and map.mrc
         const lowerName = file.name.toLowerCase();
+        const options = fileOptions?.get(file);
+        const isStructureName =
+            lowerName.endsWith(".pdb") || lowerName.endsWith(".pdbqt") || lowerName.endsWith(".ent") || lowerName.endsWith(".cif") || lowerName.endsWith(".mmcif");
+        const isMapName =
+            lowerName.endsWith(".mrc") || lowerName.endsWith(".map") || lowerName.endsWith(".ccp4") || lowerName.endsWith(".mrc.gz") || lowerName.endsWith(".map.gz");
+        const kindFromName = isStructureName ? "structure" : isMapName ? "map" : lowerName.endsWith(".mtz") ? "mtz" : null;
+        const isOtherKnownName =
+            lowerName.endsWith(".pb") ||
+            lowerName.endsWith(MOVIE_EXTENSION) ||
+            /\.(gltf|glb|json|nef|nef\.gz)$/.test(lowerName) ||
+            isCubeFileName(file.name) ||
+            gltfSidecarNames.has(file.name);
+        // From the contents when the name does not say, but only for a file with no extension or one
+        // given with options: any other unknown file (a log in a dropped folder) is left alone
+        const hasExtension = /\.[^./]+$/.test(lowerName);
+        const kind =
+            kindFromName ?? (!isOtherKnownName && (!hasExtension || fileOptions?.has(file)) ? await fileKindFromContents(file) : null);
+
+        const uniqueId = options?.uniqueId;
+        // Hidden: loaded and drawn, then hidden as the eye button of its card does, and not centred on
+        const hidden = options?.visible === false;
+        if (uniqueId && (moorhenInstance.getMolecule(uniqueId) || moorhenInstance.getMap(uniqueId))) {
+            dispatch(enqueueSnackbar({ message: `Unique ID ${uniqueId} already in use, ${file.name} not loaded`, variant: "warning" }));
+            continue;
+        }
+        if (options?.maps && kind !== "mtz") {
+            const message = `${file.name} is not an MTZ file: the maps requested for it are ignored`;
+            console.warn(message);
+            dispatch(enqueueSnackbar({ message, variant: "warning" }));
+        }
+        /** For a file that made several objects: they have new unique IDs, not the one asked for */
+        const warnUniqueIdNotUsed = (count: number, hint = "") => {
+            if (!uniqueId) return;
+            const message = `${file.name} made ${count} objects, given new unique IDs instead of ${uniqueId}${hint}`;
+            console.warn(message);
+            dispatch(enqueueSnackbar({ message, variant: "warning" }));
+        };
+
         //Structures
-        if (lowerName.endsWith(".pdb") || lowerName.endsWith(".pdbqt") ||lowerName.endsWith(".ent") || lowerName.endsWith(".cif") || lowerName.endsWith(".mmcif")) {
+        if (kind === "structure") {
             let content = await file.text();
             // Docking scores, read before the remarks go with the conversion to PDB
             const scores = lowerName.endsWith(".pdbqt") ? vinaScores(content) : [];
@@ -847,8 +935,12 @@ export const autoOpenFiles = async (
                 file.name,
                 moorhenInstance,
                 backgroundColor,
-                defaultBondSmoothness
+                defaultBondSmoothness,
+                uniqueId
             );
+            if (options?.name) {
+                newMolecule.name = options.name;
+            }
 
             if (newMolecule.molNo === -1) {
                 console.log("Failed to read molecule from file " + file.name + " trying to read as cif dictionary...");
@@ -856,7 +948,8 @@ export const autoOpenFiles = async (
                     file,
                     moorhenInstance,
                     backgroundColor,
-                    defaultBondSmoothness
+                    defaultBondSmoothness,
+                    uniqueId
                 );
                 if (newMonomer === null) {
                     console.log(`Failed to read molecule ${file.name} as a cif dictionary, skipping...`);
@@ -868,10 +961,19 @@ export const autoOpenFiles = async (
                     );
                     continue;
                 }
+                if (newMonomer.length === 1) {
+                    if (options?.name) newMonomer[0].name = options.name;
+                } else {
+                    warnUniqueIdNotUsed(newMonomer.length);
+                }
                 // Drawn with their default colour rules, fetched by the representation
                 await Promise.all(newMonomer.map(monomer => drawLigandBonds(monomer)));
                 dispatch(addMoleculeList(newMonomer));
-                moleculesCreated.push(...newMonomer);
+                if (hidden) {
+                    setMoleculeListVisible(newMonomer, false);
+                } else {
+                    moleculesCreated.push(...newMonomer);
+                }
                 // Reported like any other loaded molecule (ligandFromSmiles and loadCifString return this too)
                 returnValues.push(
                     ...newMonomer.map(monomer => ({
@@ -888,6 +990,9 @@ export const autoOpenFiles = async (
             } else {
                 console.log(`Successfully read molecule ${file.name} molno ${newMolecule.molNo}`);
                 const loaded = await splitLigandPoses(newMolecule, moorhenInstance);
+                if (loaded.length > 1) {
+                    warnUniqueIdNotUsed(loaded.length);
+                }
                 // One score per pose (the poses are in model order); none if they do not match up
                 if (scores.length === loaded.length) {
                     loaded.forEach((molecule, index) => {
@@ -896,8 +1001,11 @@ export const autoOpenFiles = async (
                 }
                 dispatch(addMoleculeList(loaded));
                 await drawModels(loaded, moorhenInstance);
-
-                moleculesCreated.push(...loaded);
+                if (hidden) {
+                    setMoleculeListVisible(loaded, false);
+                } else {
+                    moleculesCreated.push(...loaded);
+                }
                 returnValues.push(
                     ...loaded.map(molecule => ({
                         type: "molecule" as const,
@@ -907,8 +1015,51 @@ export const autoOpenFiles = async (
                     }))
                 );
             }
-        } else if (lowerName.endsWith(".mtz")) {
-            returnValues.push(...(await loadMtzMaps(moorhenInstance, file)));
+        } else if (kind === "map") {
+            try {
+                const isDiff = options?.isDifference ?? /fofc|diff|delfwt|mfo-?dfc/i.test(file.name);
+                const isLocres = lowerName.includes("_locres.mrc");
+                let newMap: MoorhenMap = null;
+                try {
+                    newMap = await MoorhenMap.loadToCootFromMapFile(file, moorhenInstance, isDiff, lowerName.endsWith(".gz"), options?.name, uniqueId);
+                } catch (err) {
+                    console.warn(err);
+                    throw new Error("Cannot read the fetched map...");
+                }
+                if (newMap.molNo === -1) {
+                    throw new Error("Cannot read the map file!");
+                }
+
+                // A local-resolution map is hidden unless asked for
+                newMap.showOnLoad = options?.visible ?? !isLocres;
+                if (molecules.length === 0 && newMap.showOnLoad) {
+                    await newMap.centreOnMap();
+                }
+                dispatch(addMap(newMap));
+                // Difference maps are never made active by default
+                if (!isLocres && !newMap.isDifference) {
+                    dispatch(setActiveMap(newMap));
+                }
+                mapsCreated.push(newMap);
+                returnValues.push({ type: "map", uniqueID: newMap.uniqueId, molNo: newMap.molNo, fileName: file.name });
+            } catch (err) {
+                console.warn(err);
+                dispatch(enqueueSnackbar({ message: `Failed to read map ${file.name}`, variant: "warning" }));
+            } finally {
+                globalThis.document?.body.click();
+            }
+        } else if (kind === "mtz" && options?.maps) {
+            // The maps asked for. A file that cannot give them (missing columns, a unique ID in use)
+            // loads nothing, said in a message, and the other files go on loading
+            try {
+                returnValues.push(...(await loadMtzMaps(moorhenInstance, file, options.maps)));
+            } catch (err) {
+                console.warn(err);
+            }
+        } else if (kind === "mtz") {
+            const mtzMaps = await loadMtzMaps(moorhenInstance, file, undefined, !hidden);
+            warnUniqueIdNotUsed(mtzMaps.length, ": give each map its own with `maps`");
+            returnValues.push(...mtzMaps);
         } else if (lowerName.endsWith(".pb")) {
             //Session file
             try {
@@ -960,64 +1111,22 @@ export const autoOpenFiles = async (
             const molecules = store.getState().molecules.moleculeList;
 
             await processNEFFileAutoLoader(file, molecules, dispatch);
-            
-        }
-
-        else if (
-            lowerName.endsWith(".mrc") ||
-            lowerName.endsWith(".map") ||
-            lowerName.endsWith(".ccp4") ||
-            lowerName.endsWith(".mrc.gz") ||
-            lowerName.endsWith(".map.gz")
-        ) {
-            try {
-                let newMap: MoorhenMap = null;
-                const isDiff = /fofc|diff|delfwt|mfo-?dfc/i.test(file.name);
-                const isLocres = lowerName.includes("_locres.mrc");
-                try {
-                    if (lowerName.endsWith(".gz")) {
-                        newMap = await MoorhenMap.loadToCootFromMapFile(file, moorhenInstance, isDiff, true);
-                    } else {
-                        newMap = await MoorhenMap.loadToCootFromMapFile(file, moorhenInstance, isDiff, false);
-                    }
-                } catch (err) {
-                    // Try again if this is a compressed file...
-                    console.warn(err);
-                    throw new Error("Cannot read the fetched map...");
-                }
-                if (newMap.molNo === -1) {
-                    throw new Error("Cannot read the map file!");
-                }
-
-                if (molecules.length === 0 && !isLocres) {
-                    await newMap.centreOnMap();
-                }
-                if (isLocres) {
-                    newMap.showOnLoad = false;
-                }
-                dispatch(addMap(newMap));
-                // Difference maps are never made active by default
-                if (!isLocres && !newMap.isDifference) {
-                    dispatch(setActiveMap(newMap));
-                }
-                mapsCreated.push(newMap);
-                returnValues.push({ type: "map", uniqueID: newMap.uniqueId, molNo: newMap.molNo, fileName: file.name });
-            } catch (err) {
-                console.warn(err);
-                // dispatch(enqueueSnackbar({ message:"Error reading map files",  variant: "error" }));
-                console.log(`Cannot read files`);
-            } finally {
-                document.body.click();
-            }
         } else if (isCubeFileName(file.name)) {
             // A Gaussian Cube. Parsed here and converted to a map per field, so a file of several
             // orbitals opens as several maps - one card each, named for the orbital.
             try {
                 const cubeMaps = await loadCubeFile(file, moorhenInstance);
+                if (cubeMaps.length === 1) {
+                    if (options?.name) cubeMaps[0].name = options.name;
+                    if (uniqueId) cubeMaps[0].uniqueId = uniqueId;
+                } else {
+                    warnUniqueIdNotUsed(cubeMaps.length);
+                }
                 for (const newMap of cubeMaps) {
                     if (newMap.molNo === -1) {
                         throw new Error("Cannot read the cube file!");
                     }
+                    newMap.showOnLoad = !hidden;
                     dispatch(addMap(newMap));
                     mapsCreated.push(newMap);
                     returnValues.push({
@@ -1027,7 +1136,7 @@ export const autoOpenFiles = async (
                 }
                 // Centred on only when there is nothing else to look at, and only on the first -
                 // the fields of one cube share a grid, so they would all centre on the same place.
-                if (molecules.length === 0 && cubeMaps.length > 0) {
+                if (molecules.length === 0 && cubeMaps.length > 0 && !hidden) {
                     await cubeMaps[0].centreOnMap();
                 }
                 // Deliberately no setActiveMap: an orbital is not something to refine against, and
@@ -1061,7 +1170,8 @@ export const autoOpenFiles = async (
         
     }
     if (isRelionLocresFolder) {
-        dispatch(showModal({ key: "colour-map-by-map", openDocked: "right" }));
+        // Set up there: the density coloured by the local resolution (MoorhenColourMapByOtherMapModal)
+        dispatch(showModal({ key: "colour-map-by-map", openDocked: "right", modalProps: { localResolutionFolder: true } }));
     }
     return returnValues;
 };

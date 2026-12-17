@@ -150,7 +150,8 @@
     min-width: 0;
 }
 
-.moorhen__ligand-list-no-dictionary {
+/* A warning about a ligand's dictionary, before its name: none, or a minimal one */
+.moorhen__ligand-list-dictionary-warning {
     display: inline-flex;
     align-items: center;
     gap: 0.2rem;
@@ -160,7 +161,7 @@
     white-space: nowrap;
 }
 
-.moorhen__ligand-list-no-dictionary-icon {
+.moorhen__ligand-list-dictionary-warning-icon {
     width: 1rem;
     height: 1rem;
     fill: var(--moorhen-warning);

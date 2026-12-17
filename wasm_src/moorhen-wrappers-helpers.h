@@ -32,6 +32,7 @@
 #include <fstream>
 #include <utility>
 #include <cctype>
+#include <limits>
 #include <gemmi/mmdb.hpp>
 #include <gemmi/mmcif.hpp>
 
@@ -462,6 +463,7 @@ coot::instanced_mesh_t DrawSugarBlocks(mmdb::Manager *molHnd, const std::string 
 void SetGlycoBlocksSymbolTable(int table);
 void SetGlycoBlocksPrivateerNameHook(std::function<std::string(const std::string&)> hook);
 #include "bloboids.hh"
+#include "smooth-surface.hh"
 bool isSugar(const std::string &resName);
 
 // Heap usage for leak hunting (see baby-gru/tests/e2e/worker-memory.spec.ts). A free function,
@@ -502,7 +504,9 @@ class molecules_container_js : public molecules_container_t {
         // cell. For an EM map the cell is the box.
         //
         // Returns [nu, nv, nw, the 3x3 fractional-to-orthogonal matrix row by row, is EM (0/1)],
-        // or an empty vector if imol is not a map.
+        // then, for an EM map read from a file (or made from one), the grid points its data
+        // covered: first u, v, w and one past the last u, v, w (the xmap is periodic and cannot
+        // say: EMD-5524 is 288 points from -144). An empty vector if imol is not a map.
         std::vector<double> get_map_unit_cell_grid_info(int imol) {
             std::vector<double> info;
             if (!is_valid_map_molecule(imol)) return info;
@@ -516,6 +520,12 @@ class molecules_container_js : public molecules_container_t {
                 for (int j = 0; j < 3; j++)
                     info.push_back(orth(i, j));
             info.push_back(is_EM_map(imol) ? 1.0 : 0.0);
+            const std::pair<bool, clipper::Grid_range> range = (*this)[imol].get_map_data_range();
+            if (range.first && is_EM_map(imol)) {
+                const clipper::Coord_grid g0 = range.second.min(), g1 = range.second.max();
+                for (int i = 0; i < 3; i++) info.push_back(g0[i]);
+                for (int i = 0; i < 3; i++) info.push_back(g1[i] + 1);
+            }
             return info;
         }
 
@@ -578,6 +588,78 @@ class molecules_container_js : public molecules_container_t {
             for (const auto &residue_and_sse : it->second)
                 residue_and_sse.first->SSE = residue_and_sse.second;
             saved_residue_sse.erase(it);
+        }
+
+        // Every residue's secondary structure as Moorhen's own ribbons draw it
+        // (baby-gru/src/utils/ribbons), in every model, as MMDB's SSE code in int_user_data:
+        // flag 0 (USE_HEADER) from the HELIX and SHEET records, 1 (DONT_USE) none, 2
+        // (CALC_SECONDARY_STRUCTURE) calculated, bulges kept - each as MoleculesToTriangles
+        // reads it for a ribbon. The residues' own SSE is put back afterwards, so this changes
+        // nothing that M2T, or anything else, sees.
+        std::vector<coot::residue_spec_t> get_ribbon_secondary_structure(int imol, int flag) {
+            std::vector<coot::residue_spec_t> v;
+            mmdb::Manager *mol = get_mol(imol);
+            if (!mol) return v;
+            std::vector<std::pair<mmdb::Residue *, int> > saved;
+            for (int imod = 1; imod <= mol->GetNumberOfModels(); imod++) {
+                mmdb::Model *model_p = mol->GetModel(imod);
+                if (!model_p) continue;
+                for (int ichain = 0; ichain < model_p->GetNumberOfChains(); ichain++) {
+                    mmdb::Chain *chain_p = model_p->GetChain(ichain);
+                    if (!chain_p) continue;
+                    for (int ires = 0; ires < chain_p->GetNumberOfResidues(); ires++) {
+                        mmdb::Residue *residue_p = chain_p->GetResidue(ires);
+                        if (!residue_p) continue;
+                        saved.push_back(std::make_pair(residue_p, int(residue_p->SSE)));
+                        residue_p->SSE = mmdb::SSE_None;
+                    }
+                }
+            }
+            // Mark residues of chain_id numbered from..to in this model.
+            auto mark = [] (mmdb::Model *model_p, const std::string &chain_id, int from, int to, int sse) {
+                for (int ichain = 0; ichain < model_p->GetNumberOfChains(); ichain++) {
+                    mmdb::Chain *chain_p = model_p->GetChain(ichain);
+                    if (!chain_p || chain_id != chain_p->GetChainID()) continue;
+                    for (int ires = 0; ires < chain_p->GetNumberOfResidues(); ires++) {
+                        mmdb::Residue *residue_p = chain_p->GetResidue(ires);
+                        if (residue_p && residue_p->GetSeqNum() >= from && residue_p->GetSeqNum() <= to)
+                            residue_p->SSE = sse;
+                    }
+                }
+            };
+            for (int imod = 1; imod <= mol->GetNumberOfModels(); imod++) {
+                mmdb::Model *model_p = mol->GetModel(imod);
+                if (!model_p) continue;
+                if (flag == 2) {
+                    model_p->CalcSecStructure(true);
+                } else if (flag == 0) {
+                    for (int ih = 1; ih <= model_p->GetNumberOfHelices(); ih++) {
+                        mmdb::Helix *helix_p = model_p->GetHelix(ih);
+                        if (helix_p) mark(model_p, helix_p->initChainID, helix_p->initSeqNum, helix_p->endSeqNum, mmdb::SSE_Helix);
+                    }
+                    for (int isheet = 1; isheet <= model_p->GetNumberOfSheets(); isheet++) {
+                        for (int istrand = 1; istrand <= model_p->GetNumberOfStrands(isheet); istrand++) {
+                            mmdb::Strand *strand_p = model_p->GetStrand(isheet, istrand);
+                            if (strand_p) mark(model_p, strand_p->initChainID, strand_p->initSeqNum, strand_p->endSeqNum, mmdb::SSE_Strand);
+                        }
+                    }
+                }
+                for (int ichain = 0; ichain < model_p->GetNumberOfChains(); ichain++) {
+                    mmdb::Chain *chain_p = model_p->GetChain(ichain);
+                    if (!chain_p) continue;
+                    for (int ires = 0; ires < chain_p->GetNumberOfResidues(); ires++) {
+                        mmdb::Residue *residue_p = chain_p->GetResidue(ires);
+                        if (!residue_p) continue;
+                        coot::residue_spec_t spec(residue_p);
+                        spec.model_number = imod;
+                        spec.int_user_data = residue_p->SSE;
+                        v.push_back(spec);
+                    }
+                }
+            }
+            for (const auto &residue_and_sse : saved)
+                residue_and_sse.first->SSE = residue_and_sse.second;
+            return v;
         }
 
         std::string get_validation(int imol){
@@ -1285,7 +1367,16 @@ class molecules_container_js : public molecules_container_t {
             return imol;
         }
 
-        void replace_molecule_by_model_from_string (int imol, const std::string &pdb_string) {
+        // 1 when the molecule's model is now the one in the string, 0 when it is not (the molecule keeps its atoms).
+        //
+        // Coot's replace_molecule_by_model_from_file() returns nothing, and when it cannot read the file it leaves the
+        // molecule as it was. It gives the molecule a new mmdb::Manager only when the read succeeds, and makes it
+        // while the old one still exists, so the new one is never at the old one's address: the molecule having
+        // another Manager afterwards is the sign that the atoms were taken. Not the number of atoms, which a change
+        // need not alter (atoms moved), nor the atoms themselves, which Coot is free to renumber.
+        int replace_molecule_by_model_from_string (int imol, const std::string &pdb_string) {
+            if (!is_valid_model_molecule(imol)) return 0;
+            const mmdb::Manager *before = get_mol(imol);
             std::string file_name = generate_rand_str(32);
             if (pdb_string.find("data_") == 0) {
                 file_name += ".mmcif";
@@ -1295,6 +1386,8 @@ class molecules_container_js : public molecules_container_t {
             write_text_file(file_name, pdb_string);
             molecules_container_t::replace_molecule_by_model_from_file(imol, file_name);
             remove_file(file_name);
+            const mmdb::Manager *after = get_mol(imol);
+            return (after != nullptr && after != before) ? 1 : 0;
         }
 
         generic_3d_lines_bonds_box_t make_exportable_environment_bond_box(int imol, const std::string &chainID, int resNo,  const std::string &altLoc, float distanceCutoff) {
@@ -1588,12 +1681,10 @@ class molecules_container_js : public molecules_container_t {
             int ierr = mol_copy->WriteCIFASCII(file_name.c_str());
             return ierr;
         }
+        // Coot's write_map: an EM map is written over the grid its file's data covered, so that a
+        // map saved (and so a session, or a copy) comes back where it was.
         int writeCCP4Map(int imol, const std::string &file_name) {
-            auto xMap = (*this)[imol].xmap;
-            auto clipperMap = clipper::CCP4MAPfile();
-            clipperMap.open_write(file_name);
-            clipperMap.export_xmap(xMap);
-            return 0;
+            return write_map(imol, file_name);
         }
         int count_simple_mesh_vertices(const coot::simple_mesh_t &m) { return m.vertices.size(); }
         std::vector<float> go_to_blob_array(float x1, float y1, float z1, float x2, float y2, float z2, float contour_level){
@@ -1707,27 +1798,43 @@ std::array<float,3> find_density_center_of_mass(
 
     std::pair<std::array<float,3>,float> get_map_bounding_sphere(int imol, double threshold)
     {
-        auto xMap = (*this)[imol].xmap;
+        const clipper::Xmap<float> &xMap = (*this)[imol].xmap;
         clipper::Grid_sampling gs = xMap.grid_sampling();
         clipper::Cell cell = xMap.cell();
+
+        // Every grid point with its value: over the grid the map file's data covered when it is
+        // known (an EM map's data need not start at 0: EMD-5524 is 288 points from -144, and over
+        // the cell from 0 its density is cut into the cell's corners), else over the cell.
+        const std::pair<bool, clipper::Grid_range> data_range = (*this)[imol].get_map_data_range();
+        auto for_each_point = [&xMap, &data_range] (const auto &fn) {
+            if (data_range.first) {
+                const clipper::Coord_grid g0 = data_range.second.min(), g1 = data_range.second.max();
+                for (int w = g0.w(); w <= g1.w(); w++)
+                    for (int v = g0.v(); v <= g1.v(); v++) {
+                        clipper::Xmap<float>::Map_reference_coord ix(xMap, clipper::Coord_grid(g0.u(), v, w));
+                        for (int u = g0.u(); u <= g1.u(); u++, ix.next_u())
+                            fn(clipper::Coord_grid(u, v, w), xMap[ix]);
+                    }
+            } else {
+                for (clipper::Xmap<float>::Map_reference_index ix = xMap.first(); !ix.last(); ix.next())
+                    fn(ix.coord(), xMap[ix]);
+            }
+        };
 
         std::pair<std::array<float,3>,float> result;
         std::array<float,3> center_array;
 
-        int min_u = gs.nu(), max_u = 0;
-        int min_v = gs.nv(), max_v = 0;
-        int min_w = gs.nw(), max_w = 0;
+        int min_u = std::numeric_limits<int>::max(), max_u = std::numeric_limits<int>::min();
+        int min_v = std::numeric_limits<int>::max(), max_v = std::numeric_limits<int>::min();
+        int min_w = std::numeric_limits<int>::max(), max_w = std::numeric_limits<int>::min();
 
         bool found = false;
 
         // ---- First pass: bounding box ----
-        for (clipper::Xmap<float>::Map_reference_index ix = xMap.first();
-            !ix.last(); ix.next())
-        {
-            if (xMap[ix] >= threshold)
+        for_each_point([&] (const clipper::Coord_grid &cg, float value) {
+            if (value >= threshold)
             {
                 found = true;
-                clipper::Coord_grid cg = ix.coord();
 
                 min_u = std::min(min_u, cg.u());
                 min_v = std::min(min_v, cg.v());
@@ -1737,7 +1844,7 @@ std::array<float,3> find_density_center_of_mass(
                 max_v = std::max(max_v, cg.v());
                 max_w = std::max(max_w, cg.w());
             }
-        }
+        });
 
         if (!found) {
             result.first = {0.0, 0.0, 0.0};
@@ -1765,13 +1872,11 @@ std::array<float,3> find_density_center_of_mass(
         // ---- Second pass: max radius ----
         double r2_max = 0.0;
 
-        for (clipper::Xmap<float>::Map_reference_index ix = xMap.first();
-            !ix.last(); ix.next())
-        {
-            if (xMap[ix] >= threshold)
+        for_each_point([&] (const clipper::Coord_grid &cg, float value) {
+            if (value >= threshold)
             {
                 clipper::Coord_orth pos =
-                    ix.coord().coord_frac(gs).coord_orth(cell);
+                    cg.coord_frac(gs).coord_orth(cell);
 
                 double dx = pos.x() - center.x();
                 double dy = pos.y() - center.y();
@@ -1780,7 +1885,7 @@ std::array<float,3> find_density_center_of_mass(
                 double r2 = dx*dx + dy*dy + dz*dz;
                 r2_max = std::max(r2_max, r2);
             }
-        }
+        });
 
         double radius = std::sqrt(r2_max);
 
@@ -2361,6 +2466,141 @@ inline emscripten::val getLineIndicesFromSimpleMesh(const coot::simple_mesh_t &m
 
     return uint32ArrayFromVector(uintArray);
 
+}
+
+// The smooth surface's atoms from a Float32Array packed x, y, z, van der Waals radius per atom.
+inline std::vector<smooth_surface::atom_t> smoothSurfaceAtoms(const emscripten::val &packedAtoms) {
+    auto packed = emscripten::convertJSArrayToNumberVector<float>(packedAtoms);
+    std::vector<smooth_surface::atom_t> atoms(packed.size() / 4);
+    for (size_t i = 0; i < atoms.size(); i++) atoms[i] = {packed[4 * i], packed[4 * i + 1], packed[4 * i + 2], packed[4 * i + 3]};
+    return atoms;
+}
+
+// Its options from a JS object (spacing, sigma, maxShift, openRadius, openUncapped, healBlur, refine;
+// threads); anything left out is the default.
+inline smooth_surface::options_t smoothSurfaceOptions(const emscripten::val &optionsObject) {
+    smooth_surface::options_t options;
+    auto option = [&](const char *name) { return optionsObject.isUndefined() || optionsObject.isNull() ? emscripten::val::undefined() : optionsObject[name]; };
+    if (!option("spacing").isUndefined()) options.spacing = option("spacing").as<double>();
+    if (!option("sigma").isUndefined()) options.sigma = option("sigma").as<double>();
+    if (!option("maxShift").isUndefined()) options.max_shift = option("maxShift").as<double>();  // Infinity passes as infinity
+    if (!option("openRadius").isUndefined()) options.open_radius = option("openRadius").as<double>();
+    if (!option("refine").isUndefined()) options.refine = option("refine").as<bool>();
+    if (!option("openUncapped").isUndefined()) options.open_uncapped = option("openUncapped").as<bool>();
+    if (!option("healBlur").isUndefined()) options.heal_blur = option("healBlur").as<double>();
+    if (!option("threads").isUndefined()) options.threads = option("threads").as<int>();
+    return options;
+}
+
+/*
+ * Moorhen's smooth surface (smooth-surface.hh) of atoms packed as a Float32Array (x, y, z, van der
+ * Waals radius per atom), with an Int32Array residue index per atom, and an options object (spacing,
+ * sigma, maxShift, openRadius, openUncapped, healBlur, refine; threads) - anything left out is the default. Returns the
+ * surface (positions, normals, indices, atom, other, weight, near, nearGap, as typed arrays: the
+ * AtomSurface of baby-gru/src/utils/smoothSurface.ts) plus the grid and timings for the log; null if
+ * there is nothing to contour.
+ */
+inline emscripten::val smoothSurfaceFromAtoms(const emscripten::val &packedAtoms, const emscripten::val &residueOfObject,
+                                              double probe, const emscripten::val &optionsObject) {
+    auto residue_of = emscripten::convertJSArrayToNumberVector<int32_t>(residueOfObject);
+    std::vector<smooth_surface::atom_t> atoms = smoothSurfaceAtoms(packedAtoms);
+    smooth_surface::options_t options = smoothSurfaceOptions(optionsObject);
+    smooth_surface::surface_t s = smooth_surface::surface_from_atoms(atoms, residue_of, probe, options);
+    if (s.indices.empty()) return emscripten::val::null();
+    // A typed array of the JS type `type` holding a copy of `data`. The length goes over as a double:
+    // a size_t is a BigInt in JS in the 64-bit build, which a typed array constructor refuses.
+    auto copy = [](const char *type, const auto &data) {
+        emscripten::val view{ emscripten::typed_memory_view(data.size(), data.data()) };
+        emscripten::val result = emscripten::val::global(type).new_(double(data.size()));
+        result.template call<void>("set", view);
+        return result;
+    };
+    auto result = emscripten::val::object();
+    result.set("positions", copy("Float32Array", s.positions));
+    result.set("normals", copy("Float32Array", s.normals));
+    result.set("indices", copy("Uint32Array", s.indices));
+    result.set("atom", copy("Int32Array", s.atom));
+    result.set("other", copy("Int32Array", s.other));
+    result.set("weight", copy("Float32Array", s.weight));
+    result.set("near", copy("Int32Array", s.near));
+    result.set("nearGap", copy("Float32Array", s.near_gap));
+    auto grid = emscripten::val::object();
+    grid.set("nx", s.nx); grid.set("ny", s.ny); grid.set("nz", s.nz); grid.set("spacing", s.spacing);
+    result.set("grid", grid);
+    auto timings = emscripten::val::object();
+    timings.set("sas", s.timings.sas); timings.set("seeds", s.timings.seeds); timings.set("transform", s.timings.transform);
+    timings.set("distance", s.timings.distance); timings.set("blur", s.timings.blur); timings.set("contour", s.timings.contour);
+    timings.set("atoms", s.timings.atoms);
+    result.set("timings", timings);
+    return result;
+}
+
+/*
+ * The smooth surface's field only, for the rest to be made on the GPU (baby-gru/src/WebGPUComponents/
+ * smoothSurface): the same atoms and options as smoothSurfaceFromAtoms; returns { input, nx, ny, nz,
+ * origin, spacing, timings } - `input` the field ready to contour (a Float32Array, x fastest:
+ * negative inside, the surface at 0, iso - field as surface_from_atoms contours it) - or null if
+ * there are no atoms.
+ */
+inline emscripten::val smoothSurfaceFieldFromAtoms(const emscripten::val &packedAtoms, double probe, const emscripten::val &optionsObject) {
+    std::vector<smooth_surface::atom_t> atoms = smoothSurfaceAtoms(packedAtoms);
+    smooth_surface::options_t o = smoothSurfaceOptions(optionsObject);
+    smooth_surface::grid_t grid = smooth_surface::ses_field(atoms, probe, o.spacing, o.sigma, o.max_shift, o.open_radius, o.threads,
+                                                            o.open_uncapped, o.heal_blur);
+    if (grid.field.empty()) return emscripten::val::null();
+    for (auto &v : grid.field) v = float(grid.iso - v);
+    emscripten::val view{ emscripten::typed_memory_view(grid.field.size(), grid.field.data()) };
+    emscripten::val input = emscripten::val::global("Float32Array").new_(double(grid.field.size()));
+    input.call<void>("set", view);
+    auto result = emscripten::val::object();
+    result.set("input", input);
+    result.set("nx", grid.nx); result.set("ny", grid.ny); result.set("nz", grid.nz);
+    auto origin = emscripten::val::array();
+    for (int k = 0; k < 3; k++) origin.call<void>("push", grid.origin[k]);
+    result.set("origin", origin);
+    result.set("spacing", grid.spacing);
+    auto timings = emscripten::val::object();
+    timings.set("sas", grid.timings.sas); timings.set("seeds", grid.timings.seeds); timings.set("transform", grid.timings.transform);
+    timings.set("distance", grid.timings.distance); timings.set("blur", grid.timings.blur);
+    result.set("timings", timings);
+    return result;
+}
+
+/*
+ * The smooth surface's field up to the opening, unblurred, for the blur and everything after to be made
+ * on the GPU (baby-gru/src/WebGPUComponents/smoothSurface, stage 2): the same atoms and options as
+ * smoothSurfaceFromAtoms; returns { field, changed, interior, clamp, nx, ny, nz, origin, spacing,
+ * timings } - `field` a Float32Array (x fastest, positive inside), `changed` a Uint8Array (255 where the
+ * opening changed the field) or null when neither openUncapped nor healBlur wants it, `interior` the
+ * points inside (the volume the level keeps) - or null if there are no atoms.
+ */
+inline emscripten::val smoothSurfaceUnblurredFieldFromAtoms(const emscripten::val &packedAtoms, double probe, const emscripten::val &optionsObject) {
+    std::vector<smooth_surface::atom_t> atoms = smoothSurfaceAtoms(packedAtoms);
+    smooth_surface::options_t o = smoothSurfaceOptions(optionsObject);
+    smooth_surface::grid_t grid = smooth_surface::ses_field_unblurred(atoms, probe, o.spacing, o.sigma, o.max_shift, o.open_radius, o.threads,
+                                                                      o.open_uncapped, o.heal_blur);
+    if (grid.field.empty()) return emscripten::val::null();
+    auto copy = [](const char *type, const auto &data) {
+        emscripten::val view{ emscripten::typed_memory_view(data.size(), data.data()) };
+        emscripten::val result = emscripten::val::global(type).new_(double(data.size()));
+        result.template call<void>("set", view);
+        return result;
+    };
+    auto result = emscripten::val::object();
+    result.set("field", copy("Float32Array", grid.field));
+    result.set("changed", grid.changed.empty() ? emscripten::val::null() : copy("Uint8Array", grid.changed));
+    result.set("interior", double(grid.interior));
+    result.set("clamp", grid.clamp);
+    result.set("nx", grid.nx); result.set("ny", grid.ny); result.set("nz", grid.nz);
+    auto origin = emscripten::val::array();
+    for (int k = 0; k < 3; k++) origin.call<void>("push", grid.origin[k]);
+    result.set("origin", origin);
+    result.set("spacing", grid.spacing);
+    auto timings = emscripten::val::object();
+    timings.set("sas", grid.timings.sas); timings.set("seeds", grid.timings.seeds); timings.set("transform", grid.timings.transform);
+    timings.set("distance", grid.timings.distance);
+    result.set("timings", timings);
+    return result;
 }
 
 inline emscripten::val testFloat32Array(const emscripten::val &floatArrayObject){

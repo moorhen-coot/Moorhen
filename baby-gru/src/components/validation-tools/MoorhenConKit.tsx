@@ -1,7 +1,7 @@
 import { useDispatch, useSelector } from "react-redux";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { handleResiduesSelection, useHoveredResidue } from "@/components/sequence-viewer/utils";
-import { useCommandCentre } from "../../InstanceManager";
+import { useMoorhenInstance } from "../../InstanceManager";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenFileInput, MoorhenMoleculeSelect } from "../inputs";
 import { MoorhenButton } from "../inputs";
@@ -18,7 +18,7 @@ interface MoorhenConKitProps {
 }
 
 export const MoorhenConKit = (props: MoorhenConKitProps) => {
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
     const dispatch = useDispatch();
 
     const [selectedInputModel, setSelectedInputModel] = useState<null | number>(null);
@@ -171,30 +171,19 @@ export const MoorhenConKit = (props: MoorhenConKitProps) => {
         if (input_cif_string.length == 0 || ref_cif_string.length == 0) {
             return;
         }
-        const response = (await commandCentre.current.cootCommand(
-            {
-                message: "run_conkit_validate",
-                command: "run_conkit_validate",
-                returnType: "string",
-                commandArgs: [
-                    input_cif_string,
-                    ref_cif_string,
-                    "input.cif",
-                    "ref.cif",
-                    inputChainSelectRef.current.value,
-                    specifyTargetChain,
-                    predChainSelectRef.current.value,
-                    doRenumber,
-                    specifySequence,
-                    sequenceText,
-                    specifySequence && sequenceFileName ? sequenceFileName : null,
-                ],
-            },
-            false
-        )) as moorhen.WorkerResponse<string>;
-
-        //FIXME - Hackery!!! Probably want to type the output from conkit and parse the JSON in the Worker
-        const json_string = response.data.result as any as string;
+        const json_string = await moorhenInstance.workerCommand.run_conkit_validate(
+            input_cif_string,
+            ref_cif_string,
+            "input.cif",
+            "ref.cif",
+            inputChainSelectRef.current.value,
+            specifyTargetChain,
+            predChainSelectRef.current.value,
+            doRenumber,
+            specifySequence,
+            sequenceText,
+            specifySequence && sequenceFileName ? sequenceFileName : null
+        );
 
         const res = JSON.parse(json_string);
         setConKitMatches(res.residues);

@@ -1,26 +1,9 @@
 import { moorhen } from "../../types/moorhen";
 import { MoorhenContextButtonBase, ContextButtonProps } from "./MoorhenContextButtonBase";
-import { useMoorhenInstance } from "@/hooks";
 
 export const MoorhenSideChain180Button = (props: ContextButtonProps) => {
-    const moorhenInstance = useMoorhenInstance();
-    const getCootCommandInput = (
-        selectedMolecule: moorhen.Molecule,
-        chosenAtom: moorhen.ResidueSpec,
-        localParameters?: string
-    ): moorhen.cootCommandKwargs => {
-        return {
-            message: "coot_command",
-            returnType: "status",
-            command: "side_chain_180",
-            commandArgs: [
-                selectedMolecule.molNo,
-                `//${chosenAtom.chain_id}/${chosenAtom.res_no}/${chosenAtom.atom_name}${
-                    chosenAtom.alt_conf === "" ? "" : ":" + chosenAtom.alt_conf
-                }`,
-            ],
-            changesMolecules: [selectedMolecule.molNo],
-        };
+    const editCommand = (selectedMolecule: moorhen.Molecule, chosenAtom: moorhen.ResidueSpec) => {
+        return selectedMolecule.moorhenInstance.workerCommand.side_chain_180(selectedMolecule.molNo, `//${chosenAtom.chain_id}/${chosenAtom.res_no}/${chosenAtom.atom_name}${chosenAtom.alt_conf === "" ? "" : ":" + chosenAtom.alt_conf}`);
     };
 
     return (
@@ -33,8 +16,7 @@ export const MoorhenSideChain180Button = (props: ContextButtonProps) => {
                 />
             }
             toolTipLabel="Rotate side-chain 180 degrees"
-            cootCommandInput={getCootCommandInput(props.selectedMolecule, props.chosenAtom)}
-            onExit={() => moorhenInstance.triggerMoleculeChanged(props.selectedMolecule.uniqueId, "modify")}
+            editCommand={editCommand}
             {...props}
         />
     );

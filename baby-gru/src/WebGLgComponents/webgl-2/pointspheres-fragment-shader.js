@@ -74,7 +74,9 @@ ${anaglyph_colour_snippet}
       vec4 color = (1.5*theColor*Iamb + 1.2*theColor* Idiff);
       color.a = vColor.a;
       color += Ispec;
-      fragColor = mix(anaglyphColour(color), fogColour, fogFactor );
+      fragColor = fogMix(anaglyphColour(color), fogColour, fogFactor);
+      // Last: with a see-through background, the fog fades the alpha (anaglyph-colour-snippet.js).
+      fragColor = fadeWithFog(fragColor, fogFactor);
 
  
     }

@@ -14,6 +14,11 @@ export type ResidueSelection = {
 const initialState: {
     devMode: boolean;
     useGemmi: boolean;
+    /**
+     * Draw molecular, van der Waals and accessible surfaces as Moorhen's smooth surface
+     * (smoothSurface.ts) rather than M2T's. A user preference; on by default.
+     */
+    useSmoothSurface: boolean;
     userPreferencesMounted: boolean;
     appTitle: string;
     cootInitialized: boolean;
@@ -23,8 +28,15 @@ const initialState: {
     selectedThreeDObjectId: string | null;
     /** Which 2D overlay object is showing its handles, or none. Like selectedThreeDObjectId. */
     selected2DObjectId: string | null;
-    /** Which map's 2D slice is showing manipulation handles, or none (by its molNo). */
-    movingMapSlice: number | null;
+    /**
+     * Whether the selected polygon shows its corner points for reshaping, rather than the handles
+     * that move, resize and turn it. Off again whenever the selection changes.
+     */
+    edit2DPoints: boolean;
+    /** The map representation whose 2D slice shows manipulation handles (its id), or none */
+    movingMapSlice: string | null;
+    /** The maps (uids) whose card shows its representations card even with a single one (Draw Settings toggle) */
+    multiRepresentationMaps: string[];
     isShowingTomograms: boolean;
     /** Progress of a long task that reports it (e.g. files.batchLoadLigands), shown by the long job notification */
     jobProgress: { label: string; done: number; total: number } | null;
@@ -52,6 +64,7 @@ const initialState: {
 } = {
     devMode: null,
     useGemmi: true,
+    useSmoothSurface: true,
     userPreferencesMounted: false,
     appTitle: "Moorhen",
     cootInitialized: false,
@@ -61,7 +74,9 @@ const initialState: {
     showHoverInfo: true,
     selectedThreeDObjectId: null,
     selected2DObjectId: null,
+    edit2DPoints: false,
     movingMapSlice: null,
+    multiRepresentationMaps: [],
     residueSelection: {
         molecule: null,
         first: null,
@@ -165,6 +180,9 @@ const generalStatesSlice = createSlice({
         setUseGemmi: (state, action: PayloadAction<boolean>) => {
             state.useGemmi = action.payload;
         },
+        setUseSmoothSurface: (state, action: PayloadAction<boolean>) => {
+            state.useSmoothSurface = action.payload;
+        },
         clearResidueSelection: state => {
             state.residueSelection = {
                 molecule: null,
@@ -187,16 +205,25 @@ const generalStatesSlice = createSlice({
             if (action.payload !== null) state.movingMapSlice = null;
         },
         /**
-         * Which map's 2D slice is showing manipulation handles, or none: as setSelectedThreeDObject
-         * for a 3D object, and the two take turns.
+         * Which map representation's 2D slice is showing manipulation handles (its id), or none: as
+         * setSelectedThreeDObject for a 3D object, and the two take turns.
          */
-        setMovingMapSlice: (state, action: PayloadAction<number | null>) => {
+        setMovingMapSlice: (state, action: PayloadAction<string | null>) => {
             state.movingMapSlice = action.payload;
             if (action.payload !== null) state.selectedThreeDObjectId = null;
         },
+        /** Show a map's representations card in its card even with a single representation (or stop) */
+        setMapMultiRepresentation: (state, action: PayloadAction<{ mapUid: string; on: boolean }>) => {
+            const others = state.multiRepresentationMaps.filter(uid => uid !== action.payload.mapUid);
+            state.multiRepresentationMaps = action.payload.on ? [...others, action.payload.mapUid] : others;
+        },
         /** Which 2D overlay object is showing its handles, or none. */
         setSelected2DObject: (state, action: PayloadAction<string | null>) => {
+            if (state.selected2DObjectId !== action.payload) state.edit2DPoints = false;
             state.selected2DObjectId = action.payload;
+        },
+        setEdit2DPoints: (state, action: PayloadAction<boolean>) => {
+            state.edit2DPoints = action.payload;
         },
         setResidueSelection: (state, action: PayloadAction<ResidueSelection>) => {
             state.residueSelection = action.payload as unknown as typeof state.residueSelection; 
@@ -241,8 +268,10 @@ const generalStatesSlice = createSlice({
 export const {
     setSelectedThreeDObject,
     setSelected2DObject,
+    setEdit2DPoints,
     setMovingMapSlice,
     setActiveMap,
+    setMapMultiRepresentation,
     setViewOnly,
     setTheme,
     setIsDraggingAtoms,
@@ -269,6 +298,7 @@ export const {
     setDefaultExpandDisplayCards,
     setTransparentModalsOnMouseOut,
     setUseGemmi,
+    setUseSmoothSurface,
     setShowHoverInfo,
     setAllowScripting,
     setAllowAddNewFittedLigand,

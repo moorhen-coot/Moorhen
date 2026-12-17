@@ -3,7 +3,7 @@
  * to be Coot's (CIsoSurface::GenerateTriangles_from_Xmap) for the two contours to agree.
  */
 import { describe, expect, it } from "@jest/globals";
-import { cellLengths, contourBox, emRangeFromMrcHeader, formatBytes, inverse3, largestRadiusWithin, rint, roomFor } from "../../src/WebGPUComponents/mapContour/mapContourBox";
+import { cellLengths, contourBox, emRangeFromMrcHeader, formatBytes, inverse3, largestRadiusWithin, rint, roomFor, withEmRange } from "../../src/WebGPUComponents/mapContour/mapContourBox";
 import type { MapUnitCellGrid } from "../../src/WebGPUComponents/mapContour/mapContourBox";
 
 /** clipper's orthogonalising matrix for a cell: a along x, b in the xy plane. */
@@ -152,5 +152,32 @@ describe("an EM map's data range", () => {
         expect(box.min).toEqual([-1, -1, -16]);
         expect(box.size).toEqual([603, 603, 33]);
         expect(contourBox(grid, [4640, 4640, 0], 10000).min[2]).toBe(-1);
+    });
+});
+
+describe("an EM map's data range, given to its grid", () => {
+    // EMD-5524: 288^3 from -144, a cell of 800.64 A.
+    const emd5524 = {
+        dimensions: { nx: 288, ny: 288, nz: 288 },
+        start: { nxstart: -144, nystart: -144, nzstart: -144 },
+        sampling: { mx: 288, my: 288, mz: 288 },
+        axisMapping: { mapc: 1, mapr: 2, maps: 3 },
+    };
+
+    it("gives the grid its range only for an EM map with a header that describes it", () => {
+        const grid = () => ({ ...gridFor([288, 288, 288], orthFor(800.64, 800.64, 800.64, 90, 90, 90)), isEM: true });
+        expect(withEmRange(grid(), emd5524).emRange).toEqual({ min: [-144, -144, -144], max: [144, 144, 144] });
+        expect(withEmRange(grid(), null).emRange).toBeUndefined();
+        expect(withEmRange({ ...grid(), isEM: false }, emd5524).emRange).toBeUndefined();
+        // An MTZ's header has none of these.
+        expect(withEmRange(grid(), { records: {} }).emRange).toBeUndefined();
+    });
+
+    it("keeps the range Coot gave with the grid over what the header says", () => {
+        // A map saved by an older Coot, or one made from a map: its header starts at 0.
+        const fromZero = { ...emd5524, start: { nxstart: 0, nystart: 0, nzstart: 0 } };
+        const fromCoot = { min: [-144, -144, -144] as [number, number, number], max: [144, 144, 144] as [number, number, number] };
+        const grid = { ...gridFor([288, 288, 288], orthFor(800.64, 800.64, 800.64, 90, 90, 90)), isEM: true, emRange: fromCoot };
+        expect(withEmRange(grid, fromZero).emRange).toEqual(fromCoot);
     });
 });

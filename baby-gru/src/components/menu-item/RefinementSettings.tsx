@@ -1,6 +1,6 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useEffect, useState } from "react";
-import { useCommandCentre } from "../../InstanceManager";
+import { useMoorhenInstance } from "@/hooks";
 import {
     setAnimateRefine,
     setEnableRefineAfterMod,
@@ -22,29 +22,15 @@ export const RefinementSettings = () => {
     const enableRefineAfterMod = useSelector((state: moorhen.State) => state.refinementSettings.enableRefineAfterMod);
     const animateRefine = useSelector((state: moorhen.State) => state.refinementSettings.animateRefine);
     const refinementSelection = useSelector((state: moorhen.State) => state.refinementSettings.refinementSelection);
-    const commandCentre = useCommandCentre();
+    const moorhenInstance = useMoorhenInstance();
 
     useEffect(() => {
         const fetchInitialData = async () => {
-            const torsion = await commandCentre.current.cootCommand(
-                {
-                    command: "get_torsion_restraints_weight",
-                    commandArgs: [],
-                    returnType: "int",
-                },
-                false
-            );
-            const rama = await commandCentre.current.cootCommand(
-                {
-                    command: "get_rama_plot_restraints_weight",
-                    commandArgs: [],
-                    returnType: "int",
-                },
-                false
-            );
+            const torsion = await moorhenInstance.workerCommand.get_torsion_restraints_weight();
+            const rama = await moorhenInstance.workerCommand.get_rama_plot_restraints_weight();
 
-            setRamaWeight(rama.data.result.result);
-            setTorsionWeight(torsion.data.result.result);
+            setRamaWeight(rama);
+            setTorsionWeight(torsion);
         };
 
         if (!ramaWeight && !torsionWeight) {
@@ -54,50 +40,22 @@ export const RefinementSettings = () => {
 
     useEffect(() => {
         if (ramaWeight) {
-            commandCentre.current.cootCommand(
-                {
-                    command: "set_rama_plot_restraints_weight",
-                    commandArgs: [ramaWeight],
-                    returnType: "status",
-                },
-                false
-            );
+            moorhenInstance.workerCommand.set_rama_plot_restraints_weight(ramaWeight);
         }
     }, [ramaWeight]);
 
     useEffect(() => {
         if (torsionWeight) {
-            commandCentre.current.cootCommand(
-                {
-                    command: "set_torsion_restraints_weight",
-                    commandArgs: [torsionWeight],
-                    returnType: "status",
-                },
-                false
-            );
+            moorhenInstance.workerCommand.set_torsion_restraints_weight(torsionWeight);
         }
     }, [torsionWeight]);
 
     useEffect(() => {
-        commandCentre.current.cootCommand(
-            {
-                command: "set_use_rama_plot_restraints",
-                commandArgs: [useRamaRestraints],
-                returnType: "status",
-            },
-            false
-        );
+        moorhenInstance.workerCommand.set_use_rama_plot_restraints(useRamaRestraints);
     }, [useRamaRestraints]);
 
     useEffect(() => {
-        commandCentre.current.cootCommand(
-            {
-                command: "set_use_torsion_restraints",
-                commandArgs: [useTorsionRestraints],
-                returnType: "status",
-            },
-            false
-        );
+        moorhenInstance.workerCommand.set_use_torsion_restraints(useTorsionRestraints);
     }, [useTorsionRestraints]);
 
     const menuItemText = "Refinement settings...";
