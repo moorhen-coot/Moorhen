@@ -499,7 +499,9 @@ fn vs_hover_overlay(@location(0) position: vec3f, @location(1) normal: vec3f,
 // Clip caps (clipCaps.ts in WebGL, previewRenderer's drawClipCaps here): where the front clip plane cuts a ball or a stick
 // of Moorhen's own bonds, the pixels where, along the pixel's ray, the true solid's front is cut away and its back is not,
 // drawn flat in its colour at the plane's depth, so that what is inside is hidden. A ball or stick the plane does not cut
-// (or every one, with frame.params.w, the clip cap setting, off) is put outside the view and never rasterised. Sticks are
+// (or every one, with frame.params.w, the clip cap setting, off) is put outside the view and never rasterised. Nothing can
+// be in front of the front clip plane, so the caps are drawn with no depth test (depthCompare "always"): inside its own
+// region a cap simply wins, where a test against the mesh a hair behind it at the cap's edge made noise. Sticks are
 // unit cylinders along z from 0 to 1, scaled by (radius, radius, length): capCylinder, a pipeline constant, says which.
 override capCylinder: bool = false;
 
@@ -555,7 +557,9 @@ fn vs_clip_cap(@location(0) position: vec3f, @location(2) colour: vec4f,
     out.eye = eye.xyz;
     // Lit with its residue, as the scene's shader lights it
     let run = draw.instances.x >= 0 && i32(instance) >= draw.instances.x && i32(instance) < draw.instances.y;
-    let lit = select(colour.rgb, mix(colour.rgb, vec3f(1.0), 0.5 * f32(draw.instances.z) / 1000.0), run);
+    // A symmetry copy in its grey, as the scene's shader draws it
+    let base = select(colour.rgb, draw.copyColour.rgb, draw.params.z > 0.5);
+    let lit = select(base, mix(base, vec3f(1.0), 0.5 * f32(draw.instances.z) / 1000.0), run);
     out.colour = vec4f(lit, 1.0);
     return out;
 }
@@ -565,7 +569,7 @@ struct CapFragment {
     @builtin(frag_depth) depth: f32,
 };
 
-// Where along the ray (o + t d, d a unit vector) it is inside the solid, [x, y]; x >= y for nowhere
+// Where along the line (o + t d, d a unit vector; t either side of o) it is inside the solid, [x, y]; x >= y for nowhere
 fn capSpan(in: CapOut, o: vec3f, d: vec3f) -> vec2f {
     if (!capCylinder) {
         let oc = o - in.a;
@@ -610,9 +614,11 @@ fn capSpan(in: CapOut, o: vec3f, d: vec3f) -> vec2f {
 
 // The cap's depth at this pixel, or -1 where there is no cap
 fn capDepth(in: CapOut) -> f32 {
-    // The pixel's ray: from the eye, or straight in, for an orthographic view (its projection's w row is 0 0 0 1)
+    // The pixel's ray: from the eye, or straight in, for an orthographic view (its projection's w row is 0 0 0 1). Taken
+    // from this fragment's own point on it, beside the solid, not from the eye: from the eye, hundreds of Å away, the
+    // solid's equation lost a stick's or a ball's radius to rounding, and caps came and went pixel by pixel as noise.
     let perspective = frame.projection[3].w < 0.5;
-    let o = select(vec3f(in.eye.xy, 0.0), vec3f(0.0), perspective);
+    let o = in.eye;
     let d = select(vec3f(0.0, 0.0, -1.0), normalize(in.eye), perspective);
     let span = capSpan(in, o, d);
     if (span.x >= span.y) { return -1.0; }
@@ -622,12 +628,8 @@ fn capDepth(in: CapOut) -> f32 {
     if (dot(vec4f(front, 1.0), frame.clipPlane0) >= 0.0 || dot(vec4f(back, 1.0), frame.clipPlane0) < 0.0) { return -1.0; }
     let t = -(dot(o, frame.clipPlane0.xyz) + frame.clipPlane0.w) / dot(d, frame.clipPlane0.xyz);
     let clip = frame.projection * vec4f(o + t * d, 1.0);
-    // A stick's cap a hair behind a ball's: both are at the plane, each worked out from its own mesh's interpolated
-    // position, and where the stick's lies inside its ball's they fought, pixel by pixel, in the stick's darker colour
-    return clamp(clip.z / clip.w + select(0.0, CAP_STICK_BEHIND, capCylinder), 0.0, 1.0);
+    return clamp(clip.z / clip.w, 0.0, 1.0);
 }
-
-const CAP_STICK_BEHIND = 2e-5;
 
 @fragment
 fn fs_clip_cap(in: CapOut) -> CapFragment {

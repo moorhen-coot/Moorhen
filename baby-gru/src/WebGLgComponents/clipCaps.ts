@@ -9,11 +9,16 @@
  * in practice only the few being cut reach the fragment stage: the scene keeps its early depth test, and this costs a
  * vertex pass over the balls and sticks. A pixel of a cut one is cap if, along the pixel's ray, the true solid's (sphere's
  * or finite cylinder's) front is cut away and its back is not; it then takes the plane's depth there, in front of what is
- * inside. Sticks are drawn first, so that where a stick's cap meets its ball's, the ball's colour is seen.
+ * inside. Nothing can be in front of the front clip plane, so a cap needs no depth test: inside its own region it simply
+ * wins (a test against the mesh behind it, a hair away at the cap's edge, made noise there). Sticks are drawn first, so
+ * that where a stick's cap meets its ball's, the ball's colour is seen.
  *
- * Not drawn into a shadow map, the ambient occlusion's g-buffer or a depth peel's layers; nor for symmetry copies or a
- * molecule being dragged.
+ * A molecule being dragged is capped where the drag has it, and symmetry copies where they are, grey as drawBuffer greys
+ * them; a copy (or a molecule) whose instances, all together, the plane does not reach is skipped without a draw, so
+ * copies away from the plane cost nothing. Not drawn into a shadow map, the ambient occlusion's g-buffer or a depth
+ * peel's layers.
  */
+import * as mat4 from 'gl-matrix/mat4';
 import { instanceRunToLight } from "./instanceRuns";
 import { hoverOutlineSettings } from "./hoverOutline";
 
@@ -29,6 +34,9 @@ export type ClipCapSource = {
     mvMatrix: Float32Array | number[];
     pMatrix: Float32Array | number[];
     gl_clipPlane0: Float32Array | number[] | null;
+    /** The view's origin, which a drag's transform is about (setupModelViewTransformMatrixInteractive) */
+    origin: ArrayLike<number>;
+    background_colour: ArrayLike<number>;
 };
 
 type GLBuffer = WebGLBuffer & { numItems: number; itemSize: number };
@@ -36,7 +44,13 @@ type CappedBuffer = {
     id?: string;
     visible?: boolean;
     transparent?: boolean;
-    transformMatrixInteractive?: unknown;
+    transformMatrix?: unknown;
+    transformMatrixInteractive?: ArrayLike<number> | null;
+    transformOriginInteractive?: ArrayLike<number> | null;
+    symmetryMatrices?: unknown;
+    changeColourWithSymmetry?: boolean;
+    triangleInstanceOrigins?: ArrayLike<number>[];
+    triangleInstanceSizes?: ArrayLike<number>[];
     pick_info?: { sphere_geometries?: number[]; cylinder_geometries?: number[]; instance_level_ranges?: ArrayLike<number>[][] } | null;
     triangleVertexPositionBuffer?: GLBuffer[];
     triangleVertexIndexBuffer?: GLBuffer[];
@@ -59,6 +73,9 @@ uniform bool uCylinder;
 uniform int uLitFrom;
 uniform int uLitTo;
 uniform float uLighten;
+// A symmetry copy's grey, for every instance, when uCopy
+uniform bool uCopy;
+uniform vec4 uCopyColour;
 out vec4 vColour;
 out vec3 vEye;
 // A ball's centre, or a stick's two ends; and its radius
@@ -107,7 +124,8 @@ void main(void) {
     gl_Position = uPMatrix * eye;
     // Lit with its residue, as the scene's shader lights it
     bool lit = uLitFrom >= 0 && gl_InstanceID >= uLitFrom && gl_InstanceID < uLitTo;
-    vColour = vec4(lit ? mix(aVertexColour.rgb, vec3(1.0), 0.5 * uLighten) : aVertexColour.rgb, 1.0);
+    vec3 base = uCopy ? uCopyColour.rgb : aVertexColour.rgb;
+    vColour = vec4(lit ? mix(base, vec3(1.0), 0.5 * uLighten) : base, 1.0);
 }`;
 
 const CAP_FS = `#version 300 es
@@ -124,7 +142,7 @@ uniform bool uCylinder;
 // As part of the hover's (or the selection's) outline mask: coverage, a touch nearer than the cap the scene drew
 uniform bool uMask;
 out vec4 fragColor;
-// Where along the ray (o + t d, d a unit vector) it is inside the solid, [x, y]; x >= y for nowhere
+// Where along the line (o + t d, d a unit vector; t either side of o) it is inside the solid, [x, y]; x >= y for nowhere
 vec2 span(vec3 o, vec3 d) {
     if (!uCylinder) {
         vec3 oc = o - vA;
@@ -167,8 +185,10 @@ vec2 span(vec3 o, vec3 d) {
     return vec2(t1, t2);
 }
 void main(void) {
-    // The pixel's ray: from the eye, or straight in, for an orthographic view
-    vec3 o = uPerspective ? vec3(0.0) : vec3(vEye.xy, 0.0);
+    // The pixel's ray: from the eye, or straight in, for an orthographic view. Taken from this fragment's own point on it,
+    // beside the solid, not from the eye: from the eye, hundreds of Å away, the solid's equation lost a stick's or a ball's
+    // radius to rounding (|o - centre|^2 - r^2 in single precision), and caps came and went pixel by pixel as noise.
+    vec3 o = vEye;
     vec3 d = uPerspective ? normalize(vEye) : vec3(0.0, 0.0, -1.0);
     vec2 inside = span(o, d);
     if (inside.x >= inside.y) discard;
@@ -179,9 +199,7 @@ void main(void) {
     // At the plane, along the ray
     float t = -(dot(o, clipPlane0.xyz) + clipPlane0.w) / dot(d, clipPlane0.xyz);
     vec4 clip = uPMatrix * vec4(o + t * d, 1.0);
-    // A stick's cap a hair behind a ball's: both are at the plane, each worked out from its own mesh's interpolated
-    // position, and where the stick's lies inside its ball's they fought, pixel by pixel, in the stick's darker colour
-    float depth = clamp(clip.z / clip.w * 0.5 + 0.5 + (uCylinder ? 2e-5 : 0.0), 0.0, 1.0);
+    float depth = clamp(clip.z / clip.w * 0.5 + 0.5, 0.0, 1.0);
     gl_FragDepth = uMask ? max(depth - 1e-5, 0.0) : depth;
     fragColor = uMask ? vec4(1.0) : vColour;
 }`;
@@ -220,7 +238,7 @@ const capGL = (gl: WebGL2RenderingContext): CapGL => {
             size: gl.getAttribLocation(program, "instanceSize"),
             orientation: gl.getAttribLocation(program, "instanceOrientation"),
         },
-        uniforms: Object.fromEntries(["uMVMatrix", "uPMatrix", "clipPlane0", "uLitFrom", "uLitTo", "uLighten", "uPerspective", "uMask", "uCylinder"]
+        uniforms: Object.fromEntries(["uMVMatrix", "uPMatrix", "clipPlane0", "uLitFrom", "uLitTo", "uLighten", "uPerspective", "uMask", "uCylinder", "uCopy", "uCopyColour"]
             .map(name => [name, gl.getUniformLocation(program, name)])),
     };
     capGLs.set(gl, made);
@@ -228,13 +246,94 @@ const capGL = (gl: WebGL2RenderingContext): CapGL => {
 };
 
 /**
- * The sub-buffers to cap, of visible, opaque, unmoved buffers of Moorhen's own bonds: the sticks first, so that where a
- * stick's cap and its ball's meet at the plane, the ball's colour is the one seen
+ * A ball round all of a sub-buffer's instances, in its own (model) space: centre and radius, [x, y, z, r]; null for none.
+ * Kept while its instances are the same array.
+ */
+const instanceBalls = new WeakMap<object, Float32Array>();
+export const instanceBall = (buffer: Pick<CappedBuffer, "triangleInstanceOrigins" | "triangleInstanceSizes">, j: number): Float32Array | null => {
+    const origins = buffer.triangleInstanceOrigins?.[j];
+    const sizes = buffer.triangleInstanceSizes?.[j];
+    if (!origins || !sizes || origins.length < 3) return null;
+    const known = instanceBalls.get(origins);
+    if (known) return known;
+    const n = Math.min(Math.floor(origins.length / 3), Math.floor(sizes.length / 3));
+    const low = [Infinity, Infinity, Infinity];
+    const high = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < n; i++) {
+        for (let k = 0; k < 3; k++) {
+            low[k] = Math.min(low[k], origins[3 * i + k]);
+            high[k] = Math.max(high[k], origins[3 * i + k]);
+        }
+    }
+    const centre = [0, 1, 2].map(k => (low[k] + high[k]) / 2);
+    let radius = 0;
+    for (let i = 0; i < n; i++) {
+        // An instance's mesh lies within its sizes' length of its origin: a unit ball, or a unit cylinder along z
+        const reach = Math.hypot(sizes[3 * i], sizes[3 * i + 1], sizes[3 * i + 2]);
+        const away = Math.hypot(origins[3 * i] - centre[0], origins[3 * i + 1] - centre[1], origins[3 * i + 2] - centre[2]);
+        radius = Math.max(radius, away + reach);
+    }
+    const ball = new Float32Array([centre[0], centre[1], centre[2], radius]);
+    instanceBalls.set(origins, ball);
+    return ball;
+};
+
+/** Whether the plane (in eye space) may cut `ball` (instanceBall), placed by `modelView` */
+export const planeMayCut = (modelView: ArrayLike<number>, ball: ArrayLike<number> | null, plane: ArrayLike<number>): boolean => {
+    if (!ball) return true;
+    const m = modelView;
+    const x = m[0] * ball[0] + m[4] * ball[1] + m[8] * ball[2] + m[12];
+    const y = m[1] * ball[0] + m[5] * ball[1] + m[9] * ball[2] + m[13];
+    const z = m[2] * ball[0] + m[6] * ball[1] + m[10] * ball[2] + m[14];
+    const normal = Math.hypot(plane[0], plane[1], plane[2]);
+    if (!(normal > 0)) return true;
+    const scale = Math.hypot(m[0], m[1], m[2]);
+    return Math.abs(x * plane[0] + y * plane[1] + z * plane[2] + plane[3]) / normal < ball[3] * scale;
+};
+
+/** The model-view of a buffer being dragged, as setupModelViewTransformMatrixInteractive makes it */
+export const draggedModelView = (mv: ArrayLike<number>, transform: ArrayLike<number>, transformOrigin: ArrayLike<number> | null | undefined,
+                                 origin: ArrayLike<number>): mat4.mat4 => {
+    const o = transformOrigin ?? [0, 0, 0];
+    const d: [number, number, number] = [o[0] - origin[0], o[1] - origin[1], o[2] - origin[2]];
+    const out = mat4.translate(mat4.create(), mat4.clone(Array.from(mv).slice(0, 16) as unknown as mat4.mat4), d);
+    mat4.multiply(out, out, Array.from(transform).slice(0, 16) as unknown as mat4.mat4);
+    return mat4.translate(out, out, [-d[0], -d[1], -d[2]]);
+};
+
+/** drawBuffer's grey for symmetry copies */
+const copyGrey = (background: ArrayLike<number>): number[] => {
+    const luma = background[0] * 0.299 + background[1] * 0.587 + background[2] * 0.114;
+    return luma > 0.5 ? [0.3, 0.3, 0.3, 1] : [0.5, 0.5, 0.5, 1];
+};
+
+/**
+ * Where a buffer is drawn: the original (where a drag has it), then each symmetry copy, as drawBuffer draws them; with the
+ * grey a copy is drawn in, or null for its own colours
+ */
+export const capPlacements = (buffer: CappedBuffer, mv: ArrayLike<number>, origin: ArrayLike<number>,
+                              background: ArrayLike<number>): { modelView: ArrayLike<number>; grey: number[] | null }[] => {
+    const original = buffer.transformMatrixInteractive
+        ? draggedModelView(mv, buffer.transformMatrixInteractive, buffer.transformOriginInteractive, origin)
+        : mv;
+    const matrices = (Array.isArray(buffer.symmetryMatrices) ? buffer.symmetryMatrices : []) as (ArrayLike<number> | null)[];
+    const copies = matrices.filter((m): m is ArrayLike<number> => !!m && m.length === 16);
+    const grey = buffer.changeColourWithSymmetry !== false ? copyGrey(background) : null;
+    return [
+        { modelView: original, grey: null },
+        ...copies.map(m => ({ modelView: mat4.multiply(mat4.create(), Array.from(mv).slice(0, 16) as unknown as mat4.mat4,
+                                                       Array.from(m).slice(0, 16) as unknown as mat4.mat4), grey })),
+    ];
+};
+
+/**
+ * The sub-buffers to cap, of visible, opaque buffers of Moorhen's own bonds: the sticks first, so that where a stick's
+ * cap and its ball's meet at the plane, the ball's colour is the one seen
  */
 const cappedGeometries = (displayBuffers: readonly CappedBuffer[]): { buffer: CappedBuffer; idx: number; j: number; cylinder: boolean }[] => {
     const of = (cylinder: boolean) => displayBuffers.flatMap((buffer, idx) => {
         const geometries = cylinder ? buffer?.pick_info?.cylinder_geometries : buffer?.pick_info?.sphere_geometries;
-        if (!geometries?.length || !buffer.visible || buffer.transparent || buffer.transformMatrixInteractive) return [];
+        if (!geometries?.length || !buffer.visible || buffer.transparent || buffer.transformMatrix) return [];
         return geometries.filter(j => buffer.triangleInstanceOriginBuffer?.[j]).map(j => ({ buffer, idx, j, cylinder }));
     });
     return [...of(true), ...of(false)];
@@ -269,10 +368,10 @@ export const drawClipCaps = (self: ClipCapSource): void => {
         gl.bindVertexArray(o.vao);
         gl.disable(gl.BLEND);
         gl.disable(gl.CULL_FACE);
+        // Always: inside its region a cap is nearest (see above). Depth is still written, for what is drawn after.
         gl.enable(gl.DEPTH_TEST);
-        gl.depthFunc(gl.LEQUAL);
+        gl.depthFunc(gl.ALWAYS);
         gl.depthMask(true);
-        gl.uniformMatrix4fv(U.uMVMatrix, false, self.mvMatrix);
         gl.uniformMatrix4fv(U.uPMatrix, false, self.pMatrix);
         gl.uniform4fv(U.clipPlane0, self.gl_clipPlane0);
         gl.uniform1i(U.uPerspective, self.doPerspectiveProjection ? 1 : 0);
@@ -280,6 +379,10 @@ export const drawClipCaps = (self: ClipCapSource): void => {
         gl.uniform1i(U.uMask, 0);
         for (let a = 0; a < 16; a++) gl.disableVertexAttribArray(a);
         for (const { buffer, idx, j, cylinder } of balls) {
+            const ball = instanceBall(buffer, j);
+            const placements = capPlacements(buffer, self.mvMatrix, self.origin, self.background_colour)
+                .filter(({ modelView }) => planeMayCut(modelView, ball, self.gl_clipPlane0!));
+            if (!placements.length) continue;
             gl.uniform1i(U.uCylinder, cylinder ? 1 : 0);
             const vertices = buffer.triangleVertexPositionBuffer?.[j];
             const indices = buffer.triangleVertexIndexBuffer?.[j];
@@ -308,7 +411,12 @@ export const drawClipCaps = (self: ClipCapSource): void => {
                 gl.vertexAttribDivisor(A.orientation + c, 1);
             }
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
-            gl.drawElementsInstanced(gl.TRIANGLES, indices.numItems, gl.UNSIGNED_INT, 0, origins.numItems);
+            for (const { modelView, grey } of placements) {
+                gl.uniformMatrix4fv(U.uMVMatrix, false, modelView as Float32Array);
+                gl.uniform1i(U.uCopy, grey ? 1 : 0);
+                if (grey) gl.uniform4fv(U.uCopyColour, grey);
+                gl.drawElementsInstanced(gl.TRIANGLES, indices.numItems, gl.UNSIGNED_INT, 0, origins.numItems);
+            }
         }
     } finally {
         gl.bindVertexArray(null);
@@ -346,6 +454,7 @@ export const drawCapsIntoMask = (gl: WebGL2RenderingContext, runs: readonly Mask
     gl.uniform4fv(U.clipPlane0, source.gl_clipPlane0);
     gl.uniform1i(U.uPerspective, source.doPerspectiveProjection ? 1 : 0);
     gl.uniform1i(U.uMask, 1);
+    gl.uniform1i(U.uCopy, 0);
     gl.uniform1i(U.uLitFrom, -1);
     gl.uniform1i(U.uLitTo, -1);
     for (let a = 0; a < 16; a++) gl.disableVertexAttribArray(a);

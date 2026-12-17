@@ -16,7 +16,9 @@
  * transparency is off.
  */
 import type { DisplayBuffer } from '../WebGLgComponents/displayBuffer';
-import type * as mat4 from 'gl-matrix/mat4';
+import * as mat4 from 'gl-matrix/mat4';
+import { viewProjection } from '../WebGLgComponents/mgWebGLParts/projection';
+import { instanceBall, planeMayCut } from '../WebGLgComponents/clipCaps';
 import * as quat from 'gl-matrix/quat';
 import { BufferUsage, GpuSpanTimer, MapMode, ShaderStage, TextureUsage, getGpuContext, withGpuOwner } from './gpu';
 import { SnapshotTile, expandTile, narrowToTile, planTiles } from './snapshotTiles';
@@ -54,7 +56,7 @@ import { hoverOutlineSettings, meshPartBox, selectionFillColour, selectionOutlin
 import { SELECTED_MASK, SELECTED_POINT, selectionBox, selectionInfluence } from '../WebGLgComponents/meshSelection';
 import { type Shows, hoverRunBuffers, selectionRunBuffers, whatShows } from '../WebGLgComponents/outlineVisibility';
 import {
-    ColourSource, FRAME_FLOATS, MeshChunk, PreviewCameraSource, PreviewDraw, PreviewPlan, PreviewView, effectSettings, frameUniforms, hoverSphereRadius, interactiveGlow, interactiveModel, planMeshChunks, planFrame, previewViews, shadingDebug, symmetryCopyGrey, viewShows,
+    ColourSource, FRAME_FLOATS, MeshChunk, PreviewCameraSource, PreviewDraw, PreviewPlan, PreviewView, effectSettings, frameUniforms, hoverSphereRadius, interactiveGlow, interactiveModel, planMeshChunks, previewCameraFrame, planFrame, previewViews, shadingDebug, symmetryCopyGrey, viewShows,
 } from './previewScene';
 
 
@@ -671,7 +673,7 @@ export class WebGPUPreviewRenderer {
                     const encoder = this.device.createCommandEncoder({ label: "snapshot copy" });
                     encoder.copyTextureToBuffer({ texture: image, origin: [tile.x - drawn.x, tile.y - drawn.y] },
                         { buffer: readback, bytesPerRow }, [tile.width, tile.height]);
-                    this.device.queue.submit([encoder.finish()]);
+                    this.submit([encoder.finish()]);
                     await readback.mapAsync(MapMode.READ);
                     const rows = new Uint8Array(readback.getMappedRange());
                     for (let row = 0; row < tile.height; row++) {
@@ -979,7 +981,7 @@ export class WebGPUPreviewRenderer {
         pass.end();
         this.dropGpuDrawUniforms(gpuDraws);
         if (timing) this.frameTimer.resolve(encoder);
-        this.device.queue.submit([encoder.finish()]);
+        this.submit([encoder.finish()]);
         if (timing) this.frameTimer.collect();
         this.surfaceTextures.prune();
         this.fieldShading.prune();
@@ -1192,7 +1194,7 @@ export class WebGPUPreviewRenderer {
                     for (const item of items) if (item.transparent === transparent) this.drawOne(scene, item, viewCamera);
                     for (const item of gpuDraws) if (item.transparent === transparent) this.drawGpu(scene, item, camera.zoom);
                 }
-                this.drawClipCaps(scene, items, camera);
+                this.drawClipCaps(scene, items, viewCamera);
                 shapes = this.texturedShapes.draw(scene, shapesSource);
                 this.drawHoverOverlay(scene, items);
                 if (labelsInScene.length) labels += this.textLayer.draw(scene, labelsInScene, camera.zoom, view.height, allText);
@@ -1211,7 +1213,7 @@ export class WebGPUPreviewRenderer {
                 this.hoverOutline.composite(outlined, rect);
                 outlined.end();
             }
-            this.device.queue.submit([encoder.finish()]);
+            this.submit([encoder.finish()]);
             drawn.push({ uniforms, rect, view, part, camera: viewCamera });
             first = false;
         }
@@ -1271,7 +1273,7 @@ export class WebGPUPreviewRenderer {
                 this.dropGpuDrawUniforms(gpuDraws);
                 if (timing) this.frameTimer.resolve(encoder);
             }
-            this.device.queue.submit([encoder.finish()]);
+            this.submit([encoder.finish()]);
         });
         if (timing) this.frameTimer.collect();
         this.surfaceTextures.prune();
@@ -1283,6 +1285,7 @@ export class WebGPUPreviewRenderer {
     destroy(): void {
         this.destroyed = true;
         for (const subs of this.resources.values()) subs.forEach(sub => sub?.buffers.forEach(b => b.destroy()));
+        for (const buffer of this.retiredBuffers.splice(0)) buffer.destroy();
         this.resources.clear();
         this.colourTarget?.destroy();
         this.depthTarget?.destroy();
@@ -1396,6 +1399,18 @@ export class WebGPUPreviewRenderer {
      * The sub-buffer's Draw blocks for this frame: the original's, then one per symmetry copy, with
      * room made for more copies than last time.
      */
+    /** Buffers replaced while a frame was being encoded, destroyed once it is submitted (submit) */
+    private retiredBuffers: GPUBuffer[] = [];
+
+    /** Submit `commands`, then destroy what was replaced while they were encoded */
+    private submit(commands: GPUCommandBuffer[]): void {
+        try {
+            this.device.queue.submit(commands);
+        } finally {
+            for (const buffer of this.retiredBuffers.splice(0)) buffer.destroy();
+        }
+    }
+
     private writeDrawBlocks(sub: SubBufferResources, item: PreviewDraw, camera: PreviewCameraSource,
                             halfWidth = 0, segmentColours = 0): void {
         const background = camera.background_colour;
@@ -1408,7 +1423,9 @@ export class WebGPUPreviewRenderer {
                 label: "draw uniforms", size: count * DRAW_STRIDE, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST,
             });
             sub.buffers[sub.buffers.indexOf(old)] = sub.drawUniforms;
-            old.destroy();
+            // Not destroyed until this frame is submitted: a pass already encoded this frame (the shadow map, or an
+            // outline's or overlay's draw groups, taken before the copies made room) may still bind it
+            this.retiredBuffers.push(old);
             sub.bindGroups = Array.from({ length: count }, (_, n) => this.device.createBindGroup({
                 layout: this.drawLayout,
                 entries: [{ binding: 0, resource: { buffer: sub.drawUniforms, offset: n * DRAW_STRIDE, size: DRAW_FLOATS * 4 } }],
@@ -1679,8 +1696,9 @@ export class WebGPUPreviewRenderer {
      * Clip caps for the balls and sticks of Moorhen's own bonds, as WebGL's clipCaps.ts: their instances drawn again by vs_clip_cap and
      * fs_clip_cap (previewShaders.ts), after the scene's meshes, into the scene's pass. The vertex stage throws away every
      * ball the front clip plane does not cut, so only the cut ones are shaded, and the scene's own pipelines are untouched.
-     * Each draw with its first chunk's Draw block for the original (written by its draw this frame): its model matrix and
-     * its lit run. Not in a peeled frame.
+     * Each draw with its chunks' Draw blocks (written by its draw this frame): the original's and each symmetry copy's model
+     * matrix, a copy's grey, and the lit run. A copy (or a dragged molecule) whose instances the plane does not reach at all
+     * is not drawn. Not in a peeled frame.
      */
     private drawClipCaps(pass: GPURenderPassEncoder, items: readonly PreviewDraw[], camera: PreviewCameraSource): void {
         if (!camera.clipCapPerfectSpheres) return;
@@ -1707,10 +1725,14 @@ export class WebGPUPreviewRenderer {
             },
             fragment: { module: this.module, entryPoint: "fs_clip_cap", targets: [this.colourTargetState(false)], constants: { capCylinder: cylinder ? 1 : 0 } },
             primitive: { topology: "triangle-list", cullMode: "none" },
-            depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: "less-equal" },
+            // Always: inside its region a cap is nearest (vs_clip_cap). Depth is still written, for what is drawn after.
+            depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: "always" },
             multisample: { count: SAMPLE_COUNT },
         });
         this.clipCapPipelines ??= { sphere: pipeline(false), cylinder: pipeline(true) };
+        // The view (its aspect does not matter to it), to find which copies the plane may cut
+        const { view } = viewProjection(previewCameraFrame(camera, 1, 1), "zeroToOne");
+        const placed = new Float32Array(16) as unknown as mat4.mat4;
         for (const [kind, drawn] of [["cylinder", sticks], ["sphere", balls]] as const) {
             if (!drawn.length) continue;
             pass.setPipeline(this.clipCapPipelines[kind]);
@@ -1718,17 +1740,26 @@ export class WebGPUPreviewRenderer {
                 const sub = this.resources.get(item.buffer)?.[item.index];
                 if (!sub?.instanceColour || !sub.instanceOrigin || !sub.instanceSize || !sub.instanceOrientation) continue;
                 const copies = 1 + item.copies.length;
+                // The original (where a drag has it) and each symmetry copy, but only those the plane may cut
+                const ball = instanceBall(item.buffer, item.index);
+                const b = item.buffer;
+                const models = [item.moving ? interactiveModel(b.transformMatrixInteractive, b.transformOriginInteractive, camera.origin) : IDENTITY, ...item.copies];
+                const cut = models.map((model, copy) => ({ copy, cut: planeMayCut(mat4.multiply(placed, view, model as mat4.mat4), ball, camera.gl_clipPlane0) }))
+                    .filter(({ cut }) => cut).map(({ copy }) => copy);
+                if (!cut.length) continue;
                 pass.setVertexBuffer(1, sub.instanceColour);
                 pass.setVertexBuffer(2, sub.instanceOrigin);
                 pass.setVertexBuffer(3, sub.instanceSize);
                 pass.setVertexBuffer(4, sub.instanceOrientation);
                 sub.chunks.forEach((chunk, c) => {
-                    const drawGroup = sub.bindGroups[c * copies];
-                    if (!drawGroup) return;
-                    pass.setBindGroup(1, drawGroup);
                     pass.setVertexBuffer(0, chunk.position);
                     pass.setIndexBuffer(chunk.index, "uint32");
-                    pass.drawIndexed(chunk.indexCount, item.instanceCount, 0, chunk.baseVertex);
+                    for (const copy of cut) {
+                        const drawGroup = sub.bindGroups[c * copies + copy];
+                        if (!drawGroup) continue;
+                        pass.setBindGroup(1, drawGroup);
+                        pass.drawIndexed(chunk.indexCount, item.instanceCount, 0, chunk.baseVertex);
+                    }
                 });
             }
         }
