@@ -6,23 +6,27 @@
  * how it looks: the colours, the type, and how it arrives.
  */
 
-.moorhen__radial-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: var(--z-popover);
+/* The look, in one place: the wheel's, and the selection's bar's, which is its wheel laid out flat */
+.moorhen__radial-backdrop,
+.moorhen__radial-strip {
     font-family: var(--moorhen-font-family);
     user-select: none;
     -webkit-user-select: none;
-    /* The wheel is aimed at, not hunted for: no hand cursor to wait on */
-    cursor: default;
 
-    /* The look, in one place */
     --radial-face: color-mix(in srgb, var(--moorhen-background) 96%, transparent);
     --radial-edge: color-mix(in srgb, var(--moorhen-border) 55%, transparent);
     --radial-text: var(--moorhen-primary);
     --radial-lit: var(--moorhen-button-background);
     --radial-lit-text: #fff;
     --radial-danger: var(--moorhen-danger);
+}
+
+.moorhen__radial-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-popover);
+    /* The wheel is aimed at, not hunted for: no hand cursor to wait on */
+    cursor: default;
 }
 
 .moorhen__radial-wheel {
@@ -384,4 +388,226 @@
         opacity: 1;
         transform: translate(-50%, -50%) scale(1);
     }
+}
+
+/* ------------------------------------------------------------------ the selection's bar */
+
+/*
+ * The selection's wheel laid out flat at the top of the view (snack-bars/PopupControls/
+ * SelectionBar.tsx): hub at the left, each group of the ring a row of joined cells under its
+ * name, the centre's button at the right. A cell is a wedge: same face, same edge, lit the same.
+ * And as on the wheel nothing is round the pieces: they are on the view itself, each with its shadow.
+ */
+.moorhen__popup-control.moorhen__radial-strip {
+    /*
+     * Clear of what the view has in its top corners - the menu's buttons (toggle, search, scenes)
+     * left, the hovered atom's card and the activity sign right: in a view too narrow for it
+     * between them, its groups go on more rows
+     */
+    --radial-strip-clear: 17rem;
+    max-width: max(20rem, calc(100% - 2 * var(--radial-strip-clear)));
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 4px 10px;
+    box-sizing: border-box;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--radial-text);
+    /* Between the pieces is the view */
+    pointer-events: none;
+}
+
+.moorhen__popup-control.moorhen__radial-strip > * {
+    pointer-events: auto;
+}
+
+/* What the wheel's hub says, in a cell's shape */
+.moorhen__radial-strip-hub {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    box-sizing: border-box;
+    height: 48px;
+    max-width: 9rem;
+    padding: 0 10px;
+    border: 1px solid var(--radial-edge);
+    border-radius: 12px;
+    background: var(--moorhen-background);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+    line-height: 1.2;
+}
+
+.moorhen__radial-strip-hub strong {
+    font-size: 0.72rem;
+    font-weight: 700;
+}
+
+.moorhen__radial-strip-hub span {
+    font-size: 0.62rem;
+    opacity: 0.8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.moorhen__radial-strip-group {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+}
+
+/* As a group's name is written round the wheel's rim: outlined, to be read over the view */
+.moorhen__radial-strip-group-label {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: color-mix(in srgb, var(--radial-text) 75%, var(--moorhen-background));
+    paint-order: stroke fill;
+    -webkit-text-stroke: 3px var(--moorhen-background);
+}
+
+.moorhen__radial-strip-items {
+    display: flex;
+    filter: drop-shadow(0 3px 8px rgb(0 0 0 / 0.3));
+}
+
+.moorhen__radial-strip-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    box-sizing: border-box;
+    width: 50px;
+    height: 48px;
+    padding: 3px 1px 0;
+    /* One edge between two cells */
+    margin-left: -1px;
+    border: 1px solid var(--radial-edge);
+    background: var(--radial-face);
+    color: var(--radial-text);
+    font: inherit;
+    text-align: center;
+    cursor: pointer;
+    transition:
+        background 70ms linear,
+        border-color 70ms linear,
+        color 70ms linear;
+}
+
+.moorhen__radial-strip-item:first-child {
+    margin-left: 0;
+    border-radius: 12px 0 0 12px;
+}
+
+.moorhen__radial-strip-item:last-child {
+    border-radius: 0 12px 12px 0;
+}
+
+.moorhen__radial-strip-item:only-child {
+    border-radius: 12px;
+}
+
+.moorhen__radial-strip-item .moorhen__radial-icon {
+    width: 22px;
+    height: 22px;
+}
+
+.moorhen__radial-strip-item .moorhen__radial-label {
+    font-size: 0.58rem;
+    line-height: 1.05;
+}
+
+.moorhen__radial-strip-round {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid var(--radial-edge);
+    background: var(--radial-face);
+    color: var(--radial-text);
+    cursor: pointer;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+    transition:
+        background 70ms linear,
+        border-color 70ms linear,
+        color 70ms linear;
+}
+
+.moorhen__radial-strip-round .moorhen__radial-icon {
+    width: 22px;
+    height: 22px;
+}
+
+/* Level with the middle of the cells */
+.moorhen__radial-strip-centre {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 7px;
+}
+
+/* The item whose card is open: marked, but less than the one the pointer is on (as a wedge with its fan out) */
+.moorhen__radial-strip-item.open,
+.moorhen__radial-strip-round.open {
+    position: relative;
+    background: color-mix(in srgb, var(--radial-lit) 28%, var(--moorhen-background));
+    border-color: var(--radial-lit);
+}
+
+.moorhen__radial-strip-item:hover:enabled,
+.moorhen__radial-strip-round:hover:enabled,
+.moorhen__radial-strip-item.running,
+.moorhen__radial-strip-round.running {
+    /* Over its neighbours, whose edges it shares */
+    position: relative;
+    background: var(--radial-lit);
+    border-color: var(--radial-lit);
+    color: var(--radial-lit-text);
+}
+
+.moorhen__radial-strip-item.danger:hover:enabled,
+.moorhen__radial-strip-item.danger.running {
+    background: var(--radial-danger);
+    border-color: var(--radial-danger);
+}
+
+/* An item is at work: the others wait for it */
+.moorhen__radial-strip.busy .moorhen__radial-strip-item:not(.running),
+.moorhen__radial-strip.busy .moorhen__radial-strip-round:not(.running) {
+    opacity: 0.45;
+    cursor: default;
+}
+
+/* What the item under the pointer does: under it, as the wheel says it on its far side */
+.moorhen__radial-hint.moorhen__radial-strip-hint {
+    top: calc(100% + 16px);
+    pointer-events: none;
+}
+
+/* The card an item opens (Colour..., Edit...): under the bar, where the wheel puts it in its own place */
+.moorhen__radial-strip-panel {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    max-height: calc(100vh - 12rem);
+    overflow: auto;
+    box-sizing: border-box;
+    padding: 0.75rem;
+    border-radius: 1rem;
+    border: 1px solid var(--moorhen-border);
+    background: var(--moorhen-background);
+    color: var(--moorhen-primary);
+    box-shadow: 0 4px 16px rgb(0 0 0 / 0.35);
+    cursor: auto;
+    user-select: auto;
+    -webkit-user-select: auto;
 }

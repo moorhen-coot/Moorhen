@@ -20,11 +20,8 @@ export const PopupControls = () => {
                     {controlBar.component}
                 </div>
             )}
-            {!controlBar && hasSelection && (
-                <div className="moorhen__popup-control moorhen_stack_card">
-                    <SelectionBar />
-                </div>
-            )}{" "}
+            {/* Its own card: the wheel's look, not the other controls' (SelectionBar) */}
+            {!controlBar && hasSelection && <SelectionBar />}
         </div>
     );
 };
