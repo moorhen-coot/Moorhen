@@ -128,6 +128,8 @@ export namespace moorhen {
         uniqueId: string;
         parentMoleculeMolNo: number;
         parentRepresentationUniqueId: string;
+        /** A "secondary-structure" rule's colours; absent for the default ones, and in other rules */
+        secondaryStructureColours?: import("../utils/secondaryStructure/secondaryStructureColours").SecondaryStructureColours;
     };
 
     type ColourRule = import("../utils/MoorhenColourRule").ColourRule;

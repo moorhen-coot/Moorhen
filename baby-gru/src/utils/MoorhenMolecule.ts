@@ -37,6 +37,7 @@ import { cidBuildParams } from "./Representation/RepresentationBuilder";
 import { groupLinksForCoot, planCrossRepresentationLinks, readConnections } from "./Representation/crossRepresentationLinks";
 import type { PlannedLink } from "./Representation/crossRepresentationLinks";
 import type { wormOptions } from "./Representation/wormRadii";
+import { SS_USAGE_MOORHEN } from "./ribbons/moorhenRibbons";
 import {
     ALL_MOLECULES,
     findLoadedDictionary,
@@ -360,7 +361,8 @@ export class MoorhenMolecule {
             ballsStyleRadiusMultiplier: 1,
             nucleotideRibbonStyle: "StickBases",
             dishStyleAngularSampling: 32,
-            ssUsageScheme: 2,
+            ssUsageScheme: SS_USAGE_MOORHEN,
+            ribbonStyle310AndPiAsHelix: true,
             ...defaultRibbonLookParams(),
         };
         this.defaultResidueEnvironmentOptions = {

@@ -31,8 +31,18 @@ import { NUCLEOTIDE_BASE_STYLES, type NucleotideBaseStyle } from "../ribbons/rib
 
 /** Styles drawn by Moorhen's own ribbons (utils/ribbons): the ribbon, the worm, and nucleotide bases on their own */
 const OWN_RIBBON_STYLES = ["CRs", "Worm", "DishyBases"];
-import { ribbonSecondaryStructure, ribbonSettings, ribbonTraceForAtoms, traceModels } from "../ribbons/moorhenRibbons";
+import {
+    SS_USAGE_CALCULATED,
+    SS_USAGE_MOORHEN,
+    SS_USAGE_NONE,
+    ribbonSecondaryStructure,
+    ribbonSecondaryStructureKey,
+    ribbonSettings,
+    ribbonTraceForAtoms,
+    traceModels,
+} from "../ribbons/moorhenRibbons";
 import type { RibbonTrace } from "../ribbons/ribbonTrace";
+import { type RibbonSecondaryStructurePolicy, defaultRibbonSecondaryStructurePolicy } from "../secondaryStructure/ribbonPolicy";
 import {
     METABALLS_GRID_SIZE, METABALLS_ISO_LEVEL, METABALLS_RADIUS, METABALLS_SPHERE_ARGS,
     gpuMetaBallsSetting, metaballsInputFromSpheres, metaballsMeshData, sharedGpuMetaBalls,
@@ -213,7 +223,16 @@ export type m2tParameters = {
     ballsStyleRadiusMultiplier: number;
     nucleotideRibbonStyle: NucleotideBaseStyle;
     dishStyleAngularSampling: number;
+    /**
+     * Where the ribbons' secondary structure comes from: 0 the file's HELIX and SHEET records, 1 none, 2 calculated by
+     * Coot (MMDB), 3 calculated by Moorhen (DSSP's definitions; src/utils/secondaryStructure) - the default.
+     */
     ssUsageScheme: number;
+    /**
+     * Draw 3-10 and pi helices as helix (the default; an older session does not say, and gets it) rather than as coil.
+     * Only for Moorhen's own secondary structure (ssUsageScheme 3).
+     */
+    ribbonStyle310AndPiAsHelix?: boolean;
     /** Cross section of helices and strands in Moorhen's own ribbons: "rounded", "square" or "piped" (a tube down each edge) */
     ribbonStyleHelixShape?: RibbonShape;
     ribbonStyleStrandShape?: RibbonShape;
@@ -420,7 +439,17 @@ export class MoleculeRepresentation {
         // start newer draws). yieldToBrowser, not a timer: a hidden tab holds timers back to about one a second.
         await yieldToBrowser();
         this.throwIfStale(run);
+        await this.updateColourRules();
+        this.throwIfStale(run);
         return run;
+    }
+
+    /**
+     * Bring the colour rules that are worked out from the molecule (ColourRule.update: colour by secondary
+     * structure) up to date with it, before they are read: at the start of every draw, recolour and export.
+     */
+    private async updateColourRules(): Promise<void> {
+        for (const rule of this.colourRules ?? []) await rule.update();
     }
 
     /**
@@ -482,7 +511,8 @@ export class MoleculeRepresentation {
             ballsStyleRadiusMultiplier: 1,
             nucleotideRibbonStyle: "StickBases",
             dishStyleAngularSampling: 32,
-            ssUsageScheme: 2,
+            ssUsageScheme: SS_USAGE_MOORHEN,
+            ribbonStyle310AndPiAsHelix: true,
             ...defaultRibbonLookParams(),
         };
         this.wormOptions = defaultWormOptions();
@@ -1765,8 +1795,24 @@ export class MoleculeRepresentation {
      * coil) for a worm, otherwise the M2T parameters' (0 header, 2 calculated).
      */
     getM2tSsUsageScheme(): number {
-        if (this.style === "Worm") return 1;
+        const scheme = this.getSsUsageScheme();
+        return scheme === SS_USAGE_MOORHEN ? SS_USAGE_CALCULATED : scheme;
+    }
+
+    /**
+     * The secondary structure usage flag of this representation, as Moorhen's own ribbons read it: as
+     * getM2tSsUsageScheme, and 3 for Moorhen's own secondary structure (which Coot's M2T, drawing in the ribbons'
+     * place or writing a mesh file, takes as calculated).
+     */
+    getSsUsageScheme(): number {
+        if (this.style === "Worm") return SS_USAGE_NONE;
         return this.drawnM2tParams.ssUsageScheme;
+    }
+
+    /** What this representation's ribbons draw of Moorhen's own secondary structure (ssUsageScheme 3). */
+    getRibbonSecondaryStructurePolicy(): RibbonSecondaryStructurePolicy {
+        // Off only where it says so: an older session, or a caller's own parameters, may not mention it.
+        return { ...defaultRibbonSecondaryStructurePolicy, helix310AndPiAsHelix: this.drawnM2tParams.ribbonStyle310AndPiAsHelix !== false };
     }
 
     /**
@@ -1991,7 +2037,8 @@ export class MoleculeRepresentation {
         const molecule = this.parentMolecule;
         const atoms = await molecule.gemmiAtomsForCid("/*/*/*/*");
         const trace = ribbonTraceForAtoms(atoms);
-        const ssUsage = this.getM2tSsUsageScheme();
+        const ssUsage = this.getSsUsageScheme();
+        const ssPolicy = this.getRibbonSecondaryStructurePolicy();
         // Through the queue, and not squashable: the answer is kept (moorhenRibbons.ts) for every later draw. Null only
         // where this build of Coot has no such call; any other failure fails the draw rather than drawing it otherwise.
         const fetchResidueSpecs = async (command: string, commandArgs: unknown[]) => {
@@ -2004,7 +2051,7 @@ export class MoleculeRepresentation {
                 throw err;
             }
         };
-        const secondaryStructure = await ribbonSecondaryStructure(atoms, molecule.molNo, ssUsage, traceModels(trace), fetchResidueSpecs);
+        const secondaryStructure = await ribbonSecondaryStructure(atoms, molecule.molNo, ssUsage, traceModels(trace), fetchResidueSpecs, ssPolicy);
         if (!secondaryStructure) return null;
 
         const isWorm = style === "Worm";
@@ -2029,7 +2076,7 @@ export class MoleculeRepresentation {
             bases,
             ribbon: !basesOnly,
             secondaryStructure,
-            secondaryStructureKey: `${ssUsage}`,
+            secondaryStructureKey: ribbonSecondaryStructureKey(ssUsage, ssPolicy),
             selection: cidSelection || "/*/*/*/*",
             excluded: this.excludedFor(options),
             restrict: restrictSelection ? restrictSelection : null,
@@ -2491,6 +2538,7 @@ export class MoleculeRepresentation {
      * else returns false, for the caller to redraw it.
      */
     async recolour(): Promise<boolean> {
+        await this.updateColourRules();
         if (this.drawsOwnRibbons()) return this.recolourOwnRibbons();
         const state = this.smoothColouring;
         if (!state || !this.buffers?.length) return false;
@@ -3087,6 +3135,7 @@ export class MoleculeRepresentation {
             return;
         }
 
+        await this.updateColourRules();
         this.throwIfStale(options);
         await this.workerCommand.delete_colour_rules(this.parentMolecule.molNo);
 

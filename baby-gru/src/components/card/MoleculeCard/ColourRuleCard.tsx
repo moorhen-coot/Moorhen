@@ -7,7 +7,9 @@ import { hexToRGBA, rgbaToHex } from "@/utils/utils";
 import { setShortCutsBlocked } from "../../../store/globalUISlice";
 import { moorhen } from "../../../types/moorhen";
 import type { ColourRule } from "../../../utils/MoorhenColourRule";
+import { type SecondaryStructureColours, defaultSecondaryStructureColours } from "../../../utils/secondaryStructure/secondaryStructureColours";
 import { MoorhenButton, MoorhenColourPicker, MoorhenPopoverButton, MoorhenSelect } from "../../inputs";
+import { SecondaryStructureColourButton } from "./SecondaryStructureColourButton";
 
 export const NcsColourSwatch = (props: { rule: ColourRule; applyColourChange: () => void; style?: { [key: string]: string } }) => {
     const newNcsHexValueRef = useRef<string>("");
@@ -154,6 +156,20 @@ export const MoorhenColourRuleCard = (props: {
         }
     };
 
+    // A rule that colours by secondary structure: its colours (the default ones until it is given its own). The rule
+    // works its colouring out again at the start of the draw (ColourRule.update).
+    const [secondaryStructureColours, setSecondaryStructureColours] = useState<SecondaryStructureColours>(
+        () => rule.secondaryStructureColours ?? defaultSecondaryStructureColours()
+    );
+    const handleSecondaryStructureColoursChange = (colours: SecondaryStructureColours) => {
+        rule.setSecondaryStructureColours(colours);
+        setSecondaryStructureColours(colours);
+        isDirty.current = true;
+        if (!busyRedrawing.current) {
+            redrawIfDirty();
+        }
+    };
+
     const handleColourChangeDefault = (color: RGBAColour) => {
         rule.setColor(rgbaToHex(color[0], color[1], color[2], color.length === 4 ? color[3] : 1));
         isDirty.current = true;
@@ -218,8 +234,12 @@ export const MoorhenColourRuleCard = (props: {
                             setColour={handleColourChangeDefault}
                             style={{ marginRight: "0.2rem" }}
                         />
-                    ) : rule.propertyType === "secondary-structure" ? (
-                        <MoorhenIcon moorhenSVG="SecondaryStructure" size="medium" />
+                    ) : rule.isSecondaryStructureRule ? (
+                        <SecondaryStructureColourButton
+                            colours={secondaryStructureColours}
+                            onChange={handleSecondaryStructureColoursChange}
+                            style={{ marginRight: "0.2rem" }}
+                        />
                     ) : rule.propertyType === "jones-rainbow" ? (
                         <>
                             <div
