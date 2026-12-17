@@ -153,9 +153,13 @@ class MeshBuilder {
         return v;
     }
 
-    /** A triangle, wound so that it faces the way its vertices' normals do; nothing if it has no area. */
-    triangle(a: number, b: number, c: number): void {
-        if (a === b || b === c || a === c) return;
+    /**
+     * A triangle, wound so that it faces the way its vertices' normals do; nothing if it has no area. `wound`: as
+     * given (1) or the other way (-1) instead, for one whose normals cannot say (a fin: see SpherePatch.uncross).
+     * Returns which it was: 1 as given, -1 the other way, 0 not made.
+     */
+    triangle(a: number, b: number, c: number, wound = 0): number {
+        if (a === b || b === c || a === c) return 0;
         const p = this.positions,
             n = this.normals;
         const ax = p[3 * a],
@@ -170,11 +174,12 @@ class MeshBuilder {
         const cx = uy * vz - uz * vy,
             cy = uz * vx - ux * vz,
             cz = ux * vy - uy * vx;
-        if (cx * cx + cy * cy + cz * cz < 1e-18) return;
+        if (cx * cx + cy * cy + cz * cz < 1e-18) return 0;
         const facing =
+            wound ||
             cx * (n[3 * a] + n[3 * b] + n[3 * c]) +
-            cy * (n[3 * a + 1] + n[3 * b + 1] + n[3 * c + 1]) +
-            cz * (n[3 * a + 2] + n[3 * b + 2] + n[3 * c + 2]);
+                cy * (n[3 * a + 1] + n[3 * b + 1] + n[3 * c + 1]) +
+                cz * (n[3 * a + 2] + n[3 * b + 2] + n[3 * c + 2]);
         if (this.indexCount + 3 > this.indices.length) {
             const indices = new Uint32Array(2 * this.indices.length);
             indices.set(this.indices);
@@ -188,6 +193,19 @@ class MeshBuilder {
             this.indices[this.indexCount++] = c;
             this.indices[this.indexCount++] = b;
         }
+        return facing >= 0 ? 1 : -1;
+    }
+
+    /**
+     * A sphere patch's triangles. They are all wound the same way in its projection, so they all face the same way
+     * as given or all the other way: the fins among them (the last, from `fins` on), which lie across the sphere and
+     * whose normals cannot say, are wound as the rest are.
+     */
+    patchTriangles(made: number[], fins: number, global: Int32Array): void {
+        let votes = 0;
+        for (let q = 0; q < fins; q += 3) votes += this.triangle(global[made[q]], global[made[q + 1]], global[made[q + 2]]);
+        for (let q = fins; q < made.length; q += 3)
+            this.triangle(global[made[q]], global[made[q + 1]], global[made[q + 2]], votes < 0 ? -1 : 1);
     }
 }
 
@@ -409,7 +427,8 @@ class SpherePatch {
     planeOffset = new Float64Array(128);
     /** The triangles made: three points each. */
     triangles: number[] = [];
-    /** Triangles between a boundary segment and the two it was split into (uncross). */
+    /** Where in `triangles` the fins start: those between a boundary segment and the two it was split into (uncross). */
+    fins = 0;
     private slivers: number[] = [];
     lostSegments = 0;
     private flat = new Float64Array(2048);
@@ -493,6 +512,7 @@ class SpherePatch {
     triangulate(px: number, py: number, pz: number): void {
         this.triangles.length = 0;
         this.slivers.length = 0;
+        this.fins = 0;
         if (this.count < 3) return;
         const e = SpherePatch.frame;
         basis(px, py, pz, e);
@@ -509,7 +529,7 @@ class SpherePatch {
             }
             const delaunay = new Delaunator(flat.subarray(0, 2 * n));
             const made = delaunay.triangles;
-            this.classify(made, px, py, pz, e);
+            this.classify(made, delaunay.halfedges, px, py, pz, e);
             if (this.found.size < this.segments.size) {
                 // A boundary segment is not an edge of the triangulation: where two arcs meet at a narrow angle, a
                 // point of one can lie between the other's chord and its arc. Put it in (flipping the edges that
@@ -517,14 +537,34 @@ class SpherePatch {
                 for (const key of this.segments.keys()) {
                     if (!this.found.has(key)) this.insert(made, delaunay.halfedges, Math.floor(key / 65536), key % 65536);
                 }
-                this.classify(made, px, py, pz, e);
+                this.classify(made, delaunay.halfedges, px, py, pz, e);
             }
             // Still not: two boundary segments cross each other, where two arcs come nearer than their chords
             // cut their corners. More points on the arc whose chord is crossed, and again.
             if (this.found.size === this.segments.size || round >= 4 || !this.uncross()) break;
         }
         this.lostSegments += this.segments.size - this.found.size;
-        for (const v of this.slivers) this.triangles.push(v);
+        // The fins. Each goes on from the patch's triangle at the segment a - f (or f - b), so it has that edge the
+        // other way round: then one winding faces all of the patch's triangles, fins and all, the same way.
+        this.fins = this.triangles.length;
+        const t = this.triangles;
+        for (let q = 0; q < this.slivers.length; q += 3) {
+            const a = this.slivers[q],
+                f = this.slivers[q + 1],
+                b = this.slivers[q + 2];
+            // 1: the patch has a -> f or f -> b, -1: the reverse of one, 0: neither found
+            let along = 0;
+            for (let i = 0; i < this.fins && along === 0; i += 3) {
+                for (let k = 0; k < 3; k++) {
+                    const p = t[i + k],
+                        r = t[i + ((k + 1) % 3)];
+                    if ((p === a && r === f) || (p === f && r === b)) along = 1;
+                    else if ((p === f && r === a) || (p === b && r === f)) along = -1;
+                }
+            }
+            if (along > 0) t.push(a, b, f);
+            else t.push(a, f, b);
+        }
     }
 
     /**
@@ -653,8 +693,17 @@ class SpherePatch {
         }
     }
 
-    /** Which of the triangles are the patch's (to this.triangles), and which boundary segments they have (this.found). */
-    private classify(made: Uint32Array, px: number, py: number, pz: number, e: Float64Array): void {
+    /**
+     * Which of the triangles are the patch's (to this.triangles), and which boundary segments they have (this.found).
+     *
+     * A triangle with a boundary segment is the patch's or not by which side of the segment it is on. The others are
+     * what their neighbours are: the boundary segments are the only edges between the patch and the rest, so the
+     * answer spreads from the triangles that have one across every edge that is not one. Asking instead where the
+     * middle of such a triangle is fails where the triangulation is coarse: the middle of a thin triangle between
+     * two boundary points can lie between a segment's chord and its arc, outside the patch that the triangle is in.
+     * That is only asked of triangles the boundary's cannot be reached from (a patch with no boundary).
+     */
+    private classify(made: Uint32Array, halfedges: Int32Array, px: number, py: number, pz: number, e: Float64Array): void {
         const { x, y, z, flat } = this;
         const normal = this.planeNormal,
             offset = this.planeOffset,
@@ -663,7 +712,17 @@ class SpherePatch {
         const found = this.found;
         found.clear();
         this.triangles.length = 0;
-        for (let t = 0; t + 2 < made.length; t += 3) {
+        const count = Math.floor(made.length / 3);
+        if (count > this.state.length) {
+            this.state = new Uint8Array(2 * count);
+            this.stack = new Int32Array(2 * count);
+        }
+        // 0 not known, 1 the patch's, 2 not
+        const state = this.state,
+            stack = this.stack;
+        let top = 0;
+        for (let i = 0; i < count; i++) {
+            const t = 3 * i;
             const a = made[t],
                 b = made[t + 1],
                 c = made[t + 2];
@@ -697,29 +756,67 @@ class SpherePatch {
                 const towardsThird = qx * (flat[2 * s + 1] - flat[2 * p + 1]) - qy * (flat[2 * s] - flat[2 * p]);
                 if (towardsCentre * towardsThird <= 0) inside = false;
             }
-            if (inside && !bounded) {
+            state[i] = 0;
+            if (bounded) {
+                // The break above can leave a segment of this triangle's unseen
+                if (!inside) {
+                    for (let k = 0; k < 3; k++) {
+                        const p = made[t + k],
+                            q = made[t + ((k + 1) % 3)];
+                        const key = p < q ? p * 65536 + q : q * 65536 + p;
+                        if (segments.has(key)) found.add(key);
+                    }
+                }
+                state[i] = inside ? 1 : 2;
+                stack[top++] = i;
+            } else {
+                // All three on one circle, none of its segments: the flat triangle across it
                 const shared = (tag: number) => tag >= 0 && this.on(b, tag) && this.on(c, tag);
-                if (shared(this.tagA[a]) || shared(this.tagB[a]) || shared(this.tagC[a])) inside = false;
-                else {
-                    // The middle of the triangle as the projection has it, back on the sphere
-                    const fx = (flat[2 * a] + flat[2 * b] + flat[2 * c]) / 3,
-                        fy = (flat[2 * a + 1] + flat[2 * b + 1] + flat[2 * c + 1]) / 3;
-                    const f2 = fx * fx + fy * fy;
-                    const gx = (2 * fx * e[0] + 2 * fy * e[3] + (f2 - 1) * px) / (f2 + 1),
-                        gy = (2 * fx * e[1] + 2 * fy * e[4] + (f2 - 1) * py) / (f2 + 1),
-                        gz = (2 * fx * e[2] + 2 * fy * e[5] + (f2 - 1) * pz) / (f2 + 1);
-                    for (let m = 0; m < planes; m++) {
-                        if (normal[3 * m] * gx + normal[3 * m + 1] * gy + normal[3 * m + 2] * gz - offset[m] > 1e-9) {
-                            inside = false;
-                            break;
-                        }
+                if (shared(this.tagA[a]) || shared(this.tagB[a]) || shared(this.tagC[a])) state[i] = 2;
+            }
+        }
+        while (top > 0) {
+            const i = stack[--top];
+            for (let k = 0; k < 3; k++) {
+                const h = 3 * i + k;
+                const o = halfedges[h];
+                if (o < 0) continue;
+                const n = Math.floor(o / 3);
+                if (state[n] !== 0) continue;
+                const p = made[h],
+                    q = made[3 * i + ((k + 1) % 3)];
+                if (segments.has(p < q ? p * 65536 + q : q * 65536 + p)) continue;
+                state[n] = state[i];
+                stack[top++] = n;
+            }
+        }
+        for (let i = 0; i < count; i++) {
+            const t = 3 * i;
+            const a = made[t],
+                b = made[t + 1],
+                c = made[t + 2];
+            if (state[i] === 0) {
+                // The middle of the triangle as the projection has it, back on the sphere
+                const fx = (flat[2 * a] + flat[2 * b] + flat[2 * c]) / 3,
+                    fy = (flat[2 * a + 1] + flat[2 * b + 1] + flat[2 * c + 1]) / 3;
+                const f2 = fx * fx + fy * fy;
+                const gx = (2 * fx * e[0] + 2 * fy * e[3] + (f2 - 1) * px) / (f2 + 1),
+                    gy = (2 * fx * e[1] + 2 * fy * e[4] + (f2 - 1) * py) / (f2 + 1),
+                    gz = (2 * fx * e[2] + 2 * fy * e[5] + (f2 - 1) * pz) / (f2 + 1);
+                state[i] = 1;
+                for (let m = 0; m < planes; m++) {
+                    if (normal[3 * m] * gx + normal[3 * m + 1] * gy + normal[3 * m + 2] * gz - offset[m] > 1e-9) {
+                        state[i] = 2;
+                        break;
                     }
                 }
             }
-            if (inside) this.triangles.push(a, b, c);
+            if (state[i] === 1) this.triangles.push(a, b, c);
         }
     }
 
+    private state = new Uint8Array(1024);
+    private stack = new Int32Array(1024);
     private static readonly frame = new Float64Array(6);
 }
 // ---------------------------------------------------------------------------------------------------------------
@@ -1379,7 +1476,7 @@ export function buildAnalyticSurface(
                         PATCH_CONVEX
                     );
             }
-            for (let q = 0; q < made.length; q += 3) mesh.triangle(global[made[q]], global[made[q + 1]], global[made[q + 2]]);
+            mesh.patchTriangles(made, patch.fins, global);
             for (let s = begin; s < end; s++) planeOf[neighbours[s]] = -1;
         }
     }
@@ -1840,7 +1937,7 @@ export function buildAnalyticSurface(
                         PATCH_CONCAVE
                     );
             }
-            for (let q = 0; q < made.length; q += 3) mesh.triangle(global[made[q]], global[made[q + 1]], global[made[q + 2]]);
+            mesh.patchTriangles(made, patch.fins, global);
         }
     }
     stats.msConcave = now() - mark;

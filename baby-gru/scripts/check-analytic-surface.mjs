@@ -1,7 +1,7 @@
 /**
  * Checks Moorhen's analytic molecular surface (src/utils/analyticSurface) on PDB files, without the app:
  *
- *   node scripts/check-analytic-surface.mjs tests/test_data/5a3h.pdb [more.pdb ...] [--probe 1.4] [--edge 0.5] [--obj out.obj]
+ *   node scripts/check-analytic-surface.mjs tests/test_data/5a3h.pdb [more.pdb ...] [--probe 1.4] [--edge 0.5] [--max-angle 0.3] [--obj out.obj]
  *
  * For each file: how long it took, what was made, and whether the result is the surface it claims to be -
  *  - on the surface: no vertex inside an atom, and the probe that touches the surface at each vertex (its centre one
@@ -28,6 +28,7 @@ const option = (name, fallback) => {
 };
 const probe = Number(option("probe", "1.4"));
 const edge = Number(option("edge", "0.5"));
+const maxAngle = Number(option("max-angle", "0.3"));
 const objPath = option("obj", null);
 const hydrogens = args.includes("--hydrogens");
 if (hydrogens) args.splice(args.indexOf("--hydrogens"), 1);
@@ -114,8 +115,8 @@ let failed = false;
 for (const file of args) {
     const { atoms, residueOf } = readAtoms(await readFile(file, "utf8"));
     const count = atoms.length / 4;
-    buildAnalyticSurface(atoms.slice(0, 4 * Math.min(count, 200)), residueOf, probe, { edge });
-    const surface = buildAnalyticSurface(atoms, residueOf, probe, { edge });
+    buildAnalyticSurface(atoms.slice(0, 4 * Math.min(count, 200)), residueOf, probe, { edge, maxAngle });
+    const surface = buildAnalyticSurface(atoms, residueOf, probe, { edge, maxAngle });
     const { positions, normals, indices, stats } = surface;
     const vertices = positions.length / 3;
 
@@ -236,7 +237,7 @@ for (const file of args) {
     }
     const euler = places.size - edges.size + used;
 
-    console.log(`\n${file}: ${count} atoms, probe ${probe} Å, edge ${edge} Å`);
+    console.log(`\n${file}: ${count} atoms, probe ${probe} Å, edge ${edge} Å, max angle ${maxAngle}`);
     console.log(
         `  ${stats.msTotal.toFixed(0)} ms (neighbours ${stats.msNeighbours.toFixed(0)}, arcs ${stats.msArcs.toFixed(0)}, convex ${stats.msConvex.toFixed(0)}, ` +
             `saddles ${stats.msSaddles.toFixed(0)}, concave ${stats.msConcave.toFixed(0)}, vertex atoms ${stats.msVertexAtoms.toFixed(0)})`
@@ -257,6 +258,32 @@ for (const file of args) {
             `boundary segments lost ${stats.lostBoundaryEdges}`
     );
     if (open + crowded + misoriented > 0) console.log("  where:", JSON.stringify(tally));
+    if (process.env.SHOW_MISORIENTED) {
+        // The triangles on each side of an edge whose two are wound the same way: patch type, area and how far the
+        // triangle faces its vertices' normals (the cosine)
+        const wrong = new Set();
+        for (const [key, uses] of edges) {
+            const forward = uses & 65535,
+                backward = uses >> 16;
+            if (forward + backward === 2 && forward !== 1) wrong.add(key);
+        }
+        let shown = 0;
+        for (let t = 0; t < indices.length && shown < Number(process.env.SHOW_MISORIENTED); t += 3) {
+            const v = [indices[t], indices[t + 1], indices[t + 2]];
+            const j = v.map(i => joined[i]);
+            if (![0, 1, 2].some(k => wrong.has(Math.min(j[k], j[(k + 1) % 3]) * SPAN + Math.max(j[k], j[(k + 1) % 3])))) continue;
+            shown++;
+            const P = v.map(i => [0, 1, 2].map(k => positions[3 * i + k]));
+            const u = P[1].map((c, k) => c - P[0][k]),
+                w = P[2].map((c, k) => c - P[0][k]);
+            const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+            const m = [0, 1, 2].map(k => v.reduce((sum, i) => sum + normals[3 * i + k], 0));
+            const facing = (n[0] * m[0] + n[1] * m[1] + n[2] * m[2]) / (Math.hypot(...n) * Math.hypot(...m) || 1);
+            console.log(
+                `   ${["convex", "saddle", "concave"][surface.patch[v[0]]]} area ${(0.5 * Math.hypot(...n)).toExponential(2)} facing ${facing.toFixed(3)} at ${P[0].map(c => c.toFixed(3)).join(" ")} sides ${[0, 1, 2].map(k => Math.hypot(...P[k].map((c, i) => c - P[(k + 1) % 3][i])).toFixed(4)).join(" ")}`
+            );
+        }
+    }
     if (process.env.SHOW_OPEN) {
         const where = new Array(places.size);
         for (let v = vertices - 1; v >= 0; v--) where[joined[v]] = v;
