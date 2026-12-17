@@ -192,11 +192,13 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
                 console.warn("Invalid CID selection used to create a colour rule");
             }
         } else {
-            const ruleArgs = await getMultiColourRuleArgs(props.molecule, colourProperty);
-            newRule = new ColourRule(ruleType, "/*/*/*/*", "#ffffff", commandCentre.current, true);
+            // Named by its property, so that a saved session knows which it is (as "property", a restored rule had
+            // lost it, and with it its icon)
+            newRule = new ColourRule(colourProperty, "/*/*/*/*", "#ffffff", commandCentre.current, true);
             newRule.setParentMolecule(props.molecule);
-            newRule.multiColourData = ruleArgs;
-            newRule.propertyType = colourProperty;
+            // Colour by secondary structure is worked out by the rule, now and whenever the molecule has changed
+            if (newRule.isSecondaryStructureRule) await newRule.update();
+            else newRule.multiColourData = await getMultiColourRuleArgs(props.molecule, colourProperty);
             newRule.setLabel(
                 `${
                     colourProperty === "secondary-structure"

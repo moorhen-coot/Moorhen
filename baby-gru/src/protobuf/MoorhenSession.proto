@@ -30,6 +30,7 @@ message M2tParameters {
   string ribbonStyleHelixInsideColour = 17;
   string ribbonStyleHelixEdgeColour = 18;
   string ribbonStyleStrandEdgeColour = 19;
+  optional bool ribbonStyle310AndPiAsHelix = 20;
 }
 
 message residueEnvironmentOptions {
@@ -39,6 +40,14 @@ message residueEnvironmentOptions {
   bool labelled = 4;
   bool showHBonds = 5;
   bool showContacts = 6;
+}
+
+message SecondaryStructureColours {
+  string alphaHelix = 1;
+  string strand = 2;
+  string helix310 = 3;
+  string piHelix = 4;
+  string other = 5;
 }
 
 message ColourRuleObject {
@@ -52,6 +61,7 @@ message ColourRuleObject {
   string uniqueId = 8;
   int32 parentMoleculeMolNo = 9;
   string parentRepresentationUniqueId = 10;
+  optional SecondaryStructureColours secondaryStructureColours = 11;
 }
 
 message SelectedMtzColumns {
