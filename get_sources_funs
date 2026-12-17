@@ -104,6 +104,11 @@ getxpid() {
     echo
 }
 
+# Patches to clipper's gemmi branch (paths relative to the clipper checkout).
+# clipper-gemmi-ccp4-header.patch: from gemmi 0.7.1, Ccp4's
+# prepare_ccp4_header_except_mode_and_stats() takes the grid.
+clipper_patches="clipper-gemmi-ccp4-header.patch"
+
 getclipper() {
     cdcheckout
     if [ -r clipper ]; then
@@ -113,6 +118,14 @@ getclipper() {
         git clone -b gemmi https://ccp4forge.rc-harwell.ac.uk/ccp4/clipper.git || fail "Failed to clone clipper"
         echo
     fi
+    for p in $clipper_patches; do
+        if git -C clipper apply --reverse --check ../../patches/$p 2>/dev/null; then
+            echo "clipper patch $p already applied"
+        else
+            git -C clipper apply ../../patches/$p &&\
+            echo "Applied clipper patch $p" || fail "Failed to apply clipper patch $p"
+        fi
+    done
     echo
 }
 
@@ -150,18 +163,50 @@ getmmdb2() {
     echo
 }
 
+# Patches to the pinned gemmi release (paths relative to the gemmi checkout).
+# gemmi-ccp4-float16.patch is upstream commit 7fbdd3bd (after v0.7.5): v0.7.5's
+# third_party/half.hpp needs the FE_* exception flags, which emscripten does not
+# define. Take it out when the pin moves to a release that has it.
+gemmi_patches="gemmi-emscripten-64.patch gemmi-atom-name-trim.patch gemmi-ccp4-float16.patch"
+
+applygemmipatches() {
+    for p in $gemmi_patches; do
+        if git -C gemmi apply --reverse --check ../../patches/$p 2>/dev/null; then
+            echo "gemmi patch $p already applied"
+        else
+            git -C gemmi apply ../../patches/$p &&\
+            echo "Applied gemmi patch $p" || fail "Failed to apply gemmi patch $p"
+        fi
+    done
+}
+
+# As unapplycootpatches: take the patches back out before checking out another release.
+unapplygemmipatches() {
+    git -C gemmi diff --quiet && return
+    for p in $gemmi_patches; do
+        if git -C gemmi apply --reverse --check ../../patches/$p 2>/dev/null; then
+            git -C gemmi apply --reverse ../../patches/$p
+        fi
+    done
+}
+
 getgemmi() {
     cdcheckout
     if [ -r gemmi ]; then
-        echo "Using existing gemmi"
+        if at_pinned_commit gemmi "$gemmi_release"; then
+            echo "Using existing gemmi"
+        else
+            echo "Checking out existing gemmi at a different version ($(git -C gemmi describe --tags --always) -> $gemmi_release)"
+            unapplygemmipatches
+            git -C gemmi fetch --tags origin &&\
+            git -C gemmi checkout $gemmi_release || fail "Failed to check out gemmi $gemmi_release"
+        fi
     else
         echo "Checking out gemmi"
         git clone https://github.com/project-gemmi/gemmi.git gemmi &&\
-        cd gemmi &&\
-        git checkout $gemmi_release &&\
-        patch -p1 < ../../patches/gemmi-emscripten-64.patch &&\
-        patch -p1 < ../../patches/gemmi-atom-name-trim.patch || fail "Failed to clone and patch gemmi"
+        git -C gemmi checkout $gemmi_release || fail "Failed to clone gemmi"
     fi
+    applygemmipatches
     echo
 }
 
