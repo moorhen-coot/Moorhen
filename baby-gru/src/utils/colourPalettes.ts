@@ -8,6 +8,9 @@
  * shield, the yellow of the legs, the slate of the head, the olive of the legs in shade and the brown of the back.
  * (The photograph is named here only: the line shown to the user credits BirdBrewer, "with extra moorhen".)
  *
+ * "Coot" is the colours Coot gives the chains of a molecule (`cootChainColours`): not a few colours but a series
+ * with no end, so any number of them are Coot's own.
+ *
  * The others are BirdBrewer's, "Colour palettes based on BIRDS" (https://github.com/lauriebelch/BirdBrewer, by
  * GitHub user lauriebelch), as published: 15 palettes of four or five colours.
  */
@@ -17,7 +20,12 @@ export type ColourPalette = {
     /** "#rrggbb", lower case, in the palette's own order. */
     colours: readonly string[];
     /** The credit shown under a list of presets that has this palette. */
-    credit: string;
+    credit?: string;
+    /**
+     * For a palette that is a series: its first `count` colours, whatever the count. `paletteColours` then gives
+     * these, in the series' own order, and `colours` is only its beginning.
+     */
+    series?: (count: number) => string[];
 };
 
 /** A palette's colours for a use: as many as the use has places for. */
@@ -26,10 +34,84 @@ export type ColourPreset = { name: string; colours: string[]; credit?: string };
 /** One line for all of them: BirdBrewer's palettes, and the moorhen added to them. */
 export const COLOUR_PALETTES_CREDIT = "Bird palettes from github.com/lauriebelch/BirdBrewer (with extra moorhen!)";
 
+/** The base colour of Coot's chain colours (coot::molecule_t's base_colour_for_bonds), before it is lightened. */
+const COOT_BASE_COLOUR = [0.43, 0.33, 0.2];
+/** How far round the colour wheel Coot goes from one chain to the next, in degrees. */
+const COOT_HUE_STEP = 79;
+
+/**
+ * The colours Coot gives the chains of a molecule, as its get_colour_rules() has them (libcootapi's
+ * coot::molecule_t::fill_default_colour_rules): one colour, its hue turned 79 degrees further for each chain. So
+ * there is a colour for any number of chains, the tenth close to the first - and, some dozens of chains on, one
+ * that is the same as an earlier one. Coot takes the chains in the order of their names, and starts each molecule
+ * further round the wheel than the one before, so the same chain of two molecules is not one colour.
+ *
+ * Coot works in single precision and cuts the result down to a whole number, so the same is done here, step for
+ * step: the colours are Coot's to the last digit (chainColourRule.test.js compares them with Coot's own).
+ * @param count - How many colours
+ * @param moleculeNumber - Coot's number for the molecule (`molecule.molNo`): 0 for the colours of the first molecule
+ * @returns The colours, "#rrggbb", for the first chain, the second...
+ */
+export const cootChainColours = (count: number, moleculeNumber: number = 0): string[] => {
+    const f = Math.fround;
+    const base = COOT_BASE_COLOUR.map(c => f(f(c) + 0.2));
+    // To hue, saturation and value
+    const value = Math.max(...base);
+    const range = f(value - Math.min(...base));
+    const saturation = f(range / value);
+    const [rc, gc, bc] = base.map(c => f(f(value - c) / range));
+    const sixth = base[0] === value ? f(bc - gc) : base[1] === value ? f(2 + rc - bc) : f(4 + gc - rc);
+    const baseHue = f(sixth / 6 - f(Math.floor(f(sixth / 6))));
+    // Every molecule is turned a little more than the one before
+    const moleculeTurn = f(f(f(moleculeNumber + 1) * f(0.24)) / 360);
+    const colours: string[] = [];
+    for (let index = 0; index < count; index++) {
+        const place = f(index + 1.2 * moleculeNumber);
+        let turn = f(f((place * COOT_HUE_STEP) / 360) + moleculeTurn);
+        while (turn > 1) turn = f(turn - 1);
+        let hue = baseHue;
+        if (turn > 0) {
+            hue = f(hue + turn);
+            if (hue > 1) hue = f(hue - 1);
+        }
+        // Back to red, green and blue
+        const sector = f(Math.floor(f(hue * 6)));
+        const within = f(hue * 6 - sector);
+        const p = f(value * (1 - saturation));
+        const q = f(value * (1 - saturation * within));
+        const t = f(value * (1 - saturation * (1 - within)));
+        const rgb = [
+            [value, t, p],
+            [q, value, p],
+            [p, value, t],
+            [p, q, value],
+            [t, p, value],
+            [value, p, q],
+            [value, t, p],
+        ][sector];
+        colours.push(
+            `#${rgb
+                .map(c =>
+                    Math.trunc(f(Math.min(1, Math.max(0, c)) * 255))
+                        .toString(16)
+                        .padStart(2, "0")
+                )
+                .join("")}`
+        );
+    }
+    return colours;
+};
+
+/** The name of the palette of Coot's chain colours. */
+export const COOT_PALETTE_NAME = "Coot";
+/** Coot's colours of one turn of the wheel, its most different: the ones after fall between these. */
+const COOT_PALETTE_SIZE = 5;
+
 const bird = (name: string, ...colours: string[]): ColourPalette => ({ name, colours, credit: COLOUR_PALETTES_CREDIT });
 
 export const COLOUR_PALETTES: readonly ColourPalette[] = [
     bird("Moorhen", "#d13d42", "#e2c032", "#262a35", "#959144", "#7e6349"),
+    { name: COOT_PALETTE_NAME, colours: cootChainColours(COOT_PALETTE_SIZE), series: count => cootChainColours(count) },
     bird("Kingfisher", "#200d06", "#00b1b3", "#a4ffff", "#ffa31a", "#d12300"),
     bird("BlueTit", "#8c96cb", "#40456b", "#c39b3b", "#5e5c4d"),
     bird("ChafFinch", "#638bbf", "#1e2537", "#7e8776", "#e5ad96"),
@@ -101,10 +183,14 @@ export const colourDifference = (a: string, b: string): number => {
  *
  * More than the palette has: all of its colours, then colours made between two of them - the palette is put in
  * order of lightness and a colour added halfway between the two neighbours that differ most, again and again.
+ *
+ * A palette that is a series (Coot's) gives its own first `count` colours instead, in its own order.
  */
 export const paletteColours = (palette: ColourPalette, count: number): string[] => {
+    if (count <= 0) return [];
+    if (palette.series) return palette.series(count);
     const all = [...palette.colours];
-    if (count <= 0 || all.length === 0) return [];
+    if (all.length === 0) return [];
     // The most different pair first (the earlier one in the palette first)
     let pair: [number, number] = [0, 0];
     let widest = -1;

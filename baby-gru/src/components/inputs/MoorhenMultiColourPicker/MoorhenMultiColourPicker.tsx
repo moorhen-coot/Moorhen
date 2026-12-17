@@ -40,21 +40,29 @@ export type MoorhenMultiColourPickerProps = {
     /** A name for each colour, shown under its swatch ("1", "2"... without) */
     labels?: readonly string[];
     /**
+     * A fuller name for each colour, where its label is short for something ("A+5" for six chains): what the
+     * swatch is called to a screen reader, and shows when the pointer rests on it. Without: the label.
+     */
+    names?: readonly string[];
+    /**
      * The presets offered. Without: every palette of colourPalettes.ts, as many colours of each as there are
      * places (`colourPalettePresets`). A preset with fewer colours than there are places leaves the rest as they are.
      */
     presets?: readonly ColourPreset[];
 };
 
+/** How many colours a row of the picker holds: more wrap to further rows. */
+const COLOURS_IN_A_ROW = 7;
+
 const sameColours = (a: readonly string[], b: readonly string[]) =>
     a.length === b.length && a.every((colour, index) => colour.toLowerCase() === b[index].toLowerCase());
 
 /**
  * Several colours chosen together: a swatch for each (click one, and the picker below changes it) and presets
- * that set them all at once. For as many colours as it is given.
+ * that set them all at once. For as many colours as it is given: seven to a row, and past four rows they scroll.
  */
 export const MoorhenMultiColourPicker = (props: MoorhenMultiColourPickerProps) => {
-    const { colours, onChange, labels } = props;
+    const { colours, onChange, labels, names } = props;
     const count = colours.length;
     const [chosen, setChosen] = useState<number>(0);
     const selected = Math.min(chosen, count - 1);
@@ -67,23 +75,35 @@ export const MoorhenMultiColourPicker = (props: MoorhenMultiColourPickerProps) =
     return (
         <MoorhenStack direction="column" gap="0.5rem" style={{ padding: "0.5rem", minWidth: "17rem" }}>
             {/* Each colour: the one chosen is the one the picker below changes */}
-            <MoorhenStack direction="row" gap="0.25rem" justify="space-between" role="radiogroup" style={{ flexWrap: "wrap" }}>
+            <div
+                role="radiogroup"
+                style={{
+                    display: "grid",
+                    gridTemplateColumns: `repeat(${Math.min(count, COLOURS_IN_A_ROW)}, 1fr)`,
+                    gap: "0.25rem",
+                    // Of the colours, not of the popover's own box: that would cut its arrow off
+                    maxHeight: "13rem",
+                    overflowY: "auto",
+                }}
+            >
                 {colours.map((colour, index) => {
                     const label = labels?.[index];
+                    const name = names?.[index] ?? label;
                     return (
                         <button
                             key={index}
                             type="button"
                             role="radio"
                             aria-checked={selected === index}
-                            aria-label={label ? `${label} colour` : `Colour ${index + 1}`}
+                            aria-label={name ? `${name} colour` : `Colour ${index + 1}`}
+                            title={names?.[index]}
                             onClick={() => setChosen(index)}
                             style={{
                                 display: "flex",
                                 flexDirection: "column",
                                 alignItems: "center",
                                 gap: "0.2rem",
-                                flex: 1,
+                                minWidth: 0,
                                 padding: "0.25rem 0.1rem",
                                 cursor: "pointer",
                                 background: "none",
@@ -110,7 +130,7 @@ export const MoorhenMultiColourPicker = (props: MoorhenMultiColourPickerProps) =
                         </button>
                     );
                 })}
-            </MoorhenStack>
+            </div>
             {/* The picker is as wide as its colour square: in the middle */}
             <div style={{ width: "200px", alignSelf: "center" }}>
                 <MoorhenColourPicker

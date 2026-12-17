@@ -16,6 +16,7 @@ const propertyTypes: ColourRulePropertyType[] = [
     "af2-plddt",
     "b-factor",
     "b-factor-norm",
+    "chains",
     "electrostatics",
     "jones-rainbow",
     "mol-symm",
@@ -28,6 +29,8 @@ export type ColourRulePropertyType =
     | "af2-plddt"
     | "b-factor"
     | "b-factor-norm"
+    /** Every chain in a colour of its own (utils/chainColours.ts) */
+    | "chains"
     | "electrostatics"
     | "jones-rainbow"
     | "mol-symm"

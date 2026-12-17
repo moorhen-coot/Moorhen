@@ -1,12 +1,14 @@
 import { useSelector, useStore } from "react-redux";
-import { memo, useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { ResidueRangeSelector } from "@/components/inputs/ResidueRange";
 import { RootState } from "@/store/MoorhenReduxStore";
 import { useCommandCentre } from "../../../InstanceManager";
 import { moorhen } from "../../../types/moorhen";
 import { ColourRule, ColourRulePropertyType, ColourRuleSelectionType } from "../../../utils/MoorhenColourRule";
+import { DEFAULT_CHAIN_COLOURS_PALETTE, chainColourRule, moleculeChainColours } from "../../../utils/chainColours";
+import { COLOUR_PALETTES } from "../../../utils/colourPalettes";
 import { cidToSpec, getMultiColourRuleArgs, hexToRGBA, rgbaToHex } from "../../../utils/utils";
-import { MoorhenButton, MoorhenColourPicker, MoorhenSelect, MoorhenToggle } from "../../inputs";
+import { MoorhenButton, MoorhenColourPicker, MoorhenColourStrip, MoorhenSelect, MoorhenToggle } from "../../inputs";
 import { MoorhenCidInputForm } from "../../inputs/Cid/MoorhenCidInputForm";
 import { MoorhenChainSelect } from "../../inputs/Selector/MoorhenChainSelect";
 import { MoorhenInfoCard, MoorhenStack } from "../../interface-base";
@@ -78,7 +80,18 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
     const cidFormRef = useRef<HTMLInputElement>(null);
     const commandCentre = useCommandCentre();
 
-    const [ruleType, setRuleType] = useState<ColourRuleSelectionType | "property">(props.residueSelection ? "cid" : "molecule");
+    const [ruleType, setRuleType] = useState<ColourRuleSelectionType | "property" | "chains">(props.residueSelection ? "cid" : "molecule");
+    // For a rule that colours every chain: the palette, and with it the colour each chain of the molecule will have
+    // (its chains are read only when that kind of rule is chosen). Each chain's colour can be changed on the rule's card.
+    const [chainPalette, setChainPalette] = useState<string>(DEFAULT_CHAIN_COLOURS_PALETTE);
+    // One colour for the chains of one sequence, rather than a colour a chain
+    const [sameSequenceSameColour, setSameSequenceSameColour] = useState<boolean>(false);
+    const chainColours = useMemo(
+        () => (ruleType === "chains" ? moleculeChainColours(props.molecule, chainPalette, sameSequenceSameColour) : []),
+        [ruleType, props.molecule, chainPalette, sameSequenceSameColour]
+    );
+    // A bar a chain, in the order the colours' chains come: chains of one colour are side by side
+    const chainBars = chainColours.flatMap(({ chains, colour }) => chains.map(chain => ({ chain, colour })));
     const [colourProperty, setColourProperty] = useState<ColourRulePropertyType>("b-factor");
     const [selectedColour, setSelectedColour] = useState<string>("#808080");
     const [selectedChain, setSelectedChain] = useState<string>(props.molecule.sequences[0]?.chain || "");
@@ -163,7 +176,11 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
         }
 
         let newRule: moorhen.ColourRule;
-        if (ruleType !== "property") {
+        if (ruleType === "chains") {
+            // One rule for every chain, each in its colour (utils/chainColours.ts)
+            if (chainColours.length > 0) newRule = chainColourRule(props.molecule, chainColours);
+            else console.warn("No chains to colour in this molecule");
+        } else if (ruleType !== "property") {
             let cidLabel: string;
             switch (ruleType) {
                 case "molecule":
@@ -299,12 +316,15 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
             <MoorhenStack direction="horizontal" style={{ margin: 0, padding: 0 }}>
                 <MoorhenStack>
                     {!props.residueSelection && (
-                        <MoorhenSelect label={"Rule Type"} defaultValue={ruleType} onChange={val => setRuleType(val.target.value as ColourRuleSelectionType | "property")}>
+                        <MoorhenSelect label={"Rule Type"} defaultValue={ruleType} onChange={val => setRuleType(val.target.value as ColourRuleSelectionType | "property" | "chains")}>
                             <option value={"molecule"} key={"molecule"}>
                                 By molecule
                             </option>
                             <option value={"chain"} key={"chain"}>
                                 By chain
+                            </option>
+                            <option value={"chains"} key={"chains"}>
+                                All chains (palette)
                             </option>
                             <option value={"residue-range"} key={"residue-range"}>
                                 By residue range
@@ -335,6 +355,23 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
                             ref={cidFormRef}
                         />
                     )}
+                    {ruleType === "chains" && (
+                        <>
+                            <MoorhenSelect label={"Palette"} defaultValue={chainPalette} onChange={val => setChainPalette(val.target.value)}>
+                                {COLOUR_PALETTES.map(({ name }) => (
+                                    <option value={name} key={name}>
+                                        {name}
+                                    </option>
+                                ))}
+                            </MoorhenSelect>
+                            <MoorhenToggle
+                                label="Same sequence, same colour"
+                                checked={sameSequenceSameColour}
+                                onChange={() => setSameSequenceSameColour(!sameSequenceSameColour)}
+                                tooltip="Give the chains that have the same sequence one colour between them, rather than every chain its own."
+                            />
+                        </>
+                    )}
                     {ruleType === "property" && (
                         <MoorhenSelect label={"Property"} defaultValue={"b-factor"} onChange={val => setColourProperty(val.target.value as ColourRulePropertyType)}>
                             <option value={"mol-symm"} key={"mol-symm"}>
@@ -363,7 +400,27 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
                         </MoorhenSelect>
                     )}
                 </MoorhenStack>
-                {ruleType !== "property" && (
+                {ruleType === "chains" && (
+                    <MoorhenStack direction="vertical" align="center" justify="center" gap="0.5rem" style={{ flex: 1 }}>
+                        {chainColours.length === 0 ? (
+                            "No chains to colour"
+                        ) : (
+                            <>
+                                {/* What the rule will be: a bar a chain */}
+                                <span data-testid="chain-palette-preview" title={chainBars.map(({ chain }) => chain).join(" ")}>
+                                    <MoorhenColourStrip colours={chainBars.map(({ colour }) => colour)} width={160} height={25} />
+                                </span>
+                                <span style={{ fontSize: "0.8rem" }}>
+                                    {chainBars.length === 1 ? "1 chain" : `${chainBars.length} chains`}
+                                    {sameSequenceSameColour
+                                        ? `, ${chainColours.length === 1 ? "1 sequence" : `${chainColours.length} sequences`}`
+                                        : ", each in its own colour"}
+                                </span>
+                            </>
+                        )}
+                    </MoorhenStack>
+                )}
+                {ruleType !== "property" && ruleType !== "chains" && (
                     <MoorhenStack direction="vertical" style={{ display: "flex", justifyContent: "center" }} gap={2}>
                         {/* <div style={{ padding: 0, margin: 0, justifyContent: "center", display: "flex" }}>
                             <HexAlphaColorPicker color={selectedColour} onChange={handleColorChange} />

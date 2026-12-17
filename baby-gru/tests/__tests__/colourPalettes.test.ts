@@ -1,5 +1,6 @@
 /**
- * Colour palettes: the moorhen's own colours and BirdBrewer's 15, and any number of colours from one of them.
+ * Colour palettes: the moorhen's own colours, Coot's chain colours and BirdBrewer's 15, and any number of colours
+ * from one of them.
  */
 import { describe, expect, it } from "@jest/globals";
 import {
@@ -8,6 +9,7 @@ import {
     colourDifference,
     colourPalette,
     colourPalettePresets,
+    cootChainColours,
     hexToOklab,
     oklabToHex,
     paletteColours,
@@ -34,14 +36,31 @@ const BIRDS: Record<string, string[]> = {
 
 const HEX = /^#[0-9a-f]{6}$/;
 
+// What Coot itself gave the 35 chains of 5fjj.pdb read as its first molecule (get_colour_rules, libcootapi built
+// from Coot 1.0), and the first chains of molecules read after it. chainColourRule.test.js asks Coot again.
+const COOT_FIRST_MOLECULE =
+    "#a08766 #6ca066 #6694a0 #8466a0 #a0666f #97a066 #66a081 #6672a0 #a0669a #a07e66 #75a066 #669da0 #7b66a0 #a06678 #a0a066 #66a078 #667ba0 #9d66a0 #a07566 #7ea066 #66a09a #7266a0 #a06681 #a09866 #66a06f #6684a0 #9566a0 #a06c66 #87a066 #66a092 #6a66a0 #a0668a #a08f66 #66a067 #668ca0".split(
+        " "
+    );
+const COOT_LATER_MOLECULES: Record<number, string[]> = {
+    1: ["#66a06e", "#6685a0", "#9466a0", "#a06c66", "#88a066", "#66a091", "#6966a0", "#a0668a", "#a08e66"],
+    2: ["#6675a0", "#a0669d", "#a07b66", "#78a066", "#66a0a0", "#7866a0", "#a0667b", "#a09d66", "#66a075"],
+    3: ["#a0668d", "#a08b66"],
+    4: ["#a09b66", "#66a073", "#6681a0", "#9866a0", "#a07066", "#83a066", "#66a095", "#6d66a0", "#a06686"],
+    5: ["#66a082", "#6671a0", "#a06699", "#a07f66", "#74a066", "#669ca0", "#7c66a0", "#a06677", "#9fa066"],
+    6: ["#6a66a0", "#a06689", "#a08f66", "#66a067", "#668ca0", "#8c66a0", "#a06667", "#8fa066", "#66a089"],
+};
+
 describe("the colour palettes", () => {
-    it("are the moorhen's colours, then BirdBrewer's 15 as published, all under one credit", () => {
-        expect(COLOUR_PALETTES.map(palette => palette.name)).toEqual(["Moorhen", ...Object.keys(BIRDS)]);
+    it("are the moorhen's colours, Coot's, then BirdBrewer's 15 as published: the birds under one credit", () => {
+        expect(COLOUR_PALETTES.map(palette => palette.name)).toEqual(["Moorhen", "Coot", ...Object.keys(BIRDS)]);
         for (const palette of COLOUR_PALETTES) {
             for (const colour of palette.colours) expect(colour).toMatch(HEX);
             expect(new Set(palette.colours).size).toBe(palette.colours.length);
-            expect(palette.credit).toBe(COLOUR_PALETTES_CREDIT);
-            if (palette.name === "Moorhen") continue;
+            // Coot's are no bird's: no credit, and a series rather than a few colours
+            expect(palette.credit).toBe(palette.name === "Coot" ? undefined : COLOUR_PALETTES_CREDIT);
+            expect(typeof palette.series).toBe(palette.name === "Coot" ? "function" : "undefined");
+            if (palette.name === "Moorhen" || palette.name === "Coot") continue;
             expect(palette.colours).toEqual(BIRDS[palette.name].map(colour => colour.toLowerCase()));
         }
         // Sampled from a photograph of the bird: shield red, leg yellow, head slate, leg olive, back brown
@@ -49,7 +68,8 @@ describe("the colour palettes", () => {
         expect(moorhen.colours).toEqual(["#d13d42", "#e2c032", "#262a35", "#959144", "#7e6349"]);
         // The credit shown: BirdBrewer's repository, and the moorhen added - the photograph is not named there
         expect(COLOUR_PALETTES_CREDIT).toBe("Bird palettes from github.com/lauriebelch/BirdBrewer (with extra moorhen!)");
-        expect(colourPalette("kingfisher")).toBe(COLOUR_PALETTES[1]);
+        expect(colourPalette("kingfisher")).toBe(COLOUR_PALETTES[2]);
+        expect(colourPalette("coot")).toBe(COLOUR_PALETTES[1]);
         expect(colourPalette("Dodo")).toBeUndefined();
     });
 
@@ -80,7 +100,10 @@ describe("a number of colours from a palette", () => {
         return least;
     };
 
-    it.each(COLOUR_PALETTES.map(palette => [palette.name, palette] as const))(
+    // The palettes of a few colours: a series (Coot's) has its own colours however many are asked for
+    const FEW = COLOUR_PALETTES.filter(palette => !palette.series);
+
+    it.each(FEW.map(palette => [palette.name, palette] as const))(
         "%s: its own colours, the ones easiest to tell apart first",
         (_name, palette) => {
             const own = palette.colours.length;
@@ -104,7 +127,7 @@ describe("a number of colours from a palette", () => {
         }
     );
 
-    it.each(COLOUR_PALETTES.map(palette => [palette.name, palette] as const))(
+    it.each(FEW.map(palette => [palette.name, palette] as const))(
         "%s: more than it has - its own, then colours between them",
         (_name, palette) => {
             const own = palette.colours.length;
@@ -141,6 +164,45 @@ describe("a number of colours from a palette", () => {
     it("of the moorhen: leg yellow and head slate, then shield red, leg olive, back brown", () => {
         expect(paletteColours(COLOUR_PALETTES[0], 5)).toEqual(["#e2c032", "#262a35", "#d13d42", "#959144", "#7e6349"]);
         expect(smallest(paletteColours(COLOUR_PALETTES[0], 3))).toBeGreaterThan(30);
+    });
+
+    it("of Coot: the colours Coot gives the chains of a molecule, in its order, however many", () => {
+        const coot = colourPalette("Coot");
+        expect(FEW.length).toBe(COLOUR_PALETTES.length - 1);
+        // Coot's own, to the digit - for its first molecule, and for the ones after, which it starts elsewhere
+        expect(cootChainColours(35)).toEqual(COOT_FIRST_MOLECULE);
+        expect(cootChainColours(35, 0)).toEqual(COOT_FIRST_MOLECULE);
+        for (const [moleculeNumber, colours] of Object.entries(COOT_LATER_MOLECULES)) {
+            expect(cootChainColours(colours.length, Number(moleculeNumber))).toEqual(colours);
+        }
+        expect(cootChainColours(0)).toEqual([]);
+        expect(cootChainColours(-2)).toEqual([]);
+        // The palette is the first molecule's, in Coot's order (not its most different first), for any number
+        for (const count of [1, 2, 4, 9, 10, 35]) expect(paletteColours(coot, count)).toEqual(COOT_FIRST_MOLECULE.slice(0, count));
+        expect(paletteColours(coot, 0)).toEqual([]);
+        expect(paletteColours(coot, -1)).toEqual([]);
+        // What it has as its few colours: one turn of the wheel. The sixth falls between two of them, and the
+        // tenth is nearly the first again
+        expect(coot.colours).toEqual(COOT_FIRST_MOLECULE.slice(0, 5));
+        expect(smallest([...coot.colours])).toBeGreaterThan(8.5);
+        expect(smallest(COOT_FIRST_MOLECULE.slice(0, 6))).toBeLessThan(6);
+        expect(colourDifference(COOT_FIRST_MOLECULE[9], COOT_FIRST_MOLECULE[0])).toBeLessThan(3);
+        // One colour turned round the wheel: as strong and as light each time. Chains 41 apart are a degree apart
+        // on the wheel, which a colour of three bytes may not show: the 69th chain is the first with a colour had before
+        const hundred = cootChainColours(100);
+        expect(new Set(hundred.slice(0, 68)).size).toBe(68);
+        expect(hundred[68]).toBe(hundred[27]);
+        for (const colour of hundred) {
+            const channels = [1, 3, 5].map(i => parseInt(colour.slice(i, i + 2), 16));
+            expect(Math.max(...channels)).toBe(0xa0);
+            expect(Math.min(...channels)).toBe(0x66);
+        }
+        // The same series when a palette is made with one
+        expect(paletteColours({ name: "Made", colours: ["#000000"], series: count => Array(count).fill("#abcdef") }, 3)).toEqual([
+            "#abcdef",
+            "#abcdef",
+            "#abcdef",
+        ]);
     });
 
     it("of a palette of one colour, or none", () => {

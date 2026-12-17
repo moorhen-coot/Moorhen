@@ -8,7 +8,13 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MoorhenInstanceProvider } from "../../../src/InstanceManager";
 import { MoorhenColourStrip, MoorhenMultiColourPicker, MoorhenMultiColourPickerButton } from "../../../src/components/inputs";
-import { COLOUR_PALETTES, COLOUR_PALETTES_CREDIT, type ColourPreset, paletteColours } from "../../../src/utils/colourPalettes";
+import {
+    COLOUR_PALETTES,
+    COLOUR_PALETTES_CREDIT,
+    type ColourPreset,
+    colourPalette,
+    paletteColours,
+} from "../../../src/utils/colourPalettes";
 import { mockMenuSystem, renderWithinInstance } from "../testUtils";
 
 const rgb = (hex: string) => `rgb(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
@@ -56,8 +62,8 @@ describe("the multi-colour picker", () => {
 
         // Every palette, none of them in use, each shown with as many colours as there are places
         const presets = COLOUR_PALETTES.map(p => screen.getByRole("button", { name: `${p.name} colours` }));
-        expect(presets.length).toBe(16);
-        expect(presets.map(button => button.getAttribute("aria-pressed"))).toEqual(Array(16).fill("false"));
+        expect(presets.length).toBe(17);
+        expect(presets.map(button => button.getAttribute("aria-pressed"))).toEqual(Array(17).fill("false"));
         presets.forEach((button, index) => {
             const bars = Array.from(button.querySelectorAll("span[aria-hidden] > span")) as HTMLElement[];
             expect(bars.map(bar => bar.style.backgroundColor)).toEqual(paletteColours(COLOUR_PALETTES[index], count).map(rgb));
@@ -150,6 +156,40 @@ describe("the multi-colour picker", () => {
         expect((screen.getByLabelText("Hex input") as HTMLInputElement).value.toLowerCase()).toBe("00ff00");
     });
 
+    test("names: what a swatch is called where its label is short for something", () => {
+        render(
+            <MoorhenMultiColourPicker
+                colours={["#ff0000", "#00ff00", "#0000ff"]}
+                labels={["A+2", "B", "C"]}
+                names={["Chains A, D, E", "Chain B"]}
+                onChange={() => {}}
+                presets={[]}
+            />
+        );
+        const radios = screen.getAllByRole("radio");
+        expect(radios.map(radio => radio.textContent)).toEqual(["A+2", "B", "C"]);
+        // The name where there is one, the label where there is not
+        expect(radios.map(radio => radio.getAttribute("aria-label"))).toEqual(["Chains A, D, E colour", "Chain B colour", "C colour"]);
+        expect(radios.map(radio => radio.getAttribute("title"))).toEqual(["Chains A, D, E", "Chain B", null]);
+    });
+
+    test.each([
+        [1, 1],
+        [5, 5],
+        [7, 7],
+        [8, 7],
+        [35, 7],
+    ])("%i colours are %i to a row, and scroll rather than grow without end", (count, inARow) => {
+        const colours = Array.from({ length: count }, () => "#123456");
+        render(<MoorhenMultiColourPicker colours={colours} onChange={() => {}} presets={[]} />);
+        const group = screen.getByRole("radiogroup");
+        expect(group.style.display).toBe("grid");
+        expect(group.style.gridTemplateColumns).toBe(`repeat(${inARow}, 1fr)`);
+        expect(group.style.maxHeight).not.toBe("");
+        expect(group.style.overflowY).toBe("auto");
+        expect(screen.getAllByRole("radio").length).toBe(count);
+    });
+
     test("behind a button: the button is the colours, and opens and closes the picker", async () => {
         const user = userEvent.setup();
         const { container } = render(<Held button initial={["#ff0000", "#00ff00", "#0000ff"]} />);
@@ -168,7 +208,7 @@ describe("the multi-colour picker", () => {
         expect(screen.getAllByRole("radio").length).toBe(3);
         // The button follows the colours as they are chosen
         await user.click(screen.getByRole("button", { name: "Kingfisher colours" }));
-        expect(bars()).toEqual(paletteColours(COLOUR_PALETTES[1], 3).map(rgb));
+        expect(bars()).toEqual(paletteColours(colourPalette("Kingfisher"), 3).map(rgb));
         await user.click(screen.getByRole("radio", { name: "Colour 2" }));
         fireEvent.change(screen.getByLabelText("Hex input"), { target: { value: "12AB34" } });
         expect(bars()[1]).toBe("rgb(18, 171, 52)");

@@ -1,14 +1,18 @@
 import { HexAlphaColorPicker, HexColorInput } from "react-colorful";
-import { useEffect, useRef, useState } from "react";
 import { useDispatch } from "react-redux";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { MoorhenIcon } from "@/components/icons";
 import type { RGBAColour } from "@/components/inputs/MoorhenColourPicker/MoorhenColourPicker";
 import { hexToRGBA, rgbaToHex } from "@/utils/utils";
 import { setShortCutsBlocked } from "../../../store/globalUISlice";
 import { moorhen } from "../../../types/moorhen";
 import type { ColourRule } from "../../../utils/MoorhenColourRule";
-import { type SecondaryStructureColours, defaultSecondaryStructureColours } from "../../../utils/secondaryStructure/secondaryStructureColours";
-import { MoorhenButton, MoorhenColourPicker, MoorhenPopoverButton, MoorhenSelect } from "../../inputs";
+import { type ChainColour, chainColourData, chainColourLabel, chainColourPresets, chainColoursOfData } from "../../../utils/chainColours";
+import {
+    type SecondaryStructureColours,
+    defaultSecondaryStructureColours,
+} from "../../../utils/secondaryStructure/secondaryStructureColours";
+import { MoorhenButton, MoorhenColourPicker, MoorhenMultiColourPickerButton, MoorhenPopoverButton, MoorhenSelect } from "../../inputs";
 import { SecondaryStructureColourButton } from "./SecondaryStructureColourButton";
 
 export const NcsColourSwatch = (props: { rule: ColourRule; applyColourChange: () => void; style?: { [key: string]: string } }) => {
@@ -170,6 +174,30 @@ export const MoorhenColourRuleCard = (props: {
         }
     };
 
+    // A rule that colours every chain: the chains and their colours - a colour a chain, or one for the chains of a
+    // sequence - which are the rule's data (utils/chainColours.ts)
+    // Read from the rule each time: it is given the chains the molecule gets later (a merge, a chain renamed)
+    const chainColourRuleData = rule.propertyType === "chains" ? rule.multiColourData : null;
+    const chainColours = useMemo<ChainColour[]>(
+        () => (chainColourRuleData === null ? [] : chainColoursOfData(chainColourRuleData)),
+        [chainColourRuleData]
+    );
+    // The palettes for this molecule's chains: Coot's are the colours Coot gives this molecule
+    const chainColourPresetList = useMemo(
+        () => chainColourPresets(chainColours.length, molecule?.molNo ?? 0),
+        [chainColours.length, molecule?.molNo]
+    );
+    const [, setChainColoursChanged] = useState(0);
+    const handleChainColoursChange = (colours: string[]) => {
+        const next = chainColours.map(({ chains }, index) => ({ chains, colour: colours[index] }));
+        rule.setMultiColourData(chainColourData(next));
+        setChainColoursChanged(count => count + 1);
+        isDirty.current = true;
+        if (!busyRedrawing.current) {
+            redrawIfDirty();
+        }
+    };
+
     const handleColourChangeDefault = (color: RGBAColour) => {
         rule.setColor(rgbaToHex(color[0], color[1], color[2], color.length === 4 ? color[3] : 1));
         isDirty.current = true;
@@ -238,6 +266,16 @@ export const MoorhenColourRuleCard = (props: {
                         <SecondaryStructureColourButton
                             colours={secondaryStructureColours}
                             onChange={handleSecondaryStructureColoursChange}
+                            style={{ marginRight: "0.2rem" }}
+                        />
+                    ) : rule.propertyType === "chains" ? (
+                        <MoorhenMultiColourPickerButton
+                            tooltip="Chain colours"
+                            colours={chainColours.map(({ colour }) => colour)}
+                            labels={chainColours.map(({ chains }) => chainColourLabel(chains))}
+                            names={chainColours.map(({ chains }) => (chains.length === 1 ? chains[0] : `Chains ${chains.join(", ")}`))}
+                            presets={chainColourPresetList}
+                            onChange={handleChainColoursChange}
                             style={{ marginRight: "0.2rem" }}
                         />
                     ) : rule.propertyType === "jones-rainbow" ? (
