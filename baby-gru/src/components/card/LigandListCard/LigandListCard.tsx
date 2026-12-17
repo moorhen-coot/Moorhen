@@ -755,11 +755,21 @@ const LigandRepresentations = (props: { molecule: MoorhenMolecule; cid?: string 
     // (kept across style changes), else what the ligand's representation already has
     const seeThrough = ligandRepresentations.filter(representation => representation.style !== "CBs");
     const [opacity, setOpacity] = useState<number>(() => seeThrough[0]?.nonCustomOpacity ?? 1);
-    const [denserAtEdges, setDenserAtEdges] = useState<boolean>(() => seeThrough[0]?.viewDependentTransparency ?? false);
+    // "Denser at edges" starts ticked, as in the molecule card (denserAtEdgesByDefault), unless the
+    // ligand is already see-through: then it is what is on screen
+    const [denserAtEdges, setDenserAtEdges] = useState<boolean>(() =>
+        seeThrough[0] && seeThrough[0].nonCustomOpacity < 0.99 ? seeThrough[0].viewDependentTransparency : true
+    );
     // Both go straight onto the buffers: no rebuild, so the opacity can follow the slider
     const applyOpacity = async (value: number) => {
         setOpacity(value);
-        (await editable()).filter(representation => representation.style !== "CBs").forEach(representation => representation.setNonCustomOpacity(value));
+        (await editable())
+            .filter(representation => representation.style !== "CBs")
+            .forEach(representation => {
+                representation.setNonCustomOpacity(value);
+                // Ticked from the start, so the representation may not have it yet: given with the opacity
+                if (representation.viewDependentTransparency !== denserAtEdges) representation.setViewDependentTransparency(denserAtEdges);
+            });
     };
     const applyDenserAtEdges = async (enabled: boolean) => {
         setDenserAtEdges(enabled);

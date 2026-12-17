@@ -865,11 +865,9 @@ export class MoorhenUserSceneManager {
         const toShow: number[] = [];
         const toHide: number[] = [];
         for (const molecule of this.instance.getMoleculeList()) {
-            // Its environment and NEF restraints count too (what its eye button hides with it), and
-            // its adaptive bonds, which are no representation of the scene's (as molecule.isVisible())
+            // Its environment and NEF restraints count too (what its eye button hides with it)
             const shown =
                 molecule.representations.some(representation => representation.visible) ||
-                molecule.adaptativeBondsEnabled ||
                 !!molecule.environmentRepresentation?.visible ||
                 !!molecule.NEFRestraintRepresentation?.visible;
             if (shown !== visible.has(molecule.molNo)) (shown ? toShow : toHide).push(molecule.molNo);

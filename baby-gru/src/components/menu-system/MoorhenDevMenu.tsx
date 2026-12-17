@@ -29,7 +29,7 @@ import {
     addTextOverlay,
     emptyOverlays,
 } from "../../store/overlaysSlice";
-import { setPeelOpaqueSeparately, setUseWebGPU } from "../../store/sceneSettingsSlice";
+import { setDrawFPS, setPeelOpaqueSeparately, setUseWebGPU } from "../../store/sceneSettingsSlice";
 import { centreOfObject } from "../../store/threeDObjectsSlice";
 import { MoorhenVector, addVectors, removeVectors, removeVectorsByTag } from "../../store/vectorsSlice";
 import { moorhen } from "../../types/moorhen";
@@ -254,6 +254,7 @@ export const MoorhenDevMenu = () => {
     const glCtx = useSelector((state: RootState) => state.glRef.glCtx);
     const peelOpaqueSeparately = useSelector((state: moorhen.State) => state.sceneSettings.peelOpaqueSeparately);
     const useWebGPU = useSelector((state: moorhen.State) => state.sceneSettings.useWebGPU);
+    const drawFPS = useSelector((state: RootState) => state.sceneSettings.drawFPS);
     const useGemmi = useSelector((state: moorhen.State) => state.generalStates.useGemmi);
     const toggleValidationPanel = useSelector((state: RootState) => state.bottomPanels.shownBottomPanel === "validation");
     const [sliderValue, setSliderValue] = useState(1);
@@ -839,6 +840,12 @@ export const MoorhenDevMenu = () => {
                     >
                         Worker command queue
                     </MoorhenMenuItem>
+                    <MoorhenToggle
+                        type="switch"
+                        checked={drawFPS}
+                        label="Show frames per second counter"
+                        onChange={() => dispatch(setDrawFPS(!drawFPS))}
+                    />
                     <MoorhenToggle
                         type="switch"
                         checked={timingMapContours}

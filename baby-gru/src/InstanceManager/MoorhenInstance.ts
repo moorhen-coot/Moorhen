@@ -22,7 +22,7 @@ import { setCootInitialized, toggleCootCommandExit, toggleCootCommandStart } fro
 import { setBusy, setGlobalInstanceReady } from "@/store/globalUISlice";
 import { ThreeDObject, addObject, emptyObjects, removeObjectById, removeObjectsByTag, updateObject } from "@/store/threeDObjectsSlice";
 import { MoorhenVector, addVector, emptyVectors, removeVectorById, removeVectorsByTag } from "@/store/vectorsSlice";
-import { MoorhenMap, MoorhenMolecule } from "@/utils";
+import type { MoorhenMap, MoorhenMolecule } from "@/utils";
 import { batchLoadLigands } from "@/utils/BatchLigandLoading";
 import type { BatchLigandSource, BatchLoadLigandsOptions, BatchLoadLigandsResult } from "@/utils/BatchLigandLoading";
 import { autoOpenFiles } from "@/utils/FileLoading";
@@ -815,10 +815,18 @@ export class MoorhenInstance extends StoreExtension {
              * A map is a CCP4/MRC map file (`format: "map"`), whatever it was read from: the map as Coot
              * holds it, not the reflection data of an MTZ.
              *
+             * Several molecules can be saved as one file, by giving their unique IDs in a list. They are merged
+             * for the file only: the molecules in Moorhen are left as they are, and nothing is added to the undo
+             * history. The file is the first molecule (its cell, space group and header) with the chains of the
+             * others, a chain whose name is taken being given a free one. As mmCIF it is written from the merged
+             * atoms, without what the files of the molecules said beside them, and with the dictionaries of all
+             * their ligands. A list of one molecule is that molecule, saved as above. Maps cannot be merged.
+             *
              * The format need not be given. Giving it says what is expected back, text or bytes, and the call
              * rejects if the object is not of that kind.
              *
-             * @param uniqueID - The unique ID of the molecule or map, as returned by `loadFiles`.
+             * @param uniqueID - The unique ID of the molecule or map, as returned by `loadFiles`, or a list of
+             * the unique IDs of molecules to save as one file.
              * @param options.format - `"mmcif"` (default for a molecule) or `"pdb"`; `"map"` for a map.
              * @returns A promise that resolves to the contents of the file, text for a molecule and bytes for a
              * map, and rejects if there is no such molecule or map, or if it cannot be saved in that format.
@@ -826,10 +834,24 @@ export class MoorhenInstance extends StoreExtension {
              * const mmcif = await instance.files.save(moleculeID, { format: "mmcif" });
              * await fetch(`${jobUrl}/model.mmcif`, { method: "PUT", body: mmcif });
              * const map = await instance.files.save(mapID, { format: "map" });
+             * const complex = await instance.files.save([proteinID, ligandID], { format: "pdb" });
              */
-            save: (async (uniqueID: string, options: { format?: SaveFormat } = {}): Promise<string | Uint8Array> => {
+            save: (async (uniqueID: string | string[], options: { format?: SaveFormat } = {}): Promise<string | Uint8Array> => {
                 return execWhenReady(async () => {
                     const { format } = options;
+                    if (Array.isArray(uniqueID)) {
+                        if (uniqueID.length === 0) throw new Error("No molecule to save");
+                        if (uniqueID.length > 1) {
+                            if (format === "map") throw new Error(`Molecules are saved as one file as "mmcif" or "pdb", not as "map"`);
+                            const molecules = uniqueID.map(id => {
+                                const molecule = moorhenInstance.getMolecule(id);
+                                if (!molecule) throw new Error(`No molecule with uniqueID ${id}: only molecules are saved as one file`);
+                                return molecule;
+                            });
+                            return molecules[0].writeMergedWith(molecules.slice(1), format ?? "mmcif");
+                        }
+                        uniqueID = uniqueID[0];
+                    }
                     const molecule = moorhenInstance.getMolecule(uniqueID);
                     if (molecule) {
                         if (format === "pdb") return molecule.getAtoms("pdb");
@@ -844,9 +866,9 @@ export class MoorhenInstance extends StoreExtension {
                     throw new Error(`No molecule or map with uniqueID ${uniqueID}`);
                 });
             }) as {
-                (uniqueID: string, options: { format: "mmcif" | "pdb" }): Promise<string>;
+                (uniqueID: string | string[], options: { format: "mmcif" | "pdb" }): Promise<string>;
                 (uniqueID: string, options: { format: "map" }): Promise<Uint8Array>;
-                (uniqueID: string, options?: { format?: SaveFormat }): Promise<string | Uint8Array>;
+                (uniqueID: string | string[], options?: { format?: SaveFormat }): Promise<string | Uint8Array>;
             },
 
             /**
@@ -1693,7 +1715,7 @@ export class MoorhenInstance extends StoreExtension {
              * ligand_environment, contact_dots, restraints, MetaBalls, StickBases,
              * residue_environment, NEFRestraints and RMSD. Internal-only styles (hover,
              * environment, residueSelection, transformation, rama, rotamer,
-             * chemical_features, ligand_validation, glycoBlocks, adaptativeBonds) are
+             * chemical_features, ligand_validation, glycoBlocks) are
              * rejected.
              * @param params.ruleType - How the represented selection is built: "ligands",
              * "cid", "molecule", "chain", "residue-range" or "neighbourhood". When omitted
@@ -1723,7 +1745,8 @@ export class MoorhenInstance extends StoreExtension {
              * colour of each class of residue, `{ alphaHelix, strand, helix310, piHelix, other }` as hex
              * colours (see `SECONDARY_STRUCTURE_COLOUR_PRESETS`). Moorhen's default colours when left out.
              * @param params.colour - Hex colour (e.g. "#FF8800") used when `colourMode` is
-             * "custom". Providing a colour disables `useDefaultColours`.
+             * "custom". Providing a colour disables `useDefaultColours`. A colour has no alpha
+             * (that of a "#rrggbbaa" is dropped): see `nonCustomOpacity`.
              * @param params.applyColourToNonCarbonAtoms - Whether the colour also applies to
              * non-carbon atoms (default false).
              * @param params.ncsColourRule - Colour rule used by the "mol-symm" colour mode.
@@ -1738,8 +1761,8 @@ export class MoorhenInstance extends StoreExtension {
              * `radiusAniso: [x, y, z]` in place of `radius`).
              * @param params.residueEnvironmentOptions - Options for residue-environment
              * (neighbourhood) rendering.
-             * @param params.nonCustomOpacity - Opacity applied when a non-custom (multi-colour)
-             * mode is in use.
+             * @param params.nonCustomOpacity - Opacity of the representation, 0 to 1 (default 1),
+             * whatever its colours are.
              * @param params.hbondedTo - Only represent atoms hydrogen-bonded to the
              * `neighboursCid` selection (default false).
              * @param hideFromInterface - If true the representation is created and drawn but
@@ -1828,7 +1851,7 @@ export class MoorhenInstance extends StoreExtension {
              * contact_dots, restraints, MetaBalls, StickBases, residue_environment,
              * NEFRestraints, RMSD). Internal-only styles (hover, environment,
              * residueSelection, transformation, rama, rotamer, chemical_features,
-             * ligand_validation, glycoBlocks, adaptativeBonds) are rejected.
+             * ligand_validation, glycoBlocks) are rejected.
              * @param params.ruleType - How the represented selection is built: "ligands",
              * "cid", "molecule", "chain", "residue-range" or "neighbourhood".
              * @param params.chainName - Chain identifier used by the "chain"/"residue-range"
@@ -1853,6 +1876,7 @@ export class MoorhenInstance extends StoreExtension {
              * colours (see `SECONDARY_STRUCTURE_COLOUR_PRESETS`). Left out, the representation keeps the
              * colours it has; null gives Moorhen's default colours.
              * @param params.colour - Hex colour (e.g. "#FF8800") used when `colourMode` is "custom".
+             * A colour has no alpha (that of a "#rrggbbaa" is dropped): see `nonCustomOpacity`.
              * @param params.applyColourToNonCarbonAtoms - Whether the colour also applies to
              * non-carbon atoms.
              * @param params.ncsColourRule - Colour rule used by the "mol-symm" colour mode.
@@ -1866,7 +1890,7 @@ export class MoorhenInstance extends StoreExtension {
              * `radiusAniso: [x, y, z]` in place of `radius`).
              * @param params.residueEnvironmentOptions - Options for residue-environment
              * (neighbourhood) rendering.
-             * @param params.nonCustomOpacity - Opacity used with non-custom colour modes.
+             * @param params.nonCustomOpacity - Opacity of the representation, 0 to 1, whatever its colours are.
              * @param params.surfaceChainsSeparate - Surfaces: build each chain's smooth surface from its own atoms.
              * @param params.surfaceExcludeBondedLigands - Surfaces: leave out the ligands covalently bound to the polymer.
              * @param params.surfaceExcludeFreeLigands - Surfaces: leave out the other ligands (default true).

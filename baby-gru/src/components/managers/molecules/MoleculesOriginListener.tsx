@@ -37,7 +37,6 @@ export const MoleculesOriginListener = () => {
         // Nothing drawn around the origin: no need to ask Coot for the atom there
         const followsOrigin = (molecule: MoorhenMolecule) =>
             molecule.environmentRepresentation?.visible ||
-            molecule.adaptativeBondsEnabled ||
             molecule.symmetryOn ||
             molecule.NEFRestraintRepresentation?.visible;
         if (!molecules.some(followsOrigin)) {
@@ -48,9 +47,6 @@ export const MoleculesOriginListener = () => {
         molecules.forEach((molecule: MoorhenMolecule) => {
             if (molecule.environmentRepresentation.visible) {
                 molecule.drawEnvironment(cid);
-            }
-            if (molecule.adaptativeBondsEnabled) {
-                molecule.redrawAdaptativeBonds(cid);
             }
             if (molecule.symmetryOn) {
                 molecule.drawSymmetry();

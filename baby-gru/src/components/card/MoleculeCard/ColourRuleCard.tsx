@@ -1,9 +1,9 @@
-import { HexAlphaColorPicker, HexColorInput } from "react-colorful";
+import { HexColorInput, HexColorPicker } from "react-colorful";
 import { useDispatch } from "react-redux";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MoorhenIcon } from "@/components/icons";
 import type { RGBAColour } from "@/components/inputs/MoorhenColourPicker/MoorhenColourPicker";
-import { hexToRGBA, rgbaToHex } from "@/utils/utils";
+import { hexToRGB, rgbToHex } from "@/utils/utils";
 import { setShortCutsBlocked } from "../../../store/globalUISlice";
 import { moorhen } from "../../../types/moorhen";
 import type { ColourRule } from "../../../utils/MoorhenColourRule";
@@ -96,7 +96,7 @@ export const NcsColourSwatch = (props: { rule: ColourRule; applyColourChange: ()
                             return <option key={chainNames} value={chainNames}>{`Copy no. ${index + 1}`}</option>;
                         })}
                     </MoorhenSelect>
-                    <HexAlphaColorPicker
+                    <HexColorPicker
                         color={hex}
                         onChange={(color: string) => {
                             newNcsHexValueRef.current = color;
@@ -134,10 +134,8 @@ export const MoorhenColourRuleCard = (props: {
 
     const busyRedrawing = useRef<boolean>(false);
     const isDirty = useRef<boolean>(false);
-    const [colour, setColour] = useState<RGBAColour>(() => {
-        const [r, g, b, a] = hexToRGBA(rule.color);
-        return [r, g, b, a / 255];
-    });
+    // A colour rule is a colour only: how see-through is the representation's (its opacity).
+    const [colour, setColour] = useState<RGBAColour>(() => hexToRGB(rule.color));
     // The selection as it is being typed; applied on Enter or when the box loses focus.
     const [cidText, setCidText] = useState<string>(rule.cid);
     const [editCid, setEditCid] = useState<boolean>(false);
@@ -226,7 +224,7 @@ export const MoorhenColourRuleCard = (props: {
     );
 
     const handleColourChangeDefault = (color: RGBAColour) => {
-        rule.setColor(rgbaToHex(color[0], color[1], color[2], color.length === 4 ? color[3] : 1));
+        rule.setColor(rgbToHex(color[0], color[1], color[2]));
         isDirty.current = true;
         if (!busyRedrawing.current) {
             redrawIfDirty();
@@ -285,7 +283,6 @@ export const MoorhenColourRuleCard = (props: {
                     {!rule.isMultiColourRule ? (
                         <MoorhenColourPicker
                             colour={colour}
-                            useAlpha
                             setColour={handleColourChangeDefault}
                             style={{ marginRight: "0.2rem" }}
                         />

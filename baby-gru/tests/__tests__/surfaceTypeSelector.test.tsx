@@ -1,7 +1,7 @@
 /**
- * The three MoleculesToTriangles surfaces (MolecularSurface, VdWSurface, AccessibleSurface) are
- * separate representation styles, offered in the add/edit representation dialogs as one style,
- * "Mol Surface", with a "Surface type" select under it.
+ * The three MoleculesToTriangles surfaces (MolecularSurface, VdWSurface, AccessibleSurface) are separate
+ * representation styles, offered in the add/edit representation dialogs as one style, "Surface", with a
+ * "Surface type" select under it (Molecular when Surface is chosen). Coot's Gaussian surface is a style of its own.
  */
 import "@testing-library/jest-dom";
 import { screen } from "@testing-library/react";
@@ -11,7 +11,7 @@ import { moorhen } from "../../src/types/moorhen";
 import { renderWithinInstance } from "./testUtils";
 
 const renderSelector = (value: moorhen.RepresentationStyles, onChange = jest.fn()) => {
-    renderWithinInstance(<StyleSelector value={value} onChange={onChange} mode="add" adaptBondOOF="CRs" setAdaptBondOOF={jest.fn()} />);
+    renderWithinInstance(<StyleSelector value={value} onChange={onChange} mode="add" />);
     return onChange;
 };
 
@@ -28,7 +28,7 @@ describe("the surface type in the representation dialogs", () => {
         ["MolecularSurface", "Molecular"],
         ["VdWSurface", "Van der Waals"],
         ["AccessibleSurface", "Solvent accessible"],
-    ] as [moorhen.RepresentationStyles, string][])("shows %s as Mol Surface of type %s", (style, label) => {
+    ] as [moorhen.RepresentationStyles, string][])("shows %s as Surface of type %s", (style, label) => {
         renderSelector(style);
         expect(styleSelect().value).toBe("MolecularSurface");
         expect(surfaceTypeSelect().value).toBe(style);
@@ -44,11 +44,13 @@ describe("the surface type in the representation dialogs", () => {
         expect(onChange).toHaveBeenLastCalledWith("VdWSurface");
     });
 
-    test("Mol Surface is still one style among the others", async () => {
+    test("Surface is one style among the others, molecular when chosen", async () => {
         const user = userEvent.setup();
         const onChange = renderSelector("CBs");
-        expect(Array.from(styleSelect().options).filter(option => option.textContent === "Mol Surface")).toHaveLength(1);
-        expect(Array.from(styleSelect().options).map(option => option.value)).not.toContain("VdWSurface");
+        expect(Array.from(styleSelect().options).filter(option => option.textContent === "Surface")).toHaveLength(1);
+        const values = Array.from(styleSelect().options).map(option => option.value);
+        expect(values).not.toContain("VdWSurface");
+        expect(values).toContain("gaussian");
         await user.selectOptions(styleSelect(), "MolecularSurface");
         expect(onChange).toHaveBeenLastCalledWith("MolecularSurface");
     });

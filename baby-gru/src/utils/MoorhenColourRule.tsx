@@ -64,6 +64,24 @@ export const withAllAltConfs = (cid: string): string =>
         return `${part}:*`;
     }).join("||");
 
+/**
+ * A colour as a colour rule keeps it: `#rrggbb`. The alpha of a `#rrggbbaa` is dropped.
+ *
+ * A rule says what colour, not how see-through: that is the representation's (its opacity,
+ * `nonCustomOpacity`). Rules used to carry an alpha too, set from their colour pickers, which gave
+ * two opacities on one representation with only one of them shown. Old sessions and scenes, and
+ * hosts, can still hand over a `#rrggbbaa`: it is read as its `#rrggbb`. Anything that is not an
+ * eight-digit hex colour is returned as it is.
+ */
+export const withoutAlpha = (colour: string): string =>
+    typeof colour === "string" && /^#?[0-9a-fA-F]{8}$/.test(colour) ? colour.slice(0, -2) : colour;
+
+/** The same for a multi-colour rule's data: `CID^colour` entries joined by `|`. */
+export const multiColourDataWithoutAlpha = (multiColourData: string): string =>
+    typeof multiColourData === "string"
+        ? multiColourData.replace(/(\^#?[0-9a-fA-F]{6})[0-9a-fA-F]{2}(?=\||$)/g, "$1")
+        : multiColourData;
+
 const isColourRulePropertyType = (ruleType: ColourRuleType): ruleType is ColourRulePropertyType =>
     propertyTypes.includes(ruleType as ColourRulePropertyType);
 
@@ -71,7 +89,7 @@ const isColourRulePropertyType = (ruleType: ColourRuleType): ruleType is ColourR
  * Represents a colour rule for a given representation
  * @property {ColourRuleType} ruleType - The type of this colour rule instance
  * @property {string} cid - The CID selection for this colour rule
- * @property {string} color - The colour for this rule in hexadecimal format
+ * @property {string} color - The colour for this rule in hexadecimal format (`#rrggbb`: a rule has no alpha, see withoutAlpha)
  * @property {string} multiColourData - Encoded CID/colour data for multi-colour rules
  * @property {string} label - Label displayed in the UI for this colour rule
  * @property {boolean} isMultiColourRule - Indicates whether this colour rule consists of multiple colours assigned to different residues
@@ -83,7 +101,7 @@ const isColourRulePropertyType = (ruleType: ColourRuleType): ruleType is ColourR
  * @constructor
  * @param {string} ruleType - The type of this colour rule instance
  * @param {string} cid - The CID selection for this colour rule
- * @param {string} color - The colour for this rule (hex format)
+ * @param {string} color - The colour for this rule (hex format, `#rrggbb`; the alpha of a `#rrggbbaa` is dropped)
  * @param {CommandCentre | null} commandCentre - The command centre instance
  * @param {boolean} [isMultiColourRule=false] - Indicates whether this colour rule consists of multiple colours assigned to different residues
  * @param {boolean} [applyColourToNonCarbonAtoms=false] - Indicates if the colour rule will also be applied to non carbon atoms
@@ -140,12 +158,12 @@ export class ColourRule {
         multiColourData: string = ""
     ) {
         this.cid = cid;
-        this.color = color;
+        this.color = withoutAlpha(color);
         this.commandCentre = commandCentre;
         this.applyColourToNonCarbonAtoms = applyColourToNonCarbonAtoms;
         this.isMultiColourRule = isMultiColourRule;
         this.ruleType = ruleType;
-        this.multiColourData = multiColourData;
+        this.multiColourData = multiColourDataWithoutAlpha(multiColourData);
         this.label = cid;
         this.uniqueId = guid();
         this.propertyType = isColourRulePropertyType(ruleType) ? ruleType : null;
@@ -298,8 +316,12 @@ export class ColourRule {
         this.label = label;
     }
 
+    /**
+     * Set the colour of this rule
+     * @param {string} color - The new colour (`#rrggbb`; the alpha of a `#rrggbbaa` is dropped)
+     */
     setColor(color: string) {
-        this.color = color;
+        this.color = withoutAlpha(color);
         this.parentMolecule?.colourRulesChanged?.();
     }
 
@@ -317,7 +339,7 @@ export class ColourRule {
     }
 
     setMultiColourData(multiColourData: string) {
-        this.multiColourData = multiColourData;
+        this.multiColourData = multiColourDataWithoutAlpha(multiColourData);
         this.parentMolecule?.colourRulesChanged?.();
     }
 
@@ -348,7 +370,8 @@ export class ColourRule {
 
     /**
      * Get a list of user-defined colour objects that can be passed directly to libcoot API based on this colour rule instance
-     * @returns {object[]} The user-defined colour objects
+     * @returns {object[]} The user-defined colour objects. Their alpha is always 1 (see withoutAlpha):
+     * the fields can be written directly, so it is dropped here as well as when a rule is made.
      */
     getUserDefinedColours(): {
         cid: string;
@@ -358,21 +381,21 @@ export class ColourRule {
         if (this.isMultiColourRule) {
             return this.multiColourData.split("|").filter(Boolean).map(colour => {
                 const [cid, hex] = colour.split("^");
-                const [r, g, b, a] = ColourRule.parseHexToRgba(hex);
+                const [r, g, b] = ColourRule.parseHexToRgba(hex);
                 return {
                     cid: withAllAltConfs(cid),
-                    rgba: [r / 255, g / 255, b / 255, a],
+                    rgba: [r / 255, g / 255, b / 255, 1],
                     applyColourToNonCarbonAtoms: this.applyColourToNonCarbonAtoms,
                 };
             });
         } else {
-            const [r, g, b, a] = ColourRule.parseHexToRgba(this.color);
+            const [r, g, b] = ColourRule.parseHexToRgba(this.color);
             return [
                 {
                     // The CID, not the label: a rule can be given a name (molecule.addColourRule's
                     // label), and that name was being sent to Coot as the selection.
                     cid: withAllAltConfs(this.cid),
-                    rgba: [r / 255, g / 255, b / 255, a],
+                    rgba: [r / 255, g / 255, b / 255, 1],
                     applyColourToNonCarbonAtoms: this.applyColourToNonCarbonAtoms,
                 },
             ];
@@ -381,11 +404,11 @@ export class ColourRule {
 
     /** Get the colour-rule payload expected by Coot's non-bond commands. */
     getCootColourRuleArgs(): [string] | [string, string] {
-        if (!this.isMultiColourRule) return [withAllAltConfs(this.cid), this.color];
-        // CID^colour entries joined by "|": each CID widened, the colours as they are.
+        if (!this.isMultiColourRule) return [withAllAltConfs(this.cid), withoutAlpha(this.color)];
+        // CID^colour entries joined by "|": each CID widened, the colours without an alpha.
         const entries = this.multiColourData.split("|").map(entry => {
             const caret = entry.lastIndexOf("^");
-            return caret < 0 ? entry : `${withAllAltConfs(entry.slice(0, caret))}${entry.slice(caret)}`;
+            return caret < 0 ? entry : `${withAllAltConfs(entry.slice(0, caret))}^${withoutAlpha(entry.slice(caret + 1))}`;
         });
         return [entries.join("|")];
     }

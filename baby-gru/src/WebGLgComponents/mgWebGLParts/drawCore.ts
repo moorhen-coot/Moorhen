@@ -699,7 +699,11 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
             // Faded at all: it stops casting a shadow. An object that has half vanished while its
             // shadow stays solid on the floor is the most obvious way to make a fade look wrong.
             const bufferFade = displayBuffers[idx].alphaMultiplier ?? 1.0;
-            const bufferViewDependent = !!displayBuffers[idx].viewDependentTransparency;
+            // Only on a see-through buffer: the curve leaves a solid alpha solid (viewDependentAlpha),
+            // and the representation popups tick the switch for surfaces and MetaBalls before the
+            // opacity is lowered (denserAtEdgesByDefault), so a buffer that carries it is often
+            // solid and must still be drawn as solid below.
+            const bufferViewDependent = !!displayBuffers[idx].viewDependentTransparency && !!displayBuffers[idx].transparent;
             // Nothing about it is see-through: drawn over what is behind it rather than blended
             // when the background is see-through (setTriangleFragmentUniforms).
             const bufferSolid = !displayBuffers[idx].transparent && !displayBuffers[idx].isHoverBuffer

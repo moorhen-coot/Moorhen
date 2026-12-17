@@ -1,5 +1,5 @@
 import { useDispatch, useSelector } from "react-redux";
-import { memo, useMemo, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMoorhenInstance } from "@/InstanceManager";
 import { setShownSidePanel, showModal } from "@/store";
 import { RootState } from "../../store/MoorhenReduxStore";
@@ -46,25 +46,23 @@ export const MoorhenMainMenu = memo(() => {
 
         if (menuEntry) {
             if (menuEntry.type === "sub-menu") {
-                const style = menuEntry.align ? { top: `${menuEntry.align * 1.5}rem` } : {};
                 const menuItems = menuSystem.getItems(menuEntry.menu);
                 return (
-                    <div key={menuEntry.label} className="moorhen__sub-menu-container" style={style}>
+                    <SubMenuContainer key={menuEntry.label} label={menuEntry.label} viewportHeight={GLViewportHeight}>
                         <MenuFromItems menuItemList={menuItems} title={menuEntry.label} />
-                    </div>
+                    </SubMenuContainer>
                 );
             } else if (menuEntry.type === "jsx") {
-                const style = menuEntry.align ? { top: `${menuEntry.align * 1.5}rem` } : { top: "5rem" };
                 return (
-                    <div key={menuEntry.label} className="moorhen__sub-menu-container" style={style}>
+                    <SubMenuContainer key={menuEntry.label} label={menuEntry.label} viewportHeight={GLViewportHeight}>
                         {menuEntry.component}
-                    </div>
+                    </SubMenuContainer>
                 );
             }
         } else {
             return null;
         }
-    }, [activeMenu, isOpen, menuSystem, menuVersion]);
+    }, [activeMenu, isOpen, menuSystem, menuVersion, GLViewportHeight]);
 
     const menu = useMemo(() => {
         if (!isOpen) return null;
@@ -143,9 +141,68 @@ export const MoorhenMainMenu = memo(() => {
 });
 MoorhenMainMenu.displayName = "MoorhenMainMenu";
 
+/** Space kept between an open menu and the bottom of the viewport, in pixels */
+const SUB_MENU_BOTTOM_MARGIN = 8;
+
+/**
+ * The box an open menu is shown in, placed by measuring rather than by a number per menu: its top
+ * is level with the button that opened it, and it moves up as far as it needs to (no higher than
+ * the first button) to end no lower than the last button, so that it stays beside the column of
+ * buttons. A menu taller than the column starts at the first button and runs past the last one,
+ * down to the bottom of the viewport, where it scrolls. It is measured again when its content
+ * changes size, as the History menu's does.
+ */
+const SubMenuContainer = (props: { label: string; viewportHeight: number; children: React.ReactNode }) => {
+    const { label, viewportHeight } = props;
+    const ref = useRef<HTMLDivElement>(null);
+    const [placement, setPlacement] = useState<{ top: number; maxHeight?: number }>({ top: 0 });
+
+    useLayoutEffect(() => {
+        const box = ref.current;
+        const container = box?.closest<HTMLElement>(".moorhen__main-menu-container");
+        if (!box || !container) return;
+
+        const place = () => {
+            const button = Array.from(container.querySelectorAll<HTMLElement>(".moorhen__main-menu-button")).find(
+                candidate => candidate.dataset.menuLabel === label
+            );
+            // Both are measured from the top of the container the box is positioned in
+            const buttonTop = button ? button.getBoundingClientRect().top - container.getBoundingClientRect().top : 0;
+            const buttons = container.querySelector<HTMLElement>(".moorhen__main-menu-buttons-container");
+            const columnBottom = buttons ? buttons.getBoundingClientRect().bottom - container.getBoundingClientRect().top : 0;
+            const top = Math.max(0, Math.min(buttonTop, columnBottom - box.offsetHeight));
+            // The viewport only limits the height (it is 0 before the first layout: no limit then)
+            const available = viewportHeight - container.offsetTop - SUB_MENU_BOTTOM_MARGIN;
+            const maxHeight = available > 0 ? available : undefined;
+            setPlacement(current => (current.top === top && current.maxHeight === maxHeight ? current : { top, maxHeight }));
+        };
+
+        place();
+        if (typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(place);
+        observer.observe(box);
+        return () => observer.disconnect();
+    }, [label, viewportHeight]);
+
+    return (
+        <div
+            ref={ref}
+            className="moorhen__sub-menu-container"
+            style={{ top: placement.top, maxHeight: placement.maxHeight ? `min(42rem, ${placement.maxHeight}px)` : undefined }}
+        >
+            {props.children}
+        </div>
+    );
+};
+
 const MainMenuButton = (props: { icon: MoorhenSVG; label: string; ariaLabel?: string; onClick: () => void }) => {
     return (
-        <button className="moorhen__main-menu-button" onClick={props.onClick} aria-label={props.ariaLabel ?? props.label}>
+        <button
+            className="moorhen__main-menu-button"
+            onClick={props.onClick}
+            aria-label={props.ariaLabel ?? props.label}
+            data-menu-label={props.label}
+        >
             <MoorhenIcon moorhenSVG={props.icon} className="moorhen__icon menu" alt={props.icon} />
             &nbsp;&nbsp;
             {props.label}

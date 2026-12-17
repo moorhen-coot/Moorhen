@@ -214,17 +214,17 @@ describe("Moorhen's ribbons in Moorhen", () => {
         expect(await rep.recolour()).toBe(false)
     })
 
-    test("an adaptive draw's ribbon background leaves out its focus without touching the molecule's hidden residues", async () => {
+    test("a residue environment's ribbon background leaves out its focus without touching the molecule's hidden residues", async () => {
         const molecule = await load('5a3h.pdb')
         molecule.excludedSelections = ["//A/200-210"]
-        // Every write to the molecule's list, while the adaptive draw runs
+        // Every write to the molecule's list, while the residue environment draws
         let list = molecule.excludedSelections
         const writes = []
         Object.defineProperty(molecule, "excludedSelections", { configurable: true, get: () => list, set: value => { writes.push(value); list = value } })
-        const adaptive = representation(molecule, "adaptativeBonds", "//A/100")
+        const environment = representation(molecule, "residue_environment", "//A/100")
         // Meanwhile, another ribbon of the molecule (it takes no colour-state turn, so nothing orders it after)
         const other = representation(molecule)
-        const [objects, meanwhile] = await Promise.all([adaptive.getAdaptativeBondBuffers("//A/100", "CBs", "CRs"), other.buildRibbons("CRs", "/*/*/*/*")])
+        const [objects, meanwhile] = await Promise.all([environment.getFocusAndBackgroundBuffers("//A/100", "CBs", "CRs"), other.buildRibbons("CRs", "/*/*/*/*")])
         expect(writes).toEqual([])
         // The background ribbon: none of the residues near A/100, the rest of the chain
         // The ribbon: Moorhen's own bonds are tagged by residue too, and light by runs of instances
@@ -277,7 +277,7 @@ describe("Moorhen's ribbons in Moorhen", () => {
             // ... and the other way round, from a filled cache
             expect(hidden(await molecule.gemmiAtomsForCid(cid, true))).toBe(0)
         }
-        // An adaptive draw's own exclusions in place of the molecule's
+        // A residue environment's own exclusions in place of the molecule's
         expect(hidden(await molecule.gemmiAtomsForCid("/*/*/*/*", true, ["//A/100"]))).toBeGreaterThan(50)
         expect((await molecule.gemmiAtomsForCid("/*/*/*/*", true, ["//A/100"])).some(atom => atom.res_no === "100")).toBe(false)
         // Nothing hidden: the cache

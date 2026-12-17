@@ -505,15 +505,6 @@ function getColourModeLabel(colourMode: string): string {
     }
 }
 
-/**
- * Determine the non-custom alpha value based on the colour mode.
- * Returns null for custom colour mode.
- */
-export function getNonCustomAlpha(colourMode: string, nonCustomOpacity: number): number | null {
-    const multiColourModes = ["b-factor", "b-factor-norm", "secondary-structure", "af2-plddt", "electrostatics", "jones-rainbow"];
-    return multiColourModes.includes(colourMode) ? nonCustomOpacity : null;
-}
-
 export interface CreateRepresentationParams {
     representationStyle: RepresentationStyles;
     ruleType?: RepresentationRuleType;
@@ -568,6 +559,11 @@ export interface CreateRepresentationParams {
      * (`radiusAniso: [x, y, z]` in place of `radius` for different radii along x, y and z).
      */
     wormOptions?: Partial<wormOptions> | null;
+    /**
+     * Opacity of the whole representation, 0 to 1, whatever its colours are (the name is from when
+     * it applied to the multi-colour modes only). null or left out: unchanged on an edit, solid on
+     * a new one.
+     */
     nonCustomOpacity?: number | null;
     /**
      * Whether the surface thickens where it is seen edge-on. The companion to nonCustomOpacity
@@ -774,7 +770,6 @@ export const INTERNAL_REPRESENTATION_STYLES = [
     "chemical_features",
     "ligand_validation",
     "glycoBlocks",
-    "adaptativeBonds",
 ] as const;
 
 /**

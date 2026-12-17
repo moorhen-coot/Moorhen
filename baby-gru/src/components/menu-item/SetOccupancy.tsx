@@ -8,6 +8,7 @@ import { MoorhenMoleculeSelect } from "../inputs";
 import { MoorhenCidInputForm } from "../inputs/Cid/MoorhenCidInputForm";
 import { MoorhenLigandSelect } from "../inputs/Selector/MoorhenLigandSelect";
 import { MoorhenStack } from "../interface-base";
+import { usePersistentState } from "@/hooks";
 
 export const SetOccupancy = () => {
     const moleculeSelectRef = useRef<null | HTMLSelectElement>(null);
@@ -20,9 +21,9 @@ export const SetOccupancy = () => {
 
     const [cid, setCid] = useState<string>("");
     const [invalidCid, setInvalidCid] = useState<boolean>(false);
-    const [selectionType, setSelectionType] = useState<string>("ligand");
+    const [selectionType, setSelectionType] = usePersistentState<string>("set-occupancy", "selectionType", "ligand");
     const [selectedModel, setSelectedModel] = useState<number | number>(null);
-    const [occupancy, setOccupancy] = useState<number>(1.0);
+    const [occupancy, setOccupancy] = usePersistentState<number>("set-occupancy", "occupancy", 1.0);
 
     const menuItemText = "Set occupancy...";
 
@@ -97,7 +98,7 @@ export const SetOccupancy = () => {
                 <MoorhenSelect
                     label="Selection type"
                     ref={ruleSelectRef}
-                    defaultValue={"ligand"}
+                    defaultValue={selectionType}
                     onChange={val => setSelectionType(val.target.value)}
                 >
                     <option value={"ligand"} key={"ligand"}>

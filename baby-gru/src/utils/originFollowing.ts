@@ -8,7 +8,7 @@
  *
  *   - a map is contoured inside a sphere about the centre, so moving the centre uncovers nothing
  *     until the map is contoured again;
- *   - environment distances, the adaptive bonds and the NEF restraints are all drawn around the
+ *   - environment distances and the NEF restraints are both drawn around the
  *     residue nearest the centre, so they follow whichever that is;
  *   - symmetry mates are generated for the cell images near the centre.
  *
@@ -69,7 +69,7 @@ export const contourMapsAtOrigin = async (
 /**
  * Redraw the molecule representations that are drawn about the centre.
  *
- * All four hang off the same question - which residue is nearest the centre - so they are asked
+ * All three hang off the same question - which residue is nearest the centre - so they are asked
  * once and answered together, exactly as MoleculesOriginListener does.
  */
 export const redrawOriginRepresentations = async (
@@ -77,7 +77,6 @@ export const redrawOriginRepresentations = async (
 ): Promise<void> => {
     const wanted = scene.molecules.filter(molecule =>
         molecule.environmentRepresentation?.visible
-        || molecule.adaptativeBondsEnabled
         || molecule.symmetryOn
         || molecule.NEFRestraintRepresentation?.visible);
     if (wanted.length === 0) return;
@@ -91,7 +90,6 @@ export const redrawOriginRepresentations = async (
         if (molecule.symmetryOn) work.push(Promise.resolve(molecule.drawSymmetry()));
         if (!cid) return work;
         if (molecule.environmentRepresentation?.visible) work.push(molecule.drawEnvironment(cid));
-        if (molecule.adaptativeBondsEnabled) work.push(molecule.redrawAdaptativeBonds(cid));
         if (molecule.NEFRestraintRepresentation?.visible) work.push(molecule.drawNEFRestraints(cid));
         return work;
     }));

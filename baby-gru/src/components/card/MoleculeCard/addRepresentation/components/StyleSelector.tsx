@@ -1,20 +1,35 @@
-import { MoorhenSelect } from "../../../../inputs";
-import { M2T_SURFACE_REPRESENTATIONS, representationLabelMapping, surfaceTypeLabelMapping } from "../../../../../utils/enums";
 import { moorhen } from "../../../../../types/moorhen";
-import { RepresentationStyles } from "../../../../../utils/Representation/MoorhenMoleculeRepresentation";
+import { M2T_SURFACE_REPRESENTATIONS, representationLabelMapping, surfaceTypeLabelMapping } from "../../../../../utils/enums";
+import { MoorhenSelect } from "../../../../inputs";
 
 interface StyleSelectorProps {
     value: moorhen.RepresentationStyles;
     onChange: (style: moorhen.RepresentationStyles) => void;
     mode: "add" | "edit";
-    adaptBondOOF: RepresentationStyles;
-    setAdaptBondOOF: React.Dispatch<React.SetStateAction<RepresentationStyles>>;
 }
 
+/**
+ * The styles offered, by group and in order; "MolecularSurface" stands for every surface type (M2T_SURFACE_REPRESENTATIONS).
+ * Residue environments are added, not edited into or out of another style.
+ */
+const STYLE_GROUPS: { label: string; styles: string[] }[] = [
+    { label: "Atoms", styles: ["CBs", "VdwSpheres", "MetaBalls"] },
+    { label: "Backbone", styles: ["CRs", "Worm", "CAs"] },
+    { label: "Surfaces", styles: ["MolecularSurface", "gaussian", "bloboids"] },
+    { label: "Analysis", styles: ["residue_environment", "allHBonds", "cavities", "Tubes"] },
+];
+
+const styleLabel = (key: string) => (key === "MolecularSurface" ? "Surface" : representationLabelMapping[key]);
+
 export const StyleSelector = (props: StyleSelectorProps) => {
-    const { value, onChange, mode,  setAdaptBondOOF } = props;
-    // The three surfaces are one style here, "Mol Surface", with a surface type below it.
+    const { value, onChange, mode } = props;
+    // The surfaces are one style here, "Surface", with a surface type below it.
     const isSurface = M2T_SURFACE_REPRESENTATIONS.includes(value);
+    const option = (key: string) => (
+        <option value={key} key={key}>
+            {styleLabel(key)}
+        </option>
+    );
 
     return (
         <>
@@ -25,28 +40,11 @@ export const StyleSelector = (props: StyleSelectorProps) => {
                     onChange(evt.target.value as moorhen.RepresentationStyles);
                 }}
             >
-                {[
-                    "CBs",
-                    "CAs",
-                    "CRs",
-                    "Worm",
-                    "Tubes",
-                    "gaussian",
-                    "MolecularSurface",
-                    "VdwSpheres",
-                    "MetaBalls",
-                    "cavities",
-                    "bloboids",
-                    "residue_environment",
-                    "allHBonds",
-                    "adaptativeBonds",
-                ]
-                    .filter(key => (mode === "edit" ? !["residue_environment", "adaptativeBonds"].includes(key) : true))
-                    .map(key => (
-                        <option value={key} key={key}>
-                            {representationLabelMapping[key]}
-                        </option>
-                    ))}
+                {STYLE_GROUPS.map(group => (
+                    <optgroup label={group.label} key={group.label}>
+                        {group.styles.filter(key => mode !== "edit" || key !== "residue_environment").map(option)}
+                    </optgroup>
+                ))}
             </MoorhenSelect>
             {isSurface && (
                 <MoorhenSelect
@@ -61,16 +59,6 @@ export const StyleSelector = (props: StyleSelectorProps) => {
                             {surfaceTypeLabelMapping[key]}
                         </option>
                     ))}
-                </MoorhenSelect>
-            )}
-            {value === "adaptativeBonds" && (
-                <MoorhenSelect label="Out of Focus Style" setValue={setAdaptBondOOF}>
-                    <option value="CRs" key="CRs">
-                        Ribbons
-                    </option>
-                    <option value="CAs" key="CAs">
-                        C-alpha
-                    </option>
                 </MoorhenSelect>
             )}
         </>

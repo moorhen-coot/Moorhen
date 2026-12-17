@@ -208,7 +208,6 @@ const MODEL_STYLES: readonly string[] = [
     "CAs",
     "ligands",
     "VdwSpheres",
-    "adaptativeBonds",
     "crossRepresentationLinks",
     "residue_environment",
     "hover",
@@ -227,7 +226,7 @@ const SURFACE_STYLES: readonly string[] = ["MolecularSurface", "VdWSurface", "Ac
  */
 const drawnAs = (molecule: MoorhenMolecule, bufferId: string | null): DrawnAs | null => {
     if (!bufferId) return "model";
-    const representation = [...molecule.representations, molecule.adaptativeBondsRepresentation].find(
+    const representation = molecule.representations.find(
         candidate => Array.isArray(candidate?.buffers) && candidate.buffers.some(buffer => buffer.id === bufferId)
     );
     const style = representation?.style;
