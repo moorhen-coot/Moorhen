@@ -25,7 +25,7 @@ import { type OwnedMeshPickInfo, type OwnerNumbering, newOwnerNumbering, ownedMe
 import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwners";
 import { RibbonBuildOptions, RibbonBuildResult, atomKey, buildRibbonMesh, recolourRibbonVertices, ribbonOwnerColours } from "../ribbons/ribbonBuilder";
 import { RibbonWorkerSuperseded, buildRibbonMeshInBackground } from "../ribbons/ribbonWorkerClient";
-import { buildAnalyticSurfaceInBackground } from "../analyticSurface/analyticSurfaceClient";
+import { AnalyticSurfaceSuperseded, buildAnalyticSurfaceInBackground } from "../analyticSurface/analyticSurfaceClient";
 import { RibbonShape, RibbonStyle, defaultRibbonStyle } from "../ribbons/ribbonGeometry";
 import { exportRibbonMesh } from "../ribbons/ribbonExport";
 import { NUCLEOTIDE_BASE_STYLES, type NucleotideBaseStyle } from "../ribbons/ribbonBases";
@@ -2180,7 +2180,7 @@ export class MoleculeRepresentation {
                 refine: splitSurface(false),
             };
             // "Surface each chain separately" (this representation's): each chain's from its own atoms.
-            m2tMesh = await this.smoothSurfaceFromAtoms(smoothInput, surfaceOptions, this.surfaceChainsSeparate, potential);
+            m2tMesh = await this.smoothSurfaceFromAtoms(smoothInput, surfaceOptions, this.surfaceChainsSeparate, potential, options);
             if (!m2tMesh) console.warn("Moorhen's own surface failed; drawing the M2T surface.");
         }
         if (!m2tMesh) {
@@ -2282,7 +2282,7 @@ export class MoleculeRepresentation {
      */
     async smoothSurfaceFromAtoms(input: { atoms: SurfaceAtom[]; probe: number; records: moorhen.AtomInfo[] },
                                  options: Record<string, number | boolean>, separateChains = false,
-                                 potential: libcootApi.SimpleMeshJS | null = null): Promise<libcootApi.SimpleMeshJS | null> {
+                                 potential: libcootApi.SimpleMeshJS | null = null, draw?: DrawOptions): Promise<libcootApi.SimpleMeshJS | null> {
         const { atoms, probe, records } = input;
         // The owner table, one entry per residue, named as M2T names them.
         const residueIndex = new Map<string, number>();
@@ -2304,7 +2304,7 @@ export class MoleculeRepresentation {
             for (const chain of chains) {
                 const atomIndex = records.map((_, i) => i).filter(i => chainOf[i] === chain);
                 // Per-vertex normals: one surface from parts has no one field to shade it from.
-                const part = await this.atomSurfaceFor(atomIndex.map(i => atoms[i]), Int32Array.from(atomIndex, i => residueOf[i]), probe, options);
+                const part = await this.atomSurfaceFor(atomIndex.map(i => atoms[i]), Int32Array.from(atomIndex, i => residueOf[i]), probe, options, false, draw);
                 if (part) parts.push({ surface: part, atomIndex });
             }
             surface = parts.length > 0 ? mergeAtomSurfaces(parts) : null;
@@ -2312,7 +2312,7 @@ export class MoleculeRepresentation {
             // Its field kept, to shade it per pixel from, where WebGPU draws the view - whether it is shaded
             // so now or not (smoothSurfaceSetting.fieldShading), which the renderer reads each frame.
             const keepField = !!this.parentMolecule.store.getState().sceneSettings.useWebGPU;
-            surface = await this.atomSurfaceFor(atoms, residueOf, probe, options, keepField);
+            surface = await this.atomSurfaceFor(atoms, residueOf, probe, options, keepField, draw);
         }
         if (!surface) return null;
         // Kept for recolour: only what colours and hover shares are made from.
@@ -2372,20 +2372,31 @@ export class MoleculeRepresentation {
      * Null if nothing could be made.
      */
     async atomSurfaceFor(atoms: SurfaceAtom[], residueOf: Int32Array, probe: number,
-                         options: Record<string, number | boolean>, keepField = false): Promise<AtomSurface | null> {
+                         options: Record<string, number | boolean>, keepField = false, draw?: DrawOptions): Promise<AtomSurface | null> {
         const packed = packAtoms(atoms);
         // The analytic surface, if that is the user's preference: the solvent-excluded surface itself, in
         // its own worker. No field: its normals are the surface's own.
         const { useAnalyticSurface, useSmoothSurface } = this.parentMolecule.store.getState().generalStates;
         if (useAnalyticSurface) {
             try {
-                const surface = await buildAnalyticSurfaceInBackground(packed, residueOf, probe, { band: ownershipBand(probe) },
-                    { urlPrefix: this.parentMolecule.moorhenInstance?.paths?.urlPrefix });
+                // In a draw that a newer one may replace (a squash key), latest wins in the worker too: what an
+                // older draw of this representation asks for, or is still waiting for, is dropped there.
+                const latestWins = draw?.squashKey && draw.drawGeneration !== undefined;
+                const surface = await buildAnalyticSurfaceInBackground(packed, residueOf, probe, { band: ownershipBand(probe) }, {
+                    urlPrefix: this.parentMolecule.moorhenInstance?.paths?.urlPrefix,
+                    key: latestWins ? this.uniqueId : undefined,
+                    generation: draw?.drawGeneration,
+                });
                 if (surface.indices.length > 0) {
                     this.surfaceKind = "analytic";
                     return surface;
                 }
             } catch (err) {
+                if (err instanceof AnalyticSurfaceSuperseded) {
+                    // A newer draw of this representation has started: this one stops, and settles as that does
+                    this.throwIfStale(draw);
+                    throw err;
+                }
                 console.warn("The analytic surface failed.", err);
             }
             if (!useSmoothSurface) return null;

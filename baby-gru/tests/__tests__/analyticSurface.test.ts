@@ -21,9 +21,11 @@ import {
     geodesicSphere,
 } from "../../src/utils/analyticSurface/analyticSurface";
 import {
+    AnalyticSurfaceSuperseded,
     AnalyticSurfaceWorkerLike,
     analyticSurfaceSetting,
     analyticSurfaceWorkerBuilt,
+    analyticSurfaceWorkerSuperseded,
     buildAnalyticSurfaceInBackground,
     setAnalyticSurfaceWorkerFactory,
 } from "../../src/utils/analyticSurface/analyticSurfaceClient";
@@ -391,5 +393,51 @@ describe("the surface worker", () => {
         } finally {
             console.warn = warn;
         }
+    });
+    it("drops what a newer draw of the same thing has replaced", async () => {
+        const posted: AnalyticSurfaceRequest[] = [];
+        let made = 0,
+            stopped = 0;
+        setAnalyticSurfaceWorkerFactory(() => {
+            made++;
+            const worker = fakeWorker(posted);
+            worker.terminate = () => void stopped++;
+            return worker;
+        });
+        analyticSurfaceSetting.minAtoms = 2;
+        const ask = (key: string | undefined, generation: number) =>
+            buildAnalyticSurfaceInBackground(atoms, residueOf, 1.4, {}, { key, generation }).then(
+                () => "built",
+                err => (err instanceof AnalyticSurfaceSuperseded ? "superseded" : "failed")
+            );
+        // Each of the first two is being built when the next draw asks, and is stopped; a late request of the first
+        // draw's is turned away unsent; another representation's, and one with no key, are left alone
+        const results = await Promise.all([ask("a", 1), ask("a", 2), ask("b", 1), ask(undefined, 0), ask("a", 3), ask("a", 1)]);
+        expect(results).toEqual(["superseded", "superseded", "built", "built", "built", "superseded"]);
+        expect(analyticSurfaceWorkerSuperseded()).toBe(3);
+        expect(stopped).toBe(2);
+        expect(made).toBe(3);
+        expect(posted.length).toBe(5);
+    });
+
+    it("does not make again on the main thread a surface the worker could not", async () => {
+        const posted: AnalyticSurfaceRequest[] = [];
+        setAnalyticSurfaceWorkerFactory(() => {
+            const worker: AnalyticSurfaceWorkerLike = {
+                onmessage: null,
+                onerror: null,
+                terminate: () => undefined,
+                postMessage: message => {
+                    posted.push(message);
+                    setTimeout(() => worker.onmessage?.({ data: { id: message.id, kind: "error", message: "no" } }), 0);
+                },
+            };
+            return worker;
+        });
+        analyticSurfaceSetting.minAtoms = 2;
+        await expect(buildAnalyticSurfaceInBackground(atoms, residueOf, 1.4)).rejects.toThrow("could not be built: no");
+        // The worker is still the way
+        await expect(buildAnalyticSurfaceInBackground(atoms, residueOf, 1.4)).rejects.toThrow();
+        expect(posted.length).toBe(2);
     });
 });
