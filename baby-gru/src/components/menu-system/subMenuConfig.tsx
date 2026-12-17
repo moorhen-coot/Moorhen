@@ -3,7 +3,7 @@ import React from "react";
 import type { ModalKey } from "@/components/interface-base/ModalBase/ModalsContainer";
 import { setSceneSelectorOpen, setShownControl } from "@/store";
 import { RootState } from "../../store/MoorhenReduxStore";
-import { setDefaultExpandDisplayCards, setDevMode, setTransparentModalsOnMouseOut, setUseSmoothSurface } from "../../store/generalStatesSlice";
+import { setDefaultExpandDisplayCards, setDevMode, setTransparentModalsOnMouseOut } from "../../store/generalStatesSlice";
 import { setEnableAtomHovering, setHoveredAtom } from "../../store/hoveringStatesSlice";
 import { setAtomLabelDepthMode } from "../../store/labelSettingsSlice";
 import {
@@ -733,11 +733,12 @@ export const subMenuMap: SubMenuMap = {
                 selector: (state: RootState) => state.shortcutSettings.shortcutOnHoveredAtom,
             },
             {
-                id: "smooth-surface",
-                label: "Use Moorhen smooth surfaces",
-                type: "preferenceSwitch",
-                action: setUseSmoothSurface,
-                selector: (state: RootState) => state.generalStates.useSmoothSurface,
+                id: "surface-kind",
+                label: "Molecular surfaces",
+                type: "customJSX",
+                keywords: ["surface", "smooth", "analytic", "exact"],
+                description: "Which surface is drawn: exact, smooth or Coot's",
+                jsx: MenuItems.SurfaceKindPreference,
             },
             {
                 id: "dev-mode",

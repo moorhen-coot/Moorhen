@@ -41,6 +41,7 @@ import {
     setDefaultExpandDisplayCards,
     setDevMode,
     setTransparentModalsOnMouseOut,
+    setUseAnalyticSurface,
     setUseGemmi,
     setUseSmoothSurface,
 } from "../../store/generalStatesSlice";
@@ -315,6 +316,12 @@ export const PREFERENCES_MAP: { [key: number]: PreferenceEntry } = {
         valueSetter: setUseSmoothSurface,
         selector: (state: RootState) => state.generalStates.useSmoothSurface,
         defaultValue: true,
+    },
+    60: {
+        label: "useAnalyticSurface",
+        valueSetter: setUseAnalyticSurface,
+        selector: (state: RootState) => state.generalStates.useAnalyticSurface,
+        defaultValue: false,
     },
 };
 
