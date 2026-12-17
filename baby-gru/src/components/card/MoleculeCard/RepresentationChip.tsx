@@ -5,16 +5,16 @@ import { MoorhenStack, MoorhenTooltip } from "@/components/interface-base";
 import { usePaths } from "../../../InstanceManager";
 import { RootState } from "../../../store/MoorhenReduxStore";
 import { removeCustomRepresentation } from "../../../store/moleculesSlice";
-import { ColourRule } from "../../../utils/MoorhenColourRule";
 import type { MoorhenMolecule } from "../../../utils/MoorhenMolecule";
 import type { MoleculeRepresentation } from "../../../utils/Representation/MoorhenMoleculeRepresentation";
 import { representationLabelMapping } from "../../../utils/enums";
 import { ATOM_PROPERTY_DECIMAL_PLACES } from "../../../utils/Representation/RepresentationBuilder";
 import { AddCustomRepresentationCard } from "./addRepresentation/AddRepresentationCard";
 import "./representation.css";
+import { getChipStyle } from "./representationChipStyle";
 import { parseCid } from "@/utils/utils";
 import { useMoorhenInstance } from "../../../InstanceManager";
-import { useMoleculeChanged } from "@/hooks";
+import { useColourRulesChanged, useMoleculeChanged } from "@/hooks";
 import { selectIsMoleculeVisible } from "./moleculeCardSelectors";
 
 export const CustomRepresentationChip = (props: {
@@ -37,7 +37,9 @@ export const CustomRepresentationChip = (props: {
     const dispatch = useDispatch();
     const isDark = useSelector((state: RootState) => state.sceneSettings.isDark);
     const isMoleculeVisible = useSelector((state: RootState) => selectIsMoleculeVisible(state, molecule.molNo));
-    const chipStyle = getChipStyle(representation.colourRules, representationIsVisible && isMoleculeVisible, isDark);
+    // The chip is in the colours of the rules: drawn again when they change (another palette, another colour)
+    useColourRulesChanged(molecule);
+    const chipStyle = getChipStyle(representation.colourRules, representationIsVisible && isMoleculeVisible, isDark, undefined, representation.cid);
     if (!isMoleculeVisible) chipStyle["opacity"] = "0.3";
 
     const moleculeChange = useMoleculeChanged();
@@ -222,34 +224,4 @@ export const CustomRepresentationChip = (props: {
             </MoorhenStack>
         </div>
     );
-};
-
-const getChipStyle = (colourRules: ColourRule[], repIsVisible: boolean, isDark: boolean, width?: string) => {
-    const chipStyle = {};
-
-    if (width) {
-        chipStyle["width"] = width;
-    }
-
-    if (isDark) {
-        chipStyle["color"] = "white";
-    }
-
-    let [r, g, b, _a]: number[] = [214, 214, 214, 1];
-    if (colourRules?.length > 0) {
-        if (colourRules[0].isMultiColourRule) {
-            const alphaHex = repIsVisible ? "99" : "33";
-            chipStyle["background"] =
-                `linear-gradient( to right, #264CFF${alphaHex}, #3FA0FF${alphaHex}, #72D8FF${alphaHex}, #AAF7FF${alphaHex}, #E0FFFF${alphaHex}, #FFFFBF${alphaHex}, #FFE099${alphaHex}, #FFAD72${alphaHex}, #F76D5E${alphaHex}, #D82632${alphaHex}, #A50021${alphaHex} )`;
-        } else {
-            [r, g, b, _a] = ColourRule.parseHexToRgba(colourRules[0].color);
-            chipStyle["backgroundColor"] = `rgba(${r}, ${g}, ${b}, ${repIsVisible ? 0.5 : 0.1})`;
-        }
-    } else {
-        chipStyle["backgroundColor"] = `rgba(${r}, ${g}, ${b}, ${repIsVisible ? 0.5 : 0.1})`;
-    }
-
-    chipStyle["borderColor"] = `rgb(${r}, ${g}, ${b})`;
-
-    return chipStyle;
 };

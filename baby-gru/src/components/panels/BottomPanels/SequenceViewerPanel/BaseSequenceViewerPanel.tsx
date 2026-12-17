@@ -2,7 +2,13 @@ import { useCallback, useMemo } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { MoorhenSequenceViewer, MoorhenSequenceViewerSequence } from "@/components/sequence-viewer";
 import type { GradientColourTable, GradientPreset } from "@/components/inputs/MoorhenGradientPicker/gradientPresets";
-import { MoorhenSelectionToSeqViewer, handleResiduesSelection, useHoveredResidueSubscription } from "@/components/sequence-viewer/utils";
+import {
+    MoorhenSelectionToSeqViewer,
+    handleResiduesSelection,
+    useHoveredResidueSubscription,
+    useResidueColoursSubscription,
+} from "@/components/sequence-viewer/utils";
+import { residueNumberCid } from "@/components/sequence-viewer/residues";
 import { RootState, setHoveredAtom } from "@/store";
 import type { MoorhenMolecule } from "@/utils/MoorhenMolecule";
 
@@ -46,11 +52,13 @@ export const BaseSequenceViewerPanel = ({
 
     const sequenceSelection = useMemo(() => MoorhenSelectionToSeqViewer(residueSelection), [residueSelection]);
     const subscribeToHoveredResidue = useHoveredResidueSubscription();
+    // The molecule's colour rules, applied by the viewer outside React
+    const subscribeToResidueColours = useResidueColoursSubscription(molecule);
 
     const handleClick = useCallback(
-        (modelIndex: number, molName: string, chain: string, seqNum: number) => {
+        (modelIndex: number, molName: string, chain: string, seqNum: number, insCode?: string) => {
             if (!molecule) return;
-            molecule.centreOn(`//${chain}/${seqNum}/*`);
+            molecule.centreOn(`//${chain}/${residueNumberCid(seqNum, insCode)}/*`);
         },
         [molecule]
     );
@@ -71,9 +79,7 @@ export const BaseSequenceViewerPanel = ({
         [dispatch, molecule]
     );
 
-    const seqViewerKey = useMemo(() => {
-        return molecule?.molNo !== undefined ? molecule.molNo : "no-molecule";
-    }, [molecule?.molNo]);
+    const seqViewerKey = molecule?.molNo !== undefined ? molecule.molNo : "no-molecule";
 
     return (
         <MoorhenSequenceViewer
@@ -81,6 +87,7 @@ export const BaseSequenceViewerPanel = ({
             sequences={sequences}
             selectedResidues={sequenceSelection}
             subscribeToHoveredResidue={subscribeToHoveredResidue}
+            subscribeToResidueColours={subscribeToResidueColours}
             displayHeight={displayHeight}
             showTitleBar={showTitleBar}
             onResidueClick={handleClick}

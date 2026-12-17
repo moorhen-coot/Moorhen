@@ -1,5 +1,16 @@
-import { MoorhenSequenceViewer } from "./MoorhenSequenceViewer"
-import { stringToSeqViewer, moorhenSequenceToSeqViewer } from "./utils"
-import type { SeqElement as MoorhenSequenceViewerSequence, ResiduesSelection as MoorhenSequenceViewerResiduesSelection} from "./MoorhenSeqViewTypes"
+import { MoorhenSequenceViewer } from "./MoorhenSequenceViewer";
+import type {
+    SeqElement as MoorhenSequenceViewerSequence,
+    ResiduesSelection as MoorhenSequenceViewerResiduesSelection,
+    SeqViewerSelection as MoorhenSequenceViewerSelection,
+} from "./MoorhenSeqViewTypes";
+import { moorhenSequenceToSeqViewer, stringToSeqViewer } from "./utils";
 
-export { MoorhenSequenceViewer, stringToSeqViewer, moorhenSequenceToSeqViewer, MoorhenSequenceViewerSequence, MoorhenSequenceViewerResiduesSelection };
+export {
+    MoorhenSequenceViewer,
+    stringToSeqViewer,
+    moorhenSequenceToSeqViewer,
+    MoorhenSequenceViewerSequence,
+    MoorhenSequenceViewerResiduesSelection,
+    MoorhenSequenceViewerSelection,
+};

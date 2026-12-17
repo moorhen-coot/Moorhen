@@ -2,6 +2,8 @@ export { MoorhenButton } from "./MoorhenButton/MoorhenButton";
 export { MoorhenCidInputForm } from "./Cid/MoorhenCidInputForm";
 export { MoorhenColourPicker } from "./MoorhenColourPicker/MoorhenColourPicker";
 export { MoorhenGradientPicker } from "./MoorhenGradientPicker/MoorhenGradientPicker";
+export { MoorhenColourStrip, MoorhenMultiColourPicker, MoorhenMultiColourPickerButton } from "./MoorhenMultiColourPicker/MoorhenMultiColourPicker";
+export type { MoorhenMultiColourPickerProps } from "./MoorhenMultiColourPicker/MoorhenMultiColourPicker";
 export { MoorhenGradientPickerButton } from "./MoorhenGradientPicker/MoorhenGradientPickerButton";
 export { MoorhenNumberInput } from "./MoorhenNumberInput/NumberInput";
 export { MoorhenSlider } from "./MoorhenSlider/MoorhenSlider";

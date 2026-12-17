@@ -62,7 +62,7 @@ const PROTEIN_BREAK = 4.2;
 /** And consecutive C3' atoms. Coot uses 8.0. */
 const NUCLEIC_BREAK = 8.0;
 
-const AMINO_ACIDS = new Set([
+export const AMINO_ACIDS = new Set([
     "ALA",
     "ARG",
     "ASN",
@@ -98,7 +98,7 @@ const AMINO_ACIDS = new Set([
 ]);
 
 /** Prefer no altloc, then A, then the most occupied. */
-const better = (candidate: TraceAtomInfo, current: TraceAtomInfo | undefined): boolean => {
+export const better = (candidate: TraceAtomInfo, current: TraceAtomInfo | undefined): boolean => {
     if (!current) return true;
     const ca = candidate.alt_loc ?? "",
         cu = current.alt_loc ?? "";
