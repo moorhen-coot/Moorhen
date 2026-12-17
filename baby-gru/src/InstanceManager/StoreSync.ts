@@ -159,10 +159,10 @@ const STORE_SYNCS: StoreSync<unknown>[] = [
         apply: (instance, rate) => instance.workerCommand?.set_map_sampling_rate(rate),
     }),
     sync({
-        // Every surface on screen drawn again, smooth or M2T as the preference now says; hidden
-        // ones are drawn that way when next shown.
-        name: "smooth surfaces",
-        selector: state => state.generalStates.useSmoothSurface,
+        // Every surface on screen drawn again - analytic, smooth or M2T as the preferences now say;
+        // hidden ones are drawn that way when next shown.
+        name: "surface kind",
+        selector: state => `${state.generalStates.useAnalyticSurface}|${state.generalStates.useSmoothSurface}`,
         apply: async instance => {
             for (const molecule of instance.getMoleculeList()) {
                 for (const representation of molecule.representations) {

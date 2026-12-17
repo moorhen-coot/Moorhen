@@ -21,6 +21,7 @@ add_library(gemmi_cpp
             ${gemmi_src}/src/align.cpp
             ${gemmi_src}/src/assembly.cpp
             ${gemmi_src}/src/calculate.cpp
+            ${gemmi_src}/src/ccp4.cpp
             ${gemmi_src}/src/crd.cpp
             ${gemmi_src}/src/ddl.cpp
             ${gemmi_src}/src/eig3.cpp
@@ -35,11 +36,11 @@ add_library(gemmi_cpp
             ${gemmi_src}/src/pdb.cpp
             ${gemmi_src}/src/polyheur.cpp
             ${gemmi_src}/src/read_cif.cpp
-            ${gemmi_src}/src/read_map.cpp
             ${gemmi_src}/src/resinfo.cpp
             ${gemmi_src}/src/riding_h.cpp
             ${gemmi_src}/src/select.cpp
             ${gemmi_src}/src/sprintf.cpp
+            ${gemmi_src}/src/symmetry.cpp
             ${gemmi_src}/src/to_mmcif.cpp
             ${gemmi_src}/src/to_pdb.cpp
             ${gemmi_src}/src/topo.cpp
@@ -49,6 +50,9 @@ add_library(gemmi_cpp
 set_target_properties(gemmi_cpp PROPERTIES COMPILE_FLAGS "-pthread -s USE_ZLIB=1" )
 
 set(gemmi_HEADERS
+${gemmi_src}/include/gemmi/ace_cc.hpp
+${gemmi_src}/include/gemmi/ace_graph.hpp
+${gemmi_src}/include/gemmi/acedrg_tables.hpp
 ${gemmi_src}/include/gemmi/addends.hpp
 ${gemmi_src}/include/gemmi/align.hpp
 ${gemmi_src}/include/gemmi/assembly.hpp
@@ -73,17 +77,20 @@ ${gemmi_src}/include/gemmi/crd.hpp
 ${gemmi_src}/include/gemmi/ddl.hpp
 ${gemmi_src}/include/gemmi/dencalc.hpp
 ${gemmi_src}/include/gemmi/dirwalk.hpp
+${gemmi_src}/include/gemmi/dssp.hpp
 ${gemmi_src}/include/gemmi/ecalc.hpp
 ${gemmi_src}/include/gemmi/eig3.hpp
 ${gemmi_src}/include/gemmi/elem.hpp
 ${gemmi_src}/include/gemmi/enumstr.hpp
 ${gemmi_src}/include/gemmi/fail.hpp
 ${gemmi_src}/include/gemmi/fileutil.hpp
+${gemmi_src}/include/gemmi/flat.hpp
 ${gemmi_src}/include/gemmi/floodfill.hpp
 ${gemmi_src}/include/gemmi/formfact.hpp
 ${gemmi_src}/include/gemmi/fourier.hpp
 ${gemmi_src}/include/gemmi/fprime.hpp
 ${gemmi_src}/include/gemmi/fstream.hpp
+${gemmi_src}/include/gemmi/glob.hpp
 ${gemmi_src}/include/gemmi/grid.hpp
 ${gemmi_src}/include/gemmi/gz.hpp
 ${gemmi_src}/include/gemmi/input.hpp
@@ -114,9 +121,9 @@ ${gemmi_src}/include/gemmi/pdb.hpp
 ${gemmi_src}/include/gemmi/pdb_id.hpp
 ${gemmi_src}/include/gemmi/pirfasta.hpp
 ${gemmi_src}/include/gemmi/polyheur.hpp
+${gemmi_src}/include/gemmi/pymol_select.hpp
 ${gemmi_src}/include/gemmi/qcp.hpp
 ${gemmi_src}/include/gemmi/read_cif.hpp
-${gemmi_src}/include/gemmi/read_map.hpp
 ${gemmi_src}/include/gemmi/recgrid.hpp
 ${gemmi_src}/include/gemmi/reciproc.hpp
 ${gemmi_src}/include/gemmi/refln.hpp
@@ -147,6 +154,7 @@ ${gemmi_src}/include/gemmi/unitcell.hpp
 ${gemmi_src}/include/gemmi/utf.hpp
 ${gemmi_src}/include/gemmi/util.hpp
 ${gemmi_src}/include/gemmi/version.hpp
+${gemmi_src}/include/gemmi/xds2mtz.hpp
 ${gemmi_src}/include/gemmi/xds_ascii.hpp
 )
 

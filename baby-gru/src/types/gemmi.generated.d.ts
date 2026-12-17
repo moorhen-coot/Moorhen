@@ -733,6 +733,7 @@ export interface UnitCellParameters extends ClassHandle {
   alpha: number;
   beta: number;
   gamma: number;
+  approx(_0: UnitCellParameters, _1: number): boolean;
 }
 
 export interface UnitCell extends UnitCellParameters {
@@ -749,7 +750,6 @@ export interface UnitCell extends UnitCellParameters {
   frac: Transform;
   images: VectorGemmiFTransform;
   is_crystal(): boolean;
-  approx(_0: UnitCell, _1: number): boolean;
   is_similar(_0: UnitCell, _1: number, _2: number): boolean;
   calculate_properties(): void;
   cos_alpha(): number;
@@ -1268,7 +1268,6 @@ export interface Metadata extends ClassHandle {
   set remark_300_detail(value: EmbindString);
   authors: VectorString;
   has_restr(): boolean;
-  has_tls(): boolean;
 }
 
 export interface SoftwareItem extends ClassHandle {
@@ -1537,7 +1536,7 @@ export interface Restraints extends ClassHandle {
   chirs: VectorGemmiRestraintsChirality;
   planes: VectorGemmiRestraintsPlane;
   empty(): boolean;
-  find_shortest_path(_0: AtomId, _1: AtomId, _2: VectorGemmiRestraintsAtomId): VectorGemmiRestraintsAtomId;
+  find_shortest_path(_0: AtomId, _1: AtomId, _2: VectorGemmiRestraintsAtomId, _3: number): VectorGemmiRestraintsAtomId;
   chiral_abs_volume(_0: Chirality): number;
   get_or_add_plane(_0: EmbindString): Plane;
   rename_atom(_0: AtomId, _1: EmbindString): void;
@@ -1950,7 +1949,6 @@ export interface CifToMtzEntry extends ClassHandle {
 }
 
 export interface CifToMtz extends ClassHandle {
-  verbose: boolean;
   force_unmerged: boolean;
   get title(): string;
   set title(value: EmbindString);
@@ -2006,7 +2004,7 @@ export interface MtzBatch extends ClassHandle {
   matrix_U(): Mat33;
 }
 
-export interface Mtz extends ClassHandle {
+export interface MtzMetadata extends ClassHandle {
   get source_path(): string;
   set source_path(value: EmbindString);
   same_byte_order: boolean;
@@ -2020,22 +2018,23 @@ export interface Mtz extends ClassHandle {
   min_1_d2: number;
   max_1_d2: number;
   valm: number;
-  get title(): string;
-  set title(value: EmbindString);
   nsymop: number;
   cell: UnitCell;
   spacegroup_number: number;
   get spacegroup_name(): string;
   set spacegroup_name(value: EmbindString);
   symops: VectorGemmiOp;
-  datasets: VectorGemmiMtzDataset;
-  columns: VectorGemmiMtzColumn;
-  batches: VectorGemmiMtzBatch;
   get appended_text(): string;
   set appended_text(value: EmbindString);
   sort_order: array_int_5;
-  data: VectorFloat;
   history: VectorString;
+}
+
+export interface Mtz extends MtzMetadata {
+  datasets: VectorGemmiMtzDataset;
+  columns: VectorGemmiMtzColumn;
+  batches: VectorGemmiMtzBatch;
+  data: VectorFloat;
   add_base(): void;
   resolution_high(): number;
   resolution_low(): number;
@@ -2306,6 +2305,24 @@ export interface VectorLigandInfo extends ClassHandle, Iterable<LigandInfo> {
   size(): number;
   get(_0: number): LigandInfo | undefined;
   set(_0: number, _1: LigandInfo): boolean;
+}
+
+export type LigandBonding = {
+  cid: string,
+  resName: string,
+  chainName: string,
+  resNum: string,
+  modelName: string,
+  covalent: boolean,
+  anchor: string
+};
+
+export interface VectorLigandBonding extends ClassHandle, Iterable<LigandBonding> {
+  push_back(_0: LigandBonding): void;
+  resize(_0: number, _1: LigandBonding): void;
+  size(): number;
+  get(_0: number): LigandBonding | undefined;
+  set(_0: number, _1: LigandBonding): boolean;
 }
 
 export type AtomInfo = {
@@ -2785,6 +2802,7 @@ interface EmbindModule {
   MtzDataset: {};
   MtzColumn: {};
   MtzBatch: {};
+  MtzMetadata: {};
   Mtz: {};
   MtzDataProxy: {};
   MtzExternalDataProxy: {};
@@ -2820,6 +2838,9 @@ interface EmbindModule {
   };
   VectorLigandInfo: {
     new(): VectorLigandInfo;
+  };
+  VectorLigandBonding: {
+    new(): VectorLigandBonding;
   };
   VectorAtomInfo: {
     new(): VectorAtomInfo;
@@ -2881,6 +2902,7 @@ interface EmbindModule {
   cif_parse_string(_0: cifDocument, _1: EmbindString): void;
   get_atom_info_for_selection(_0: Structure, _1: EmbindString, _2: EmbindString): VectorAtomInfo;
   get_ligand_info_for_structure(_0: Structure): VectorLigandInfo;
+  get_ligand_bonding_for_structure(_0: Structure): VectorLigandBonding;
   get_sequence_info(_0: Structure, _1: EmbindString): VectorSequenceEntry;
   get_structure_bfactors(_0: Structure): VectorResidueBFactorInfo;
   guess_coord_data_format(_0: EmbindString): number;

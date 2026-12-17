@@ -1,6 +1,10 @@
 /**
- * Bundles the ribbon worker (src/utils/ribbons/ribbonWorker.ts and the ribbon code it imports) into
- * MoorhenAssets/wasm/RibbonWorker.js, where ribbonWorkerClient.ts loads it from at runtime.
+ * Bundles Moorhen's own workers into MoorhenAssets/wasm, where their clients load them from at runtime:
+ *
+ *  - the ribbon worker (src/utils/ribbons/ribbonWorker.ts and the ribbon code it imports) into RibbonWorker.js,
+ *    for ribbonWorkerClient.ts;
+ *  - the surface worker (src/utils/analyticSurface/analyticSurfaceWorker.ts: the analytic molecular surface) into
+ *    SurfaceWorker.js, for analyticSurfaceClient.ts.
  *
  * Built and served like Draco's decoder (copy-draco.mjs) rather than through the bundlers: one
  * plain classic-worker file beside CootWorker.js works the same for the Vite app, the webpack
@@ -10,10 +14,10 @@
  *
  *   node scripts/build-ribbon-worker.mjs          build once (prestart, prebuild)
  *
- * The Vite dev server rebuilds it when any of its source files changes (ribbonWorkerVitePlugin, below,
- * in vite.config.mts), so the worker never runs older ribbon code than the page.
+ * The Vite dev server rebuilds them when any of their source files changes (ribbonWorkerVitePlugin, below,
+ * in vite.config.mts), so a worker never runs older code than the page.
  *
- * Without the file, Moorhen still works: the client warns once and draws on the main thread.
+ * Without a file, Moorhen still works: its client warns once and does the work on the main thread.
  */
 import { build } from "esbuild";
 import { access, copyFile, mkdir } from "node:fs/promises";
@@ -22,10 +26,12 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
-const entry = join(root, "src", "utils", "ribbons", "ribbonWorker.ts");
+const WORKERS = [
+    { file: "RibbonWorker.js", entry: join(root, "src", "utils", "ribbons", "ribbonWorker.ts"), name: "ribbon worker" },
+    { file: "SurfaceWorker.js", entry: join(root, "src", "utils", "analyticSurface", "analyticSurfaceWorker.ts"), name: "surface worker" },
+];
 // The source files the last build was made from (esbuild's metafile), absolute: what the dev plugin watches.
 let inputs = new Set();
-const FILE = "RibbonWorker.js";
 
 const exists = async path => {
     try {
@@ -37,35 +43,39 @@ const exists = async path => {
 };
 
 export const buildRibbonWorker = async ({ quiet = false, dev = false } = {}) => {
-    const out = join(root, "public", "MoorhenAssets", "wasm", FILE);
-    await mkdir(dirname(out), { recursive: true });
-    const result = await build({
-        entryPoints: [entry],
-        bundle: true,
-        format: "iife",
-        platform: "browser",
-        target: "es2020",
-        minify: true,
-        sourcemap: dev ? "inline" : false,
-        legalComments: "none",
-        outfile: out,
-        metafile: true,
-        // The metafile's input paths are relative to this
-        absWorkingDir: root,
-        logLevel: quiet ? "error" : "warning",
-    });
-    inputs = new Set(Object.keys(result.metafile.inputs).map(file => resolve(root, file)));
-    const mirror = join(root, "dist", "public", "MoorhenAssets", "wasm");
-    if (await exists(join(root, "dist", "public"))) {
-        await mkdir(mirror, { recursive: true });
-        await copyFile(out, join(mirror, FILE));
+    const built = new Set();
+    for (const { file, entry, name } of WORKERS) {
+        const out = join(root, "public", "MoorhenAssets", "wasm", file);
+        await mkdir(dirname(out), { recursive: true });
+        const result = await build({
+            entryPoints: [entry],
+            bundle: true,
+            format: "iife",
+            platform: "browser",
+            target: "es2020",
+            minify: true,
+            sourcemap: dev ? "inline" : false,
+            legalComments: "none",
+            outfile: out,
+            metafile: true,
+            // The metafile's input paths are relative to this
+            absWorkingDir: root,
+            logLevel: quiet ? "error" : "warning",
+        });
+        for (const input of Object.keys(result.metafile.inputs)) built.add(resolve(root, input));
+        const mirror = join(root, "dist", "public", "MoorhenAssets", "wasm");
+        if (await exists(join(root, "dist", "public"))) {
+            await mkdir(mirror, { recursive: true });
+            await copyFile(out, join(mirror, file));
+        }
+        if (!quiet) console.log(`${name} -> ${out}`);
     }
-    if (!quiet) console.log(`ribbon worker -> ${out}`);
+    inputs = built;
 };
 
 /**
- * Vite plugin: build the worker when the dev server starts, and again whenever a file it is built from changes (the
- * ribbon code, and the pick information code in WebGLgComponents it uses).
+ * Vite plugin: build the workers when the dev server starts, and again whenever a file one is built from changes (the
+ * ribbon code and the pick information code in WebGLgComponents it uses; the analytic surface code).
  */
 export const ribbonWorkerVitePlugin = () => {
     let running = null;
@@ -79,7 +89,7 @@ export const ribbonWorkerVitePlugin = () => {
         running = (async () => {
             do {
                 again = false;
-                await buildRibbonWorker({ quiet: true, dev: true }).catch(err => console.error("ribbon worker build failed:", err.message));
+                await buildRibbonWorker({ quiet: true, dev: true }).catch(err => console.error("worker build failed:", err.message));
             } while (again);
         })().finally(() => (running = null));
         return running;
