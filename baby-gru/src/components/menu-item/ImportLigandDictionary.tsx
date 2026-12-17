@@ -103,7 +103,7 @@ const ImportLigandDictionary = (props: {
                     newMolecule.setBackgroundColour(backgroundColor);
                     newMolecule.defaultBondOptions.smoothness = defaultBondSmoothness;
                     newMolecule.coordsFormat = "mmcif";
-                    await Promise.all([newMolecule.fetchDefaultColourRules(), newMolecule.addDict(fileContent)]);
+                    await newMolecule.addDict(fileContent);
                     await drawLigandBonds(newMolecule);
                     dispatch(addMolecule(newMolecule));
                     if (addToMoleculeValueRef.current !== -1) {

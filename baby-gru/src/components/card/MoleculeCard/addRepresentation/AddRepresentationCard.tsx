@@ -27,7 +27,9 @@ import {
     AtomProperty,
     extractRepresentationParams,
     getNonCustomAlpha,
+    secondaryStructureColoursOfRules,
 } from "../../../../utils/Representation/RepresentationBuilder";
+import type { SecondaryStructureColours } from "../../../../utils/secondaryStructure/secondaryStructureColours";
 
 export const AddCustomRepresentationCard = memo(
     function AddCustomRepresentationCard(props: {
@@ -75,6 +77,10 @@ export const AddCustomRepresentationCard = memo(
         });
 
         const [colourMode, setColourMode] = useState<string>(existingParams?.colourMode ?? "custom");
+        // Colour by secondary structure: the colours the representation's rule has, null for the default ones
+        const [secondaryStructureColours, setSecondaryStructureColours] = useState<SecondaryStructureColours | null>(() =>
+            secondaryStructureColoursOfRules(existingParams?.colourRules)
+        );
         const [nonCustomOpacity, setNonCustomOpacity] = useState<number>(existingParams?.nonCustomOpacity ?? 1.0);
         const [surfaceChainsSeparate, setSurfaceChainsSeparate] = useState<boolean>(existingParams?.surfaceChainsSeparate ?? false);
         const [surfaceBondedLigands, setSurfaceBondedLigands] = useState<boolean>(!(existingParams?.surfaceExcludeBondedLigands ?? false));
@@ -261,6 +267,7 @@ export const AddCustomRepresentationCard = memo(
                         colour,
                         applyColourToNonCarbonAtoms,
                         ncsColourRule: ncsColourRuleRef.current,
+                        secondaryStructureColours,
                         isCustom: true,
                         bondOptions: representationRef.current.useDefaultBondOptions
                             ? null
@@ -318,6 +325,7 @@ export const AddCustomRepresentationCard = memo(
                         colour,
                         applyColourToNonCarbonAtoms,
                         ncsColourRule: ncsColourRuleRef.current,
+                        secondaryStructureColours,
                         bondOptions: representationRef.current.useDefaultBondOptions
                             ? null
                             : { ...representationRef.current.bondOptions },
@@ -528,6 +536,8 @@ export const AddCustomRepresentationCard = memo(
                     urlPrefix={props.urlPrefix}
                     representation={props.representation}
                     ncsColourRuleRef={ncsColourRuleRef}
+                    secondaryStructureColours={secondaryStructureColours}
+                    setSecondaryStructureColours={setSecondaryStructureColours}
                 />
                 <MoorhenButton
                     onClick={handleCreateRepresentation}

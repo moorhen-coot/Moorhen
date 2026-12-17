@@ -1,13 +1,34 @@
 import { HexAlphaColorPicker, HexColorInput } from "react-colorful";
-import { useEffect, useRef, useState } from "react";
 import { useDispatch } from "react-redux";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { MoorhenIcon } from "@/components/icons";
 import type { RGBAColour } from "@/components/inputs/MoorhenColourPicker/MoorhenColourPicker";
 import { hexToRGBA, rgbaToHex } from "@/utils/utils";
 import { setShortCutsBlocked } from "../../../store/globalUISlice";
 import { moorhen } from "../../../types/moorhen";
 import type { ColourRule } from "../../../utils/MoorhenColourRule";
-import { MoorhenButton, MoorhenColourPicker, MoorhenPopoverButton, MoorhenSelect } from "../../inputs";
+import {
+    type ChainColour,
+    chainColourData,
+    chainColourLabel,
+    chainColourPresets,
+    chainColoursOfData,
+    hasChainsTogether,
+    regroupedChainColours,
+} from "../../../utils/chainColours";
+import {
+    type SecondaryStructureColours,
+    defaultSecondaryStructureColours,
+} from "../../../utils/secondaryStructure/secondaryStructureColours";
+import {
+    MoorhenButton,
+    MoorhenColourPicker,
+    MoorhenMultiColourPickerButton,
+    MoorhenPopoverButton,
+    MoorhenSelect,
+    MoorhenToggle,
+} from "../../inputs";
+import { SecondaryStructureColourButton } from "./SecondaryStructureColourButton";
 
 export const NcsColourSwatch = (props: { rule: ColourRule; applyColourChange: () => void; style?: { [key: string]: string } }) => {
     const newNcsHexValueRef = useRef<string>("");
@@ -154,6 +175,56 @@ export const MoorhenColourRuleCard = (props: {
         }
     };
 
+    // A rule that colours by secondary structure: its colours (the default ones until it is given its own). The rule
+    // works its colouring out again at the start of the draw (ColourRule.update).
+    const [secondaryStructureColours, setSecondaryStructureColours] = useState<SecondaryStructureColours>(
+        () => rule.secondaryStructureColours ?? defaultSecondaryStructureColours()
+    );
+    const handleSecondaryStructureColoursChange = (colours: SecondaryStructureColours) => {
+        rule.setSecondaryStructureColours(colours);
+        setSecondaryStructureColours(colours);
+        isDirty.current = true;
+        if (!busyRedrawing.current) {
+            redrawIfDirty();
+        }
+    };
+
+    // A rule that colours every chain: the chains and their colours - a colour a chain, or one for the chains of a
+    // sequence - which are the rule's data (utils/chainColours.ts)
+    // Read from the rule each time: it is given the chains the molecule gets later (a merge, a chain renamed)
+    const chainColourRuleData = rule.propertyType === "chains" ? rule.multiColourData : null;
+    const chainColours = useMemo<ChainColour[]>(
+        () => (chainColourRuleData === null ? [] : chainColoursOfData(chainColourRuleData)),
+        [chainColourRuleData]
+    );
+    // The palettes for this molecule's chains: Coot's are the colours Coot gives this molecule
+    const chainColourPresetList = useMemo(
+        () => chainColourPresets(chainColours.length, molecule?.molNo ?? 0),
+        [chainColours.length, molecule?.molNo]
+    );
+    const [, setChainColoursChanged] = useState(0);
+    const setChainColours = (next: ChainColour[]) => {
+        rule.setMultiColourData(chainColourData(next));
+        setChainColoursChanged(count => count + 1);
+        isDirty.current = true;
+        if (!busyRedrawing.current) {
+            redrawIfDirty();
+        }
+    };
+    const handleChainColoursChange = (colours: string[]) =>
+        setChainColours(chainColours.map(({ chains }, index) => ({ chains, colour: colours[index] })));
+    // The chains of one sequence one colour between them, or every chain its own: the rule's chains put together
+    // the other way (regroupedChainColours). Which way they are is read from the rule.
+    const chainsTogether = hasChainsTogether(chainColours);
+    // Whether any of the rule's chains are of one sequence. From the chains, not their colours: a colour dragged
+    // in the picker changes the rule's data many times a second.
+    const chainNamesKey = chainColours.map(({ chains }) => chains.join(",")).join("|");
+    const chainsCanGoTogether = useMemo(
+        () => chainNamesKey !== "" && hasChainsTogether(regroupedChainColours(chainColoursOfData(chainColourRuleData), molecule, true)),
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- chainNamesKey stands for the rule's data without its colours
+        [chainNamesKey, molecule, molecule?.sequences, molecule?.ligands]
+    );
+
     const handleColourChangeDefault = (color: RGBAColour) => {
         rule.setColor(rgbaToHex(color[0], color[1], color[2], color.length === 4 ? color[3] : 1));
         isDirty.current = true;
@@ -218,8 +289,32 @@ export const MoorhenColourRuleCard = (props: {
                             setColour={handleColourChangeDefault}
                             style={{ marginRight: "0.2rem" }}
                         />
-                    ) : rule.propertyType === "secondary-structure" ? (
-                        <MoorhenIcon moorhenSVG="SecondaryStructure" size="medium" />
+                    ) : rule.isSecondaryStructureRule ? (
+                        <SecondaryStructureColourButton
+                            colours={secondaryStructureColours}
+                            onChange={handleSecondaryStructureColoursChange}
+                            style={{ marginRight: "0.2rem" }}
+                        />
+                    ) : rule.propertyType === "chains" ? (
+                        <MoorhenMultiColourPickerButton
+                            tooltip="Chain colours"
+                            colours={chainColours.map(({ colour }) => colour)}
+                            labels={chainColours.map(({ chains }) => chainColourLabel(chains))}
+                            names={chainColours.map(({ chains }) => (chains.length === 1 ? chains[0] : `Chains ${chains.join(", ")}`))}
+                            presets={chainColourPresetList}
+                            onChange={handleChainColoursChange}
+                            controls={
+                                <MoorhenToggle
+                                    label="Same sequence, same colour"
+                                    checked={chainsTogether}
+                                    disabled={!chainsTogether && !chainsCanGoTogether}
+                                    onChange={() => setChainColours(regroupedChainColours(chainColours, molecule, !chainsTogether))}
+                                    tooltip="Give the chains that have the same sequence one colour between them, rather than every chain its own."
+                                    disabledTooltip="No two of these chains have the same sequence."
+                                />
+                            }
+                            style={{ marginRight: "0.2rem" }}
+                        />
                     ) : rule.propertyType === "jones-rainbow" ? (
                         <>
                             <div

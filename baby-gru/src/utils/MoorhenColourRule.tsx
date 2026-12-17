@@ -2,12 +2,21 @@ import { hexToRgb } from "@/utils/utils";
 import { moorhen } from "../types/moorhen";
 import { guid } from "./utils";
 import { CommandCentre } from "@/InstanceManager/CommandCentre/MoorhenCommandCentre";
+import {
+    SecondaryStructureColours,
+    defaultSecondaryStructureColours,
+    secondaryStructureColourRules,
+    secondaryStructureColoursFrom,
+    secondaryStructureColoursKey,
+} from "./secondaryStructure/secondaryStructureColours";
+import { secondaryStructureOfAtoms } from "./secondaryStructure/secondaryStructureOfAtoms";
 
 export type ColourRuleSelectionType = "chain" | "cid" | "ligands" | "molecule" | "neighbourhood" | "residue-range";
 const propertyTypes: ColourRulePropertyType[] = [
     "af2-plddt",
     "b-factor",
     "b-factor-norm",
+    "chains",
     "electrostatics",
     "jones-rainbow",
     "mol-symm",
@@ -20,6 +29,8 @@ export type ColourRulePropertyType =
     | "af2-plddt"
     | "b-factor"
     | "b-factor-norm"
+    /** Every chain in a colour of its own (utils/chainColours.ts) */
+    | "chains"
     | "electrostatics"
     | "jones-rainbow"
     | "mol-symm"
@@ -68,6 +79,7 @@ const isColourRulePropertyType = (ruleType: ColourRuleType): ruleType is ColourR
  * @property {moorhen.MoleculeRepresentation} parentRepresentation - The molecule representation assigned to this colour rule
  * @property {boolean} applyColourToNonCarbonAtoms - Indicates if the colour rule will also be applied to non carbon atoms
  * @property {string} uniqueId - A unique identifier for this colour rule
+ * @property {SecondaryStructureColours | null} secondaryStructureColours - For a "secondary-structure" rule: the colour of each class of residue; null for the default colours
  * @constructor
  * @param {string} ruleType - The type of this colour rule instance
  * @param {string} cid - The CID selection for this colour rule
@@ -102,6 +114,10 @@ export class ColourRule {
     parentRepresentation: moorhen.MoleculeRepresentation;
     applyColourToNonCarbonAtoms: boolean;
     uniqueId: string;
+    /** For a "secondary-structure" rule: the colour of each class of residue; null for the default colours. */
+    secondaryStructureColours: SecondaryStructureColours | null = null;
+    /** What multiColourData was last made from by update(): the molecule's atom list and the colours. */
+    private madeFrom: { atoms: object; colours: string } | null = null;
     initFromString: (
         stringifiedObject: string,
         commandCentre: CommandCentre | null,
@@ -174,6 +190,9 @@ export class ColourRule {
         );
         colourRule.setLabel(data.label);
         colourRule.setParentMolecule(molecule);
+        if (colourRule.isSecondaryStructureRule && data.secondaryStructureColours) {
+            colourRule.secondaryStructureColours = secondaryStructureColoursFrom(data.secondaryStructureColours);
+        }
         return colourRule;
     }
 
@@ -219,7 +238,48 @@ export class ColourRule {
             uniqueId: this.uniqueId,
             parentMoleculeMolNo: this.parentMolecule ? this.parentMolecule.molNo : null,
             parentRepresentationUniqueId: this.parentRepresentation ? this.parentRepresentation.uniqueId : null,
+            // Only where there are any: other rules, and a secondary structure rule in the default colours, are
+            // saved as they always were.
+            ...(this.isSecondaryStructureRule && this.secondaryStructureColours
+                ? { secondaryStructureColours: { ...this.secondaryStructureColours } }
+                : {}),
         };
+    }
+
+    /** Whether this rule colours by secondary structure (its colours are then worked out by update()). */
+    get isSecondaryStructureRule(): boolean {
+        return this.propertyType === "secondary-structure";
+    }
+
+    /**
+     * For a "secondary-structure" rule: set the colour of each class of residue (null for the default colours). The
+     * rule takes them at its next update(), which every draw of a representation starts with.
+     * @param {SecondaryStructureColours | null} colours - The colours, or null for the default ones
+     */
+    setSecondaryStructureColours(colours: SecondaryStructureColours | null) {
+        this.secondaryStructureColours = colours ? secondaryStructureColoursFrom(colours) : null;
+        this.parentMolecule?.colourRulesChanged?.();
+    }
+
+    /**
+     * Bring a rule whose colours are worked out from the molecule up to date with it: today a "secondary-structure"
+     * rule, from the secondary structure Moorhen calculates (src/utils/secondaryStructure) of the molecule's atoms as
+     * they are now, in this rule's colours. Every draw of a representation starts with it, so the colours follow
+     * the model as it is edited or refined. Nothing is worked out again while neither the atoms nor the colours
+     * have changed.
+     * @returns {boolean} Whether the rule's colours changed
+     */
+    async update(): Promise<boolean> {
+        if (!this.isSecondaryStructureRule || !this.parentMolecule) return false;
+        const atoms = await this.parentMolecule.gemmiAtomsForCid("/*/*/*/*");
+        const colours = this.secondaryStructureColours ?? defaultSecondaryStructureColours();
+        const key = secondaryStructureColoursKey(colours);
+        if (this.madeFrom?.atoms === atoms && this.madeFrom.colours === key) return false;
+        this.madeFrom = { atoms, colours: key };
+        const data = secondaryStructureColourRules(secondaryStructureOfAtoms(atoms), colours);
+        if (data === this.multiColourData) return false;
+        this.multiColourData = data;
+        return true;
     }
 
     /**
@@ -240,6 +300,7 @@ export class ColourRule {
 
     setColor(color: string) {
         this.color = color;
+        this.parentMolecule?.colourRulesChanged?.();
     }
 
     /**
@@ -252,10 +313,12 @@ export class ColourRule {
             this.label = cid;
         }
         this.cid = cid;
+        this.parentMolecule?.colourRulesChanged?.();
     }
 
     setMultiColourData(multiColourData: string) {
         this.multiColourData = multiColourData;
+        this.parentMolecule?.colourRulesChanged?.();
     }
 
     /**

@@ -1719,6 +1719,9 @@ export class MoorhenInstance extends StoreExtension {
              * (default true when no explicit `colour` is given).
              * @param params.colourMode - Colour mode: "custom" for a single colour, or a
              * multi-colour mode such as "b-factor", "secondary-structure" or "mol-symm".
+             * @param params.secondaryStructureColours - For the "secondary-structure" colour mode: the
+             * colour of each class of residue, `{ alphaHelix, strand, helix310, piHelix, other }` as hex
+             * colours (see `SECONDARY_STRUCTURE_COLOUR_PRESETS`). Moorhen's default colours when left out.
              * @param params.colour - Hex colour (e.g. "#FF8800") used when `colourMode` is
              * "custom". Providing a colour disables `useDefaultColours`.
              * @param params.applyColourToNonCarbonAtoms - Whether the colour also applies to
@@ -1845,6 +1848,10 @@ export class MoorhenInstance extends StoreExtension {
              * @param params.useDefaultColours - Use the molecule's default colour scheme.
              * @param params.colourMode - Colour mode: "custom" or a multi-colour mode
              * (e.g. "b-factor", "secondary-structure", "mol-symm").
+             * @param params.secondaryStructureColours - For the "secondary-structure" colour mode: the
+             * colour of each class of residue, `{ alphaHelix, strand, helix310, piHelix, other }` as hex
+             * colours (see `SECONDARY_STRUCTURE_COLOUR_PRESETS`). Left out, the representation keeps the
+             * colours it has; null gives Moorhen's default colours.
              * @param params.colour - Hex colour (e.g. "#FF8800") used when `colourMode` is "custom".
              * @param params.applyColourToNonCarbonAtoms - Whether the colour also applies to
              * non-carbon atoms.

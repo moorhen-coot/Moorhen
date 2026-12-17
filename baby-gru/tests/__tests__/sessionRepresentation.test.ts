@@ -146,6 +146,17 @@ describe("the ribbon parameters", () => {
         );
         expect(older.ribbonStyleHelixShape).toBeUndefined();
     });
+
+    it("carries 3-10 and pi helices as helix, on or off, and reads an older session as not saying", () => {
+        const roundTrip = (params: object) =>
+            M2tParameters.toObject(M2tParameters.decode(M2tParameters.encode(M2tParameters.create(params)).finish()));
+        expect(roundTrip({ ribbonStyle310AndPiAsHelix: true }).ribbonStyle310AndPiAsHelix).toBe(true);
+        // Off is said, not left out as a default would be: left out means on.
+        expect(roundTrip({ ribbonStyle310AndPiAsHelix: false }).ribbonStyle310AndPiAsHelix).toBe(false);
+        expect(roundTrip({ ribbonStyleHelixWidth: 1.2 }).ribbonStyle310AndPiAsHelix).toBeUndefined();
+        // Moorhen's own secondary structure (3) is a value as any other.
+        expect(roundTrip({ ssUsageScheme: 3 }).ssUsageScheme).toBe(3);
+    });
 });
 
 describe("the map message", () => {
