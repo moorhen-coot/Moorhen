@@ -1,20 +1,20 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
 import type { ShadowMapQuality } from "../WebGLgComponents/mgWebGLParts/framebuffers";
 import { type AnaglyphColours, DEFAULT_ANAGLYPH_COLOURS } from "../WebGLgComponents/anaglyph";
+import { slabForZoom } from "../WebGLgComponents/slab";
 
-/** Set the fog and / or clip planes from the zoom, as Auto fog and Auto clip do */
+/** Set the fog and / or clip planes from the zoom, as Auto fog and Auto clip do (slabForZoom) */
 const execAutoClipFogByZoom = (state: typeof initialState, fog: boolean = true, clip: boolean = true) => {
-    const fieldDepthFront: number = 8;
-    const fieldDepthBack: number = 21;
+    const slab = slabForZoom(state.zoom);
     if (fog) {
-        state.fogStart = state.fogClipOffset - (state.zoom * fieldDepthFront);
-        state.fogEnd = state.fogClipOffset + (state.zoom * fieldDepthBack);
+        state.fogStart = state.fogClipOffset - slab.fogFront;
+        state.fogEnd = state.fogClipOffset + slab.fogBack;
     }
     if (clip) {
-        state.clipStart = state.zoom * fieldDepthFront;
-        state.clipEnd = state.zoom * fieldDepthBack;
+        state.clipStart = slab.clipFront;
+        state.clipEnd = slab.clipBack;
     }
-}
+};
 
 /** How a scene draws a molecule it has not seen (loaded while it is shown, or since it was last shown) */
 export const DEFAULT_REPRESENTATION_STYLES = [

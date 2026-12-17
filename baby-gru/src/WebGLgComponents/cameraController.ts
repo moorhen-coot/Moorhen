@@ -28,6 +28,7 @@
 
 import * as quat4 from "gl-matrix/quat";
 import { Movie, sampleMovie } from "../utils/cameraPath";
+import { slabForZoom } from "./slab";
 
 export type Vec3 = [number, number, number];
 export type Quat = [number, number, number, number];
@@ -42,6 +43,8 @@ export type Quat = [number, number, number, number];
  *
  *     clipStart = zoom * 8                 fogStart = fogClipOffset - zoom * 8
  *     clipEnd   = zoom * 21                fogEnd   = fogClipOffset + zoom * 21
+ *
+ * (as Auto clip and Auto fog set them then; Auto fog now starts further back, see slabForZoom)
  *
  * Same two distances, two conventions. That is why both slider modals keep computing
  * `fogClipOffset - gl_fog_start` to show the user a number, and why set_clip_range has a negation
@@ -69,7 +72,7 @@ export interface CameraState {
     clipFront: number;
     /** How far behind it the back clip plane sits. */
     clipBack: number;
-    /** Where fog begins, in front of the centre. */
+    /** Where fog begins, in front of the centre. Negative: behind it. */
     fogFront: number;
     /** Where it reaches full density, behind the centre. */
     fogBack: number;
@@ -106,11 +109,10 @@ export type SlabPolicy =
 
 /** The slab fields an auto policy sets for a zoom: only the fog, only the clip planes, or both */
 const autoSlab = (policy: Extract<SlabPolicy, { kind: "auto" }>, zoom: number): Partial<CameraState> => {
-    const front = zoom * policy.fieldDepthFront;
-    const back = zoom * policy.fieldDepthBack;
+    const { clipFront, clipBack, fogFront, fogBack } = slabForZoom(zoom, policy.fieldDepthFront, policy.fieldDepthBack);
     return {
-        ...(policy.clip !== false && { clipFront: front, clipBack: back }),
-        ...(policy.fog !== false && { fogFront: front, fogBack: back }),
+        ...(policy.clip !== false && { clipFront, clipBack }),
+        ...(policy.fog !== false && { fogFront, fogBack }),
     };
 };
 
@@ -635,8 +637,8 @@ export class CameraController {
         if (wroteSlab) return state;
         // `this.current` is still the pre-write state here: every caller assigns the result.
         if (state.zoom === this.current.zoom) return state;
-        // Expressed as offsets from the centre, fog and clip are the same two distances. The old
-        // derivation looked like four numbers because two of them were measured from the eye.
+        // Expressed as offsets from the centre, fog and clip come from the same two depths. The old
+        // derivation looked like four unrelated numbers because two of them were measured from the eye.
         return { ...state, ...autoSlab(this.slabPolicy, state.zoom) };
     }
 

@@ -8,8 +8,16 @@
  * disagreement is a disagreement with what shipped rather than with my arithmetic.
  */
 import { describe, expect, it } from "@jest/globals";
-import { clipOffsets, fogOffsets, slabFromCamera, SlabSource } from "../../src/WebGLgComponents/slab";
+import {
+    clipOffsets,
+    fogOffsets,
+    slabForZoom,
+    slabFromCamera,
+    SlabSource,
+    storeSlabFromCamera,
+} from "../../src/WebGLgComponents/slab";
 import { CameraController } from "../../src/WebGLgComponents/cameraController";
+import sceneSettingsReducer, { autoClipFogByZoom, initialState, setZoom } from "../../src/store/sceneSettingsSlice";
 
 /** What set_clip_range and set_fog_range did, copied from mgWebGL before this change. */
 const asTheRendererDidIt = (eyeDistance: number, clipStart: number, clipEnd: number, fogStart: number, fogEnd: number) => ({
@@ -98,6 +106,67 @@ describe("moving the eye", () => {
         expect(far.fogStart - far.clipPlane1W).toBeCloseTo(near.fogStart - near.clipPlane1W, 10);
         expect(far.fogStart).toBe(392);   // still 8 in front of the centre
         expect(near.fogStart).toBe(242);  // likewise
+    });
+});
+
+/**
+ * Where Auto clip and Auto fog put the slab.
+ *
+ * The fog used to start at the front clip plane, which left the thing being looked at - a little
+ * over a quarter of the way into the slab - already faded, and everything in front of it too.
+ */
+describe("the slab that follows the zoom", () => {
+    /** How much fog there is at a depth, as the shaders work it out: none at fogStart, all at fogEnd. */
+    const fogAt = (slab: ReturnType<typeof slabForZoom>, behindCentre: number) =>
+        Math.min(Math.max((behindCentre + slab.fogFront) / (slab.fogFront + slab.fogBack), 0), 1);
+
+    it.each([0.2, 1, 7.5])("at zoom %p clips 8 zooms in front of the view centre and 21 behind", zoom => {
+        const slab = slabForZoom(zoom);
+        expect(slab.clipFront).toBeCloseTo(8 * zoom, 9);
+        expect(slab.clipBack).toBeCloseTo(21 * zoom, 9);
+    });
+
+    it.each([0.2, 1, 7.5])("at zoom %p starts the fog a third of the way from the front clip plane to the back one", zoom => {
+        const slab = slabForZoom(zoom);
+        const depth = slab.clipFront + slab.clipBack;
+        expect((slab.clipFront - slab.fogFront) / depth).toBeCloseTo(1 / 3, 9);
+        // and it is complete at the back clip plane, as before
+        expect(slab.fogBack).toBe(slab.clipBack);
+    });
+
+    it("leaves the front of the slab and the view centre clear of fog", () => {
+        const slab = slabForZoom(1);
+        expect(fogAt(slab, -slab.clipFront)).toBe(0);
+        expect(fogAt(slab, 0)).toBe(0);
+        // The fog is all behind the centre: half way to the back plane has some, the back plane all of it
+        expect(fogAt(slab, slab.clipBack / 2)).toBeGreaterThan(0.3);
+        expect(fogAt(slab, slab.clipBack)).toBe(1);
+    });
+
+    it("is the slab the camera's auto policy sets", () => {
+        const start = {
+            quat: [0, 0, 0, 1] as [number, number, number, number],
+            origin: [0, 0, 0] as [number, number, number],
+            zoom: 1, eyeDistance: 250,
+            clipFront: 1, clipBack: 2, fogFront: 3, fogBack: 4,
+        };
+        const controller = new CameraController(start, { kind: "auto", fieldDepthFront: 8, fieldDepthBack: 21 });
+        controller.writeLive({ zoom: 2.5 });
+        const { clipFront, clipBack, fogFront, fogBack } = controller.state;
+        expect({ clipFront, clipBack, fogFront, fogBack }).toEqual(slabForZoom(2.5));
+    });
+
+    it("is the slab the store works out for itself, so the camera's echo changes nothing there", () => {
+        // The store's reducer has its own way in (a scene applied, the settings reset). Had it kept
+        // the old fog, every one of those would have flashed the old fog until the next zoom.
+        let state = sceneSettingsReducer(initialState, setZoom(2.5));
+        state = sceneSettingsReducer(state, autoClipFogByZoom());
+        const fromCamera = storeSlabFromCamera({ eyeDistance: state.fogClipOffset, ...slabForZoom(2.5) });
+        for (const key of ["clipStart", "clipEnd", "fogStart", "fogEnd"] as const) {
+            expect(state[key]).toBeCloseTo(fromCamera[key], 9);
+        }
+        // Behind the view centre, which is fogClipOffset from the eye
+        expect(state.fogStart).toBeGreaterThan(state.fogClipOffset);
     });
 });
 
