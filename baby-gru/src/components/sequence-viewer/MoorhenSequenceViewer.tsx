@@ -16,7 +16,7 @@ import { SequenceRow } from "./SequenceRow";
 import { DEFAULT_COLLAPSE_GAPS_OVER, type LayoutCell, type LayoutRow, type SeqViewerLayout, buildLayout } from "./layout";
 import { SeqViewerPainter } from "./painter";
 import { compareResidueIds } from "./residues";
-import { compileSelection, rangeSelection } from "./selection";
+import { compileSelection, rangeSelection, withAddedRange } from "./selection";
 
 type MoorhenSequenceViewerPropsType = {
     sequences: SeqElement | SeqElement[];
@@ -28,8 +28,11 @@ type MoorhenSequenceViewerPropsType = {
      * of those. Without setSelectedResidues it is only the selection the viewer starts with.
      */
     selectedResidues?: SeqViewerSelection | null;
-    /** The range of residues the user selects in the viewer: its ends in order, in one chain */
-    setSelectedResidues?: (selection: ResiduesSelection) => void;
+    /**
+     * The range of residues the user selects in the viewer: its ends in order, in one chain. `add`: it was made
+     * with Control (or Command) held, to be added to the selection as a piece of its own, not to replace it.
+     */
+    setSelectedResidues?: (selection: ResiduesSelection, add?: boolean) => void;
     onHoverResidue?: (molName: string, chain: string, resNum: number, resCode: string, resCID: string) => void;
     /** The residue to highlight as hovered. Prefer subscribeToHoveredResidue: a change of this prop re-renders the viewer. */
     hoveredResidue?: HoveredResidue;
@@ -139,9 +142,9 @@ export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType
     const compiledSelection = useMemo(() => compileSelection(selection), [selection]);
 
     /** What the mouse handlers read: they are made once, and must see the layout, selection and callbacks of now */
-    const latestRef = useRef({ layout, compiledSelection, onHoverResidue, onResidueClick, setSelectedResidues, lastStart });
+    const latestRef = useRef({ layout, selection, compiledSelection, onHoverResidue, onResidueClick, setSelectedResidues, lastStart });
     useLayoutEffect(() => {
-        latestRef.current = { layout, compiledSelection, onHoverResidue, onResidueClick, setSelectedResidues, lastStart };
+        latestRef.current = { layout, selection, compiledSelection, onHoverResidue, onResidueClick, setSelectedResidues, lastStart };
     });
 
     const containerRef = useRef<HTMLDivElement>(null);
@@ -192,10 +195,16 @@ export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType
      * selects it; pressing on a residue and releasing on another of the same chain selects the range between
      * them, shown as it is dragged; a shift-click extends the selection to the residue, or starts one there.
      *
+     * With Control (or Command, a Control-click being a right click on a Mac) held when the button goes down,
+     * what is selected is added to the selection as a piece of its own, leaving out what is in between: a click,
+     * short or long, adds the residue, a drag the range. The selection there is stays shown as it is dragged.
+     *
      * One handler of each kind, on the container, for all the residue boxes: a box says which column it is
      * (data-col) and its row which row (data-msv-row), and the layout says what residue that is.
      */
     const glideStartRef = useRef<ResidueEnd | null>(null);
+    /** The selection being made is added to the one there is */
+    const glideAddsRef = useRef<boolean>(false);
     const isGlidingRef = useRef<boolean>(false);
     const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const lastOverRef = useRef<Element | null>(null);
@@ -214,7 +223,8 @@ export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType
             isGlidingRef.current = true;
             containerRef.current?.setAttribute("data-gliding", "");
             const sameChain = start.molNo === end.molNo && start.chain === end.chain;
-            painter.setPreview(compileSelection(rangeSelection(start.molNo, start.chain, start, sameChain ? end : start)));
+            const range = rangeSelection(start.molNo, start.chain, start, sameChain ? end : start);
+            painter.setPreview(compileSelection(glideAddsRef.current ? withAddedRange(latestRef.current.selection, range) : range));
         },
         [painter]
     );
@@ -222,6 +232,7 @@ export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType
     const endGlide = useCallback(() => {
         clearClickTimer();
         glideStartRef.current = null;
+        glideAddsRef.current = false;
         isGlidingRef.current = false;
         containerRef.current?.removeAttribute("data-gliding");
         painter.setPreview(null);
@@ -239,10 +250,10 @@ export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType
         };
     }, [endGlide, clearClickTimer]);
 
-    const select = useCallback((newSelection: ResiduesSelection) => {
+    const select = useCallback((newSelection: ResiduesSelection, add: boolean = false) => {
         const { setSelectedResidues } = latestRef.current;
-        if (setSelectedResidues) setSelectedResidues(newSelection);
-        else setOwnSelection(newSelection);
+        if (setSelectedResidues) setSelectedResidues(newSelection, add);
+        else setOwnSelection(current => (add ? withAddedRange(current, newSelection) : newSelection));
     }, []);
 
     /** The residue under the mouse: of a residue box, or (`boxOnly` false) of anything that stands for a residue */
@@ -297,7 +308,13 @@ export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType
             if (!hit || evt.shiftKey || evt.button !== 0) return;
             const start = hit.end;
             glideStartRef.current = start;
+            glideAddsRef.current = evt.ctrlKey || evt.metaKey;
             clearClickTimer();
+            if (glideAddsRef.current) {
+                // Adding selects on any click, so the residue shows as selected at once
+                showGlide(start);
+                return;
+            }
             // Long press: once the timer fires, the mouse up will select (single residue or range)
             clickTimer.current = setTimeout(() => {
                 clickTimer.current = null;
@@ -313,6 +330,7 @@ export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType
             const hit = residueAt(evt, false);
             const start = glideStartRef.current;
             const isShortClick = clickTimer.current !== null;
+            const adds = glideAddsRef.current;
             endGlide();
             if (!hit) return;
             const { end } = hit;
@@ -338,10 +356,10 @@ export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType
             const isDrag =
                 start &&
                 (start.molNo !== end.molNo || start.chain !== end.chain || start.resNum !== end.resNum || start.insCode !== end.insCode);
-            if (start && (isDrag || !isShortClick)) {
-                // Long click (selects the residue) or click-and-drag (selects the range), within a chain
+            if (start && (isDrag || !isShortClick || adds)) {
+                // Long click (selects the residue), click-and-drag (selects the range) or any click that adds, within a chain
                 if (start.molNo === end.molNo && start.chain === end.chain) {
-                    select(rangeSelection(end.molNo, end.chain, start, end));
+                    select(rangeSelection(end.molNo, end.chain, start, end), adds);
                 }
             } else {
                 // Short click on a single residue: center on it only, no selection

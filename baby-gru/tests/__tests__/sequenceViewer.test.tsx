@@ -295,6 +295,90 @@ describe("the sequence viewer", () => {
         expect(selections).toEqual([{ molNo: 0, chain: "H", range: [101, 101] }]);
     });
 
+    it("adds what is selected with Control held as a piece of its own, the selection staying shown", () => {
+        const clicks: unknown[][] = [];
+        const { container } = renderWithinInstance(
+            <MoorhenSequenceViewer sequences={[heavy, light]} onResidueClick={(...args) => clicks.push(args)} />
+        );
+        const heavyBoxes = boxesOf(container, 0, heavy);
+        const lightBoxes = boxesOf(container, 1, light);
+        const rendered = mockRenders.boxes;
+
+        fireEvent.mouseDown(heavyBoxes.get("98"), { button: 0 });
+        fireEvent.mouseOver(heavyBoxes.get("99"), { buttons: 1 });
+        fireEvent.mouseUp(heavyBoxes.get("99"), { button: 0 });
+        expect(selectedOf(heavyBoxes)).toEqual(["98", "99"]);
+
+        // A range dragged with Control: shown with the selection as it is dragged, from the button going down
+        fireEvent.mouseDown(heavyBoxes.get("100B"), { button: 0, ctrlKey: true });
+        expect(selectedOf(heavyBoxes)).toEqual(["98", "99", "100B"]);
+        fireEvent.mouseOver(heavyBoxes.get("101"), { buttons: 1, ctrlKey: true });
+        expect(selectedOf(heavyBoxes)).toEqual(["98", "99", "100B", "101"]);
+        fireEvent.mouseUp(heavyBoxes.get("101"), { button: 0, ctrlKey: true });
+        // 100 and 100A, in between, are left out
+        expect(selectedOf(heavyBoxes)).toEqual(["98", "99", "100B", "101"]);
+
+        // A short click with Control adds the residue - in another chain, here - and does not centre on it
+        fireEvent.mouseDown(lightBoxes.get("100"), { button: 0, ctrlKey: true });
+        fireEvent.mouseUp(lightBoxes.get("100"), { button: 0, ctrlKey: true });
+        expect(selectedOf(lightBoxes)).toEqual(["100"]);
+        expect(selectedOf(heavyBoxes)).toEqual(["98", "99", "100B", "101"]);
+        expect(clicks).toEqual([]);
+
+        // Command, as Control
+        fireEvent.mouseDown(lightBoxes.get("102"), { button: 0, metaKey: true });
+        fireEvent.mouseUp(lightBoxes.get("102"), { button: 0, metaKey: true });
+        expect(selectedOf(lightBoxes)).toEqual(["100", "102"]);
+
+        // A Control-drag given up outside the viewer adds nothing, and the selection is shown again as it was
+        fireEvent.mouseDown(lightBoxes.get("98"), { button: 0, ctrlKey: true });
+        expect(selectedOf(lightBoxes)).toEqual(["98", "100", "102"]);
+        fireEvent.mouseUp(window);
+        expect(selectedOf(lightBoxes)).toEqual(["100", "102"]);
+
+        // Without Control, what is selected replaces all of it
+        fireEvent.mouseDown(heavyBoxes.get("101"), { button: 0 });
+        fireEvent.mouseOver(heavyBoxes.get("102"), { buttons: 1 });
+        fireEvent.mouseUp(heavyBoxes.get("102"), { button: 0 });
+        expect(selectedOf(heavyBoxes)).toEqual(["101", "102"]);
+        expect(selectedOf(lightBoxes)).toEqual([]);
+        expect(mockRenders.boxes).toBe(rendered);
+    });
+
+    it("tells its parent which selections were made to be added", () => {
+        const selections: [ResiduesSelection, boolean | undefined][] = [];
+        const clicks: unknown[][] = [];
+        const { container } = renderWithinInstance(
+            <MoorhenSequenceViewer
+                sequences={[heavy, light]}
+                selectedResidues={{ molNo: 0, cid: "//H/98-99" }}
+                setSelectedResidues={(selection, add) => selections.push([selection, add])}
+                onResidueClick={(...args) => clicks.push(args)}
+            />
+        );
+        const boxes = boxesOf(container, 0, heavy);
+
+        fireEvent.mouseDown(boxes.get("101"), { button: 0, ctrlKey: true });
+        // The parent's selection, a CID here, stays shown under what is being added
+        expect(selectedOf(boxes)).toEqual(["98", "99", "101"]);
+        fireEvent.mouseOver(boxes.get("102"), { buttons: 1, ctrlKey: true });
+        fireEvent.mouseUp(boxes.get("102"), { button: 0, ctrlKey: true });
+        fireEvent.mouseDown(boxes.get("100A"), { button: 0, ctrlKey: true });
+        fireEvent.mouseUp(boxes.get("100A"), { button: 0, ctrlKey: true });
+        fireEvent.mouseDown(boxes.get("100"), { button: 0 });
+        fireEvent.mouseOver(boxes.get("100A"), { buttons: 1 });
+        fireEvent.mouseUp(boxes.get("100A"), { button: 0 });
+
+        expect(selections).toEqual([
+            [{ molNo: 0, chain: "H", range: [101, 102] }, true],
+            [{ molNo: 0, chain: "H", range: [100, 100], insCodes: ["A", "A"] }, true],
+            [{ molNo: 0, chain: "H", range: [100, 100], insCodes: ["", "A"] }, false],
+        ]);
+        expect(clicks).toEqual([]);
+        // The selection is the parent's to change: it has not
+        expect(selectedOf(boxes)).toEqual(["98", "99"]);
+    });
+
     it("reports the residue hovered with the mouse", () => {
         const hovers: unknown[][] = [];
         const { container } = renderWithinInstance(

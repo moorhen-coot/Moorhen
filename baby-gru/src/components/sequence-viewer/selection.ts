@@ -22,6 +22,12 @@ export const rangeSelection = (molNo: number, chain: string, a: ResidueEnd, b: R
     return selection;
 };
 
+/** A selection with a range added to it as a piece of its own: the selection is kept, whatever it is made of. */
+export const withAddedRange = (selection: SeqViewerSelection | null | undefined, range: ResiduesSelection): SeqViewerSelection => [
+    ...(!selection ? [] : Array.isArray(selection) ? selection : [selection]),
+    range,
+];
+
 /** A range selection with its ends in order, and their insertion codes filled in. */
 const orderedRange = (selection: ResiduesSelection): Required<ResiduesSelection> => {
     const ordered = rangeSelection(
