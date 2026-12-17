@@ -201,8 +201,10 @@ export const initialState: {
     useOffScreenBuffers: false,
     doShadowDepthDebug: false,
     doShadow: false,
-    shadowMapQuality: "coarse",
-    shadowSoftness: 0,
+    // Shadows as they are switched on: "nice" costs little over "coarse" (SHADOW_MAP_TEXELS), and a
+    // slightly soft edge hides what is left of the map's steps
+    shadowMapQuality: "nice",
+    shadowSoftness: 0.2,
     doSpin: false,
     doThreeWayView: false,
     doSideBySideStereo: false,
