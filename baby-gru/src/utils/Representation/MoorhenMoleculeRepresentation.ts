@@ -25,7 +25,7 @@ import { type OwnedMeshPickInfo, type OwnerNumbering, newOwnerNumbering, ownedMe
 import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwners";
 import { RibbonBuildOptions, RibbonBuildResult, atomKey, buildRibbonMesh, recolourRibbonVertices, ribbonOwnerColours } from "../ribbons/ribbonBuilder";
 import { RibbonWorkerSuperseded, buildRibbonMeshInBackground } from "../ribbons/ribbonWorkerClient";
-import { AnalyticSurfaceSuperseded, buildAnalyticSurfaceInBackground } from "../analyticSurface/analyticSurfaceClient";
+import { AnalyticSurfaceSuperseded, buildAnalyticSurfaceInBackground, dropAnalyticSurfaceBuilds } from "../analyticSurface/analyticSurfaceClient";
 import { RibbonShape, RibbonStyle, defaultRibbonStyle } from "../ribbons/ribbonGeometry";
 import { exportRibbonMesh } from "../ribbons/ribbonExport";
 import { NUCLEOTIDE_BASE_STYLES, type NucleotideBaseStyle } from "../ribbons/ribbonBases";
@@ -406,6 +406,19 @@ export class MoleculeRepresentation {
     /** Counts the draws started (draw and redraw), so that a draw can tell whether a newer one has started since */
     private drawGeneration = 0;
 
+    /** Taken out of its molecule (discard) and not drawn again since: a draw that was running has nothing to report. */
+    private discarded = false;
+
+    /** Draws numbered below this were started before the representation was last discarded: they build nothing. */
+    private discardedBefore = 0;
+
+    /**
+     * Names this representation's draws to the surface worker. Its own, which uniqueId is not: a scene gives a
+     * representation it rebuilds the id of the one it replaces, and swaps ids between the ones it keeps, and the
+     * worker would then take the newcomer's first draw for an old one of the other's.
+     */
+    private readonly surfaceBuildKey = guid();
+
     /**
      * Stop a draw a newer draw of this representation has made pointless, before it asks the worker for anything
      * more: its LatestRun then settles it as the newer draw settles. Without this, a slider dragged across a big
@@ -419,8 +432,53 @@ export class MoleculeRepresentation {
         }
     }
 
+    /**
+     * A draw that stops because its representation was discarded meanwhile has drawn nothing, as asked: it settles
+     * quietly, rather than failing whoever asked for it.
+     */
+    private async unlessDiscarded(drawn: Promise<void>): Promise<void> {
+        try {
+            await drawn;
+        } catch (err) {
+            if (!this.discarded) throw err;
+        }
+    }
+
+    /**
+     * This representation is leaving its molecule: its buffers are deleted, and a draw still running builds none.
+     * deleteBuffers alone leaves such a draw to finish, and its mesh - a surface takes seconds - was then put on
+     * screen for a representation that was gone, where nothing could take it away again.
+     */
+    discard() {
+        this.discarded = true;
+        // A draw still running is now an old one: it stops at its next step (throwIfStale), or when its mesh
+        // arrives (dropMeshIfDiscarded)
+        this.discardedBefore = ++this.drawGeneration;
+        dropAnalyticSurfaceBuilds(this.surfaceBuildKey);
+        this.deleteBuffers();
+    }
+
+    /**
+     * Stop a draw whose representation was discarded while its mesh was being made, before it builds anything. The
+     * mesh is dropped, and what it holds on the GPU (a smooth surface's field) given back, as deleteBuffers does
+     * for one that was built.
+     *
+     * Only that: the mesh of a draw a newer draw has overtaken is still built, on purpose - a slider dragged over
+     * Moorhen's ribbons shows the meshes as they come (sliderDrag.test.js), and the newer draw replaces it.
+     */
+    private dropMeshIfDiscarded(objects: PickableMesh[], options: DrawOptions): void {
+        if (options.drawGeneration === undefined || options.drawGeneration >= this.discardedBefore) return;
+        for (const object of objects ?? []) {
+            const fields = (object as { field_shading?: Parameters<typeof releaseSurfaceField>[0][][] } | null)?.field_shading;
+            fields?.flat().forEach(field => releaseSurfaceField(field));
+        }
+        throw new CommandSquashedError("draw", options.squashKey);
+    }
+
     /** Begin a draw: wait for anything already waiting to run (a newer draw), and stop if it was one */
     private async startDraw(options: WorkerCommandOptions): Promise<DrawOptions> {
+        // Asked to draw: wanted (again)
+        this.discarded = false;
         const run: DrawOptions = { ...options, drawGeneration: ++this.drawGeneration };
         // Let the rest of what is waiting run first (e.g. a slider's next value, or the other draws of a burst, which
         // start newer draws). yieldToBrowser, not a timer: a hidden tab holds timers back to about one a second.
@@ -962,7 +1020,7 @@ export class MoleculeRepresentation {
      * Draw this molecule representation (typically for the first time)
      */
     draw(): Promise<void> {
-        return this.drawRun.run(options => this.drawOnce(options));
+        return this.unlessDiscarded(this.drawRun.run(options => this.drawOnce(options)));
     }
 
     private async drawOnce(drawOptions: WorkerCommandOptions) {
@@ -979,7 +1037,9 @@ export class MoleculeRepresentation {
                   this.throwIfStale(options);
                   return this.getBufferObjects(undefined, undefined, options);
               });
+        this.dropMeshIfDiscarded(objects, options);
         this.buildBuffers(objects);
+        this.hideIfHiddenMeanwhile();
         const atomBuffers = await this.parentMolecule.gemmiAtomsForCid(this.styleIsCombinedRepresentation ? "/*/*/*/*" : this.cid, true);
         if (this.styleHasAtomBuffers) {
             // Narrowed, not the raw selection: see atomsThisStyleDraws. The unnarrowed list is
@@ -1013,7 +1073,7 @@ export class MoleculeRepresentation {
      * Redraw this molecule representation (typically not the first time)
      */
     redraw(): Promise<void> {
-        return this.drawRun.run(options => this.redrawOnce(options));
+        return this.unlessDiscarded(this.drawRun.run(options => this.redrawOnce(options)));
     }
 
     private async redrawOnce(drawOptions: WorkerCommandOptions) {
@@ -1030,8 +1090,10 @@ export class MoleculeRepresentation {
                   this.throwIfStale(options);
                   return this.getBufferObjects(undefined, undefined, options);
               });
+        this.dropMeshIfDiscarded(objects, options);
         this.deleteBuffers();
         this.buildBuffers(objects);
+        this.hideIfHiddenMeanwhile();
         const atomBuffers = await this.parentMolecule.gemmiAtomsForCid(this.styleIsCombinedRepresentation ? "/*/*/*/*" : this.cid, true);
         if (this.styleHasAtomBuffers) {
             // Narrowed, not the raw selection: see atomsThisStyleDraws. The unnarrowed list is
@@ -1057,6 +1119,15 @@ export class MoleculeRepresentation {
             this.setBufferColour(rgb[0]/255,rgb[1]/255,rgb[2]/255)
         }
         notifyCrossRepresentationLinks(this);
+    }
+
+    /**
+     * A draw shows the representation (it sets `visible` as it starts), and builds its buffers shown. Hidden
+     * since - its own button, its molecule's eye, a scene - while the mesh was being made, the new buffers are
+     * hidden too: before, a surface hidden while it was rebuilt came back on screen with its button still off.
+     */
+    private hideIfHiddenMeanwhile() {
+        if (!this.visible) this.hide();
     }
 
     /**
@@ -2384,7 +2455,7 @@ export class MoleculeRepresentation {
                 const latestWins = draw?.squashKey && draw.drawGeneration !== undefined;
                 const surface = await buildAnalyticSurfaceInBackground(packed, residueOf, probe, { band: ownershipBand(probe) }, {
                     urlPrefix: this.parentMolecule.moorhenInstance?.paths?.urlPrefix,
-                    key: latestWins ? this.uniqueId : undefined,
+                    key: latestWins ? this.surfaceBuildKey : undefined,
                     generation: draw?.drawGeneration,
                 });
                 if (surface.indices.length > 0) {
