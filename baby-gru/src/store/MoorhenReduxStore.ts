@@ -10,6 +10,7 @@ import jsonValidationReducer from "./jsonValidation";
 import labelSettingsReducer from "./labelSettingsSlice";
 import lhasaReducer from "./lhasaSlice";
 import mapContourSettingsReducer from "./mapContourSettingsSlice";
+import mapLinksReducer from "./mapLinksSlice";
 import mapRepresentationsReducer from "./mapRepresentationsSlice";
 import mapsReducer from "./mapsSlice";
 import menusReducer from "./menusSlice";
@@ -46,6 +47,7 @@ export const reducers = {
     modals: modalsReducer,
     mapContourSettings: mapContourSettingsReducer,
     mapRepresentations: mapRepresentationsReducer,
+    mapLinks: mapLinksReducer,
     moleculeMapUpdate: moleculeMapUpdateReducer,
     sharedSession: sharedSessionReducer,
     refinementSettings: refinementSettingsReducer,

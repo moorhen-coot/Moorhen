@@ -19,7 +19,6 @@ import type { MoorhenMap } from "../../utils/MoorhenMap";
 import type { PreviewGpuDraw } from "../previewRenderer";
 import { formatCount } from "../rendererReport";
 import { GpuIsosurface, GpuMapGrid, MapContourKernels } from "./gpuMapContour";
-import { withEmRange } from "./mapContourBox";
 import type { MapUnitCellGrid } from "./mapContourBox";
 import { gpuMapContourSetting, onMapDataChanged } from "./setting";
 import { currentAlpha, currentRadius } from "../../utils/Representation/mapRepresentationData";
@@ -253,36 +252,29 @@ export class GpuMapLayer {
         entry.loading = true;
         entry.revision = map.dataRevision;
         const started = performance.now();
-        // A failed export throws (CootCommandError): the catch below
-        map.moorhenInstance.workerCommand.get_map_unit_cell_grid(map.molNo).then((grid: MapUnitCellGrid | undefined) => {
+        // The map's own copy of its unit cell, shared with everything else that reads the map
+        // outside Coot (MoorhenMap.getUnitCellGrid). A failed export rejects: the catch below
+        map.getUnitCellGrid().then((grid: MapUnitCellGrid) => {
             entry.loading = false;
             if (this.destroyed || this.maps.get(map) !== entry) return;
-            if (!grid) {
-                this.fetchFailed(map, entry, "the Coot worker could not export its grid (is the WASM rebuilt with get_map_unit_cell_grid?)");
-            } else {
-                // Where an EM map's data starts, which the grid (periodic) does not say: from the
-                // map file's header. Maps made in Coot have none, and get the whole cell.
-                withEmRange(grid, map.fileHeader);
-                // Too big for the GPU, or out of its memory: rejects, and Coot contours the maps.
-                return GpuMapGrid.create(this.kernels, grid).then(made => {
-                    if (this.destroyed || this.maps.get(map) !== entry) {
-                        made.destroy();
-                        return;
-                    }
-                    // The surfaces were made from the old grid (whose size may differ): start again.
-                    entry.surfaces.forEach(surface => surface.destroy());
-                    entry.surfaces.clear();
-                    entry.grid?.destroy();
-                    entry.grid = made;
-                    entry.fetches++;
-                    console.debug(`GPU map contours: map ${map.molNo} unit cell ${grid.nu}×${grid.nv}×${grid.nw} ` +
-                        (grid.emRange ? `(EM data from ${grid.emRange.min.join(",")} to ${grid.emRange.max.join(",")}) ` : "") +
-                        `(${(grid.data.byteLength / 1e6).toFixed(0)} MB) in ${(performance.now() - started).toFixed(0)} ms` +
-                        (entry.fetches > 1 ? ` (fetch ${entry.fetches}: the map changed)` : ""));
-                    this.requestDraw();
-                });
-            }
-            this.requestDraw();
+            // Too big for the GPU, or out of its memory: rejects, and Coot contours the maps.
+            return GpuMapGrid.create(this.kernels, grid).then(made => {
+                if (this.destroyed || this.maps.get(map) !== entry) {
+                    made.destroy();
+                    return;
+                }
+                // The surfaces were made from the old grid (whose size may differ): start again.
+                entry.surfaces.forEach(surface => surface.destroy());
+                entry.surfaces.clear();
+                entry.grid?.destroy();
+                entry.grid = made;
+                entry.fetches++;
+                console.debug(`GPU map contours: map ${map.molNo} unit cell ${grid.nu}×${grid.nv}×${grid.nw} ` +
+                    (grid.emRange ? `(EM data from ${grid.emRange.min.join(",")} to ${grid.emRange.max.join(",")}) ` : "") +
+                    `(${(grid.data.byteLength / 1e6).toFixed(0)} MB) in ${(performance.now() - started).toFixed(0)} ms` +
+                    (entry.fetches > 1 ? ` (fetch ${entry.fetches}: the map changed)` : ""));
+                this.requestDraw();
+            });
         }).catch(err => {
             entry.loading = false;
             if (this.destroyed || this.maps.get(map) !== entry) return;

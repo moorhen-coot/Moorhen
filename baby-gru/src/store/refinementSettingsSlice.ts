@@ -1,17 +1,15 @@
-import { createSlice, PayloadAction } from "@reduxjs/toolkit";
+import { PayloadAction, createSlice } from "@reduxjs/toolkit";
 
 const initialState: {
     useRamaRefinementRestraints: boolean;
     useTorsionRefinementRestraints: boolean;
     enableRefineAfterMod: boolean;
     animateRefine: boolean;
-    refinementSelection: "SINGLE" | "TRIPLE" | "SPHERE";
 } = {
     enableRefineAfterMod: null,
     animateRefine: null,
     useRamaRefinementRestraints: false,
     useTorsionRefinementRestraints: false,
-    refinementSelection: "TRIPLE",
 };
 
 const refinementSettings = createSlice({
@@ -21,10 +19,6 @@ const refinementSettings = createSlice({
         // API
         resetRefinementSettings: () => {
             return initialState;
-        },
-        // API
-        setRefinementSelection: (state, action: PayloadAction<"SINGLE" | "TRIPLE" | "SPHERE">) => {
-            state.refinementSelection = action.payload;
         },
         // API
         setAnimateRefine: (state, action: PayloadAction<boolean>) => {
@@ -50,7 +44,6 @@ export const {
     setEnableRefineAfterMod,
     setUseRamaRefinementRestraints,
     setuseTorsionRefinementRestraints,
-    setRefinementSelection,
     resetRefinementSettings,
 } = refinementSettings.actions;
 

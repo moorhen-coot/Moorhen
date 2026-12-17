@@ -36,6 +36,7 @@ import { CommandCentre } from "@/InstanceManager/CommandCentre";
 import { MoorhenInstance } from "@/InstanceManager";
 import { CootCommandError } from "@/InstanceManager/CommandCentre/CootCommandError";
 import type { WorkerCommandOptions } from "@/InstanceManager/CommandCentre/WorkerQueue";
+import { mapLevelRange } from "@/utils/mapLevelRange";
 
 /**
  * A successful WorkerResponse holding `fields`, for the public methods documented as returning one (getMap,
@@ -158,8 +159,10 @@ export class MoorhenMap {
      * that keeps its own copy of the map: the GPU contours fetch the unit cell again.
      */
     dataRevision: number;
-    /** The map sampled for its 2D slice (mapSlice.ts), and the dataRevision it was fetched at. */
-    private sliceSampler: { revision: number; sampler: Promise<MapGridSampler | null> } | null = null;
+    /** The map's whole unit cell (getUnitCellGrid), and the dataRevision it was fetched at. */
+    private unitCellGrid: { revision: number; grid: Promise<MapUnitCellGrid> } | null = null;
+    /** The map sampled anywhere (getGridSampler), and the dataRevision of the grid it samples. */
+    private gridSampler: { revision: number; sampler: Promise<MapGridSampler | null> } | null = null;
     /** What the slice was last contoured from, so that the same slice is not contoured twice. */
     private sliceDrawnKey: string | null = null;
     /** Counts drawMapSlice calls: one still waiting for the map's grid gives way to a later one. */
@@ -775,26 +778,48 @@ export class MoorhenMap {
         }
     }
 
-    /** The map sampled anywhere, for its 2D slice: from its whole unit cell, fetched once per dataRevision. */
-    private getSliceSampler(): Promise<MapGridSampler | null> {
-        if (!this.sliceSampler || this.sliceSampler.revision !== this.dataRevision) {
-            const sampler = this.moorhenInstance.workerCommand
-                .get_map_unit_cell_grid(this.molNo)
-                .then((grid: MapUnitCellGrid | undefined) => {
-                    if (!grid) {
-                        console.warn(`Map ${this.molNo}: the Coot worker could not export its grid for a 2D slice`);
-                        return null;
-                    }
-                    // An EM map's data from where its file starts it (as the GPU contours take it).
-                    return makeMapGridSampler(withEmRange(grid, this.fileHeader));
-                })
+    /**
+     * The map over its whole unit cell, as Coot exports it: fetched once per dataRevision, and the
+     * same copy for everything that reads the map outside Coot (the GPU contours, the 2D slice,
+     * finding the density under the pointer). A large map is hundreds of megabytes: one copy.
+     * Rejects if the Coot worker cannot export it; the next call then asks again.
+     */
+    getUnitCellGrid(): Promise<MapUnitCellGrid> {
+        if (!this.unitCellGrid || this.unitCellGrid.revision !== this.dataRevision) {
+            const revision = this.dataRevision;
+            const grid = this.moorhenInstance.workerCommand.get_map_unit_cell_grid(this.molNo).then((fetched: MapUnitCellGrid | undefined) => {
+                if (!fetched) {
+                    throw new Error("the Coot worker could not export its grid (is the WASM rebuilt with get_map_unit_cell_grid?)");
+                }
+                // Where an EM map's data starts, which the grid (periodic) does not say: from the
+                // map file's header. Maps made in Coot have none, and get the whole cell.
+                return withEmRange(fetched, this.fileHeader);
+            });
+            const entry = { revision, grid };
+            this.unitCellGrid = entry;
+            grid.catch(() => {
+                if (this.unitCellGrid === entry) this.unitCellGrid = null;
+            });
+        }
+        return this.unitCellGrid.grid;
+    }
+
+    /**
+     * The map's value anywhere (tricubic, mapGridSampler.ts), from its whole unit cell: for its 2D
+     * slice, and for following the pointer's line through the density. Null if the grid could not
+     * be fetched.
+     */
+    getGridSampler(): Promise<MapGridSampler | null> {
+        if (!this.gridSampler || this.gridSampler.revision !== this.dataRevision) {
+            const sampler = this.getUnitCellGrid()
+                .then(grid => makeMapGridSampler(grid))
                 .catch(err => {
-                    console.warn(err);
+                    console.warn(`Map ${this.molNo}: no grid to sample it from`, err);
                     return null;
                 });
-            this.sliceSampler = { revision: this.dataRevision, sampler };
+            this.gridSampler = { revision: this.dataRevision, sampler };
         }
-        return this.sliceSampler.sampler;
+        return this.gridSampler.sampler;
     }
 
     /**
@@ -831,7 +856,7 @@ export class MoorhenMap {
         const key = JSON.stringify([this.dataRevision, slice.origin, slice.orientation, halfSize, contourLevel, spacing, nodalLines, colours, mapAlpha]);
         if (key === this.sliceDrawnKey && this.displayObjects["Slice"].length > 0) return;
 
-        const sampler = await this.getSliceSampler();
+        const sampler = await this.getGridSampler();
         if (call !== this.sliceDrawCount || !sampler) return;
         // Asked to stop being a slice, or hidden, while the grid was on its way.
         const record = selectMapRepresentation(this.store.getState(), owner.id);
@@ -1040,8 +1065,9 @@ export class MoorhenMap {
     async guessMapRangeAndLevel(): Promise<[number, number, number]> {
         const n_bins = 400;
         const histogram = await this.getHistogram(n_bins, 1);
-        const maxRange = histogram.bin_width * n_bins - histogram.base;
-        const precison = Math.pow(10, -Math.abs(Math.floor(Math.log10(maxRange / 200))));
+        // Up to the map's highest value. (It was that plus twice the depth of its most negative one: the histogram's
+        // width less its base, which is negative - a slider running well past anything there is to contour.)
+        const [precison, maxRange] = mapLevelRange(histogram, this.isDifference);
         this.levelRange = [precison, maxRange];
 
         //** this is quite an empirical approach but it looks like it works reasonably well */

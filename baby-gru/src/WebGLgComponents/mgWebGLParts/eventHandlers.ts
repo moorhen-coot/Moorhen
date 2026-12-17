@@ -9,6 +9,8 @@ import { getDeviceScale } from '../webGLUtils';
 import { influenceOf } from '../glResources';
 import { centreOnMesh, coarseSectionPosition, meshCentringSetting, pickedMeshPosition } from '../meshCentre';
 import { getOffsetRect, MGWebGL } from '../mgWebGL';
+import { pickHalfExtents } from './projection';
+import type { PickedSection } from '../../utils/sectionResidue';
 import type { moorhen } from '../../types/moorhen';
 import { webGL } from '../../types/mgWebGL';
 
@@ -28,18 +30,90 @@ import { webGL } from '../../types/mgWebGL';
  * instance (type-only-ish import; getOffsetRect is a real runtime import).
  */
 
+/**
+ * What a right click reports: where it was and everything the renderer found there, uninterpreted.
+ *
+ * The atom and its buffer are what the event always carried. The rest is for a listener that
+ * wants to know what ELSE was under the pointer - the radial menu, which offers different things
+ * for an atom, a 3D object and a vector:
+ *
+ *  - `picked` is the label of the instance under the pointer, as a click reports it (meshClicked),
+ *    with `onMesh` saying the pointer is genuinely on that mesh rather than near one of its
+ *    pick points;
+ *  - `section` is the label of the piece under the pointer, as a hover reports it
+ *    (onSectionHovered): a ribbon or path section, a surface patch, which may name a residue that
+ *    the nearest atom (`atom`) is not in - utils/sectionResidue.ts says which of the two to believe,
+ *    for a listener that cannot go by the hover's own verdict (`hoverIsHere`);
+ *  - `ray` is the pointer as a line through the scene, front of the slab to back, for a listener
+ *    to test against things the renderer does not pick itself; `worldPerPixel` is how far apart
+ *    two rays a pixel apart are at the view centre, so a tolerance can be stated in pixels.
+ *
+ * `buttons` lets a listener tell a press that is still held - which can go on to become a drag -
+ * from one already over.
+ */
+export type RightClickDetail = moorhen.AtomRightClickEventInfo & {
+    clientX: number;
+    clientY: number;
+    /** The buttons held as the event was made: 2 while the right button is still down. */
+    buttons: number;
+    picked: { tag: string; kind: string; bufferId: string } | null;
+    section: PickedSection | null;
+    /**
+     * Whether the hover last reported at this very point, so that the store's hoveredAtom is its
+     * verdict on what is here. Not after a long press on a touch screen (no move before it), with
+     * hovering off, or a press quicker than the hover's debounce.
+     */
+    hoverIsHere: boolean;
+    onMesh: boolean;
+    ray: { front: [number, number, number]; back: [number, number, number]; worldPerPixel: number };
+    /**
+     * The fog, null when it is off: distances from the eye where it begins (`start`, clear) and
+     * where it is complete (`end`, only the fog colour drawn), and of the ray's two ends. The
+     * shaders fade linearly between start and end, and the distance from the eye of a point on
+     * the ray goes linearly from `frontEye` to `backEye`, so how hidden anything on it is follows.
+     */
+    fog: { start: number; end: number; frontEye: number; backEye: number } | null;
+};
+
+/** The distance from the eye of a world point, as the fog shaders measure it (|eye z|). */
+const eyeDistance = (self: MGWebGL, point: number[]): number => {
+    const eye = vec3.create();
+    vec3.transformMat4(eye, vec3.fromValues(point[0], point[1], point[2]), self.mvMatrix);
+    return Math.abs(eye[2]);
+};
+
 export function doRightClick(self: MGWebGL, event) {
     const displayBuffers = self.store.getState().glRef.displayBuffers
     if (self.activeMolecule === null) {
 
-        const [minidx, minj, mindist, minsym, minx, miny, minz, minidx_pi,minj_pi,mindist_pi,minsym_pi,minx_pi,miny_pi,minz_pi] = self.getAtomFomMouseXY(event, self);
-        const rightClick: moorhen.AtomRightClickEvent = new CustomEvent("rightClick", {
+        const [minidx, minj, mindist, minsym, minx, miny, minz, minidx_pi,minj_pi,mindist_pi,minsym_pi,minx_pi,miny_pi,minz_pi, onMesh] = self.getAtomFomMouseXY(event, self);
+        // The ray is built from the renderer's own record of where the pointer is, which a press
+        // that came without a move before it (a long press on a touch screen) has not updated.
+        updateCursorPosition(self, event)
+        const [front, back] = self.getFrontAndBackPos(event)
+        const { halfHeight } = pickHalfExtents(self.fogClipOffset, self.zoom, 1, self.doPerspectiveProjection, self.fogClipOffset)
+        const rightClick: CustomEvent<RightClickDetail> = new CustomEvent("rightClick", {
         "detail": {
             atom: minidx > -1 ? displayBuffers[minidx].atoms[minj] : null,
             buffer: minidx > -1 ? displayBuffers[minidx] : null,
             coords: "",
             pageX: event.pageX,
             pageY: event.pageY,
+            clientX: event.clientX,
+            clientY: event.clientY,
+            buttons: event.buttons ?? 0,
+            picked: pickedInstanceTag(displayBuffers, minidx_pi, minj_pi),
+            section: pickedSectionTag(displayBuffers, minidx_pi, minj_pi),
+            hoverIsHere: self.hoveredAt !== null && self.hoveredAt[0] === event.clientX && self.hoveredAt[1] === event.clientY,
+            onMesh: !!onMesh,
+            ray: {
+                front: [front[0], front[1], front[2]],
+                back: [back[0], back[1], back[2]],
+                worldPerPixel: 2 * halfHeight * getDeviceScale() / self.gl.viewportHeight,
+            },
+            fog: self.store.getState().sceneSettings?.doFog ?? true
+                ? { start: self.gl_fog_start, end: self.gl_fog_end, frontEye: eyeDistance(self, front), backEye: eyeDistance(self, back) }
+                : null,
         }
         });
         document.dispatchEvent(rightClick);
@@ -132,6 +206,18 @@ function pickedInstanceTag(
     const tag = pickInfo.instance_tags[instance]
     if (!tag) return null
     return { tag, kind: pickInfo.instance_tag_kind, bufferId: displayBuffers[bufferIndex].id }
+}
+
+/**
+ * The label a picked buffer gives to the piece under the cursor - a section of a ribbon or path, a
+ * patch of a surface - with its scheme and buffer, or null. Passed on unread, like the above.
+ */
+function pickedSectionTag(
+    displayBuffers, bufferIndex: number, pickIndex: number
+): PickedSection | null {
+    const pickInfo = bufferIndex > -1 ? displayBuffers[bufferIndex]?.pick_info : null
+    const tag = pickInfo?.pick_point_tags && pickIndex > -1 ? pickInfo.pick_point_tags[pickIndex] : null
+    return tag ? { kind: pickInfo.pick_tag_kind, tag, buffer: displayBuffers[bufferIndex] } : null
 }
 
 export function doHover(self: MGWebGL, event) {
@@ -236,14 +322,10 @@ export function doHover(self: MGWebGL, event) {
             if (self.props.onSectionHovered) {
                 // Silenced by an atom only for labels nothing downstream can arbitrate.
                 const atomHasIt = minidx > -1 && !sectionStandsForResidue
-                const pickInfo = (!atomHasIt && minidx_pi > -1) ? displayBuffers[minidx_pi].pick_info : null
-                const tag = (pickInfo?.pick_point_tags && minj_pi > -1)
-                    ? pickInfo.pick_point_tags[minj_pi]
-                    : null
-                self.props.onSectionHovered(
-                    tag ? { kind: pickInfo.pick_tag_kind, tag: tag, buffer: displayBuffers[minidx_pi] } : null
-                )
+                self.props.onSectionHovered(atomHasIt ? null : pickedSectionTag(displayBuffers, minidx_pi, minj_pi))
             }
+            // Both findings are reported: the store's hovered atom is now the verdict for here.
+            self.hoveredAt = [event.clientX, event.clientY]
 
             self.drawScene();
         }
@@ -472,10 +554,11 @@ export function doMiddleClick(self: MGWebGL, evt) {
 
 export function doDoubleClick(self: MGWebGL, event) {
     const frontAndBack = self.getFrontAndBackPos(event);
+    // The [0] end is the viewer's, on the front clip plane (see getFrontAndBackPos)
     const goToBlobEvent = new CustomEvent("goToBlobDoubleClick", {
         "detail": {
-            back: [frontAndBack[0][0], frontAndBack[0][1], frontAndBack[0][2]],
-            front: [frontAndBack[1][0], frontAndBack[1][1], frontAndBack[1][2]],
+            front: [frontAndBack[0][0], frontAndBack[0][1], frontAndBack[0][2]],
+            back: [frontAndBack[1][0], frontAndBack[1][1], frontAndBack[1][2]],
             windowX: frontAndBack[2],
             windowY: frontAndBack[3],
             key: 'G'
@@ -573,6 +656,14 @@ export function doMouseMove(self: MGWebGL, event) {
         requestAnimationFrame(self.mouseMoveAnimateTrack.bind(self, true, 20))
 
     updateCursorPosition(self, event)
+    // A press whose release went somewhere else left the canvas thinking a button is still held,
+    // and nothing is hovered while it thinks so - until the next click. The radial menu does this:
+    // it opens on the right press, and the release lands on it. A move with no button held says
+    // the press is over. (Not for a move that does not say, as the touch gestures' may not.)
+    if (self.mouseDown && event.buttons === 0) {
+        self.mouseDown = false
+        self.mouseDownButton = -1
+    }
     if (!self.mouseDown) {
         self.init_x = event.pageX;
         self.init_y = event.pageY;
@@ -792,9 +883,8 @@ function updateCursorPosition(self: MGWebGL, event) {
 /**
  * The pointer as a ray through the scene.
  *
- * Named for what getFrontAndBackPos actually returns - front first, then back. The blob-fitting
- * double click labels the same two the other way round, which does no harm there and would do
- * none here either, both ends describing one line, but the honest names are cheaper to read.
+ * Named for what getFrontAndBackPos returns - front first, the viewer's end, on the front clip
+ * plane; then back, on the back one.
  */
 function pointerRay(self: MGWebGL, event) {
     // The ray is built from the recorded cursor position, so that has to be current first.

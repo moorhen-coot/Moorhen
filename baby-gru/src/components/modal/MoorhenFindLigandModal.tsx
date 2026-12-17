@@ -1,6 +1,12 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useMoorhenInstance } from "@/InstanceManager";
+import { FIT_CLUSTER_VOLUME_KEY, FIT_CORRELATION_KEY, type MoorhenMolecule } from "@/utils/MoorhenMolecule";
+import { drawLigandBonds } from "@/utils/Representation/defaultRepresentation";
+import { giveDictionary } from "@/utils/dictionaries";
+import { getMonomerMolecule } from "@/utils/monomers";
 import { hideModal } from "../../store/modalsSlice";
+import { triggerUpdate } from "../../store/moleculeMapUpdateSlice";
 import { addMolecule } from "../../store/moleculesSlice";
 import { enqueueSnackbar } from "../../store/snackbarSlice";
 import { moorhen } from "../../types/moorhen";
@@ -13,46 +19,48 @@ import { MoorhenStack } from "../interface-base";
 import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/DraggableModalBase";
 import { ModalComponentProps } from "../interface-base/ModalBase/ModalsContainer";
 import { OverlayModal } from "../interface-base/ModalBase/OverlayModal";
-import { FIT_CLUSTER_VOLUME_KEY, FIT_CORRELATION_KEY, type MoorhenMolecule } from "@/utils/MoorhenMolecule";
-import { drawLigandBonds } from "@/utils/Representation/defaultRepresentation";
-import { giveDictionary } from "@/utils/dictionaries";
-import { getMonomerMolecule } from "@/utils/monomers";
-import { useMoorhenInstance } from "@/InstanceManager";
 import { type MonomerChoice, MonomerPicker } from "../menu-item/GetMonomer";
 
 /**
- * One fitted pose: view it, or save it as a new molecule (listed with the ligands). Saving instead of
- * merging into the model keeps the pose on its own, to compare, refine, merge or delete like any
- * ligand; the poses not saved are deleted when the search is run again or the modal closed.
+ * One fitted pose: show or hide it, go to it, merge it into the model it was fitted for, or save
+ * it as a new molecule (listed with the ligands, to compare, refine, merge or delete like any
+ * ligand). The poses neither merged nor saved are deleted when the search is run again or the
+ * modal closed.
+ *
+ * A pose that is drawn says so: its card is outlined and its eye is open.
  */
 const LigandHitCard = (props: {
     ligandMolecule: moorhen.Molecule;
-    ligandCardMolNoFocus: number;
-    setLigandCardMolNoFocus: React.Dispatch<React.SetStateAction<number>>;
+    shown: boolean;
+    /** Show or hide this pose, leaving the others as they are. */
+    toggleShown: () => void;
+    /** Show this pose alone and centre the view on it. */
+    focus: () => void;
+    /** The model the pose is merged into; null with none chosen. */
+    mergeTarget: moorhen.Molecule | null;
     setLigandResults: React.Dispatch<React.SetStateAction<moorhen.Molecule[]>>;
 }) => {
     const dispatch = useDispatch();
     const [busy, setBusy] = useState<boolean>(false);
+    const { ligandMolecule, shown, mergeTarget } = props;
 
-    const handleShow = useCallback(async () => {
-        if (props.ligandMolecule.representations.length > 0) {
-            await props.ligandMolecule.show("CBs");
-        } else {
-            await props.ligandMolecule.fetchIfDirtyAndDraw("CBs");
-        }
-        await props.ligandMolecule.centreOn("/*/*/*/*", true, true);
-    }, []);
-
+    // Drawn while it is shown. The view is not moved from here: showing a second pose to compare
+    // must not take the first out of sight (focus does the moving).
     useEffect(() => {
-        if (props.ligandCardMolNoFocus !== props.ligandMolecule.molNo) {
-            props.ligandMolecule.hide("CBs");
+        if (!shown) {
+            ligandMolecule.hide("CBs");
+        } else if (ligandMolecule.representations.length > 0) {
+            ligandMolecule.show("CBs");
         } else {
-            handleShow();
+            ligandMolecule.fetchIfDirtyAndDraw("CBs");
         }
-    }, [props.ligandCardMolNoFocus]);
+    }, [shown, ligandMolecule]);
 
-    const handleSave = useCallback(async () => {
-        const ligand = props.ligandMolecule as MoorhenMolecule;
+    /** Out of the results, so that it is not deleted with the poses left over */
+    const leaveResults = () => props.setLigandResults(previous => previous.filter(other => other.molNo !== ligandMolecule.molNo));
+
+    const handleSave = async () => {
+        const ligand = ligandMolecule as MoorhenMolecule;
         setBusy(true);
         try {
             // The preview's bonds are not a custom representation: drawn again as one, as any loaded
@@ -62,8 +70,7 @@ const LigandHitCard = (props: {
             }
             await drawLigandBonds(ligand);
             dispatch(addMolecule(ligand));
-            // Out of the results, so that it is not deleted with the poses not saved
-            props.setLigandResults(previous => previous.filter(other => other.molNo !== ligand.molNo));
+            leaveResults();
             dispatch(enqueueSnackbar({ message: `Saved ${ligand.name} as a new molecule`, variant: "success" }));
         } catch (err) {
             console.error(err);
@@ -71,28 +78,89 @@ const LigandHitCard = (props: {
         } finally {
             setBusy(false);
         }
-    }, []);
+    };
+
+    const handleMerge = async () => {
+        if (!mergeTarget) return;
+        setBusy(true);
+        try {
+            // mergeMolecules reports nothing (it logs what goes wrong): checked on the model itself,
+            // as the pose is deleted next and would be lost with a merge that did not happen
+            const atomsBefore = await mergeTarget.getNumberOfAtoms();
+            await mergeTarget.mergeMolecules([ligandMolecule]);
+            const atomsAfter = await mergeTarget.getNumberOfAtoms();
+            if (!(atomsAfter > atomsBefore)) throw new Error(`${ligandMolecule.name} was not merged into ${mergeTarget.name}`);
+            leaveResults();
+            await ligandMolecule.delete();
+            dispatch(triggerUpdate(mergeTarget.molNo));
+            dispatch(enqueueSnackbar({ message: `Merged ${ligandMolecule.name} into ${mergeTarget.name}`, variant: "success" }));
+        } catch (err) {
+            console.error(err);
+            dispatch(enqueueSnackbar({ message: `Failed to merge ${ligandMolecule.name}`, variant: "error" }));
+            setBusy(false);
+        }
+    };
 
     // Correlation with the map and the volume of the density blob, from fitLigand (none for "fit right here")
-    const correlation = props.ligandMolecule.metadata[FIT_CORRELATION_KEY];
-    const volume = props.ligandMolecule.metadata[FIT_CLUSTER_VOLUME_KEY];
+    const correlation = ligandMolecule.metadata[FIT_CORRELATION_KEY];
+    const volume = ligandMolecule.metadata[FIT_CLUSTER_VOLUME_KEY];
 
     return (
-        <MoorhenStack card direction="row" align="center" gap={"0.5rem"}>
-            <span>{props.ligandMolecule.name}</span>
-            {correlation !== undefined && (
-                <span style={{ opacity: 0.7 }}>
-                    cc {correlation}<br />
-                    {volume !== undefined && ` ${volume}`}
-                </span>
-            )}
+        <MoorhenStack
+            direction="row"
+            align="center"
+            gap={"0.5rem"}
+            style={{
+                flex: "none",
+                padding: "0.25rem 0.5rem",
+                borderRadius: "0.5rem",
+                border: `2px solid ${shown ? "var(--moorhen-button-background)" : "var(--moorhen-border)"}`,
+                background: shown ? "color-mix(in srgb, var(--moorhen-button-background) 12%, transparent)" : undefined,
+            }}
+        >
             <MoorhenButton
-                onClick={() => props.setLigandCardMolNoFocus(props.ligandMolecule.molNo)}
+                onClick={props.toggleShown}
                 type="icon-only"
-                tooltip="View"
+                tooltip={shown ? "Shown: hide it" : "Hidden: show it"}
+                ariaLabel={shown ? `Hide ${ligandMolecule.name}` : `Show ${ligandMolecule.name}`}
+                aria-pressed={shown}
+                icon={shown ? "MatSymVisibility" : "MatSymVisibilityOff"}
+            />
+            {/* The name on one line, its scores under it: the row stays one button high in a narrow modal */}
+            <MoorhenStack gap="0" style={{ flex: 1, minWidth: 0, opacity: shown ? 1 : 0.7 }}>
+                <span style={{ fontWeight: shown ? 600 : undefined, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {ligandMolecule.name}
+                </span>
+                {correlation !== undefined && (
+                    <span style={{ fontSize: "0.8rem", opacity: 0.75, whiteSpace: "nowrap" }}>
+                        cc {correlation}
+                        {volume !== undefined && ` · ${volume}`}
+                    </span>
+                )}
+            </MoorhenStack>
+            <MoorhenButton
+                onClick={props.focus}
+                type="icon-only"
+                tooltip="Go to it, and show it alone"
+                ariaLabel={`Go to ${ligandMolecule.name} and show it alone`}
                 icon="MatSymFilterFocus"
             />
-            <MoorhenButton onClick={handleSave} disabled={busy} tooltip="Save as a new molecule" type="icon-only" icon="MatSymSave" />
+            <MoorhenButton
+                onClick={handleMerge}
+                disabled={busy || !mergeTarget}
+                tooltip={mergeTarget ? `Merge into ${mergeTarget.name}` : "No model to merge into"}
+                ariaLabel={`Merge ${ligandMolecule.name} into ${mergeTarget?.name ?? "the model"}`}
+                type="icon-only"
+                icon="MatSymMerge"
+            />
+            <MoorhenButton
+                onClick={handleSave}
+                disabled={busy}
+                tooltip="Save as a new molecule"
+                ariaLabel={`Save ${ligandMolecule.name} as a new molecule`}
+                type="icon-only"
+                icon="MatSymSave"
+            />
         </MoorhenStack>
     );
 };
@@ -103,13 +171,24 @@ export const MoorhenFindLigandModal = (props: ModalComponentProps) => {
     const width = useSelector((state: moorhen.State) => state.sceneSettings.width);
     const height = useSelector((state: moorhen.State) => state.sceneSettings.height);
 
-    const intoMoleculeRef = useRef<HTMLSelectElement | null>(null);
-    const mapSelectRef = useRef<HTMLSelectElement | null>(null);
-    
-    const fitAnywhereRef = useRef<boolean>(false);
-    
+    // The map and the model the search is for. Opened from a blob of density (the right-click wheel:
+    // radial-menu/actions/blobActions.tsx), they are that blob's: `modalProps.mapMolNo`, `modalProps.moleculeMolNo`.
+    const askedMapMolNo = typeof props.modalProps?.mapMolNo === "number" ? props.modalProps.mapMolNo : null;
+    const askedMoleculeMolNo = typeof props.modalProps?.moleculeMolNo === "number" ? props.modalProps.moleculeMolNo : undefined;
+    const [mapMolNo, setMapMolNo] = useState<number | null>(askedMapMolNo);
+    const [intoMolNo, setIntoMolNo] = useState<number | undefined>(askedMoleculeMolNo);
+    // Asked again while open, for another blob: its map and model
+    const [asked, setAsked] = useState({ mapMolNo: askedMapMolNo, moleculeMolNo: askedMoleculeMolNo });
+    if (asked.mapMolNo !== askedMapMolNo || asked.moleculeMolNo !== askedMoleculeMolNo) {
+        setAsked({ mapMolNo: askedMapMolNo, moleculeMolNo: askedMoleculeMolNo });
+        if (askedMapMolNo !== null) setMapMolNo(askedMapMolNo);
+        if (askedMoleculeMolNo !== undefined) setIntoMolNo(askedMoleculeMolNo);
+    }
 
-    const [ligandCardMolNoFocus, setLigandCardMolNoFocus] = useState<number>(null);
+    const fitAnywhereRef = useRef<boolean>(false);
+
+    /** The poses drawn: the best one after a search, then whatever is asked for */
+    const [shownMolNos, setShownMolNos] = useState<number[]>([]);
     const [useConformers, setUseConformers] = useState<boolean>(false);
     const [conformerCount, setConformerCount] = useState<number>(10);
 
@@ -130,7 +209,7 @@ export const MoorhenFindLigandModal = (props: ModalComponentProps) => {
     };
 
     const findLigand = useCallback(async () => {
-        if (!mapSelectRef.current.value || !intoMoleculeRef.current.value || !libraryChoice.code) {
+        if (mapMolNo === null || intoMolNo === undefined || !libraryChoice.code) {
             console.warn("Missing input, cannot find ligand...");
             return;
         }
@@ -142,7 +221,7 @@ export const MoorhenFindLigandModal = (props: ModalComponentProps) => {
             ligandResults.forEach(ligandMolecule => ligandMolecule.delete());
         }
         setBusy(true);
-        const selectedMolecule = molecules.find(molecule => molecule.molNo === parseInt(intoMoleculeRef.current.value));
+        const selectedMolecule = molecules.find(molecule => molecule.molNo === intoMolNo);
         // The ligand made in Coot as Get Monomer does, used as the template, then deleted
         let templateMolNo: number | null = null;
         let templateDictionary: string | undefined;
@@ -160,7 +239,7 @@ export const MoorhenFindLigandModal = (props: ModalComponentProps) => {
         }
         if (selectedMolecule) {
             const newMolecules = await selectedMolecule.fitLigand(
-                parseInt(mapSelectRef.current.value),
+                mapMolNo,
                 templateMolNo,
                 !fitAnywhereRef.current,
                 false,
@@ -180,94 +259,132 @@ export const MoorhenFindLigandModal = (props: ModalComponentProps) => {
             await giveDictionary(moorhenInstance.store, newMolecules, templateDictionary);
             for (const newMolecule of newMolecules) {
                 if (newMolecule.gemmiStructure === null) {
-                    console.warn(`Failed to fit ligand ${newMolecule.name} into map ${mapSelectRef.current.value}`);
+                    console.warn(`Failed to fit ligand ${newMolecule.name} into map ${mapMolNo}`);
                     const atoms = await newMolecule.getNumberOfAtoms();
-                        if (atoms === 0) {
-                            console.warn(`Deleting empty ligand molecule ${newMolecule.name}`);
-                            newMolecules.splice(newMolecules.indexOf(newMolecule), 1);
-                            await newMolecule.delete();
-                        }
+                    if (atoms === 0) {
+                        console.warn(`Deleting empty ligand molecule ${newMolecule.name}`);
+                        newMolecules.splice(newMolecules.indexOf(newMolecule), 1);
+                        await newMolecule.delete();
+                    }
                 }
             }
             setLigandResults(newMolecules);
+            // The best pose (the first: fitLigand lists them best fit first) is shown and gone to at once
+            const best = newMolecules[0];
+            setShownMolNos(best ? [best.molNo] : []);
+            if (best) await best.centreOn("/*/*/*/*", true, true);
         }
         setBusy(false);
-    }, [molecules, ligandResults, libraryChoice, useConformers, conformerCount, moorhenInstance]);
+    }, [molecules, ligandResults, libraryChoice, useConformers, conformerCount, moorhenInstance, mapMolNo, intoMolNo]);
 
     const handleMoleculeSelectChange = useCallback(() => {
         if (ligandResults?.length > 0) {
             ligandResults.forEach(ligandMolecule => ligandMolecule.delete());
             setLigandResults([]);
+            setShownMolNos([]);
         }
     }, [ligandResults]);
 
-    const bodyContent = (
-                <OverlayModal isShown={busy} overlay={<span><MoorhenSpinner size={40} colour="white"/> Finding ligand...</span>} style={{ zIndex: 12000 }}>
-            
-        
-        <MoorhenStack>
-            <MoorhenStack inputGrid>
-                <MoorhenMapSelect maps={maps} label="Map" ref={mapSelectRef} />
-                <MoorhenMoleculeSelect
-                    label="Molecule"
-                    allowAny={false}
-                    ref={intoMoleculeRef}
-                    filterFunction={molecule => !molecule.isLigand}
-                    onChange={handleMoleculeSelectChange}
-                />
+    const mergeTarget = molecules.find(molecule => molecule.molNo === intoMolNo && !molecule.isLigand) ?? null;
+    const shownCount = ligandResults?.filter(ligandMolecule => shownMolNos.includes(ligandMolecule.molNo)).length ?? 0;
 
-                <MonomerPicker onChange={setLibraryChoice} />
+    const bodyContent = (
+        <OverlayModal
+            isShown={busy}
+            overlay={
+                <span>
+                    <MoorhenSpinner size={40} colour="white" /> Finding ligand...
+                </span>
+            }
+            style={{ zIndex: 12000 }}
+        >
+            <MoorhenStack>
+                <MoorhenStack inputGrid>
+                    <MoorhenMapSelect maps={maps} label="Map" selectedMap={mapMolNo} setSelectedMap={setMapMolNo} />
+                    <MoorhenMoleculeSelect
+                        label="Molecule"
+                        allowAny={false}
+                        selectedMolecule={intoMolNo}
+                        setSelectedMolecule={setIntoMolNo}
+                        filterFunction={molecule => !molecule.isLigand}
+                        onChange={handleMoleculeSelectChange}
+                    />
+
+                    <MonomerPicker onChange={setLibraryChoice} />
+                </MoorhenStack>
+                <MoorhenToggle
+                    style={{ margin: "0.5rem" }}
+                    type="radio"
+                    checked={!fitAnywhere}
+                    onChange={() => {
+                        fitAnywhereRef.current = !fitAnywhere;
+                        setFitAnywhere(!fitAnywhere);
+                    }}
+                    label="Search right here"
+                />
+                <MoorhenToggle
+                    style={{ margin: "0.5rem" }}
+                    type="radio"
+                    checked={fitAnywhere}
+                    onChange={() => {
+                        fitAnywhereRef.current = !fitAnywhere;
+                        setFitAnywhere(!fitAnywhere);
+                    }}
+                    label="Search everywhere"
+                />
+                <MoorhenToggle
+                    style={{ margin: "0.5rem" }}
+                    type="switch"
+                    checked={useConformers}
+                    toggle={setUseConformers}
+                    label="Flexible ligand"
+                />
+                <MoorhenNumberInput
+                    label="No. of conformers"
+                    value={conformerCount}
+                    setValue={setConformerCount}
+                    disabled={!useConformers}
+                    integer
+                    buttonSteps={10}
+                    showButtons
+                />
+                <hr></hr>
+                <MoorhenStack flex={1} gap="0.4rem" style={{ minHeight: 0 }}>
+                    {ligandResults?.length > 0 ? (
+                        <>
+                            <span>
+                                Found {ligandResults.length} possible ligand location{ligandResults.length === 1 ? "" : "s"}, best fit first
+                                {" · "}
+                                {shownCount === 0 ? "none shown" : `${shownCount} shown`}
+                            </span>
+                            <MoorhenStack gap="0.4rem" style={{ overflowY: "auto", minHeight: 0 }}>
+                                {ligandResults.map(ligandMolecule => (
+                                    <LigandHitCard
+                                        key={ligandMolecule.molNo}
+                                        ligandMolecule={ligandMolecule}
+                                        shown={shownMolNos.includes(ligandMolecule.molNo)}
+                                        toggleShown={() =>
+                                            setShownMolNos(previous =>
+                                                previous.includes(ligandMolecule.molNo)
+                                                    ? previous.filter(molNo => molNo !== ligandMolecule.molNo)
+                                                    : [...previous, ligandMolecule.molNo]
+                                            )
+                                        }
+                                        focus={() => {
+                                            setShownMolNos([ligandMolecule.molNo]);
+                                            ligandMolecule.centreOn("/*/*/*/*", true, true);
+                                        }}
+                                        mergeTarget={mergeTarget}
+                                        setLigandResults={setLigandResults}
+                                    />
+                                ))}
+                            </MoorhenStack>
+                        </>
+                    ) : (
+                        <span>No results...</span>
+                    )}
+                </MoorhenStack>
             </MoorhenStack>
-            <MoorhenToggle
-                style={{ margin: "0.5rem" }}
-                type="radio"
-                checked={!fitAnywhere}
-                onChange={() => {
-                    fitAnywhereRef.current = !fitAnywhere;
-                    setFitAnywhere(!fitAnywhere);
-                }}
-                label="Search right here"
-            />
-            <MoorhenToggle
-                style={{ margin: "0.5rem" }}
-                type="radio"
-                checked={fitAnywhere}
-                onChange={() => {
-                    fitAnywhereRef.current = !fitAnywhere;
-                    setFitAnywhere(!fitAnywhere);
-                }}
-                label="Search everywhere"
-            />
-            <MoorhenToggle
-                style={{ margin: "0.5rem" }}
-                type="switch"
-                checked={useConformers}
-                toggle={setUseConformers}
-                label="Flexible ligand"
-            />
-            <MoorhenNumberInput label="No. of conformers" value={conformerCount} setValue={setConformerCount} disabled={!useConformers} integer buttonSteps={10} showButtons/>
-            <hr></hr>
-            <MoorhenStack flex={1}>
-                {ligandResults?.length > 0 ? <span>Found {ligandResults.length} possible ligand location(s)</span> : null}
-                {ligandResults?.length > 0 ? (
-                    <div style={{ height: "100px", width: "100%" }}>
-                        {ligandResults.map(ligandMolecule => {
-                            return (
-                                <LigandHitCard
-                                    key={ligandMolecule.molNo}
-                                    ligandMolecule={ligandMolecule}
-                                    ligandCardMolNoFocus={ligandCardMolNoFocus}
-                                    setLigandCardMolNoFocus={setLigandCardMolNoFocus}
-                                    setLigandResults={setLigandResults}
-                                />
-                            );
-                        })}
-                    </div>
-                ) : (
-                    <span>No results...</span>
-                )}
-            </MoorhenStack>
-        </MoorhenStack>
         </OverlayModal>
     );
 
@@ -287,7 +404,6 @@ export const MoorhenFindLigandModal = (props: ModalComponentProps) => {
             </MoorhenStack>
         </>
     );
-
 
     return (
         <MoorhenDraggableModalBase

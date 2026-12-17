@@ -8,7 +8,6 @@ import { AtomInfo } from "./AtomInfo";
 import { GoToResidue } from "./GoToResidue";
 import { MapContourLevel } from "./MapContourLevel";
 import { ModelTrajectory } from "./ModelTrajectory";
-import { ResidueSelectionControls } from "./ResidueSelection";
 import { ResidueSteps } from "./ResidueSteps";
 import { RotamerChange } from "./RotamerChange";
 import { Screenshot } from "./ScreenshotControls";
@@ -25,7 +24,6 @@ type PayloadMap = ValidatePayloadMap<{
     screenshot: undefined;
     acceptRejectDraggingAtoms: { molNo: number; fragmentCid: string | string[]; drawSelectionOnClose?: boolean };
     acceptRejectRotateTranslate: { molNo: number; fragmentCid: string; drawSelectionOnClose?: boolean };
-    selectionTools: undefined;
     atomInfo: { molNo: number; fragmentCid: string };
     changeRotamer: { molNo: number; chosenAtom: moorhen.ResidueSpec };
     videoRecorder: undefined;
@@ -62,10 +60,6 @@ export const PopupControlList: PopupControl[] = [
     {
         name: "acceptRejectRotateTranslate",
         component: <AcceptRejectRotateTranslate />,
-    },
-    {
-        name: "selectionTools",
-        component: <ResidueSelectionControls />,
     },
     {
         name: "changeRotamer",

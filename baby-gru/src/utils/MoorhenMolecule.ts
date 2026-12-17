@@ -2808,18 +2808,21 @@ export class MoorhenMolecule {
      * Add a ligand of a given type to this molecule isntance
      * @param {string} resType - Three letter code for the ligand of interest
      * @param {number} [fromMolNo=-999999] - Indicate the molecule number to which the ligand dictionary was associated (use -999999 for "any")
+     * @param {number[]} [position] - Where to put it, in world coordinates. The centre of the view if not given.
      */
-    async addLigandOfType(resType: string, fromMolNo: number = -999999): Promise<void> {
-        const originState = this.store.getState().sceneSettings.origin;
+    async addLigandOfType(resType: string, fromMolNo: number = -999999, position?: readonly [number, number, number]): Promise<void> {
+        const origin = this.store.getState().sceneSettings.origin;
+        // The scene origin is the view centre negated
+        const [x, y, z] = position ?? [-origin[0], -origin[1], -origin[2]];
         /** The new monomer's molecule number, -1 if Coot has no dictionary for it, null if the command failed */
         const getMonomer = async (): Promise<number | null> => {
             try {
                 return await this.workerCommand.get_monomer_and_position_at(
                     resType.toUpperCase(),
                     fromMolNo,
-                    -originState[0],
-                    -originState[1],
-                    -originState[2]
+                    x,
+                    y,
+                    z
                 );
             } catch (err) {
                 if (!(err instanceof CootCommandError)) throw err;
@@ -2838,6 +2841,9 @@ export class MoorhenMolecule {
                 // The dictionary monomer for water has its two hydrogens. Add hydrogens never
                 // puts hydrogens on waters, so a water placed by hand should be the oxygen alone.
                 await this.workerCommand.delete_hydrogen_atoms(monomerMolNo);
+                // Coot centred the monomer with its hydrogens, which leaves the oxygen 0.4 Å from
+                // the place asked for: the oxygen is the water, and goes there.
+                await this.workerCommand.move_molecule_to_new_centre(monomerMolNo, x, y, z);
             }
             const newMolecule = new MoorhenMolecule(this.moorhenInstance);
             newMolecule.molNo = monomerMolNo;

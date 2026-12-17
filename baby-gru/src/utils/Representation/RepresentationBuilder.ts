@@ -566,6 +566,8 @@ export interface CreateRepresentationParams {
      * Ignored in edit mode; a new ID is generated if omitted or already used on the molecule.
      */
     uniqueId?: string;
+    /** What made it (MoleculeRepresentation.tag): null or absent for none. Edit mode keeps the current one when absent. */
+    tag?: string | null;
     /** Whether the representation is drawn on screen (default true). Hidden reps are still drawn, then hidden. */
     visible?: boolean;
     /** The visibility toggle shown in the UI, which can differ from `visible` when the whole molecule is hidden (default true). */
@@ -622,6 +624,8 @@ export interface RepresentationBackup {
     /** Whether the surface thickens where it is seen edge-on. */
     viewDependentTransparency: boolean;
     uniqueId: string;
+    /** What made it (MoleculeRepresentation.tag). Absent in backups written before it existed. */
+    tag?: string | null;
     isCustom: boolean;
     visible: boolean;
     interfaceVisible: boolean;
@@ -727,6 +731,7 @@ export function extractRepresentationParams(representation: MoleculeRepresentati
         surfaceExcludeFreeLigands: representation.surfaceExcludeFreeLigands,
         viewDependentTransparency: representation.viewDependentTransparency,
         uniqueId: representation.uniqueId,
+        tag: representation.tag ?? null,
         isCustom: representation.isCustom,
         visible: representation.visible,
         interfaceVisible: representation.interfaceOption.visible ?? representation.visible,
@@ -896,10 +901,12 @@ export async function createRepresentation(params: CreateRepresentationParams): 
         }
         representation.setParentMolecule(molecule);
         representation.isCustom = isCustom;
+        representation.tag = params.tag ?? null;
     } else {
         // Edit mode: keep the representation's identity (uniqueId/isCustom) and
         // re-apply the (possibly changed) style in place.
         representation.setStyle(representationStyle);
+        if (params.tag !== undefined) representation.tag = params.tag;
     }
     representation.cid = cidSelection;
     representation.restrictToNeighbours = restrictToNeighbours;

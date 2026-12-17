@@ -1959,9 +1959,18 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         const fracX = 1.0 * x / this.gl.viewportWidth;
         const fracY = 1.0 * (y) / this.gl.viewportHeight;
 
-        // The slab offsets of the two ends of the ray, measured from the view centre.
-        const frontZ = -this.gl_clipPlane0[3] - this.fogClipOffset;
-        const backZ = this.gl_clipPlane1[3] - this.fogClipOffset;
+        // The slab offsets of the two ends of the ray, measured from the view centre along the
+        // view axis, positive towards the viewer: the front clip plane is clipFront in front of
+        // the centre and the back one clipBack behind it (slab.ts).
+        //
+        // These were both negated, which put the "front" end behind the view centre and the
+        // "back" end in front of it: the slab mirrored about the centre. Nothing showed while the
+        // two ends were only ever used as a line (orthographic: the same line whichever way round)
+        // but a caller that walks the ray from the viewer started at the far end, over a stretch
+        // of the scene that was not the one drawn - and under perspective each end's extents,
+        // which are those of its true depth, were placed at the mirrored depth.
+        const frontZ = this.gl_clipPlane0[3] + this.fogClipOffset;
+        const backZ = this.fogClipOffset - this.gl_clipPlane1[3];
 
         // Where the cursor lands depends on how wide the view is at that depth, and under
         // perspective that is not the same at the two ends of the ray. This used to use one pair
@@ -1973,7 +1982,7 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         // depth it is given, which is exactly the two pairs of numbers that were here.
         const atDepth = (slabZ: number) => {
             const { halfWidth, halfHeight } =
-                pickHalfExtents(this.fogClipOffset + slabZ, this.zoom, ratio, this.doPerspectiveProjection,
+                pickHalfExtents(this.fogClipOffset - slabZ, this.zoom, ratio, this.doPerspectiveProjection,
                                 this.fogClipOffset);
             return [
                 -halfWidth + fracX * 2 * halfWidth,
@@ -2243,8 +2252,11 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         let minz = 100000.0;
         let minidx = -1;
         let minj = -1;
-        // The eye-space depth of the atom picked (larger is nearer), to weigh against a mesh hit.
-        let minAtomZ = -Infinity;
+        // The nearest atom drawn as an atom: one from a buffer with no pick points of its own.
+        // A ribbon or surface buffer carries its residues' atoms too, at the same places, only
+        // for picking; which of two atoms at one place was nearest then went by buffer order,
+        // and the bonds lost to the ribbon over them. See the end of this function.
+        let drawn: { idx: number; j: number; dist: number; eyeZ: number; sym: number; pos: number[] | null } | null = null;
 
         let mindist_pi = 100000.0;
         // Whether the winning pick candidate is one the cursor is actually over, and how near the
@@ -2527,6 +2539,7 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
             if (!displayBuffers[idx].visible) {
                 continue;
             }
+            const drawsAtoms = !displayBuffers[idx].pick_info?.pick_points;
             for (let j = 0; j < displayBuffers[idx].atoms.length; j++) {
 
                 const atx = displayBuffers[idx].atoms[j].x;
@@ -2550,7 +2563,9 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
                     minidx = idx;
                     minj = j;
                     mindist = dpl[0];
-                    minAtomZ = atPosTrans[2];
+                }
+                if (drawsAtoms && dpl[0] < clickTol && (drawn === null || dpl[0] < drawn.dist) && azDot > 0 && bzDot > 0) {
+                    drawn = { idx, j, dist: dpl[0], eyeZ: atPosTrans[2], sym: -1, pos: null };
                 }
             }
             let isym = 0;
@@ -2572,11 +2587,13 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
                     minidx = idx;
                     minj = j;
                     mindist = dpl[0];
-                    minAtomZ = atPosTrans[2];
                     minsym = isym;
                     minx = p[0];
                     miny = p[1];
                     minz = p[2];
+                    }
+                    if (drawsAtoms && dpl[0] < clickTol && (drawn === null || dpl[0] < drawn.dist) && azDot > 0 && bzDot > 0) {
+                        drawn = { idx, j, dist: dpl[0], eyeZ: atPosTrans[2], sym: isym, pos: [p[0], p[1], p[2]] };
                     }
                     j++;
                 })
@@ -2584,22 +2601,40 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
             })
         }
 
-        // An atom drawn as an atom, in front of the face of the mesh the ray hit, is what the
-        // pointer is on: a ligand in a pocket of a surface, say. The two picks are made
-        // independently, and the mesh channel would otherwise report the pocket wall behind the
-        // ligand - lit, labelled, and (MainContainer letting a mesh outrank an atom of its own
-        // molecule) taking the hover from the ligand altogether. So the mesh is dropped here. An
-        // atom behind the face keeps the old arrangement, both reported and the mesh preferred
-        // for its own molecule; and an atom that only rides along with a mesh for picking (a
-        // ribbon's, whose buffer has pick points of its own) is not drawn as an atom and does not
-        // count. ATOM_FRONT_SLACK is about a drawn atom's radius: an atom whose front is level
-        // with the face is in front of it.
+        // An atom drawn as an atom, unless behind the face of the mesh the ray hit, is what the
+        // pointer is on: bonds beside or in front of a ribbon, a ligand in a pocket of a surface.
+        // The two picks are made independently, and the mesh channel would otherwise report the
+        // ribbon or the pocket wall behind - lit, labelled, and (MainContainer letting a mesh
+        // outrank an atom of its own molecule) taking the hover from the atom altogether. So the
+        // drawn atom is reported, in place of an atom that only rides along with a mesh for
+        // picking (the ribbon's own, at the same place), and the mesh is dropped.
+        //
+        // Over a mesh the pointer is genuinely on, the atom has to be under the pointer too, not
+        // merely within the click tolerance (four ångströms at the usual zoom): a ribbon clicked
+        // beside a ligand's bonds is the ribbon. ATOM_ON_MESH_DISTANCE, about half a bond at the
+        // usual zoom, scales with the zoom as the tolerance does; a pointer anywhere along a
+        // drawn bond is that near one of its atoms.
+        //
+        // A drawn atom behind the face, or off to the side of the pointer, keeps the old
+        // arrangement: the nearest atom of any buffer, both reported, and the mesh preferred for
+        // its own molecule - not a hidden atom of another molecule taking the hover from the
+        // ribbon in front of it. ATOM_FRONT_SLACK is about a drawn atom's radius: an atom whose
+        // front is level with the face is in front of it.
         const ATOM_FRONT_SLACK = 0.5
-        if(minidx > -1 && minidx_pi > -1 && bestIsHit_pi
-           && !displayBuffers[minidx].pick_info?.pick_points
-           && minAtomZ + ATOM_FRONT_SLACK >= bestDepth_pi){
-            minidx_pi = -1;
-            minj_pi = -1;
+        const ATOM_ON_MESH_DISTANCE = 1.0 * this.zoom
+        const meshHit = minidx_pi > -1 && bestIsHit_pi
+        const drawnWins = drawn !== null && (!meshHit
+            || (drawn.dist <= ATOM_ON_MESH_DISTANCE && drawn.eyeZ + ATOM_FRONT_SLACK >= bestDepth_pi))
+        if(drawnWins){
+            minidx = drawn.idx;
+            minj = drawn.j;
+            mindist = drawn.dist;
+            minsym = drawn.sym;
+            [minx, miny, minz] = drawn.pos ?? [100000.0, 100000.0, 100000.0];
+            if(meshHit){
+                minidx_pi = -1;
+                minj_pi = -1;
+            }
         }
 
         // Last, 1 if the pointer is genuinely on the mesh piece reported rather than near it, else
@@ -2609,6 +2644,12 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
     }
 
     hoverDebounceTimeout: NodeJS.Timeout | null = null;
+    /**
+     * Where the pointer was (client coordinates) when the hover last reported what it was over,
+     * or null when nothing is reported: hovering off, the pointer gone. A right click there can
+     * go by the store's hoveredAtom, the hover's verdict (RightClickDetail.hoverIsHere).
+     */
+    hoveredAt: [number, number] | null = null;
     /**
      * The label a buffer claimed the pointer with, while a drag on it is in progress.
      *

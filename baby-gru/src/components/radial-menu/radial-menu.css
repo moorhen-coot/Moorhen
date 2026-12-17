@@ -1,0 +1,387 @@
+@import "../../colors.css";
+@import "../../z-indexes.css";
+
+/*
+ * The radial context menu. Sizes and positions come from geometry.ts (WHEEL); what is here is
+ * how it looks: the colours, the type, and how it arrives.
+ */
+
+.moorhen__radial-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-popover);
+    font-family: var(--moorhen-font-family);
+    user-select: none;
+    -webkit-user-select: none;
+    /* The wheel is aimed at, not hunted for: no hand cursor to wait on */
+    cursor: default;
+
+    /* The look, in one place */
+    --radial-face: color-mix(in srgb, var(--moorhen-background) 96%, transparent);
+    --radial-edge: color-mix(in srgb, var(--moorhen-border) 55%, transparent);
+    --radial-text: var(--moorhen-primary);
+    --radial-lit: var(--moorhen-button-background);
+    --radial-lit-text: #fff;
+    --radial-danger: var(--moorhen-danger);
+}
+
+.moorhen__radial-wheel {
+    position: absolute;
+    width: 0;
+    height: 0;
+    animation: moorhen-radial-arrive 110ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+@keyframes moorhen-radial-arrive {
+    from {
+        opacity: 0;
+        transform: scale(0.82);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+.moorhen__radial-svg {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    overflow: visible;
+    pointer-events: none;
+    filter: drop-shadow(0 3px 10px rgb(0 0 0 / 0.35));
+}
+
+/* ------------------------------------------------------------------ wedges */
+
+.moorhen__radial-wedge {
+    fill: var(--radial-face);
+    stroke: var(--radial-edge);
+    stroke-width: 1;
+    stroke-linejoin: round;
+    transition:
+        fill 70ms linear,
+        stroke 70ms linear;
+}
+
+/* The item whose fan is open: marked, but less than the one the pointer is on */
+.moorhen__radial-wedge.open {
+    fill: color-mix(in srgb, var(--radial-lit) 28%, var(--moorhen-background));
+    stroke: var(--radial-lit);
+}
+
+/* In a fan: the variant its item runs when clicked itself (the one used last) */
+.moorhen__radial-wedge.current {
+    stroke: var(--radial-lit);
+    stroke-width: 2;
+}
+
+/* The state in place, among items that each set one (the scene's look) */
+.moorhen__radial-wedge.active {
+    fill: color-mix(in srgb, var(--radial-lit) 22%, var(--moorhen-background));
+    stroke: var(--radial-lit);
+    stroke-width: 2;
+}
+
+.moorhen__radial-wedge.hovered {
+    fill: var(--radial-lit);
+    stroke: var(--radial-lit);
+}
+
+.moorhen__radial-wedge.danger.hovered {
+    fill: var(--radial-danger);
+    stroke: var(--radial-danger);
+}
+
+.moorhen__radial-wedge.danger.open {
+    fill: color-mix(in srgb, var(--radial-danger) 28%, var(--moorhen-background));
+    stroke: var(--radial-danger);
+}
+
+.moorhen__radial-fan {
+    animation: moorhen-radial-fan 90ms ease-out;
+}
+
+@keyframes moorhen-radial-fan {
+    from {
+        opacity: 0;
+        transform: scale(0.94);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+/* ------------------------------------------------------------------ what is on a wedge */
+
+.moorhen__radial-content {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    pointer-events: none;
+    color: var(--radial-text);
+    text-align: center;
+    transition: color 70ms linear;
+}
+
+.moorhen__radial-content.hovered {
+    color: var(--radial-lit-text);
+}
+
+.moorhen__radial-icon {
+    display: block;
+    width: 30px;
+    height: 30px;
+    flex: none;
+}
+
+.moorhen__radial-label {
+    display: flex;
+    flex-direction: column;
+    font-size: 0.66rem;
+    font-weight: 600;
+    line-height: 1.1;
+    letter-spacing: 0.01em;
+}
+
+.moorhen__radial-label small {
+    font-size: 0.6rem;
+    font-weight: 500;
+    opacity: 0.8;
+}
+
+.moorhen__radial-content.fan .moorhen__radial-label {
+    font-size: 0.68rem;
+}
+
+.moorhen__radial-code {
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+
+.moorhen__radial-swatch {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 2px solid var(--radial-edge);
+    box-sizing: border-box;
+}
+
+.moorhen__radial-content.hovered .moorhen__radial-swatch {
+    border-color: var(--radial-lit-text);
+}
+
+/* The name of a group, written round the rim */
+.moorhen__radial-group-label {
+    fill: var(--radial-text);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    opacity: 0.75;
+    paint-order: stroke;
+    stroke: var(--moorhen-background);
+    stroke-width: 3px;
+    stroke-linejoin: round;
+}
+
+/* ------------------------------------------------------------------ hub, hint, panel */
+
+.moorhen__radial-hub {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    box-sizing: border-box;
+    border-radius: 50%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 0 4px;
+    background: var(--moorhen-background);
+    border: 1px solid var(--radial-edge);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+    color: var(--radial-text);
+    text-align: center;
+    line-height: 1.15;
+    pointer-events: none;
+    overflow: hidden;
+}
+
+.moorhen__radial-hub strong {
+    font-size: 0.72rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.moorhen__radial-hub span {
+    font-size: 0.58rem;
+    opacity: 0.8;
+}
+
+.moorhen__radial-hint {
+    position: absolute;
+    left: 0;
+    transform: translate(-50%, -50%);
+    padding: 0.2rem 0.6rem;
+    border-radius: 999px;
+    background: var(--moorhen-primary);
+    color: var(--moorhen-secondary);
+    font-size: 0.72rem;
+    font-weight: 500;
+    white-space: pre;
+    pointer-events: none;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+    text-align: center;
+}
+
+.moorhen__radial-hint small {
+    display: block;
+    font-size: 0.6rem;
+    opacity: 0.7;
+}
+
+/* What is wrong with the target (warnings.ts): above the wheel, each one a button that fixes it */
+.moorhen__radial-warnings {
+    position: absolute;
+    left: 0;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column-reverse;
+    align-items: center;
+    gap: 4px;
+}
+
+.moorhen__radial-warnings.below {
+    flex-direction: column;
+}
+
+.moorhen__radial-warning {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.25rem 0.8rem 0.25rem 0.5rem;
+    border-radius: 999px;
+    border: 1.5px solid var(--moorhen-warning);
+    background: color-mix(in srgb, var(--moorhen-warning) 22%, var(--moorhen-background));
+    color: var(--radial-text);
+    font: inherit;
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1.2;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+    pointer-events: auto;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+    transition: background 70ms linear;
+}
+
+.moorhen__radial-warning:hover,
+.moorhen__radial-warning.lit {
+    background: color-mix(in srgb, var(--moorhen-warning) 60%, var(--moorhen-background));
+}
+
+.moorhen__radial-warning small {
+    display: block;
+    font-size: 0.6rem;
+    font-weight: 500;
+    opacity: 0.8;
+}
+
+.moorhen__radial-warning-icon {
+    width: 20px;
+    height: 20px;
+    flex: none;
+    color: var(--moorhen-warning);
+}
+
+/* The same warnings as signs in the open centre (geometry.ts centreButtonRadius), lit with their words */
+.moorhen__radial-warning-sign {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border-radius: 50%;
+    border: 1.5px solid var(--moorhen-warning);
+    background: color-mix(in srgb, var(--moorhen-warning) 22%, var(--moorhen-background));
+    cursor: pointer;
+    pointer-events: auto;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+    transition: background 70ms linear;
+}
+
+.moorhen__radial-warning-sign:hover,
+.moorhen__radial-warning-sign.lit {
+    background: color-mix(in srgb, var(--moorhen-warning) 60%, var(--moorhen-background));
+}
+
+.moorhen__radial-warning-sign .moorhen__radial-warning-icon {
+    width: 26px;
+    height: 26px;
+}
+
+/* What is done to the target itself, below the hub (a residue's Select, Add): lit like a wedge */
+.moorhen__radial-centre-button {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid var(--radial-edge);
+    background: var(--radial-face);
+    color: var(--radial-text);
+    cursor: pointer;
+    pointer-events: auto;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+    transition:
+        background 70ms linear,
+        color 70ms linear;
+}
+
+.moorhen__radial-centre-button.lit {
+    background: var(--radial-lit);
+    border-color: var(--radial-lit);
+    color: var(--radial-lit-text);
+}
+
+.moorhen__radial-centre-button .moorhen__radial-icon {
+    width: 26px;
+    height: 26px;
+}
+
+.moorhen__radial-panel {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    /* Never bigger than the view: placed to fit it (MoorhenRadialMenu), scrolling if need be */
+    max-width: calc(100% - 16px);
+    max-height: calc(100% - 16px);
+    overflow: auto;
+    box-sizing: border-box;
+    padding: 0.75rem;
+    border-radius: 1rem;
+    border: 1px solid var(--moorhen-border);
+    background: var(--moorhen-background);
+    color: var(--moorhen-primary);
+    box-shadow: 0 4px 16px rgb(0 0 0 / 0.35);
+    cursor: auto;
+    animation: moorhen-radial-panel 110ms ease-out;
+}
+
+@keyframes moorhen-radial-panel {
+    from {
+        opacity: 0;
+        transform: translate(-50%, -50%) scale(0.9);
+    }
+    to {
+        opacity: 1;
+        transform: translate(-50%, -50%) scale(1);
+    }
+}

@@ -69,8 +69,10 @@ export const moorhenKeyPress = (
         const fracY = 1.0 * (y) / height
         const theX = minX + fracX * (maxX - minX);
         const theY = maxY - fracY * (maxY - minY);
-        const frontPos = vec3Create([theX, theY, -clipStart]); // Maybe should be -clipStart
-        const backPos = vec3Create([theX, theY, clipEnd]);
+        // Offsets from the view centre along the view axis, positive towards the viewer (as
+        // MGWebGL.getFrontAndBackPos): the front clip plane is clipStart in front of the centre
+        const frontPos = vec3Create([theX, theY, clipStart]);
+        const backPos = vec3Create([theX, theY, -clipEnd]);
         vec3.transformMat4(frontPos, frontPos, theMatrix);
         vec3.transformMat4(backPos, backPos, theMatrix);
         vec3.subtract(frontPos, frontPos, originState);
@@ -259,18 +261,12 @@ export const moorhenKeyPress = (
 
     else if (action === 'go_to_blob' && activeMap && !viewOnly) {
         if (showShortcutToast) dispatch(enqueueSnackbar({ message:"Go to blob",  variant: "info"}))
+        // The [0] end is the viewer's
         const frontAndBack: [number[], number[], number, number] = getFrontAndBackPos()
-        const goToBlobEvent = {
-            back: [frontAndBack[0][0], frontAndBack[0][1], frontAndBack[0][2]],
-            front: [frontAndBack[1][0], frontAndBack[1][1], frontAndBack[1][2]],
-            windowX: frontAndBack[2],
-            windowY: frontAndBack[3],
-        };
-
         void goToBlob(
             moorhenInstance,
-            [goToBlobEvent.front[0], goToBlobEvent.front[1], goToBlobEvent.front[2]],
-            [goToBlobEvent.back[0], goToBlobEvent.back[1], goToBlobEvent.back[2]]
+            [frontAndBack[0][0], frontAndBack[0][1], frontAndBack[0][2]],
+            [frontAndBack[1][0], frontAndBack[1][1], frontAndBack[1][2]]
         )
     }
 

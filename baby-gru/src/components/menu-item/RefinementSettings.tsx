@@ -4,13 +4,12 @@ import { useMoorhenInstance } from "@/hooks";
 import {
     setAnimateRefine,
     setEnableRefineAfterMod,
-    setRefinementSelection,
     setUseRamaRefinementRestraints,
     setuseTorsionRefinementRestraints,
 } from "../../store/refinementSettingsSlice";
 import { moorhen } from "../../types/moorhen";
-import { MoorhenSelect, MoorhenSlider, MoorhenToggle } from "../inputs";
-import { MoorhenInfoCard, MoorhenStack } from "../interface-base";
+import { MoorhenSlider, MoorhenToggle } from "../inputs";
+import { MoorhenStack } from "../interface-base";
 
 export const RefinementSettings = () => {
     const [ramaWeight, setRamaWeight] = useState<number>(null);
@@ -21,7 +20,6 @@ export const RefinementSettings = () => {
     const useTorsionRestraints = useSelector((state: moorhen.State) => state.refinementSettings.useTorsionRefinementRestraints);
     const enableRefineAfterMod = useSelector((state: moorhen.State) => state.refinementSettings.enableRefineAfterMod);
     const animateRefine = useSelector((state: moorhen.State) => state.refinementSettings.animateRefine);
-    const refinementSelection = useSelector((state: moorhen.State) => state.refinementSettings.refinementSelection);
     const moorhenInstance = useMoorhenInstance();
 
     useEffect(() => {
@@ -62,27 +60,6 @@ export const RefinementSettings = () => {
 
     return torsionWeight !== null && ramaWeight !== null ? (
         <MoorhenStack>
-            <MoorhenStack direction="line" align="center" gap="0.5rem">
-                <MoorhenSelect
-                    label="Default refinement selection"
-                    value={refinementSelection}
-                    onChange={evt => {
-                        dispatch(setRefinementSelection(evt.target.value as "SINGLE" | "TRIPLE" | "SPHERE"));
-                    }}
-                >
-                    <option value={"SINGLE"}>Single residue</option>
-                    <option value={"TRIPLE"}>Adjacent residues</option>
-                    <option value={"SPHERE"}>Sphere</option>
-                </MoorhenSelect>
-                <MoorhenInfoCard
-                    infoText="
-                                Specifies whether refinement should only be done for the clicked residue (Single res.), for the residues
-                                directly adjacent to the clicked residue (Adjacent res.) or for the residues within a spherical selection
-                                around the clicked residue (Sphere).
-                    "
-                />
-            </MoorhenStack>
-            <hr />
             <MoorhenToggle
                 type="switch"
                 checked={animateRefine}

@@ -49,7 +49,6 @@ export const MoorhenCidInputForm = (props: MoorhenCidInputFormPropsType) => {
     value,
 } = props
     const residueSelection = useSelector((state: moorhen.State) => state.generalStates.residueSelection);
-    const showResidueSelection = useSelector((state: moorhen.State) => state.generalStates.showResidueSelection);
     const [selection, setSelection] = useState<string>(value ?? defaultValue)
     const [useSelection, setUseSelection] = useState(false)
     const [iseAtomPicking, setIsAtomPicking] = useState(false)
@@ -147,7 +146,7 @@ export const MoorhenCidInputForm = (props: MoorhenCidInputFormPropsType) => {
                     value={selection}
                 />{allowPickAtom && <MoorhenButton onClick={handlePickAtom} type="icon-only" icon="MatSymMyLocation" tooltip="Pick Atom"/>}</div></OverlayModal>
             </MoorhenStack>
-            {allowUseCurrentSelection && showResidueSelection && (
+            {allowUseCurrentSelection && residueSelection.molecule && (
                 <MoorhenToggle
                     label="Use Current Selection"
                     onChange={handleFillCurrentSelection} 

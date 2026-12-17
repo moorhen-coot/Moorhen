@@ -34,8 +34,7 @@ export const AcceptRejectDragAtoms = () => {
         mol => mol.molNo === (shownControl?.name === "acceptRejectDraggingAtoms" ? shownControl.payload?.molNo : undefined)
     );
     const fragmentCid = (shownControl?.name === "acceptRejectDraggingAtoms" ? shownControl.payload?.fragmentCid : undefined) as
-        | string[]
-        | undefined;
+        string[] | undefined;
 
     const dispatch = useDispatch();
 
@@ -55,10 +54,8 @@ export const AcceptRejectDragAtoms = () => {
         dispatch(unlockControls(controlKey));
         if (shownControl?.name === "acceptRejectDraggingAtoms" && shownControl?.payload?.drawSelectionOnClose) {
             molecule.drawResidueSelection(fragmentCid.join("||"));
-            dispatch(setShownControl({ name: "selectionTools" }));
-        } else {
-            dispatch(setShownControl(null));
         }
+        dispatch(setShownControl(null));
     };
 
     const atomDraggedCallback = useCallback(
@@ -73,6 +70,10 @@ export const AcceptRejectDragAtoms = () => {
     );
 
     const mouseUpCallback = useCallback(async () => {
+        // No fragment yet (still being copied, startDragging): no drag can have happened, nothing
+        // to reset. The right-click wheel starts this on a mouseup, and that same mouseup comes here.
+        // (Until then it holds null, or 1 while startDragging runs.)
+        if (typeof moltenFragmentRef.current !== "object" || moltenFragmentRef.current === null) return;
         if (refinementDirty.current) {
             await refineNewPosition();
         }

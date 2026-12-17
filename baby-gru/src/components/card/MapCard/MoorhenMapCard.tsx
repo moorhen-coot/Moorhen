@@ -1,13 +1,11 @@
 import { useDispatch, useSelector } from "react-redux";
-import { selectShownLevelsBase, setMapVisible } from "@/store/mapRepresentationsSlice";
-import { MapRepresentationsToolbar, MapRepresentationsCard } from "./MapRepresentationChips";
-import { useIsMultiRepresentation } from "../../../hooks/useMapDisplay";
-import { MapLevelControls } from "./MapLevelControls";
-import { MapRepresentationEditor } from "./MapRepresentationEditor";
 import { useMemo } from "react";
+import { selectShownLevelsBase, setMapVisible } from "@/store/mapRepresentationsSlice";
+import { useIsMultiRepresentation } from "../../../hooks/useMapDisplay";
 import { useMapDisplay } from "../../../hooks/useMapDisplay";
-import { setActiveMap } from "../../../store/generalStatesSlice";
+import { setRefinementMap } from "../../../store/generalStatesSlice";
 import { setRequestDrawScene } from "../../../store/glRefSlice";
+import { selectIsScrollMap, setMapScroll } from "../../../store/mapLinksSlice";
 import { addMap } from "../../../store/mapsSlice";
 import { moorhen } from "../../../types/moorhen";
 import { doDownload } from "../../../utils/utils";
@@ -20,6 +18,10 @@ import { DeleteDisplayObject, SetMapWeight } from "../../menu-item";
 import { ItemName } from "../utils/ItemName";
 import { MapColourSelector } from "./MapColourSelector";
 import { MapHistogramAccordion } from "./MapHistogramAccordion";
+import { MapLevelControls } from "./MapLevelControls";
+import { MapLinkButton } from "./MapLinkButton";
+import { MapRepresentationsCard, MapRepresentationsToolbar } from "./MapRepresentationChips";
+import { MapRepresentationEditor } from "./MapRepresentationEditor";
 import { MapSettingsAccordion } from "./MapSettingsAccordion";
 import { MoorhenMapInfoCard } from "./MoorhenMapInfoCard";
 
@@ -43,7 +45,10 @@ export const MoorhenMapCard = (props: MoorhenMapCardPropsInterface) => {
     const mapStyle = display.style;
     const mapOpacity = display.alpha;
 
+    // "Active" is two things, set apart: the map refined against, and the maps the wheel changes (mapLinksSlice)
     const activeMap = useSelector((state: moorhen.State) => state.generalStates.activeMap);
+    const isRefinementMap = props.map.molNo === activeMap?.molNo;
+    const isScrollMap = useSelector((state: moorhen.State) => selectIsScrollMap(state, props.map.uniqueId));
     // Draw Settings act on the first representation: usable while it is shown. The map's own actions (colour, map
     // info, weight) while any of its representations is. The eye shows / hides the map.
     const mapIsVisible = display.visible;
@@ -83,7 +88,13 @@ export const MoorhenMapCard = (props: MoorhenMapCardPropsInterface) => {
     };
     const dropDownMenu: React.JSX.Element = (
         <div style={{ display: "flex", flexDirection: "column", width: "150px" }}>
-            <MoorhenMenuItem onClick={() => {handleCopyMap()}}>Copy Map</MoorhenMenuItem>
+            <MoorhenMenuItem
+                onClick={() => {
+                    handleCopyMap();
+                }}
+            >
+                Copy Map
+            </MoorhenMenuItem>
             <MoorhenMapInfoCard key="info-map" disabled={!mapShown} map={props.map} />
             <MoorhenMenuItemPopover disabled={!mapShown} menuItemText="Set Map Weight">
                 <SetMapWeight key="set-map-weight" map={props.map} />
@@ -121,6 +132,7 @@ export const MoorhenMapCard = (props: MoorhenMapCardPropsInterface) => {
             size="accordion"
             tooltip="Save model file"
         />,
+        <MapLinkButton key="link" map={props.map} />,
         <MoorhenPopoverButton key="more" size="accordion" popoverPlacement="left" tooltip="More">
             {dropDownMenu}
         </MoorhenPopoverButton>,
@@ -148,20 +160,39 @@ export const MoorhenMapCard = (props: MoorhenMapCardPropsInterface) => {
                     )}
                 />
                 <MoorhenStack direction="horizontal" gap="1rem" align="center">
-                    <MoorhenButton
-                        id={`active-map-toggle-${props.map.molNo}`}
-                        style={{ minWidth: "6rem" }}
-                        type="toggle"
-                        checked={props.map.molNo === activeMap?.molNo}
-                        onClick={() => dispatch(setActiveMap(props.map))}
-                        icon={props.map.molNo === activeMap?.molNo ? "MatSymRadioButtonChecked" : "MatSymRadioButtonUnchecked"}
-                    >
-                        {props.map.molNo === activeMap?.molNo ? "Active\u00A0\u00A0" : "Inactive"}
-                    </MoorhenButton>
+                    {/* What "active" was, set apart: refined against (one map), changed by the wheel (any number).
+                        No wider than its buttons: the level controls start right after it and take the rest of the row */}
+                    <MoorhenStack direction="vertical" gap="0.3rem" flex={0}>
+                        <MoorhenButton
+                            id={`active-map-toggle-${props.map.molNo}`}
+                            style={{ minWidth: "6rem" }}
+                            type="toggle"
+                            checked={isRefinementMap}
+                            onClick={() => dispatch(setRefinementMap(props.map))}
+                            icon={isRefinementMap ? "MatSymRadioButtonChecked" : "MatSymRadioButtonUnchecked"}
+                            tooltip="Refine against this map"
+                        >
+                            Refine
+                        </MoorhenButton>
+                        <MoorhenButton
+                            id={`scroll-map-toggle-${props.map.molNo}`}
+                            style={{ minWidth: "6rem" }}
+                            type="toggle"
+                            checked={isScrollMap}
+                            onClick={() => dispatch(setMapScroll({ mapUid: props.map.uniqueId, scroll: !isScrollMap }))}
+                            icon={isScrollMap ? "MatSymCheckedBox" : "MatSymCheckBox"}
+                            tooltip="The mouse wheel changes this map's contour level (and its linked maps', set from this one)"
+                        >
+                            Scroll
+                        </MoorhenButton>
+                    </MoorhenStack>
                     {/* In multi-representation mode: all shown representations together, by the same amount */}
                     <MapLevelControls map={props.map} initialContour={initialContour} allShown={isMultiRepresentation} />
                 </MoorhenStack>
-                <MapHistogramAccordion map={props.map} currentContourLevel={isMultiRepresentation && shownBase !== undefined ? shownBase : mapContourLevel} />
+                <MapHistogramAccordion
+                    map={props.map}
+                    currentContourLevel={isMultiRepresentation && shownBase !== undefined ? shownBase : mapContourLevel}
+                />
                 {!isMultiRepresentation && (
                     <MapSettingsAccordion
                         map={props.map}
