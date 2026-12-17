@@ -253,7 +253,8 @@ export class MoorhenMolecule {
     displayObjectsTransformation: { origin: [number, number, number]; quat: any; centre: [number, number, number] };
     uniqueId: string;
     monomerLibraryPath: string;
-    defaultColourRules: moorhen.ColourRule[];
+    private _defaultColourRules: moorhen.ColourRule[] | null = null;
+    private colourRulesListeners = new Set<() => void>();
     adaptativeBondsRepresentation: moorhen.MoleculeRepresentation;
     hoverRepresentation: moorhen.MoleculeRepresentation;
     unitCellRepresentation: moorhen.MoleculeRepresentation;
@@ -2128,6 +2129,52 @@ export class MoorhenMolecule {
         await representation.show();
     }
 
+    /**
+     * The molecule's colour rules: those of every representation that has none of its own. Null until they are
+     * fetched (see fetchDefaultColourRules). Setting them tells the listeners (see subscribeToColourRules); what
+     * changes them in place - a rule added to the list, a rule given another colour - calls colourRulesChanged.
+     */
+    get defaultColourRules(): moorhen.ColourRule[] | null {
+        return this._defaultColourRules;
+    }
+
+    set defaultColourRules(colourRules: moorhen.ColourRule[] | null) {
+        this._defaultColourRules = colourRules;
+        this.colourRulesChanged();
+    }
+
+    /**
+     * Be told when the molecule's colour rules change: the list, or the selection or colour of one of its rules.
+     * For what shows the molecule's colours without drawing it, e.g. the sequence viewer. The listener is not told
+     * what changed: it reads defaultColourRules. Several changes may come in a row (a list of rules is added one
+     * at a time), so a listener with work to do should put it off to the end of them.
+     * @param listener - Called on each change
+     * @returns A function that unsubscribes the listener
+     */
+    subscribeToColourRules(listener: () => void): () => void {
+        this.colourRulesListeners.add(listener);
+        return () => {
+            this.colourRulesListeners.delete(listener);
+        };
+    }
+
+    /**
+     * Tell the listeners (see subscribeToColourRules) that the molecule's colour rules have changed. Setting
+     * defaultColourRules and the setters of a rule of this molecule (ColourRule.setColor, setCid,
+     * setMultiColourData) call it; to call after changing the list, or a rule's fields, in place.
+     */
+    colourRulesChanged(): void {
+        // A copy: a listener may unsubscribe as it is called. And what one throws must not stop the others,
+        // nor the change that is telling them.
+        for (const listener of [...this.colourRulesListeners]) {
+            try {
+                listener();
+            } catch (err) {
+                console.error(`A colour-rules listener failed for molecule ${this.uniqueId}`, err);
+            }
+        }
+    }
+
     addColourRule(
         ruleType: ColourRuleType,
         cid: string,
@@ -2142,6 +2189,7 @@ export class MoorhenMolecule {
             newColourRule.setLabel(label);
         }
         this.defaultColourRules.push(newColourRule);
+        this.colourRulesChanged();
     }
 
     /**

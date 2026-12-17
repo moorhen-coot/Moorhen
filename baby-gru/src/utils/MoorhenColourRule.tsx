@@ -240,6 +240,7 @@ export class ColourRule {
 
     setColor(color: string) {
         this.color = color;
+        this.parentMolecule?.colourRulesChanged?.();
     }
 
     /**
@@ -252,10 +253,12 @@ export class ColourRule {
             this.label = cid;
         }
         this.cid = cid;
+        this.parentMolecule?.colourRulesChanged?.();
     }
 
     setMultiColourData(multiColourData: string) {
         this.multiColourData = multiColourData;
+        this.parentMolecule?.colourRulesChanged?.();
     }
 
     /**
