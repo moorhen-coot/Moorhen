@@ -19,9 +19,10 @@
 .moorhen__seqviewer__residue-box {
     /*
      * The box's colour: the one the painter gives it from the colour rules (--msv-rule-color, see painter.ts),
-     * else its residue's or its sequence's own (--overlay-color), else the default.
+     * else its residue's or its sequence's own (--overlay-color), else the default. The default is a grey, not a
+     * colour: with the boxes showing the colour rules, a coloured default reads as a rule that is not there.
      */
-    --msv-colour: var(--msv-rule-color, var(--overlay-color, rgb(198, 205, 238)));
+    --msv-colour: var(--msv-rule-color, var(--overlay-color, rgb(210, 210, 210)));
     cursor: pointer;
     min-width: var(--column-width, 1rem);
     max-width: var(--column-width, 1rem);
