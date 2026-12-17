@@ -3,8 +3,10 @@ import { enqueueSnackbar } from "@/store";
 import { useCommandCentre, useMoorhenInstance, useTimeCapsule } from "../../InstanceManager";
 import { moorhensession } from "../../protobuf/MoorhenSession";
 import { RootState } from "../../store/MoorhenReduxStore";
+import { showErrorReport } from "../../store/globalUISlice";
 import { usePersistentState } from "../../store/menusSlice";
 import { MoorhenTimeCapsule, type backupKey } from "../../utils/MoorhenTimeCapsule";
+import { errorReportOf } from "../../utils/errorReports";
 import { doDownload, guid } from "../../utils/utils";
 import { MoorhenButton, MoorhenTextInput } from "../inputs";
 import { MoorhenMenuItem, MoorhenMenuItemPopover, MoorhenStack } from "../interface-base";
@@ -38,16 +40,43 @@ export const ManageSession = () => {
             }
     };
 
+    // A molecule or map that cannot be saved is left out, and fetchSession shows which: these are for the rest
     const getSession = async () => {
-        const sessionData = await timeCapsule.current.fetchSession(true);
-        const _sessionName = sessionName !== "" ? sessionName : "moorhen_session";
-        const sessionMessage = moorhensession.Session.fromObject(sessionData);
-        const sessionBytes = moorhensession.Session.encode(sessionMessage).finish();
-        doDownload([sessionBytes] as BlobPart[], `${_sessionName}.pb`);
+        try {
+            const sessionData = await timeCapsule.current.fetchSession(true);
+            const _sessionName = sessionName !== "" ? sessionName : "moorhen_session";
+            const sessionMessage = moorhensession.Session.fromObject(sessionData);
+            const sessionBytes = moorhensession.Session.encode(sessionMessage).finish();
+            doDownload([sessionBytes] as BlobPart[], `${_sessionName}.pb`);
+        } catch (err) {
+            console.error(err);
+            dispatch(
+                showErrorReport(
+                    errorReportOf(
+                        "Error while saving the session file",
+                        "An error occurred when saving the session, no file was saved.",
+                        err
+                    )
+                )
+            );
+        }
     };
 
     const createBackup = async () => {
-        await timeCapsule.current.updateDataFiles();
+        try {
+            return await writeBackup();
+        } catch (err) {
+            console.error(err);
+            dispatch(
+                showErrorReport(
+                    errorReportOf("Error while saving the backup", "An error occurred when saving the backup, it was not saved.", err)
+                )
+            );
+        }
+    };
+
+    const writeBackup = async () => {
+        // Stores the maps' data beside it in the browser too
         const session = await timeCapsule.current.fetchSession(false);
         const sessionString = JSON.stringify(session);
         const key: backupKey = {
@@ -70,15 +99,9 @@ export const ManageSession = () => {
             commandCentre.current.history.reset();
             let status = -1;
             if (typeof session === "string") {
-                status = await MoorhenTimeCapsule.loadSessionFromJsonString(
-                    session as string,
-                    moorhenInstance,
-                );
+                status = await MoorhenTimeCapsule.loadSessionFromJsonString(session as string, moorhenInstance);
             } else {
-                status = await MoorhenTimeCapsule.loadSessionFromProtoMessage(
-                    session,
-                    moorhenInstance,
-                );
+                status = await MoorhenTimeCapsule.loadSessionFromProtoMessage(session, moorhenInstance);
             }
             if (status === MoorhenTimeCapsule.NEWER_VERSION_STATUS) {
                 dispatch(enqueueSnackbar({ message: MoorhenTimeCapsule.NEWER_VERSION_MESSAGE, variant: "warning" }));
@@ -109,7 +132,13 @@ export const ManageSession = () => {
                 />
             </label>
             <hr className="moorhen_menu-hr"></hr>
-            <MoorhenMenuItem id="save-session-menu-item" onClick={() => {createBackup()}} disabled={!enableTimeCapsule}>
+            <MoorhenMenuItem
+                id="save-session-menu-item"
+                onClick={() => {
+                    createBackup();
+                }}
+                disabled={!enableTimeCapsule}
+            >
                 Save in-browser backup
             </MoorhenMenuItem>
             <MoorhenMenuItemPopover menuItemText="Load in-browser Backup">

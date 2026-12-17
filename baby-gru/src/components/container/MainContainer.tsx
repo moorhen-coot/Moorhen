@@ -5,6 +5,7 @@ import { enqueueSnackbar } from "@/store";
 import { MoorhenInstance, useCommandAndCapsule, useMoorhenInstance } from "../../InstanceManager";
 import { CommandCentre } from "../../InstanceManager/CommandCentre";
 import { isDarkBackground } from "../../WebGLgComponents/webGLUtils";
+import "../../global.css";
 import { useWindowEventListener } from "../../hooks/useWindowEventListener";
 import { RootState } from "../../store/MoorhenReduxStore";
 import {
@@ -15,25 +16,20 @@ import {
     setViewOnly,
 } from "../../store/generalStatesSlice";
 import { setRequestDrawScene } from "../../store/glRefSlice";
-import {  setHoveredAtom } from "../../store/hoveringStatesSlice";
-import { sectionOutranksAtom, sectionResidue } from "../../utils/sectionResidue";
+import { setHoveredAtom } from "../../store/hoveringStatesSlice";
 import { addAvailableFontList, emptyAvailableFonts } from "../../store/labelSettingsSlice";
-import {
-    setGlViewportHeight,
-    setGlViewportWidth,
-    setHeight,
-    setIsDark,
-    setWidth,
-} from "../../store/sceneSettingsSlice";
+import { setGlViewportHeight, setGlViewportWidth, setHeight, setIsDark, setWidth } from "../../store/sceneSettingsSlice";
 import { webGL } from "../../types/mgWebGL";
 import { moorhen } from "../../types/moorhen";
 import { allFontsSet } from "../../utils/enums";
 import { loadMathjax } from "../../utils/mathJaxLoader";
+import { sectionOutranksAtom, sectionResidue } from "../../utils/sectionResidue";
 import { getTooltipShortcutLabel, parseAtomInfoLabel } from "../../utils/utils";
 import { versionedStyleUrl } from "../../utils/versionedUrl";
 import { windowGemmiLoader } from "../../utils/windowCootCCP4Loader";
 import { MoorhenSpinner } from "../icons";
 import { MoorhenStack } from "../interface-base";
+import { ErrorReportOverlay } from "../interface-base/ModalBase/ErrorReportOverlay";
 import { MoorhenModalsContainer } from "../interface-base/ModalBase/ModalsContainer";
 import { OverlayModal } from "../interface-base/ModalBase/OverlayModal";
 import { AtomClickManager } from "../managers/AtomClickManager";
@@ -51,7 +47,6 @@ import { MoorhenWebMG } from "../webMG/MoorhenWebMG";
 import { cootAPIHelpers } from "./ContainerHelpers";
 import { MoorhenDroppable } from "./MoorhenDroppable";
 import "./container.css";
-import "../../global.css";
 
 interface ContainerRefs {
     glRef?: React.RefObject<null | webGL.MGWebGL>;
@@ -210,10 +205,8 @@ export const MoorhenContainer = (props: ContainerProps) => {
     // independent of UI mounting. The instance dispatches `userPreferencesMounted` once all
     // preferences are restored, which then triggers the startup effect below.
     useEffect(() => {
-        const unsubscribe = moorhenInstance.initPreferences(
-            store,
-            dispatch,
-            (key, value) => onUserPreferencesChangeRef.current?.(key, value)
+        const unsubscribe = moorhenInstance.initPreferences(store, dispatch, (key, value) =>
+            onUserPreferencesChangeRef.current?.(key, value)
         );
         return unsubscribe;
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -267,17 +260,15 @@ export const MoorhenContainer = (props: ContainerProps) => {
             // reported, by the rule the right-click wheel uses too (utils/sectionResidue.ts).
             const pointed = sectionResidue(identifier, molecules);
             if (pointed && sectionOutranksAtom(pointed.molecule, atomHoverMoleculeRef.current)) {
-                dispatch(
-                    setHoveredAtom({ molecule: pointed.molecule, cid: pointed.cid, atomInfo: null, bufferId: identifier.buffer.id })
-                );
+                dispatch(setHoveredAtom({ molecule: pointed.molecule, cid: pointed.cid, atomInfo: null, bufferId: identifier.buffer.id }));
             }
         },
         [molecules, dispatch]
     );
 
     const setWindowDimensions = useCallback(() => {
-        const parent = props.parentElementRef?.current
-        let [newWidth, newHeight]: [number, number] = [1,1];
+        const parent = props.parentElementRef?.current;
+        let [newWidth, newHeight]: [number, number] = [1, 1];
         // The page's own size, as the viewport tag sets it, rather than window.innerWidth/Height:
         // on a phone those report the visual viewport, which grows when the browser zooms out to
         // fit anything wider than the screen. Moorhen sized itself from that, which kept the page
@@ -288,22 +279,25 @@ export const MoorhenContainer = (props: ContainerProps) => {
             const root = document.documentElement;
             return [root?.clientWidth || window.innerWidth, root?.clientHeight || window.innerHeight];
         };
-        
+
         if (props.size) {
             [newWidth, newHeight] = props.size;
         } else if (parent) {
             const parentSize = parent.getBoundingClientRect();
             if (parentSize.width === 0 || parentSize.height === 0) {
-                console.warn("Parent element has zero width or height. Defaulting to window dimensions. You might want to place moorhen into a div container with appropriate size.");
+                console.warn(
+                    "Parent element has zero width or height. Defaulting to window dimensions. You might want to place moorhen into a div container with appropriate size."
+                );
                 [newWidth, newHeight] = pageSize();
             } else {
                 [newWidth, newHeight] = [parentSize.width, parentSize.height];
             }
         } else {
-        [newWidth, newHeight] = pageSize();}
+            [newWidth, newHeight] = pageSize();
+        }
 
         const GLviewWidth = newWidth - (sidePanelIsOpen ? sidePanelWidth : 0);
-        const GLviewHeigth = newHeight - (bottomPanelHeight ? bottomPanelHeight -35: 0);
+        const GLviewHeigth = newHeight - (bottomPanelHeight ? bottomPanelHeight - 35 : 0);
         dispatch(setWidth(newWidth));
         dispatch(setGlViewportWidth(GLviewWidth));
         dispatch(setHeight(newHeight));
@@ -438,8 +432,8 @@ export const MoorhenContainer = (props: ContainerProps) => {
     }, [width, height]);
 
     useEffect(() => {
-        for (const map of maps ) {
-            map.setActive(false)
+        for (const map of maps) {
+            map.setActive(false);
         }
         if (activeMap && commandCentre.current) {
             activeMap.setActive(true);
@@ -542,6 +536,8 @@ export const MoorhenContainer = (props: ContainerProps) => {
                 <BottomPanelContainer />
 
                 <MoorhenSidePanel />
+                {/* Last, over the panels too */}
+                <ErrorReportOverlay />
             </div>
         </>
     );
