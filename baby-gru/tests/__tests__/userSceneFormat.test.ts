@@ -149,6 +149,10 @@ const saved: RepresentationBackup = {
     propertyRange: [0, 100],
     propertyName: "tempFactor",
     propertyRangeMode: "within",
+    surfaceChainsSeparate: false,
+    surfaceExcludeBondedLigands: false,
+    surfaceExcludeFreeLigands: true,
+    tag: null,
 };
 
 /** The same, as a Moorhen older than `fields` wrote it */

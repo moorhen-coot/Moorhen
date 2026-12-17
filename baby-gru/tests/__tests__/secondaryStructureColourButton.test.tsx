@@ -476,7 +476,7 @@ describe("the representation dialog", () => {
         representation.buildParams = { ...representation.buildParams, ruleType: "molecule", colourMode: "secondary-structure" } as never;
         const molecule = moleculeFor([representation]);
         representation.parentMolecule = molecule as never;
-        const edit = jest.spyOn(representation, "edit").mockImplementation(() => {});
+        const edit = jest.spyOn(representation, "edit").mockImplementation(async () => representation);
         render(<AddCustomRepresentationCard molecule={molecule as never} urlPrefix="" mode="edit" representation={representation} />);
 
         await user.click(screen.getByRole("button", { name: BUTTON }));
