@@ -30,6 +30,7 @@ message M2tParameters {
   string ribbonStyleHelixInsideColour = 17;
   string ribbonStyleHelixEdgeColour = 18;
   string ribbonStyleStrandEdgeColour = 19;
+  optional bool ribbonStyle310AndPiAsHelix = 20;
 }
 
 message residueEnvironmentOptions {
