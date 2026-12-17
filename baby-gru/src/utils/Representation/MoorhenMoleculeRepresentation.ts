@@ -602,7 +602,8 @@ export class MoleculeRepresentation {
     }
 
     /**
-     * A method to set alpha for molecular representation in case of colour not picked with colour picker
+     * Set the opacity of this representation, 0 to 1, whatever its colours are (the name is from
+     * when it applied to the multi-colour modes only)
      */
     setNonCustomOpacity(nonCustomOpacity: number) {
         if (typeof nonCustomOpacity !== "number") return;
@@ -2533,8 +2534,9 @@ export class MoleculeRepresentation {
                 : [[rule.cid, rule.color]];
             for (const [cid, hex] of pairs) {
                 if (!cid || !hex) continue;
-                const [r, g, b, a] = ColourRule.parseHexToRgba(hex);
-                rules.push({ cid, rgba: [r / 255, g / 255, b / 255, a] });
+                // A rule has no alpha (withoutAlpha, MoorhenColourRule): the opacity is the representation's.
+                const [r, g, b] = ColourRule.parseHexToRgba(hex);
+                rules.push({ cid, rgba: [r / 255, g / 255, b / 255, 1] });
             }
         }
         // Matched in TS (colourRuleAtoms.ts) rather than one gemmi selection per CID: a per-residue rule
