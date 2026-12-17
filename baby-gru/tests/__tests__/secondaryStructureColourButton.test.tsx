@@ -336,7 +336,6 @@ describe("the molecule's colour rules", () => {
             numberOfModels: 1,
             defaultColourRules: [] as ColourRule[],
             representations: [representation],
-            fetchDefaultColourRules: jest.fn(async () => {}),
             gemmiAtomsForCid: jest.fn(async () => atoms),
             redraw: jest.fn(async () => {}),
         };
@@ -385,7 +384,6 @@ describe("the molecule's colour rules", () => {
             numberOfModels: 1,
             defaultColourRules: [] as ColourRule[],
             representations: [],
-            fetchDefaultColourRules: jest.fn(async () => {}),
             // Jones' rainbow asks only for the sequences
             gemmiAtomsForCid: jest.fn(async () => []),
             redraw: jest.fn(async () => {}),

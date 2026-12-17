@@ -5,7 +5,10 @@
  * The rule is a multi-colour rule of type "chains". Its data - "//A,C^#d13d42|//B^#e2c032", some chains and their
  * colour each - is all there is to it: the chains and their colours are read back from the data
  * (`chainColoursOfData`), so the rule is saved in a session and restored as any other multi-colour rule is. It
- * holds the chains the molecule had when it was made.
+ * holds the chains the molecule had when it was made, and those it is given since (`withChainColours`).
+ *
+ * A molecule starts with one such rule, in the colours Coot gives its chains (`defaultChainColourRules`): the
+ * "Coot" palette, which for a molecule is Coot's colours for that molecule (`chainPaletteColours`).
  */
 import { ColourRule } from "./MoorhenColourRule";
 import type { LigandInfo, MoorhenMolecule, Sequence } from "./MoorhenMolecule";
@@ -34,6 +37,9 @@ const COLOUR = /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/;
  * or the rule's data is made with.
  */
 const isSelectable = (chain: string) => /^[^\s/()[\]{}&|^,!*]+$/.test(chain);
+/** Can a chain colours rule hold a chain of this name? Not one with no name, or with a character selections are written with. */
+export const isChainNameSelectable = isSelectable;
+
 /**
  * The chains to colour, from a molecule's chain names (`molecule.getChainNames()`, which has a chain once for each
  * model and each stretch of the file it is in): each name once, in the order met. A chain with no name is left out,
@@ -326,3 +332,57 @@ export const chainColourRule = (
     rule.setParentMolecule(molecule);
     return rule;
 };
+
+/** Chain names once each, in the order Coot gives chains their colours in: by name, as `std::sort` has them. */
+const inCootOrder = (chainNames: readonly string[]): string[] => [...new Set(chainNames)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+/**
+ * The colour rules a molecule starts with: one chain colours rule for all its chains, each in the colour Coot
+ * gives it (`cootChainColours`). As Coot does, the chains are taken by name (capitals before small letters), and
+ * the colours are those of the molecule's number.
+ *
+ * A chain whose name a list of chains cannot hold (a chain with no name, say) has a rule of its own, as every
+ * chain used to have: these come first (Coot has them before any name of letters and digits).
+ * @param molecule - The molecule: its number in Coot (`molNo`) says which colours
+ * @param chainNames - The chains of the molecule's first model (those Coot gives colours to), in any order, any number of times
+ * @returns The rules, which are not added to the molecule
+ */
+export const defaultChainColourRules = (molecule: MoorhenMolecule, chainNames: readonly string[]): ColourRule[] => {
+    const cootOrder = inCootOrder(chainNames);
+    const colours = cootChainColours(cootOrder.length, molecule.molNo ?? 0);
+    const rules: ColourRule[] = [];
+    const chainColours: ChainColour[] = [];
+    cootOrder.forEach((chain, index) => {
+        if (isSelectable(chain)) {
+            chainColours.push({ chains: [chain], colour: colours[index] });
+        } else {
+            const rule = new ColourRule("chain", `//${chain}`, colours[index], molecule.commandCentre);
+            rule.setParentMolecule(molecule);
+            rules.push(rule);
+        }
+    });
+    if (chainColours.length > 0) rules.push(chainColourRule(molecule, chainColours));
+    return rules;
+};
+
+/**
+ * A chain colours rule's data with more chains in it, each in its colour, after those it has. A chain the rule
+ * already has keeps the colour it has there.
+ * @param data - The rule's data (`rule.multiColourData`)
+ * @param added - The chains to add, and the colour of each
+ * @returns The new data: set it with `rule.setMultiColourData`
+ */
+export const withChainColours = (data: string, added: readonly { chain: string; colour: string }[]): string => {
+    const chainColours = chainColoursOfData(data);
+    const known = new Set(chainColours.flatMap(({ chains }) => chains));
+    for (const { chain, colour } of added) {
+        if (known.has(chain)) continue;
+        known.add(chain);
+        chainColours.push({ chains: [chain], colour });
+    }
+    return chainColourData(chainColours);
+};
+
+/** The colour a chain has in a chain colours rule's data; undefined if the rule does not have the chain. */
+export const chainColourInData = (data: string, chain: string): string | undefined =>
+    chainColoursOfData(data).find(({ chains }) => chains.includes(chain))?.colour;

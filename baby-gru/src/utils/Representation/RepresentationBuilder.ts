@@ -977,8 +977,9 @@ export async function createRepresentation(params: CreateRepresentationParams): 
     } else {
         // Commit the representation to the molecule (previously done by the instance
         // path of MoorhenMolecule.addRepresentation, which is now deprecated).
-        if (!molecule.defaultColourRules) {
-            await molecule.fetchDefaultColourRules();
+        // The rules a molecule starts with are for its chains: its structure is needed for them
+        if (!molecule.defaultColourRules && molecule.gemmiStructureStale) {
+            await molecule.updateAtoms();
         }
         // Always draw so the buffers exist (molecule-level code such as drawBiomolecule and
         // toggleSymmetry assumes every representation has them), then hide if requested.

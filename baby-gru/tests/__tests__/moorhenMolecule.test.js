@@ -958,13 +958,10 @@ describe("Testing MoorhenMolecule", () => {
 
         const status = await molecule.changeChainId('A', 'X', false)
         expect(status).toBe(1)
-        expect(molecule.defaultColourRules).toEqual(
-            expect.arrayContaining([
-                expect.objectContaining({
-                    label: '//X'
-                })
-            ])
-        )
+        // The new chain has a colour in the molecule's one rule, after the chains it had
+        expect(molecule.defaultColourRules.length).toBe(1)
+        expect(molecule.defaultColourRules[0].ruleType).toBe('chains')
+        expect(molecule.defaultColourRules[0].multiColourData).toMatch(/^\/\/A\^#[0-9a-f]{6}\|\/\/X\^#[0-9a-f]{6}$/)
     })
 
     test("getPrivateerValidation --cache", async () => {

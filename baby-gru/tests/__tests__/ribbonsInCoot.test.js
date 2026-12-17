@@ -44,7 +44,6 @@ let molecules_container = null
 const load = async (file) => {
     const molecule = new MoorhenMolecule(mockMoorhenInstance)
     await molecule.loadToCootFromURL(path.join(__dirname, '..', 'test_data', file), file)
-    await molecule.fetchDefaultColourRules?.()
     return molecule
 }
 
@@ -421,7 +420,6 @@ describe("Moorhen's ribbons in Moorhen", () => {
             if (!fs.existsSync(where)) continue
             const molecule = new MoorhenMolecule(mockMoorhenInstance)
             await molecule.loadToCootFromURL(where, file)
-            await molecule.fetchDefaultColourRules?.()
             const rep = representation(molecule)
             const times = []
             for (let k = 0; k < 3; k++) times.push((await buffers(rep, true)).ms.toFixed(0))

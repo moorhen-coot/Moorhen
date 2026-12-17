@@ -195,9 +195,10 @@ describe("a molecule in the sequence viewer", () => {
         const listener = jest.fn()
         const unsubscribe = molecule.subscribeToColourRules(listener)
 
-        // Coot's rules, fetched as the molecule loads: one per chain
+        // The rule the molecule starts with, readable once it is loaded: one for its two chains, in Coot's colours
         await molecule.loadToCootFromURL(pdbFile, 'inscodes')
-        expect(molecule.defaultColourRules).toHaveLength(2)
+        expect(molecule.defaultColourRules).toHaveLength(1)
+        expect(molecule.defaultColourRules[0].ruleType).toBe("chains")
         expect(listener).toHaveBeenCalled()
         const before = moleculeResidueColours(molecule)
         expect(before.size).toBe(16)
@@ -208,7 +209,7 @@ describe("a molecule in the sequence viewer", () => {
         expect(moleculeResidueColours(molecule).get(residueKey(molecule.molNo, "L", 2, ""))).toBe(boxColour(BLUE))
 
         // A rule changed in place, as the colour picker does at mouse rate
-        const [, , added] = molecule.defaultColourRules
+        const [, added] = molecule.defaultColourRules
         added.setColor(GREEN)
         expect(listener).toHaveBeenCalledTimes(2)
         expect(moleculeResidueColours(molecule).get(residueKey(molecule.molNo, "L", 2, ""))).toBe(boxColour(GREEN))
@@ -219,7 +220,7 @@ describe("a molecule in the sequence viewer", () => {
         expect(after.get(residueKey(molecule.molNo, "L", 2, ""))).toBe(before.get(residueKey(molecule.molNo, "L", 2, "")))
 
         // The list replaced, as the colour rules card does
-        molecule.defaultColourRules = molecule.defaultColourRules.slice(0, 2)
+        molecule.defaultColourRules = molecule.defaultColourRules.slice(0, 1)
         expect(listener).toHaveBeenCalledTimes(4)
 
         // One listener throwing stops neither the change nor the others

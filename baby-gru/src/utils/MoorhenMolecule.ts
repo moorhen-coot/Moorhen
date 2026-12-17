@@ -25,6 +25,7 @@ import { moorhen } from "../types/moorhen";
 import { privateer } from "../types/privateer";
 import { version as moorhenVersion } from "../version";
 import { ColourRule, ColourRuleType } from "./MoorhenColourRule";
+import { defaultChainColourRules, isChainNameSelectable, withChainColours } from "./chainColours";
 import {
     MoleculeRepresentation,
     RepresentationStyles,
@@ -1055,6 +1056,9 @@ export class MoorhenMolecule {
         } catch (e) {
             this.gemmiDocument = null;
         }
+        // A molecule the worker made has its first structure here, and with it the colour rules it starts with
+        // (see defaultColourRules)
+        if (this._defaultColourRules === null && this.molNo !== null && this.molNo >= 0) this.colourRulesChanged();
     }
 
     /**
@@ -1330,7 +1334,6 @@ export class MoorhenMolecule {
         await this.transferMetaData(newMolecule);
         // The format of the text the copy was read from, not of the file this molecule was
         newMolecule.coordsFormat = readResult.second as moorhen.coorFormats;
-        await newMolecule.fetchDefaultColourRules();
         if (doRedraw) {
             await newMolecule.fetchIfDirtyAndDraw("CBs");
         }
@@ -1354,7 +1357,6 @@ export class MoorhenMolecule {
         newMolecule.name = `${this.name} fragment`;
         newMolecule.molNo = fragmentMolNo;
         await this.transferMetaData(newMolecule);
-        await newMolecule.fetchDefaultColourRules();
         if (doRecentre) {
             await newMolecule.fetchIfDirtyAndDraw(style);
             await newMolecule.centreOn("/*/*/*/*", true, true);
@@ -1621,12 +1623,9 @@ export class MoorhenMolecule {
             if (this.molNo === -1) {
                 return this;
             }
-            await Promise.all([
-                this.getNumberOfAtoms(),
-                this.loadMissingMonomers(),
-                this.checkHasGlycans(),
-                this.fetchDefaultColourRules(),
-            ]);
+            await Promise.all([this.getNumberOfAtoms(), this.loadMissingMonomers(), this.checkHasGlycans()]);
+            // The colour rules the molecule starts with can be read from here on (see defaultColourRules)
+            this.colourRulesChanged();
             // Only when Coot found atoms. A file that is not coordinates at all - a reflection
             // CIF, a restraint dictionary - fails in gemmi too, but the loader already says so:
             // "Failed to read molecule" when Coot gives up (molNo -1), or "no atoms found" when it
@@ -2132,11 +2131,20 @@ export class MoorhenMolecule {
     }
 
     /**
-     * The molecule's colour rules: those of every representation that has none of its own. Null until they are
-     * fetched (see fetchDefaultColourRules). Setting them tells the listeners (see subscribeToColourRules); what
-     * changes them in place - a rule added to the list, a rule given another colour - calls colourRulesChanged.
+     * The molecule's colour rules: those of every representation that has none of its own. Setting them tells the
+     * listeners (see subscribeToColourRules); what changes them in place - a rule added to the list, a rule given
+     * another colour - calls colourRulesChanged.
+     *
+     * A molecule starts with one rule that gives each of its chains the colour Coot gives it
+     * (defaultChainColourRules in chainColours.ts). It is made the first time the rules are read, from the
+     * chains the molecule then has; set to null, the rules are made again the next time. Null only while the
+     * chains cannot be known: a molecule not read yet, or one the worker made whose atoms have not been fetched
+     * (updateAtoms).
      */
     get defaultColourRules(): moorhen.ColourRule[] | null {
+        if (this._defaultColourRules === null && this.molNo !== null && this.molNo >= 0 && this.gemmiStructure) {
+            this._defaultColourRules = defaultChainColourRules(this, this.firstModelChainNames());
+        }
         return this._defaultColourRules;
     }
 
@@ -2175,6 +2183,26 @@ export class MoorhenMolecule {
                 console.error(`A colour-rules listener failed for molecule ${this.uniqueId}`, err);
             }
         }
+    }
+
+    /** The names of the chains of the molecule's first model, each as often as the structure has it. */
+    private firstModelChainNames(): string[] {
+        const result: string[] = [];
+        const models = this.gemmiStructure.models;
+        if (models.size() > 0) {
+            const model = models.get(0);
+            const chains = model.chains;
+            const chainsSize = chains.size();
+            for (let chainIndex = 0; chainIndex < chainsSize; chainIndex++) {
+                const chain = chains.get(chainIndex);
+                result.push(chain.name);
+                chain.delete();
+            }
+            chains.delete();
+            model.delete();
+        }
+        models.delete();
+        return result;
     }
 
     addColourRule(
@@ -2228,8 +2256,9 @@ export class MoorhenMolecule {
         wormOptions?: Partial<wormOptions>,
         surface: { chainsSeparate?: boolean; excludeBondedLigands?: boolean; excludeFreeLigands?: boolean } = {}
     ) {
-        if (!this.defaultColourRules) {
-            await this.fetchDefaultColourRules();
+        // The rules a molecule starts with are for its chains: its structure is needed for them
+        if (!this.defaultColourRules && this.gemmiStructureStale) {
+            await this.updateAtoms();
         }
 
         const representation = new MoleculeRepresentation(style, cid, this.commandCentre);
@@ -2841,10 +2870,7 @@ export class MoorhenMolecule {
             await this.updateAtoms();
             const currentChains = this.getChainNames();
             const newChains = currentChains.filter(chainName => !prevChainNames.includes(chainName));
-            newChains.forEach(chainName => {
-                const selectedColour = getRandomMoleculeColour();
-                this.addColourRule("chain", `//${chainName}`, selectedColour);
-            });
+            this.colourNewChains(newChains);
 
             if (doRedraw) {
                 await this.redraw();
@@ -3127,19 +3153,24 @@ export class MoorhenMolecule {
     }
 
     /**
-     * Set the default colour rules for this molecule from libcoot API
+     * Give a colour (a random one) to chains this molecule has just got. They go in the molecule's chain colours
+     * rule if its default rules have one - where a chain the rule already has keeps its colour - and otherwise
+     * (or if a chain's name cannot be in such a rule) each has a rule of its own.
+     * @param {string[]} chainNames - The new chains
      */
-    async fetchDefaultColourRules() {
-        if (this.defaultColourRules) {
-            console.log("Default colour rules already set, doing nothing...");
-            return;
+    private colourNewChains(chainNames: string[]) {
+        const chainsRule = this.defaultColourRules.find(rule => rule.propertyType === "chains");
+        const added: { chain: string; colour: string }[] = [];
+        for (const chainName of chainNames) {
+            const colour = getRandomMoleculeColour();
+            if (chainsRule && isChainNameSelectable(chainName)) {
+                added.push({ chain: chainName, colour });
+            } else {
+                this.addColourRule("chain", `//${chainName}`, colour);
+            }
         }
-
-        const rules = await this.workerCommand.get_colour_rules(this.molNo);
-
-        this.defaultColourRules = [];
-        for (const rule of rules) {
-            this.addColourRule("chain", rule.first, rule.second);
+        if (added.length > 0) {
+            chainsRule.setMultiColourData(withChainColours(chainsRule.multiColourData, added));
         }
     }
 
@@ -3908,9 +3939,8 @@ export class MoorhenMolecule {
         );
 
         if (status.first === 1) {
-            // If the chain is new, then we need to create a random colour rule for it...
-            const selectedColour = getRandomMoleculeColour();
-            this.addColourRule("chain", `//${newId}`, selectedColour);
+            // If the chain is new, then it needs a colour (a random one)...
+            this.colourNewChains([newId]);
             if (redraw) {
                 await this.redraw();
             }
@@ -3934,7 +3964,6 @@ export class MoorhenMolecule {
         newMolecule.molNo = assembly.first;
 
         await this.transferMetaData(newMolecule);
-        await newMolecule.fetchDefaultColourRules();
         await newMolecule.fetchIfDirtyAndDraw("CBs");
         return newMolecule;
     }
@@ -3964,7 +3993,6 @@ export class MoorhenMolecule {
                 newMolecule.name = `${this.name}-${index + 1}`;
                 newMolecule.molNo = molNo;
                 await this.transferMetaData(newMolecule, transferDicts);
-                await newMolecule.fetchDefaultColourRules();
                 if (draw) {
                     await newMolecule.fetchIfDirtyAndDraw("CBs");
                 }

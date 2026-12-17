@@ -7,6 +7,7 @@ import { ColourRule } from "../../src/utils/MoorhenColourRule";
 import {
     CHAIN_COLOURS_RULE_LABEL,
     chainColourData,
+    chainColourInData,
     chainColourLabel,
     chainColourPresets,
     chainColourRule,
@@ -14,8 +15,11 @@ import {
     chainColoursOfData,
     chainGroupsBySequence,
     chainPaletteColours,
+    defaultChainColourRules,
     distinctChainNames,
+    isChainNameSelectable,
     moleculeChainColours,
+    withChainColours,
 } from "../../src/utils/chainColours";
 import { COLOUR_PALETTES, colourPalette, colourPalettePresets, cootChainColours, paletteColours } from "../../src/utils/colourPalettes";
 import { colourAtomsByRules } from "../../src/utils/colourRuleAtoms";
@@ -217,6 +221,120 @@ describe("a palette's colours for the chains", () => {
         expect(chainColourLabel(["A", "B", "C"])).toBe("A+2");
         expect(chainColourLabel(["AA", "BB"])).toBe("AA+1");
         expect(chainColourLabel(["LONGNAME"])).toBe("LONGNAME");
+    });
+});
+
+describe("the rules a molecule starts with", () => {
+    const molecule = moleculeOf(["A", "B"]);
+    const numbered = (molNo: number) => ({ molNo, commandCentre: null, getChainNames: () => [] }) as never;
+    const plain = (rules: ColourRule[]) => rules.map(rule => [rule.ruleType, rule.cid, rule.color, rule.label, rule.multiColourData]);
+
+    it("are one rule for its chains: each in the colour Coot gives it, the chains by name as Coot takes them", () => {
+        // As a structure has them: a chain in more than one stretch, in the file's order
+        const rules = defaultChainColourRules(molecule, ["B", "a", "A", "B", "A"]);
+        const [first, second, third] = cootChainColours(3, 0);
+        expect(plain(rules)).toEqual([["chains", "/*/*/*/*", "#ffffff", "Chains", `//A^${first}|//B^${second}|//a^${third}`]]);
+        // Coot's own colours for its first molecule (see colourPalettes.test.ts)
+        expect([first, second, third]).toEqual(["#a08766", "#6ca066", "#6694a0"]);
+        const [rule] = rules;
+        expect(rule).toBeInstanceOf(ColourRule);
+        expect(rule.isMultiColourRule).toBe(true);
+        expect(rule.applyColourToNonCarbonAtoms).toBe(false);
+        expect(rule.parentMolecule).toBe(molecule);
+        // Capitals before small letters, digits before both; a longer name after the name it starts with
+        const names = ["b", "AA", "B", "1", "a", "A", "10", "2"];
+        expect(chainColoursOfData(defaultChainColourRules(molecule, names)[0].multiColourData).map(({ chains }) => chains[0])).toEqual([
+            "1",
+            "10",
+            "2",
+            "A",
+            "AA",
+            "B",
+            "a",
+            "b",
+        ]);
+        // One chain: still the one rule
+        expect(plain(defaultChainColourRules(molecule, ["A"]))).toEqual([["chains", "/*/*/*/*", "#ffffff", "Chains", `//A^${first}`]]);
+    });
+
+    it("are in the colours of the molecule's number, and of Coot's first molecule for one without", () => {
+        for (const molNo of [1, 2, 7]) {
+            const [a, b] = cootChainColours(2, molNo);
+            expect(defaultChainColourRules(numbered(molNo), ["A", "B"])[0].multiColourData).toBe(`//A^${a}|//B^${b}`);
+            expect(a).not.toBe(cootChainColours(2, 0)[0]);
+        }
+        const [a, b] = cootChainColours(2, 0);
+        expect(defaultChainColourRules(numbered(null as never), ["A", "B"])[0].multiColourData).toBe(`//A^${a}|//B^${b}`);
+    });
+
+    it("are none for a molecule with no chain", () => {
+        expect(defaultChainColourRules(molecule, [])).toEqual([]);
+    });
+
+    it("leave a chain the one rule cannot hold a rule of its own, first - and its place among Coot's colours", () => {
+        // A chain with no name, one with a space: by name they come before the letters, and take the first colours
+        const rules = defaultChainColourRules(molecule, ["A", "", "B", "a b", " "]);
+        const colours = cootChainColours(5, 0);
+        expect(plain(rules)).toEqual([
+            ["chain", "//", colours[0], "//", ""],
+            ["chain", "// ", colours[1], "// ", ""],
+            ["chain", "//a b", colours[4], "//a b", ""],
+            ["chains", "/*/*/*/*", "#ffffff", "Chains", `//A^${colours[2]}|//B^${colours[3]}`],
+        ]);
+        for (const rule of rules.slice(0, 3)) {
+            expect(rule.isMultiColourRule).toBe(false);
+            expect(rule.parentMolecule).toBe(molecule);
+        }
+        // Nothing but such chains: no rule for all chains
+        expect(plain(defaultChainColourRules(molecule, [""]))).toEqual([["chain", "//", colours[0], "//", ""]]);
+    });
+
+    it("say which names a rule can hold", () => {
+        for (const name of ["A", "AAA", "a1", "A-1", "A_b", "1"]) expect(isChainNameSelectable(name)).toBe(true);
+        for (const name of ["", " ", "a b", "A,B", "A/B", "*", "A|B", "A^B", "(A)", "!A"]) expect(isChainNameSelectable(name)).toBe(false);
+    });
+});
+
+describe("chains added to a rule", () => {
+    const data = "//A,C^#111111|//B^#222222";
+
+    it("come after those it has, each in its colour", () => {
+        expect(withChainColours(data, [{ chain: "D", colour: "#444444" }])).toBe(`${data}|//D^#444444`);
+        expect(
+            withChainColours(data, [
+                { chain: "D", colour: "#444444" },
+                { chain: "E", colour: "#555555" },
+            ])
+        ).toBe(`${data}|//D^#444444|//E^#555555`);
+        expect(withChainColours(data, [])).toBe(data);
+    });
+
+    it("are not added where the rule has them: alone or with others, or twice among those added", () => {
+        expect(withChainColours(data, [{ chain: "B", colour: "#444444" }])).toBe(data);
+        expect(withChainColours(data, [{ chain: "C", colour: "#444444" }])).toBe(data);
+        expect(
+            withChainColours(data, [
+                { chain: "D", colour: "#444444" },
+                { chain: "A", colour: "#555555" },
+                { chain: "D", colour: "#666666" },
+            ])
+        ).toBe(`${data}|//D^#444444`);
+    });
+
+    it("are refused as any chain or colour a rule cannot hold is", () => {
+        expect(() => withChainColours(data, [{ chain: "a b", colour: "#444444" }])).toThrow();
+        expect(() => withChainColours(data, [{ chain: "D", colour: "red" }])).toThrow();
+        expect(() => withChainColours("//A/1-5^#111111", [{ chain: "D", colour: "#444444" }])).toThrow();
+    });
+
+    it("and the colour a chain has in a rule: its own, or the one it shares; none if the rule has not the chain", () => {
+        expect(chainColourInData(data, "A")).toBe("#111111");
+        expect(chainColourInData(data, "C")).toBe("#111111");
+        expect(chainColourInData(data, "B")).toBe("#222222");
+        expect(chainColourInData(data, "D")).toBeUndefined();
+        expect(chainColourInData(data, "")).toBeUndefined();
+        // The first entry that has it
+        expect(chainColourInData("//A^#111111|//A,B^#222222", "A")).toBe("#111111");
     });
 });
 

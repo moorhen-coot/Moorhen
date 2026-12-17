@@ -951,14 +951,14 @@ export class MoorhenUserSceneManager {
     }
 
     /**
-     * Give a molecule other default colour rules (null: Coot's), and redraw its own (not custom)
+     * Give a molecule other default colour rules (null: those it starts with), and redraw its own (not custom)
      * representations that use them, as the colour rules card does. Custom ones are rebuilt by the
      * scene switch, since their drawn key includes these rules.
      */
     private async setDefaultColourRules(molecule: MoorhenMolecule, rules: ColourRuleData[] | null) {
         if (rules === null) {
+            // The rules it starts with: made again from its chains when they are next read
             molecule.defaultColourRules = null;
-            await molecule.fetchDefaultColourRules();
         } else {
             molecule.defaultColourRules = rules.map(rule => ColourRule.initFromDataObject(rule, this.instance.commandCentre, molecule));
         }

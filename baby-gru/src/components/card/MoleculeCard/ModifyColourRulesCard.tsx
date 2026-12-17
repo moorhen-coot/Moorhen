@@ -134,10 +134,8 @@ export const MoorhenModifyColourRulesCard = memo((props: { molecule: moorhen.Mol
         const setIntialRules = async () => {
             if (!props.molecule) {
                 return;
-            } else if (!props.molecule.defaultColourRules || props.molecule.defaultColourRules.length === 0) {
-                await props.molecule.fetchDefaultColourRules();
             }
-            if (props.molecule.defaultColourRules.length > 0) {
+            if (props.molecule.defaultColourRules?.length > 0) {
                 setRuleList({ action: "Overwrite", items: props.molecule.defaultColourRules });
             }
         };

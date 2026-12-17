@@ -10,7 +10,13 @@ import { MoorhenProvider } from "../../src/components/MoorhenProvider";
 import { MoorhenColourRuleCard } from "../../src/components/card/MoleculeCard/ColourRuleCard";
 import { MoorhenModifyColourRulesCard } from "../../src/components/card/MoleculeCard/ModifyColourRulesCard";
 import { ColourRule } from "../../src/utils/MoorhenColourRule";
-import { chainColourData, chainColourRule, chainColoursFromPalette } from "../../src/utils/chainColours";
+import {
+    chainColourData,
+    chainColourRule,
+    chainColoursFromPalette,
+    defaultChainColourRules,
+    withChainColours,
+} from "../../src/utils/chainColours";
 import { COLOUR_PALETTES, colourPalette, cootChainColours, paletteColours } from "../../src/utils/colourPalettes";
 import { mockMenuSystem, renderWithinInstance } from "./testUtils";
 
@@ -33,7 +39,6 @@ const moleculeWith = (chains: string[], sequences: object[] = [], ligands: objec
     defaultColourRules: [] as ColourRule[],
     representations: [{ useDefaultColourRules: true, visible: true, recolour: jest.fn(async () => true), redraw: jest.fn(async () => {}) }],
     getChainNames: jest.fn(() => chains),
-    fetchDefaultColourRules: jest.fn(async () => {}),
     redraw: jest.fn(async () => {}),
 });
 /** A chain's polymer sequence as a molecule holds it. */
@@ -243,6 +248,51 @@ describe("a chain colours rule's card", () => {
         // Still a chain colours rule, by the name it had
         expect(rule.ruleType).toBe("chains");
         expect(rule.label).toBe("Chains");
+    });
+
+    test("of the rule a molecule starts with: Coot's colours for that molecule, which the Coot palette goes back to", async () => {
+        const user = userEvent.setup();
+        // As Coot gives its fourth molecule's chains their colours
+        const coot = cootChainColours(3, 3);
+        const fourth = { molNo: 3, commandCentre: null, getChainNames: () => ["A", "B", "C"] };
+        const [rule] = defaultChainColourRules(fourth as never, ["A", "B", "C"]);
+        const molecule = card(rule, 3);
+        expect(buttonColours()).toEqual(coot.map(rgb));
+        await user.click(screen.getByRole("button", { name: BUTTON }));
+        const pressed = () => screen.getAllByRole("button", { pressed: true }).map(button => button.getAttribute("aria-label"));
+        expect(pressed()).toEqual(["Coot colours"]);
+        // The palette is shown as it is for this molecule, not as it is for Coot's first
+        const shown = (name: string) =>
+            (Array.from(screen.getByRole("button", { name }).querySelectorAll("span[aria-hidden] > span")) as HTMLElement[]).map(
+                bar => bar.style.backgroundColor
+            );
+        expect(shown("Coot colours")).toEqual(coot.map(rgb));
+        expect(coot).not.toEqual(cootChainColours(3, 0));
+
+        await user.click(screen.getByRole("button", { name: "Kingfisher colours" }));
+        expect(rule.multiColourData).toBe(chainColourData(chainColoursFromPalette(singly(["A", "B", "C"]), "Kingfisher")));
+        expect(pressed()).toEqual(["Kingfisher colours"]);
+        // And back to what the molecule started with
+        await user.click(screen.getByRole("button", { name: "Coot colours" }));
+        expect(rule.multiColourData).toBe(`//A^${coot[0]}|//B^${coot[1]}|//C^${coot[2]}`);
+        expect(buttonColours()).toEqual(coot.map(rgb));
+        await waitFor(() => expect(molecule.redraw).toHaveBeenCalledTimes(2));
+    });
+
+    test("shows the chains the rule is given later: a place and a colour more", async () => {
+        const user = userEvent.setup();
+        const rule = ruleFor(["A", "B"], "Moorhen");
+        const molecule = card(rule);
+        expect(buttonColours()).toEqual(of("Moorhen", 2).map(rgb));
+        // A chain merged into the molecule
+        rule.setMultiColourData(withChainColours(rule.multiColourData, [{ chain: "C", colour: "#123456" }]));
+        molecule.again();
+        expect(buttonColours()).toEqual([...of("Moorhen", 2), "#123456"].map(rgb));
+        await user.click(screen.getByRole("button", { name: BUTTON }));
+        expect(screen.getAllByRole("radio").map(radio => radio.textContent)).toEqual(["A", "B", "C"]);
+        // A palette is now of three colours, and changes the new chain's too
+        await user.click(screen.getByRole("button", { name: "Mandarin colours" }));
+        expect(rule.multiColourData).toBe(chainColourData(chainColoursFromPalette(singly(["A", "B", "C"]), "Mandarin")));
     });
 
     test("shows a rule restored from a session with the colours it had, changed ones included", async () => {
