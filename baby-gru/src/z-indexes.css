@@ -7,4 +7,6 @@
     --z-menu: 610;
     --z-popover: 1000;
     --z-tooltip: 2000;
+    /* Over everything: an error the user has to read (ErrorReportOverlay) */
+    --z-error-report: 3000;
 }

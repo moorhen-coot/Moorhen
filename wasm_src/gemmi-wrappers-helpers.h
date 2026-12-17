@@ -45,6 +45,7 @@
 #include <gemmi/resinfo.hpp>
 #include <gemmi/cifdoc.hpp>
 #include <gemmi/cif.hpp>
+#include <gemmi/read_cif.hpp>  // cif::read_string (moved out of cif.hpp in gemmi 0.7.1)
 #include <gemmi/smcif.hpp>
 #include <algorithm>
 #include <climits>
