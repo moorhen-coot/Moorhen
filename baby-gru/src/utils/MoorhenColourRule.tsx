@@ -255,6 +255,7 @@ export class ColourRule {
      */
     setSecondaryStructureColours(colours: SecondaryStructureColours | null) {
         this.secondaryStructureColours = colours ? secondaryStructureColoursFrom(colours) : null;
+        this.parentMolecule?.colourRulesChanged?.();
     }
 
     /**

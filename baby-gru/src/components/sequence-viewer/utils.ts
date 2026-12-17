@@ -117,10 +117,30 @@ const compiledColourRules = (rule: ColourRule): CompiledColourRule[] => {
  * The colour of each residue of a molecule's sequences under its colour rules (`defaultColourRules`, all of them,
  * in order: see residueColours.ts). At once if the CID matcher reads every rule, which it does of those Moorhen
  * writes; a rule it does not read is asked of gemmi, and the colours are then promised.
+ *
+ * A rule whose colours are worked out from the molecule (colour by secondary structure) is brought up to date
+ * first (ColourRule.update), as a draw of the 3D view does: the viewer may be asked before the next draw, or
+ * with nothing drawn in these rules. The colours are then promised too.
  */
 export const moleculeResidueColours = (molecule: MoorhenMolecule): ResidueColours | Promise<ResidueColours> => {
     // A surface coloured by its own potential has no colour to give a residue
-    const rules = (molecule.defaultColourRules ?? []).filter(rule => rule.ruleType !== "electrostatics").flatMap(compiledColourRules);
+    const colourRules = (molecule.defaultColourRules ?? []).filter(rule => rule.ruleType !== "electrostatics");
+    const workedOut = colourRules.filter(rule => rule.isSecondaryStructureRule);
+    if (workedOut.length === 0) return residueColoursUnder(molecule, colourRules);
+    return (async () => {
+        for (const rule of workedOut) {
+            try {
+                await rule.update();
+            } catch (err) {
+                console.warn(`Sequence viewer: cannot bring the colour rule ${rule.label} up to date`, err);
+            }
+        }
+        return residueColoursUnder(molecule, colourRules);
+    })();
+};
+
+const residueColoursUnder = (molecule: MoorhenMolecule, colourRules: readonly ColourRule[]): ResidueColours | Promise<ResidueColours> => {
+    const rules = colourRules.flatMap(compiledColourRules);
     const unread = cidsToResolve(rules);
     if (unread.length === 0) return colourResidues(molecule.seqViewerData, rules);
     return (async () => {

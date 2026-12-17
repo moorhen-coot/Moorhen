@@ -10,6 +10,12 @@ import { residueBoxColour } from "../../src/components/sequence-viewer/residueCo
 import { parseResidueCid, residueKey } from "../../src/components/sequence-viewer/residues"
 import { MoleculeToSeqViewerSequences, moleculeResidueColours } from "../../src/components/sequence-viewer/utils"
 import { parseAtomInfoLabel } from "../../src/utils/utils"
+import { secondaryStructureFromAtoms } from "../../src/utils/secondaryStructure/secondaryStructure"
+import {
+    SECONDARY_STRUCTURE_COLOUR_PRESETS,
+    defaultSecondaryStructureColours,
+    secondaryStructureColourClassOf,
+} from "../../src/utils/secondaryStructure/secondaryStructureColours"
 import { MockMoorhenCommandCentre } from "../__mocks__/mockMoorhenCommandCentre"
 import { WorkerWrapper } from "../../src/InstanceManager/CommandCentre/WorkerWrapper"
 import { _MoorhenReduxStore as MoorhenReduxStore } from "../../src/store/MoorhenReduxStore"
@@ -228,5 +234,69 @@ describe("a molecule in the sequence viewer", () => {
         unsubscribe()
         molecule.addColourRule("cid", "//L/5", RED)
         expect(listener).toHaveBeenCalledTimes(5)
+    })
+
+    test("a rule that colours by secondary structure is brought up to date, and each residue has the colour of its class", async () => {
+        // 5a3h with insertion codes at the end of a strand (100A, for 101), inside a helix (80A-80C, for 81-83)
+        // and at the start of one (111A, for 112)
+        const renumbered = { 81: "80A", 82: "80B", 83: "80C", 101: "100A", 112: "111A" }
+        const text = fs.readFileSync(path.join(__dirname, '..', 'test_data', '5a3h.pdb'), 'utf8').split("\n").map(line => {
+            if (!/^(ATOM {2}|HETATM|ANISOU|TER {3})/.test(line) || line[21] !== "A") return line
+            const to = renumbered[Number(line.slice(22, 26))]
+            if (!to || line[26] !== " ") return line
+            return `${line.slice(0, 22)}${to.slice(0, -1).padStart(4)}${to.slice(-1)}${line.slice(27)}`
+        }).join("\n")
+        const log = jest.spyOn(console, "log").mockImplementation(() => {})
+        const molecule = new MoorhenMolecule(instance)
+        await molecule.loadToCootFromString(text, '5a3h')
+        log.mockRestore()
+
+        // The class of each residue, from the atoms themselves
+        const ss = secondaryStructureFromAtoms(await molecule.gemmiAtomsForCid("/*/*/*/*"))
+        const classes = new Map()
+        ss.backbone.residues.forEach((r, i) => classes.set(`${r.chain}/${r.resNo}`, secondaryStructureColourClassOf(ss.codes[i])))
+        const expected = set => {
+            const colours = new Map()
+            for (const sequence of molecule.seqViewerData) {
+                for (const residue of sequence.residues) {
+                    const kind = classes.get(`${sequence.chain}/${residue.resNum}${residue.insCode}`) ?? "other"
+                    colours.set(residueKey(molecule.molNo, sequence.chain, residue.resNum, residue.insCode), boxColour(set[kind]))
+                }
+            }
+            return colours
+        }
+
+        // The rule as the colour rules card makes it - but not brought up to date: no draw has come yet
+        const rule = new ColourRule("secondary-structure", "/*/*/*/*", "#ffffff", molecule.commandCentre, true)
+        rule.setParentMolecule(molecule)
+        expect(rule.multiColourData).toBeFalsy()
+        molecule.defaultColourRules = [rule]
+
+        const moorhens = defaultSecondaryStructureColours()
+        const colours = await moleculeResidueColours(molecule)
+        expect(colours).toEqual(expected(moorhens))
+        // All five classes are in 5a3h, and the insertion codes are in their stretches
+        expect(new Set(colours.values())).toEqual(new Set(Object.values(moorhens).map(boxColour)))
+        const at = (num, ins) => colours.get(residueKey(molecule.molNo, "A", num, ins))
+        expect(at(80, "B")).toBe(boxColour(moorhens.alphaHelix))
+        expect(at(100, "A")).toBe(boxColour(moorhens.strand))
+        expect(at(111, "A")).toBe(boxColour(moorhens.alphaHelix))
+        expect(at(111, "")).toBe(boxColour(moorhens.other))
+
+        // Other colours: the listeners are told, and the viewer has them without a draw
+        const listener = jest.fn()
+        const unsubscribe = molecule.subscribeToColourRules(listener)
+        const kingfisher = SECONDARY_STRUCTURE_COLOUR_PRESETS[1].colours
+        rule.setSecondaryStructureColours(kingfisher)
+        expect(listener).toHaveBeenCalledTimes(1)
+        expect(await moleculeResidueColours(molecule)).toEqual(expected(kingfisher))
+
+        // A later rule still goes over it
+        molecule.addColourRule("cid", "//A/80.A-80.C", BLUE)
+        const over = await moleculeResidueColours(molecule)
+        expect(over.get(residueKey(molecule.molNo, "A", 80, "B"))).toBe(boxColour(BLUE))
+        expect(over.get(residueKey(molecule.molNo, "A", 80, ""))).toBe(boxColour(kingfisher.alphaHelix))
+        expect(over.get(residueKey(molecule.molNo, "A", 84, ""))).toBe(boxColour(kingfisher.alphaHelix))
+        unsubscribe()
     })
 })
