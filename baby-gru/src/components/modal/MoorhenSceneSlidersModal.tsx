@@ -289,8 +289,11 @@ export const MoorhenSlidersSettings = (props: { stackDirection: "horizontal" | "
     // Down to about 10 angstroms across. Capped here as well as on the slider: the plot's range
     // shrinks when the scene does, and the zoom set for the larger one could then go further.
     const maxSideZoom = maxSideViewZoom(plotRange)
-    /** Auto: framed on the slab Auto clip and Auto fog give the main view's zoom (sideViewAutoWindow); the slider is then unused. */
-    const [autoSideZoom, setAutoSideZoom] = useState<boolean>(false)
+    /**
+     * Auto: framed on the slab Auto clip and Auto fog give the main view's zoom (sideViewAutoWindow); the slider is then unused.
+     * On to start with: zoomed out to the whole scene, the planes of a close view are a few pixels apart.
+     */
+    const [autoSideZoom, setAutoSideZoom] = useState<boolean>(true)
     /**
      * The window kept while a handle is dragged. Dragging a plane changes what auto zoom frames, and
      * can change the whole plot's range, so the plot would otherwise move under the pointer.
