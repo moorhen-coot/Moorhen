@@ -25,6 +25,7 @@ import { SELECTED_MASK, SELECTED_POINT, selectionTextures } from '../meshSelecti
 import { type ClipCapSource, drawClipCaps } from '../clipCaps';
 import { hoverRunBuffers, selectionRunBuffers, whatShows } from '../outlineVisibility';
 import { gateHoverLit, hoveredCopyOf, symmetryCopies } from '../symmetryHover';
+import { symmetryCopyAlpha } from './bufferDraw';
 
 /** A mesh's influence lists as WebGL textures, and each texture's width */
 type InfluenceTextures = { point: unknown; pointWidth: number; weight: unknown; weightWidth: number; offset: unknown; offsetWidth: number };
@@ -1273,10 +1274,12 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                         if(displayBuffers[idx].symmetryMatrices.length>0){
                             if(program.vertexColourAttribute>-1&&displayBuffers[idx].changeColourWithSymmetry){
                                 self.gl.disableVertexAttribArray(program.vertexColourAttribute);
+                                // Grey, but as see-through as the original
+                                const alpha = symmetryCopyAlpha(displayBuffers[idx], j)
                                 if(bright_y>0.5)
-                                    self.gl.vertexAttrib4f(program.vertexColourAttribute, 0.3, 0.3, 0.3, 1.0);
+                                    self.gl.vertexAttrib4f(program.vertexColourAttribute, 0.3, 0.3, 0.3, alpha);
                                 else
-                                    self.gl.vertexAttrib4f(program.vertexColourAttribute, 0.5, 0.5, 0.5, 1.0);
+                                    self.gl.vertexAttrib4f(program.vertexColourAttribute, 0.5, 0.5, 0.5, alpha);
                             }
 
                             const tempMVMatrix = mat4.create();

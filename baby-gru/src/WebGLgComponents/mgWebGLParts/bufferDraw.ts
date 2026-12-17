@@ -13,6 +13,16 @@ import { gateHoverLit } from '../symmetryHover';
  * through the explicit `self` parameter.
  */
 
+/**
+ * The alpha a grey symmetry copy is drawn with: the original's, so that a see-through representation is see-through in its
+ * copies too. Its custom colour's, where it has one (drawn as a constant, as the copy's grey is); else its colours', which
+ * a representation's opacity sets alike throughout (setNonCustomOpacity).
+ */
+export function symmetryCopyAlpha(buffer: { customColour?: ArrayLike<number> | null; triangleColours?: ArrayLike<ArrayLike<number> | null | undefined> }, j: number): number {
+    const alpha = buffer.customColour && buffer.customColour.length === 4 ? buffer.customColour[3] : buffer.triangleColours?.[j]?.[3];
+    return typeof alpha === "number" && Number.isFinite(alpha) ? alpha : 1.0;
+}
+
 export function drawBuffer(self: MGWebGL, theBuffer:any,theShaderIn:webGL.MGWebGLShader|webGL.ShaderTrianglesInstanced,j:number,vertexType:number,specialDrawBuffer?:any) : void {
 
     const bright_y = self.background_colour[0] * 0.299 + self.background_colour[1] * 0.587 + self.background_colour[2] * 0.114;
@@ -89,10 +99,12 @@ export function drawBuffer(self: MGWebGL, theBuffer:any,theShaderIn:webGL.MGWebG
             if(theBuffer.symmetryMatrices.length>0){
                 if(theShader.vertexColourAttribute>-1&&theBuffer.changeColourWithSymmetry){
                     self.gl.disableVertexAttribArray(theShader.vertexColourAttribute);
+                    // Grey, but as see-through as the original
+                    const alpha = symmetryCopyAlpha(theBuffer, j);
                     if(bright_y>0.5)
-                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.3, 0.3, 0.3, 1.0);
+                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.3, 0.3, 0.3, alpha);
                     else
-                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.5, 0.5, 0.5, 1.0);
+                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.5, 0.5, 0.5, alpha);
                 }
 
                 const tempMVMatrix = mat4.create();
@@ -170,10 +182,12 @@ export function drawBuffer(self: MGWebGL, theBuffer:any,theShaderIn:webGL.MGWebG
             if(theBuffer.symmetryMatrices.length>0){
                 if(theShader.vertexColourAttribute>-1&&theBuffer.changeColourWithSymmetry){
                     self.gl.disableVertexAttribArray(theShader.vertexColourAttribute);
+                    // Grey, but as see-through as the original
+                    const alpha = symmetryCopyAlpha(theBuffer, j);
                     if(bright_y>0.5)
-                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.3, 0.3, 0.3, 1.0);
+                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.3, 0.3, 0.3, alpha);
                     else
-                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.5, 0.5, 0.5, 1.0);
+                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.5, 0.5, 0.5, alpha);
                 }
                 const tempMVMatrix = mat4.create();
                 const tempMVInvMatrix = mat4.create();

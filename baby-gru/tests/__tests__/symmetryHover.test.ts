@@ -57,3 +57,10 @@ test("WebGL: the hover's uniforms on the copy it is on, off on the others and on
     gateHoverLit(gl, shader, {}, 1, -1);
     expect(set.runFrom).toBe(10);
 });
+
+test("a grey symmetry copy is as see-through as its original: its custom colour's alpha, else its colours'", async () => {
+    const { symmetryCopyAlpha } = await import("../../src/WebGLgComponents/mgWebGLParts/bufferDraw");
+    expect(symmetryCopyAlpha({ triangleColours: [[1, 0, 0, 0.4, 1, 0, 0, 0.4]] }, 0)).toBeCloseTo(0.4);
+    expect(symmetryCopyAlpha({ customColour: [0, 1, 0, 0.25], triangleColours: [[1, 0, 0, 0.4]] }, 0)).toBeCloseTo(0.25);
+    expect(symmetryCopyAlpha({ triangleColours: [] }, 0)).toBe(1);
+});
