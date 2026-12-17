@@ -1036,16 +1036,14 @@ class molecules_container_js : public molecules_container_t {
             return getSecondaryStructure(mol,imodel);
         }
 
-        coot::instanced_mesh_t DrawGlycoBlocks(int imol, const std::string &cid_str) {
+        // symbol_table: 0 glycoblocks' own SNFG tables, 1 privateer's (the symbols of its 2D glycan
+        // diagrams; residues it has none for are white flat hexagons with a letter). Passed with each
+        // call (the preference generalStates.glycoBlocksPrivateerSymbols), so draws never race on it.
+        coot::instanced_mesh_t DrawGlycoBlocks(int imol, const std::string &cid_str, int symbol_table) {
             mmdb::Manager *mol = get_mol(imol);
-            return DrawSugarBlocks(mol,cid_str);
-        }
-
-        // Glycoblocks symbol table: 0 its own SNFG tables, 1 privateer's (as in its 2D diagrams),
-        // for comparing the two. A dev-menu setting, not saved; redraw glycoblocks afterwards.
-        void SetGlycoBlocksSymbolTable(int table) {
             SetGlycoBlocksPrivateerNameHook([](const std::string &name){ return clipper::data::carbname_of(name); });
-            ::SetGlycoBlocksSymbolTable(table);
+            ::SetGlycoBlocksSymbolTable(symbol_table);
+            return DrawSugarBlocks(mol,cid_str);
         }
 
         /*

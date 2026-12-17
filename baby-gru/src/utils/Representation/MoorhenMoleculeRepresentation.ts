@@ -2803,7 +2803,12 @@ export class MoleculeRepresentation {
      */
     async getGlycoBlockBuffers(cid: string, options?: WorkerCommandOptions) : Promise<PickableMesh[]>{
         try {
-            const glycoBlocksMesh = await this.workerCommand.DrawGlycoBlocks(this.parentMolecule.molNo, cid, options);
+            const glycoBlocksMesh = await this.workerCommand.DrawGlycoBlocks(
+                this.parentMolecule.molNo,
+                cid,
+                this.parentMolecule.store.getState().generalStates.glycoBlocksPrivateerSymbols ?? true,
+                options
+            );
             // Blocks carrying a text label come as their own geometries; give them the texture.
             addGlycoBlockLabelTextures(glycoBlocksMesh);
             const objects = [{...glycoBlocksMesh,pick_info:{}}];

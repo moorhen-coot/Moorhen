@@ -555,7 +555,7 @@ export interface molecules_container_js extends molecules_container_t {
   DrawBloboids(_0: number, _1: EmbindString, _2: VectorString, _3: VectorFloat): simple_mesh_t;
   DrawCremerPopleSphere(_0: number, _1: boolean): simple_mesh_t;
   DrawMoorhenMetaBalls(_0: number, _1: EmbindString, _2: number, _3: number, _4: number, _5: number): PickableMesh;
-  DrawGlycoBlocks(_0: number, _1: EmbindString): instanced_mesh_t;
+  DrawGlycoBlocks(_0: number, _1: EmbindString, _2: number): instanced_mesh_t;
 }
 
 export type pair_point_index_weight = {

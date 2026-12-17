@@ -43,6 +43,7 @@ import {
     setTransparentModalsOnMouseOut,
     setUseGemmi,
     setUseSmoothSurface,
+    setGlycoBlocksPrivateerSymbols,
 } from "../../store/generalStatesSlice";
 import { defaultValidationGradient, setValidationGradient } from "../../store/bottomPanelsSlice";
 import { setElementsIndicesRestrict } from "../../store/glRefSlice";
@@ -314,6 +315,12 @@ export const PREFERENCES_MAP: { [key: number]: PreferenceEntry } = {
         label: "useSmoothSurface",
         valueSetter: setUseSmoothSurface,
         selector: (state: RootState) => state.generalStates.useSmoothSurface,
+        defaultValue: true,
+    },
+    60: {
+        label: "glycoBlocksPrivateerSymbols",
+        valueSetter: setGlycoBlocksPrivateerSymbols,
+        selector: (state: RootState) => state.generalStates.glycoBlocksPrivateerSymbols,
         defaultValue: true,
     },
 };
