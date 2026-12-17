@@ -239,13 +239,13 @@ export type SceneSettingsState = typeof initialState;
  * "Model Building.doSSAO"), saved explicitly with the scene's save button. Every other field is
  * not part of scenes, and switching scene leaves it alone: the viewport, camera and app theme, the
  * machine or debug settings kept as global preferences (depthPeelLayers, shadowMapQuality, drawFPS,
- * defaultBondSmoothness...), and the view modes and interaction aids (spin, stereo, multi-view,
+ * defaultBondSmoothness...), how the model is drawn everywhere (drawMissingLoops, a global
+ * preference too), and the view modes and interaction aids (spin, stereo, multi-view,
  * drawEnvBOcc). Add or remove a setting here to make it part of scenes or not.
  * See src/.roadmaps/scene-preferences.md.
  */
 export const PER_SCENE_PREFERENCE_KEYS = [
     "drawCrosshairs",
-    "drawMissingLoops",
     "autoFog",
     "autoClip",
     "doFog",
