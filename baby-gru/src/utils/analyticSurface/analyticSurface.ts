@@ -527,6 +527,9 @@ class SpherePatch {
                 flat[2 * i] = (x[i] * e[0] + y[i] * e[1] + z[i] * e[2]) * scale;
                 flat[2 * i + 1] = (x[i] * e[3] + y[i] * e[4] + z[i] * e[5]) * scale;
             }
+            // A corner of the patch thinner than a chord is out: left alone, the chord would cut it off, and the patch
+            // there would be the triangle on the wrong side of the chord
+            if (round < 6 && this.uncross(px, py, pz, e, true)) continue;
             const delaunay = new Delaunator(flat.subarray(0, 2 * n));
             const made = delaunay.triangles;
             this.classify(made, delaunay.halfedges, px, py, pz, e);
@@ -541,7 +544,7 @@ class SpherePatch {
             }
             // Still not: two boundary segments cross each other, where two arcs come nearer than their chords
             // cut their corners. More points on the arc whose chord is crossed, and again.
-            if (this.found.size === this.segments.size || round >= 4 || !this.uncross()) break;
+            if (this.found.size === this.segments.size || round >= 6 || !this.uncross(px, py, pz, e)) break;
         }
         this.lostSegments += this.segments.size - this.found.size;
         // The fins. Each goes on from the patch's triangle at the segment a - f (or f - b), so it has that edge the
@@ -568,61 +571,43 @@ class SpherePatch {
     }
 
     /**
-     * Where a boundary segment that could not be made crosses another: a point more on the other's arc, beside the
-     * end of the first that is past its chord (the nearest point of the arc to it), so that the two no longer
-     * cross. The neighbouring patch has no point there: the sliver between its chord and the two new ones is made
-     * a triangle too, which leaves no gap. True if anything was added.
+     * Where a boundary segment that could not be made crosses another: the arcs do not cross, but one's chord cuts
+     * off a corner that an end of the other is in. A point more on that arc, beside that end (the nearest point of
+     * the arc to it), so that the two no longer cross. The neighbouring patch has no point there: the fin between
+     * its chord and the two new ones is made a triangle too, which leaves no gap. True if anything was added.
      */
-    private uncross(): boolean {
+    private uncross(px: number, py: number, pz: number, e: Float64Array, corners = false): boolean {
         const flat = this.flat;
         const orient = (a: number, b: number, c: number) =>
             (flat[2 * b] - flat[2 * a]) * (flat[2 * c + 1] - flat[2 * a + 1]) -
             (flat[2 * b + 1] - flat[2 * a + 1]) * (flat[2 * c] - flat[2 * a]);
-        const splits: number[] = [];
-        for (const key of this.segments.keys()) {
-            if (this.found.has(key)) continue;
-            const p = Math.floor(key / 65536),
-                q = key % 65536;
-            for (const [other, plane] of this.segments) {
-                const a = Math.floor(other / 65536),
-                    b = other % 65536;
-                if (a === p || a === q || b === p || b === q) continue;
-                if (orient(p, q, a) * orient(p, q, b) >= 0 || orient(a, b, p) * orient(a, b, q) >= 0) continue;
-                // Which end of the lost one is past this one's chord: out from the circle's middle, beyond the
-                // chord's (where the arc is)
-                const nx = this.planeNormal[3 * plane],
-                    ny = this.planeNormal[3 * plane + 1],
-                    nz = this.planeNormal[3 * plane + 2];
-                const c = this.planeOffset[plane];
-                const mx = (this.x[a] + this.x[b]) / 2,
-                    my = (this.y[a] + this.y[b]) / 2,
-                    mz = (this.z[a] + this.z[b]) / 2;
-                const wx = mx - c * nx,
-                    wy = my - c * ny,
-                    wz = mz - c * nz;
-                const past = (v: number) => (this.x[v] - mx) * wx + (this.y[v] - my) * wy + (this.z[v] - mz) * wz;
-                const v = past(p) > past(q) ? p : q;
-                if (!splits.some((_, i) => i % 3 === 0 && splits[i] === other)) splits.push(other, plane, v);
-            }
-        }
-        let added = false;
-        for (let i = 0; i < splits.length; i += 3) {
-            const key = splits[i],
-                plane = splits[i + 1],
-                v = splits[i + 2];
-            const a = Math.floor(key / 65536),
-                b = key % 65536;
-            const nx = this.planeNormal[3 * plane],
-                ny = this.planeNormal[3 * plane + 1],
-                nz = this.planeNormal[3 * plane + 2];
-            const c = this.planeOffset[plane];
+        const normal = this.planeNormal,
+            offset = this.planeOffset;
+        // Whether the point (vx, vy) of the projection is on the side of the chord from (ax, ay) to (bx, by), of
+        // this plane's circle, that the patch is not on: as classify has it
+        const beyond = (plane: number, ax: number, ay: number, bx: number, by: number, vx: number, vy: number) => {
+            const n1 = normal[3 * plane] * e[0] + normal[3 * plane + 1] * e[1] + normal[3 * plane + 2] * e[2];
+            const n2 = normal[3 * plane] * e[3] + normal[3 * plane + 1] * e[4] + normal[3 * plane + 2] * e[5];
+            const w = normal[3 * plane] * px + normal[3 * plane + 1] * py + normal[3 * plane + 2] * pz - offset[plane];
+            const qx = bx - ax,
+                qy = by - ay;
+            return (qx * (-n2 - w * ay) - qy * (-n1 - w * ax)) * (qx * (vy - ay) - qy * (vx - ax)) < 0;
+        };
+        const at = SpherePatch.split;
+        // The point to split the segment a - b of this plane's circle at, to clear point v: into `at`, with whether
+        // v is then on the patch's side of both halves. False if there is no such point between a and b.
+        const splitFor = (a: number, b: number, plane: number, v: number): boolean => {
+            const nx = normal[3 * plane],
+                ny = normal[3 * plane + 1],
+                nz = normal[3 * plane + 2];
+            const c = offset[plane];
             // The nearest point of the plane's circle to v
             const along = nx * this.x[v] + ny * this.y[v] + nz * this.z[v];
             let fx = this.x[v] - along * nx,
                 fy = this.y[v] - along * ny,
                 fz = this.z[v] - along * nz;
             const l = Math.hypot(fx, fy, fz);
-            if (l < 1e-9) continue;
+            if (l < 1e-9) return false;
             const sine = Math.sqrt(Math.max(0, 1 - c * c)) / l;
             fx = c * nx + sine * fx;
             fy = c * ny + sine * fy;
@@ -632,16 +617,79 @@ class SpherePatch {
                 uy = this.y[b] - this.y[a],
                 uz = this.z[b] - this.z[a];
             const t = ((fx - this.x[a]) * ux + (fy - this.y[a]) * uy + (fz - this.z[a]) * uz) / (ux * ux + uy * uy + uz * uz);
-            if (!(t > 1e-3 && t < 1 - 1e-3)) continue;
-            const f = this.point(fx, fy, fz, plane);
-            this.segments.delete(key);
+            if (!(t > 1e-3 && t < 1 - 1e-3)) return false;
+            const scale = 1 / Math.max(1e-12, 1 - (fx * px + fy * py + fz * pz));
+            const gx = (fx * e[0] + fy * e[1] + fz * e[2]) * scale,
+                gy = (fx * e[3] + fy * e[4] + fz * e[5]) * scale;
+            at[0] = fx;
+            at[1] = fy;
+            at[2] = fz;
+            at[3] =
+                beyond(plane, flat[2 * a], flat[2 * a + 1], gx, gy, flat[2 * v], flat[2 * v + 1]) ||
+                beyond(plane, gx, gy, flat[2 * b], flat[2 * b + 1], flat[2 * v], flat[2 * v + 1])
+                    ? 0
+                    : 1;
+            return true;
+        };
+        // Segment (two points), plane and where, for each split; one for a segment
+        const splits: number[] = [];
+        const split = (a: number, b: number, plane: number, v: number, sure: boolean): boolean => {
+            for (let i = 0; i < splits.length; i += 6) if (splits[i] === a && splits[i + 1] === b) return true;
+            if (!splitFor(a, b, plane, v) || (sure && at[3] === 0)) return false;
+            splits.push(a, b, plane, at[0], at[1], at[2]);
+            return true;
+        };
+        if (corners) {
+            // Before there is a triangulation: a boundary point in the corner that a chord cuts off. Only a circle
+            // the patch is inside of, in the projection, has such corners: one the pole is in the cap of.
+            for (const [key, plane] of this.segments) {
+                if (normal[3 * plane] * px + normal[3 * plane + 1] * py + normal[3 * plane + 2] * pz - offset[plane] <= 0) continue;
+                const a = Math.floor(key / 65536),
+                    b = key % 65536;
+                const ax = flat[2 * a],
+                    ay = flat[2 * a + 1],
+                    bx = flat[2 * b],
+                    by = flat[2 * b + 1];
+                for (let v = 0; v < this.count; v++) {
+                    if (v === a || v === b || this.tagA[v] < 0) continue;
+                    if (beyond(plane, ax, ay, bx, by, flat[2 * v], flat[2 * v + 1]) && split(a, b, plane, v, false)) break;
+                }
+            }
+        }
+        for (const [key, lostPlane] of this.segments) {
+            if (corners || this.found.has(key)) continue;
+            const p = Math.floor(key / 65536),
+                q = key % 65536;
+            for (const [other, plane] of this.segments) {
+                const a = Math.floor(other / 65536),
+                    b = other % 65536;
+                if (a === p || a === q || b === p || b === q) continue;
+                if (orient(p, q, a) * orient(p, q, b) >= 0 || orient(a, b, p) * orient(a, b, q) >= 0) continue;
+                // One end of each is on the side of the other's chord that the patch is not: in the corner that
+                // chord cuts off, if it is the cause. The split that clears its end, if either does; if neither
+                // (the arcs are closer still), any that can be made, for the next round to add to.
+                const v = beyond(plane, flat[2 * a], flat[2 * a + 1], flat[2 * b], flat[2 * b + 1], flat[2 * p], flat[2 * p + 1]) ? p : q;
+                const u = beyond(lostPlane, flat[2 * p], flat[2 * p + 1], flat[2 * q], flat[2 * q + 1], flat[2 * a], flat[2 * a + 1])
+                    ? a
+                    : b;
+                if (split(a, b, plane, v, true) || split(p, q, lostPlane, u, true)) continue;
+                if (!split(a, b, plane, v, false)) split(p, q, lostPlane, u, false);
+            }
+        }
+        for (let i = 0; i < splits.length; i += 6) {
+            const a = splits[i],
+                b = splits[i + 1],
+                plane = splits[i + 2];
+            const f = this.point(splits[i + 3], splits[i + 4], splits[i + 5], plane);
+            this.segments.delete(a * 65536 + b);
             this.segment(a, f, plane);
             this.segment(f, b, plane);
             this.slivers.push(a, f, b);
-            added = true;
         }
-        return added;
+        return splits.length > 0;
     }
+
+    private static readonly split = new Float64Array(4);
 
     /** Make the segment from point p to point q an edge of the triangulation, by flipping the edges that cross it. */
     private insert(triangles: Uint32Array, halfedges: Int32Array, p: number, q: number): void {
