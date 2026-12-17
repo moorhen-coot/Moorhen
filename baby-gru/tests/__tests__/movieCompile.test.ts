@@ -118,7 +118,8 @@ describe("a keyframe from a snapshot", () => {
     it("takes the slab that follows the zoom where the look has auto fog and clip", () => {
         // The defaults: both automatic
         const slab = slabOfLook(look([]), 2);
-        expect(slab).toEqual({ clipFront: 16, clipBack: 42, fogFront: 16, fogBack: 42 });
+        // The fog starts a third of the way through the slab, not at its front
+        expect(slab).toEqual({ clipFront: 16, clipBack: 42, fogFront: expect.closeTo(16 - 58 / 3, 9), fogBack: 42 });
     });
 
     it("takes the look's own planes where they were set by hand", () => {
