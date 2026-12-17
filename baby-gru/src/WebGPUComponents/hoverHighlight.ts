@@ -13,6 +13,8 @@
  *   current level, for the pointer's pick point or for the section the sequence viewer asks for.
  * - **A whole instance** (instanced shapes without sections): the same, for gl_InstanceID equal
  *   to the hovered instance (uHoveredInstance).
+ * - **A run of instances** (Moorhen's own bonds, kept in order of residue): the same, for gl_InstanceID
+ *   in the hovered residue's (or at a coarser level its chain's) run (uHighlightInstanceFrom, -To).
  * - **A smooth mesh** (MetaBalls, molecular surfaces): an overlay, the hovered mesh drawn again
  *   in orange, blended, each vertex as opaque as the share of it the hovered point has - summed
  *   from its influence list over the points whose owner code matches the hovered one under the
@@ -25,6 +27,7 @@ import type { DisplayBuffer } from '../WebGLgComponents/displayBuffer';
 import { type InfluenceData, influenceOf } from '../WebGLgComponents/glResources';
 import { ownerMaskForLevel } from '../utils/pickLevel';
 import { highlightSiblings } from '../WebGLgComponents/highlightGroup';
+import { instanceRunToLight } from '../WebGLgComponents/instanceRuns';
 
 /** What a renderer's camera source carries of the hover: MGWebGL has all of it. */
 export interface HoverSource {
@@ -51,14 +54,19 @@ export interface HoverOverlay {
     influence: InfluenceData | null;
 }
 
-/** For an instanced sub-buffer: the instance lit whole, and the vertices [from, to) lit; -1 for none. */
+/**
+ * For an instanced sub-buffer: the instance lit whole, the vertices [from, to) lit, and the instances
+ * [runFrom, runTo) lit (a residue of Moorhen's own bonds: instanceRuns.ts); -1 for none.
+ */
 export interface SubBufferHighlight {
     instance: number;
     from: number;
     to: number;
+    runFrom: number;
+    runTo: number;
 }
 
-export const NO_HIGHLIGHT: SubBufferHighlight = Object.freeze({ instance: -1, from: -1, to: -1 });
+export const NO_HIGHLIGHT: SubBufferHighlight = Object.freeze({ instance: -1, from: -1, to: -1, runFrom: -1, runTo: -1 });
 
 export interface HoverHighlight {
     /**
@@ -66,8 +74,8 @@ export interface HoverHighlight {
      * (highlightGroup.ts), all with its point and mask. Empty for none.
      */
     overlays: HoverOverlay[];
-    /** What to light in sub-buffers of `buffer` that are drawn instanced (the others: nothing). */
-    forBuffer(buffer: DisplayBuffer): SubBufferHighlight;
+    /** What to light in sub-buffer `index` of `buffer`, if it is drawn instanced (the others: nothing). */
+    forBuffer(buffer: DisplayBuffer, index?: number): SubBufferHighlight;
 }
 
 export const NO_HOVER: HoverHighlight = Object.freeze({ overlays: [], forBuffer: () => NO_HIGHLIGHT });
@@ -90,12 +98,14 @@ export function hoverHighlight(source: HoverSource, displayBuffers: readonly Dis
     // hoveridx can outlive the array it indexed (drawCore says so too): a stale one finds nothing.
     const hovered = hoveridx > -1 ? displayBuffers[hoveridx] : undefined;
 
-    const forBuffer = (buffer: DisplayBuffer): SubBufferHighlight => {
+    const forBuffer = (buffer: DisplayBuffer, index = 0): SubBufferHighlight => {
         const pickInfo = buffer.pick_info;
         const sectionRanges = pickInfo?.section_level_ranges?.[level] ?? pickInfo?.section_ranges;
         const isHovered = !!hovered && buffer === hovered && hoverPoint > -1;
         let instance = -1, from = -1, to = -1;
-        if (!sectionRanges && isHovered) {
+        // Instances lit a residue at a time (Moorhen's own bonds): a pick point is an atom, not an instance
+        const [runFrom, runTo] = instanceRunToLight(buffer, index, level, isHovered ? hoverPoint : -1, hoveredSection);
+        if (!sectionRanges && !pickInfo?.instance_level_ranges && isHovered) {
             const pickPointInstances = pickInfo?.pick_point_instances;
             instance = pickPointInstances ? pickPointInstances[hoverPoint] ?? -1 : hoverPoint;
         }
@@ -107,7 +117,7 @@ export function hoverHighlight(source: HoverSource, displayBuffers: readonly Dis
             // The mouse is not on this buffer, but the sequence viewer asks for one of its sections.
             [from, to] = sectionRanges[hoveredSection.section];
         }
-        return instance < 0 && from < 0 ? NO_HIGHLIGHT : { instance, from, to };
+        return instance < 0 && from < 0 && runFrom < 0 ? NO_HIGHLIGHT : { instance, from, to, runFrom, runTo };
     };
 
     // The overlay: the pointer's buffer and point; or, with the pointer on nothing, a smooth mesh

@@ -79,7 +79,22 @@ const questions: [name: string, ask: (instance: MoorhenInstance) => Promise<unkn
         },
     ],
     ["missing dictionaries", async instance => instance.workerCommand.get_residue_names_with_no_dictionary(instance.getMoleculeList()[0].molNo)],
-    ["colour rules", async instance => instance.workerCommand.get_colour_rules(instance.getMoleculeList()[0].molNo)],
+    // Moorhen's: what it colours by, which it gives Coot only when Coot draws (applyColourRules). Coot's own rules
+    // at rest are its defaults for the molecule's number, which a restored molecule need not share.
+    [
+        "colour rules",
+        async instance =>
+            instance
+                .getMoleculeList()[0]
+                .representations.filter(representation => representation.colourRules?.length)
+                .map(representation => [
+                    representation.style,
+                    representation.cid,
+                    representation.colourRules.flatMap(rule =>
+                        rule.getUserDefinedColours().map(colour => [colour.cid, Array.from(colour.rgba, x => rounded(x, 3)), colour.applyColourToNonCarbonAtoms])
+                    ),
+                ]),
+    ],
     ["rama restraints weight", async instance => instance.workerCommand.get_rama_plot_restraints_weight()],
     ["torsion restraints weight", async instance => instance.workerCommand.get_torsion_restraints_weight()],
     ["use rama restraints", async instance => instance.workerCommand.command({ command: "get_use_rama_plot_restraints", commandArgs: [], returnType: "status" })],

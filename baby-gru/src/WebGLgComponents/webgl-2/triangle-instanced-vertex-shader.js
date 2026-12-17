@@ -49,6 +49,13 @@ var triangle_instanced_vertex_shader_source = `#version 300 es\n
     uniform int uHighlightFrom;
     uniform int uHighlightTo;
 
+    // Whole instances by number, [from, to): Moorhen's own bonds, whose instances are in order of residue, so
+    // that a residue (or its chain) is one run of them (pick_info.instance_level_ranges). -1 disables.
+    uniform int uHighlightInstanceFrom;
+    uniform int uHighlightInstanceTo;
+    // How much those are lightened, 0-1: less than the rest, as an outline marks them too (hoverOutline.ts)
+    uniform float uHighlightInstanceBoost;
+
     const float HIGHLIGHT_BOOST = 1.0;
 
     void main(void) {
@@ -77,7 +84,8 @@ var triangle_instanced_vertex_shader_source = `#version 300 es\n
       // siblings makes hovering one shape visibly disturb an arbitrary subset of the others.
       bool wholeInstanceLit = uHoveredInstance >= 0 && gl_InstanceID == uHoveredInstance;
       bool sectionLit = uHighlightFrom >= 0 && gl_VertexID >= uHighlightFrom && gl_VertexID < uHighlightTo;
-      vHighlight = (wholeInstanceLit || sectionLit) ? 1.0 + HIGHLIGHT_BOOST : 1.0;
+      bool instancesLit = uHighlightInstanceFrom >= 0 && gl_InstanceID >= uHighlightInstanceFrom && gl_InstanceID < uHighlightInstanceTo;
+      vHighlight = (wholeInstanceLit || sectionLit) ? 1.0 + HIGHLIGHT_BOOST : instancesLit ? 1.0 + uHighlightInstanceBoost : 1.0;
     }
 `;
 

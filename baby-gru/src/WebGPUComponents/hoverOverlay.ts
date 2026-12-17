@@ -42,7 +42,14 @@ export interface OverlayDrawOptions {
     transparent: boolean;
     /** The mesh is shaded per pixel from this field: the overlay is too. */
     field?: SurfaceField | null;
+    /** RGBA 0-1: the hover's orange, if not given. */
+    colour?: readonly number[];
+    /** Each pixel lit by its own share, worked out from its atoms' owner codes, where it can be: not for lists of another kind. */
+    pixelShare?: boolean;
 }
+
+/** The hover's orange, fully opaque where the hovered point has all of a vertex */
+export const HOVER_ORANGE = [0.9, 0.5, 0.0, 1.0];
 
 interface InfluenceBuffers {
     influence: InfluenceData;
@@ -72,7 +79,7 @@ export class HoverOverlayLayer {
     readonly layout: GPUBindGroupLayout;
     private readonly pipelineLayout: GPUPipelineLayout;
     /** The field overlay's group 2: the hover's (12 to 15), the field's and its atoms' (16 to 21), the atoms' codes (22). */
-    private readonly fieldLayout: GPUBindGroupLayout;
+    readonly fieldLayout: GPUBindGroupLayout;
     private readonly fieldPipelineLayout: GPUPipelineLayout;
     private pipeline: GPURenderPipeline | null = null;
     private fieldPipeline: GPURenderPipeline | null = null;
@@ -92,9 +99,11 @@ export class HoverOverlayLayer {
     constructor(private readonly device: GPUDevice, private readonly module: GPUShaderModule,
                 frameLayout: GPUBindGroupLayout, drawLayout: GPUBindGroupLayout,
                 private readonly target: GPUColorTargetState, private readonly depthFormat: GPUTextureFormat,
-                private readonly sampleCount: number, private readonly maxBufferBytes: number) {
+                private readonly sampleCount: number, private readonly maxBufferBytes: number,
+                sharedLayouts?: { layout: GPUBindGroupLayout; fieldLayout: GPUBindGroupLayout }) {
         const visibility = ShaderStage.VERTEX | ShaderStage.FRAGMENT;
-        this.layout = device.createBindGroupLayout({
+        // Another layer's (the selection's beside the hover's), so that what is bound for one fits the other's pipelines
+        this.layout = sharedLayouts?.layout ?? device.createBindGroupLayout({
             label: "hover overlay",
             entries: [
                 { binding: 12, visibility, buffer: { type: "uniform" } },
@@ -102,7 +111,7 @@ export class HoverOverlayLayer {
             ],
         });
         this.pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [frameLayout, drawLayout, this.layout] });
-        this.fieldLayout = device.createBindGroupLayout({
+        this.fieldLayout = sharedLayouts?.fieldLayout ?? device.createBindGroupLayout({
             label: "hover overlay field",
             entries: [
                 { binding: 12, visibility, buffer: { type: "uniform" } },
@@ -112,7 +121,7 @@ export class HoverOverlayLayer {
             ],
         });
         this.fieldPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [frameLayout, drawLayout, this.fieldLayout] });
-        this.uniforms = device.createBuffer({ label: "hover overlay", size: 16, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST });
+        this.uniforms = device.createBuffer({ label: "hover overlay", size: 32, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST });
         this.noAtoms = device.createBuffer({ label: "hover overlay no atoms", size: 16, usage: BufferUsage.STORAGE });
     }
 
@@ -125,9 +134,8 @@ export class HoverOverlayLayer {
         const group = overlay.whole ? this.wholeBindGroup() : this.influenceBindGroup(overlay.buffer, overlay.influence);
         if (!group) return false;
         const fieldGroup = options.field ? this.fieldBindGroup(overlay.buffer, overlay.influence, options.field) : null;
-        const pixelShare = !!fieldGroup?.codes && !overlay.whole;
-        this.device.queue.writeBuffer(this.uniforms, 0,
-            new Uint32Array([overlay.point >>> 0, overlay.mask >>> 0, overlay.whole ? 1 : 0, pixelShare ? 1 : 0]));
+        const pixelShare = !!fieldGroup?.codes && !overlay.whole && options.pixelShare !== false;
+        this.writeUniforms(overlay, pixelShare, options.colour);
         const stages: [GPURenderPipeline, GPUBindGroup][] = [];
         // The mesh's depth, if the pass has not got it, then the overlay level with it.
         if (options.transparent) stages.push([this.ensureDepthPipeline(), group]);
@@ -146,6 +154,31 @@ export class HoverOverlayLayer {
             });
         }
         return true;
+    }
+
+    /**
+     * The group 2 `overlay` lights by, its uniforms written as the overlay writes them (all of a frame's overlays of
+     * this layer share them): for the outline's mask of the same part (hoverOutline.ts). Null where it cannot light.
+     */
+    groupFor(overlay: HoverOverlay, colour?: readonly number[]): GPUBindGroup | null {
+        const group = overlay.whole ? this.wholeBindGroup() : this.influenceBindGroup(overlay.buffer, overlay.influence);
+        // As drawn, if it was: the last write is what the whole submission sees, a field overlay's per-pixel share too
+        const w = this.written;
+        if (group && !(w && w.point === overlay.point && w.mask === overlay.mask && w.whole === overlay.whole)) {
+            this.writeUniforms(overlay, false, colour);
+        }
+        return group;
+    }
+
+    /** What the uniforms were last written with */
+    private written: { point: number; mask: number; whole: boolean } | null = null;
+
+    private writeUniforms(overlay: HoverOverlay, pixelShare: boolean, colour: readonly number[] = HOVER_ORANGE): void {
+        this.written = { point: overlay.point, mask: overlay.mask, whole: overlay.whole };
+        const block = new ArrayBuffer(32);
+        new Uint32Array(block, 0, 4).set([overlay.point >>> 0, overlay.mask >>> 0, overlay.whole ? 1 : 0, pixelShare ? 1 : 0]);
+        new Float32Array(block, 16, 4).set(colour.slice(0, 4));
+        this.device.queue.writeBuffer(this.uniforms, 0, block);
     }
 
     /** Free the lists of buffers that have left the scene. */

@@ -35,18 +35,23 @@ export const AtomClickManager = () => {
                 return;
             }
 
-            const selectedMolecule = molecules.find(molecule => molecule.buffersInclude(evt.detail.buffer));
+            // The residue the hover shows, where it settled on a drawn residue rather than on the
+            // atom (eventHandlers doClick): the atom is the nearest to the ray at any depth, often
+            // one behind what is lit - in another chain, even, which cleared the selection.
+            const residue = evt.detail.residue?.cid ? evt.detail.residue : null;
+            const selectedMolecule = molecules.find(molecule => molecule.buffersInclude(residue ? residue.buffer : evt.detail.buffer));
             if (!selectedMolecule) {
                 dispatch(clearResidueSelection());
                 return;
             }
+            const clickedResSpec = () => (residue ? cidToSpec(residue.cid) : atomInfoToResSpec(evt.detail.atom));
 
             if (
                 residueSelection.first === null ||
                 residueSelection.molecule === null ||
                 residueSelection.molecule.molNo !== selectedMolecule.molNo
             ) {
-                const resSpec = atomInfoToResSpec(evt.detail.atom);
+                const resSpec = clickedResSpec();
                 await selectedMolecule.drawResidueSelection(`/*/${resSpec.chain_id}/${resSpec.res_no}-${resSpec.res_no}/*`);
                 dispatch(
                     setResidueSelection({
@@ -62,7 +67,7 @@ export const AtomClickManager = () => {
             }
 
             const startResSpec = cidToSpec(residueSelection.first);
-            const stopResSpec = atomInfoToResSpec(evt.detail.atom);
+            const stopResSpec = clickedResSpec();
             if (startResSpec.chain_id !== stopResSpec.chain_id) {
                 dispatch(clearResidueSelection());
             } else {
@@ -83,7 +88,7 @@ export const AtomClickManager = () => {
                 );
             }
         },
-        [residueSelection, isRotatingAtoms, isChangingRotamers, isDraggingAtoms, viewOnly]
+        [molecules, residueSelection, isRotatingAtoms, isChangingRotamers, isDraggingAtoms, viewOnly]
     );
 
     useEffect(() => {

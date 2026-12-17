@@ -12,7 +12,18 @@ import { type AtomLevelRepresentation, residueDrawnAsAtoms } from "../../utils/d
  * only its ligands as atoms puts no balls on the protein (utils/drawnResidues.ts).
  */
 const showsAtomsOf = (molecule: moorhen.Molecule, cid: string): boolean =>
-    residueDrawnAsAtoms(molecule?.representations as unknown as AtomLevelRepresentation[], ATOM_LEVEL_STYLES, cid);
+    residueDrawnAsAtoms(
+        (molecule?.representations ?? []).filter(representation => !lightsItsOwnResidues(representation)) as unknown as AtomLevelRepresentation[],
+        ATOM_LEVEL_STYLES,
+        cid
+    );
+
+/**
+ * Moorhen's own bonds light the hovered residue themselves, its balls and sticks (pick_info.instance_level_ranges:
+ * utils/bonds), so balls on top would only hide that. Coot's bonds, which cannot, still get them.
+ */
+const lightsItsOwnResidues = (representation: moorhen.MoleculeRepresentation): boolean =>
+    !!representation.buffers?.some(buffer => buffer?.pick_info?.instance_level_ranges);
 
 export const DrawHoverAtom = () => {
     const lastHoveredAtomRef = useRef<null | moorhen.HoveredAtom>(null);

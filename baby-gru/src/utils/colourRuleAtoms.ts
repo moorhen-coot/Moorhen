@@ -103,41 +103,56 @@ export const colourAtomsByRules = async (
     records: readonly moorhen.AtomInfo[],
     rules: readonly AtomColourRule[],
     resolveCid: (cid: string) => Promise<readonly moorhen.AtomInfo[]>
-): Promise<Float32Array> => {
+): Promise<Float32Array> => (await matchAtomsByRules(records, rules, resolveCid)).colours;
+
+/**
+ * As colourAtomsByRules, with which rule coloured each atom (its index in `rules`, -1 for none), for a caller
+ * that colours the others its own way. The atoms `resolveCid` gives are found in `records` by `keyOf` (serial
+ * number by default), for records that are not gemmi's.
+ */
+export const matchAtomsByRules = async (
+    records: readonly moorhen.AtomInfo[],
+    rules: readonly AtomColourRule[],
+    resolveCid: (cid: string) => Promise<readonly moorhen.AtomInfo[]>,
+    keyOf: (atom: moorhen.AtomInfo) => string | number = atom => atom.serial
+): Promise<{ colours: Float32Array; rule: Int32Array }> => {
     const colours = new Float32Array(4 * records.length).fill(1);
-    if (rules.length === 0 || records.length === 0) return colours;
+    const rule = new Int32Array(records.length).fill(-1);
+    if (rules.length === 0 || records.length === 0) return { colours, rule };
     const index = indexAtoms(records);
-    let bySerial: Map<number, number> | null = null;
+    let byKey: Map<string | number, number> | null = null;
     let slice = performance.now();
-    for (const rule of rules) {
-        if (!rule.cid) continue;
+    for (let ruleIndex = 0; ruleIndex < rules.length; ruleIndex++) {
+        const { cid, rgba } = rules[ruleIndex];
+        if (!cid) continue;
         if (performance.now() - slice > 10) {
             await yieldToBrowser();
             slice = performance.now();
         }
-        const r = rule.rgba[0],
-            g = rule.rgba[1],
-            b = rule.rgba[2],
-            a = rule.rgba[3] ?? 1;
+        const r = rgba[0],
+            g = rgba[1],
+            b = rgba[2],
+            a = rgba[3] ?? 1;
         const apply = (i: number) => {
             colours[4 * i] = r;
             colours[4 * i + 1] = g;
             colours[4 * i + 2] = b;
             colours[4 * i + 3] = a;
+            rule[i] = ruleIndex;
         };
-        const parsed = parseMultiCid(rule.cid);
+        const parsed = parseMultiCid(cid);
         if (parsed && parsed.every(matchedHere)) {
-            for (const cid of parsed) forEachAtom(index, cid, apply);
+            for (const part of parsed) forEachAtom(index, part, apply);
             continue;
         }
-        if (!bySerial) {
-            bySerial = new Map();
-            records.forEach((record, i) => bySerial!.set(record.serial, i));
+        if (!byKey) {
+            byKey = new Map();
+            records.forEach((record, i) => byKey!.set(keyOf(record), i));
         }
-        for (const atom of await resolveCid(rule.cid)) {
-            const i = bySerial.get(atom.serial);
+        for (const atom of await resolveCid(cid)) {
+            const i = byKey.get(keyOf(atom));
             if (i !== undefined) apply(i);
         }
     }
-    return colours;
+    return { colours, rule };
 };

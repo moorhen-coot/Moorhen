@@ -228,7 +228,8 @@ describe("Moorhen's ribbons in Moorhen", () => {
         const [objects, meanwhile] = await Promise.all([adaptive.getAdaptativeBondBuffers("//A/100", "CBs", "CRs"), other.buildRibbons("CRs", "/*/*/*/*")])
         expect(writes).toEqual([])
         // The background ribbon: none of the residues near A/100, the rest of the chain
-        const ribbon = objects.find(object => object.pick_info?.pick_point_tags)
+        // The ribbon: Moorhen's own bonds are tagged by residue too, and light by runs of instances
+        const ribbon = objects.find(object => object.pick_info?.pick_point_tags && !object.pick_info.instance_level_ranges)
         const owners = ribbon.pick_info.pick_point_tags.join(" ")
         expect(owners).not.toMatch(/\/A\/100\(/)
         expect(owners).toMatch(/\/A\/50\(/)

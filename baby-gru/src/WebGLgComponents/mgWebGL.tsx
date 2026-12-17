@@ -2444,7 +2444,9 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
                                     if(owner !== undefined && owner < 0xFFFFFFFF) return owner;
                                 }
                                 return 0;
-                            }, false);
+                            // A see-through mesh gives way to anything else genuinely under the pointer: the bonds
+                            // inside a transparent surface are what is looked at (outlineVisibility.ts)
+                            }, !!displayBuffers[idx].transparent);
                         }
                     }
                 } else if(displayBuffers[idx].pick_info.pick_points){

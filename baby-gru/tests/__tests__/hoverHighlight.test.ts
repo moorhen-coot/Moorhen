@@ -39,25 +39,48 @@ describe("hover highlight", () => {
     });
 
     it("lights the pointer's section, at the level's grain", () => {
-        expect(hoverHighlight(source(0, 2), [ribbon]).forBuffer(ribbon)).toEqual({ instance: -1, from: 10, to: 20 });
+        expect(hoverHighlight(source(0, 2), [ribbon]).forBuffer(ribbon)).toEqual({ instance: -1, from: 10, to: 20, runFrom: -1, runTo: -1 });
         // Level 1: the section's range is its pair's.
-        expect(hoverHighlight(source(0, 0, { pickLevel: 1 }), [ribbon]).forBuffer(ribbon)).toEqual({ instance: -1, from: 0, to: 20 });
+        expect(hoverHighlight(source(0, 0, { pickLevel: 1 }), [ribbon]).forBuffer(ribbon)).toEqual({ instance: -1, from: 0, to: 20, runFrom: -1, runTo: -1 });
         // Only in the hovered buffer.
         expect(hoverHighlight(source(1, 2), [shapes, ribbon]).forBuffer(shapes)).toEqual(NO_HIGHLIGHT);
     });
 
     it("lights the section the sequence viewer names, unless the pointer is on the buffer", () => {
         const asked = { section: { bufferId: "ribbon", section: 2 } };
-        expect(hoverHighlight(source(-1, -1, asked), [ribbon]).forBuffer(ribbon)).toEqual({ instance: -1, from: 20, to: 30 });
+        expect(hoverHighlight(source(-1, -1, asked), [ribbon]).forBuffer(ribbon)).toEqual({ instance: -1, from: 20, to: 30, runFrom: -1, runTo: -1 });
         // The pointer wins; a pointer point with no section lights nothing, as in drawCore.
-        expect(hoverHighlight(source(0, 0, asked), [ribbon]).forBuffer(ribbon)).toEqual({ instance: -1, from: 0, to: 10 });
+        expect(hoverHighlight(source(0, 0, asked), [ribbon]).forBuffer(ribbon)).toEqual({ instance: -1, from: 0, to: 10, runFrom: -1, runTo: -1 });
         expect(hoverHighlight(source(-1, -1, { section: { bufferId: "other", section: 0 } }), [ribbon]).forBuffer(ribbon)).toEqual(NO_HIGHLIGHT);
     });
 
     it("lights a whole instance, through pick_point_instances where there is one", () => {
-        expect(hoverHighlight(source(0, 2), [shapes]).forBuffer(shapes)).toEqual({ instance: 1, from: -1, to: -1 });
+        expect(hoverHighlight(source(0, 2), [shapes]).forBuffer(shapes)).toEqual({ instance: 1, from: -1, to: -1, runFrom: -1, runTo: -1 });
         const plain = buffer({ id: "plain" });
-        expect(hoverHighlight(source(0, 3), [plain]).forBuffer(plain)).toEqual({ instance: 3, from: -1, to: -1 });
+        expect(hoverHighlight(source(0, 3), [plain]).forBuffer(plain)).toEqual({ instance: 3, from: -1, to: -1, runFrom: -1, runTo: -1 });
+    });
+
+    it("lights a residue's run of instances in each sub-buffer, not the pick point's instance (own bonds)", () => {
+        // Two sub-buffers (balls, sticks); pick points are atoms of residues 0, 1, 1
+        const bonds = buffer({
+            id: "bonds",
+            pick_info: {
+                pick_points: [[0, 0, 0], [1, 0, 0], [2, 0, 0]],
+                pick_point_sections: [0, 1, 1],
+                instance_level_ranges: [
+                    [[0, 1, 1, 3], [0, 2, 2, 5]],
+                    [[0, 3, 0, 3], [0, 5, 0, 5]],
+                    [[0, 3, 0, 3], [0, 5, 0, 5]],
+                ],
+            },
+        });
+        const h = hoverHighlight(source(0, 2), [bonds]);
+        expect(h.forBuffer(bonds, 0)).toEqual({ instance: -1, from: -1, to: -1, runFrom: 1, runTo: 3 });
+        expect(h.forBuffer(bonds, 1)).toEqual({ instance: -1, from: -1, to: -1, runFrom: 2, runTo: 5 });
+        expect(hoverHighlight(source(0, 0, { pickLevel: 1 }), [bonds]).forBuffer(bonds, 1)).toEqual({ instance: -1, from: -1, to: -1, runFrom: 0, runTo: 5 });
+        // Asked for by the sequence viewer
+        const asked = hoverHighlight(source(-1, -1, { section: { bufferId: "bonds", section: 0 } }), [bonds]);
+        expect(asked.forBuffer(bonds, 1)).toEqual({ instance: -1, from: -1, to: -1, runFrom: 0, runTo: 2 });
     });
 
     it("gives a smooth mesh's overlay its point's owner code and the level's mask", () => {
