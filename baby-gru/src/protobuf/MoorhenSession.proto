@@ -42,6 +42,14 @@ message residueEnvironmentOptions {
   bool showContacts = 6;
 }
 
+message SecondaryStructureColours {
+  string alphaHelix = 1;
+  string strand = 2;
+  string helix310 = 3;
+  string piHelix = 4;
+  string other = 5;
+}
+
 message ColourRuleObject {
   string cid = 1;
   string color = 2;
@@ -53,6 +61,7 @@ message ColourRuleObject {
   string uniqueId = 8;
   int32 parentMoleculeMolNo = 9;
   string parentRepresentationUniqueId = 10;
+  optional SecondaryStructureColours secondaryStructureColours = 11;
 }
 
 message SelectedMtzColumns {

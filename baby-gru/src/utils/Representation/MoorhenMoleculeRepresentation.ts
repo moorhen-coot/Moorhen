@@ -439,7 +439,17 @@ export class MoleculeRepresentation {
         // start newer draws). yieldToBrowser, not a timer: a hidden tab holds timers back to about one a second.
         await yieldToBrowser();
         this.throwIfStale(run);
+        await this.updateColourRules();
+        this.throwIfStale(run);
         return run;
+    }
+
+    /**
+     * Bring the colour rules that are worked out from the molecule (ColourRule.update: colour by secondary
+     * structure) up to date with it, before they are read: at the start of every draw, recolour and export.
+     */
+    private async updateColourRules(): Promise<void> {
+        for (const rule of this.colourRules ?? []) await rule.update();
     }
 
     /**
@@ -2528,6 +2538,7 @@ export class MoleculeRepresentation {
      * else returns false, for the caller to redraw it.
      */
     async recolour(): Promise<boolean> {
+        await this.updateColourRules();
         if (this.drawsOwnRibbons()) return this.recolourOwnRibbons();
         const state = this.smoothColouring;
         if (!state || !this.buffers?.length) return false;
@@ -3124,6 +3135,7 @@ export class MoleculeRepresentation {
             return;
         }
 
+        await this.updateColourRules();
         this.throwIfStale(options);
         await this.workerCommand.delete_colour_rules(this.parentMolecule.molNo);
 
