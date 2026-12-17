@@ -1,4 +1,4 @@
-import { createSlice, PayloadAction } from "@reduxjs/toolkit";
+import { PayloadAction, createSlice } from "@reduxjs/toolkit";
 import { MoorhenMap } from "../utils/MoorhenMap";
 import { MoorhenMolecule } from "../utils/MoorhenMolecule";
 
@@ -56,7 +56,6 @@ const initialState: {
     newCootCommandStart: boolean;
     useRamaRefinementRestraints: boolean;
     useTorsionRefinementRestraints: false;
-    showResidueSelection: boolean;
     defaultExpandDisplayCards: boolean;
     transparentModalsOnMouseOut: boolean;
     showHoverInfo: boolean;
@@ -92,7 +91,6 @@ const initialState: {
         isMultiCid: false,
         label: null,
     } as ResidueSelection,
-    showResidueSelection: false,
     defaultExpandDisplayCards: null,
     transparentModalsOnMouseOut: null,
     isShowingTomograms: false,
@@ -134,10 +132,6 @@ const generalStatesSlice = createSlice({
         setIsAnimatingTrajectory: (state, action: PayloadAction<boolean>) => {
             state.isAnimatingTrajectory = action.payload;
         },
-        // API generalOptions
-        setShowResidueSelection: (state, action: PayloadAction<boolean>) => {
-            state.showResidueSelection = action.payload;
-        },
         toggleCootCommandStart: state => {
             state.newCootCommandStart = !state.newCootCommandStart;
         },
@@ -166,7 +160,16 @@ const generalStatesSlice = createSlice({
             state.showHoverInfo = action.payload;
         },
         // API maps
+        /**
+         * The active map: the one refined against, and the one the mouse wheel changes the contour level of, with the
+         * maps linked to it as its children (`mapLinks`, which listens for this). To set the two apart:
+         * `setRefinementMap` and `setMapScroll`.
+         */
         setActiveMap: (state, action: PayloadAction<MoorhenMap>) => {
+            state.activeMap = action.payload as unknown as typeof state.activeMap;
+        },
+        /** The map refined against (`activeMap`), leaving the mouse wheel on the maps it is on */
+        setRefinementMap: (state, action: PayloadAction<MoorhenMap>) => {
             state.activeMap = action.payload as unknown as typeof state.activeMap;
         },
         setCootInitialized: (state, action: PayloadAction<boolean>) => {
@@ -236,7 +239,7 @@ const generalStatesSlice = createSlice({
             state.edit2DPoints = action.payload;
         },
         setResidueSelection: (state, action: PayloadAction<ResidueSelection>) => {
-            state.residueSelection = action.payload as unknown as typeof state.residueSelection; 
+            state.residueSelection = action.payload as unknown as typeof state.residueSelection;
         },
         setMoleculeResidueSelection: (state, action: PayloadAction<MoorhenMolecule>) => {
             state.residueSelection.molecule = action.payload as unknown as typeof state.residueSelection.molecule;
@@ -281,6 +284,7 @@ export const {
     setEdit2DPoints,
     setMovingMapSlice,
     setActiveMap,
+    setRefinementMap,
     setMapMultiRepresentation,
     setViewOnly,
     setTheme,
@@ -297,7 +301,6 @@ export const {
     setCidResidueSelection,
     setIsRotatingAtoms,
     setIsChangingRotamers,
-    setShowResidueSelection,
     toggleCootCommandExit,
     toggleCootCommandStart,
     setIsAnimatingTrajectory,

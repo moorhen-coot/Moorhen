@@ -11,6 +11,7 @@ import { MoorhenReduxStoreType, enqueueSnackbar, setSeqViewerOption, setShownBot
 import { moorhensession } from "../protobuf/MoorhenSession";
 import { setActiveMap } from "../store/generalStatesSlice";
 import { setValidationJson } from "../store/jsonValidation";
+import { linkMap } from "../store/mapLinksSlice";
 import { addMap } from "../store/mapsSlice";
 import { showModal } from "../store/modalsSlice";
 import { addCustomRepresentation, addMoleculeList, removeMolecule } from "../store/moleculesSlice";
@@ -860,6 +861,8 @@ export const autoOpenFiles = async (
 
     const moleculesCreated: MoorhenMolecule[] = [];
     const mapsCreated: MoorhenMap[] = [];
+    /** The maps read from map files (CCP4 / MRC) in this call: opened together, so linked (mapLinks) */
+    const mapFilesCreated: MoorhenMap[] = [];
     const returnValues: { type: "molecule" | "map"; uniqueID: string; molNo: number; fileName: string }[] = [];
 
     // Names that belong to a glTF in this selection. Collected only so that the fall-through at
@@ -1036,6 +1039,15 @@ export const autoOpenFiles = async (
                     await newMap.centreOnMap();
                 }
                 dispatch(addMap(newMap));
+                // Map files opened together belong together: the first that is not a difference map is the parent
+                // of the others, whichever is read first
+                mapFilesCreated.push(newMap);
+                const parentMap = mapFilesCreated.find(map => !map.isDifference);
+                if (parentMap === newMap) {
+                    mapFilesCreated.filter(map => map !== parentMap).forEach(map => dispatch(linkMap({ childUid: map.uniqueId, parentUid: parentMap.uniqueId })));
+                } else if (parentMap) {
+                    dispatch(linkMap({ childUid: newMap.uniqueId, parentUid: parentMap.uniqueId }));
+                }
                 // Difference maps are never made active by default
                 if (!isLocres && !newMap.isDifference) {
                     dispatch(setActiveMap(newMap));

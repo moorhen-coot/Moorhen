@@ -20,19 +20,29 @@ const renderer = (state: HoverHolder["state"]) => {
     const gl: HoverHolder = {
         state,
         hoverDebounceTimeout: null,
+        hoveredAt: null,
         // As React does outside its own event handlers: the state lands later, then the callback.
         setState(next, callback) {
-            landed.push(() => { gl.state = { ...next }; callback?.(); });
+            landed.push(() => {
+                gl.state = { ...next };
+                callback?.();
+            });
         },
-        drawScene() { drawnWith.push({ ...gl.state }); },
+        drawScene() {
+            drawnWith.push({ ...gl.state });
+        },
     };
     const settle = () => landed.splice(0).forEach(land => land());
     return { gl, drawnWith, settle };
 };
 
 describe("clearing the renderer's hover", () => {
-    beforeEach(() => { jest.useFakeTimers(); });
-    afterEach(() => { jest.useRealTimers(); });
+    beforeEach(() => {
+        jest.useFakeTimers();
+    });
+    afterEach(() => {
+        jest.useRealTimers();
+    });
 
     it.each([
         ["a lit section or instance", { hoveridx: 2, hover_point: 7, hoverIndices: [] }],
@@ -61,6 +71,13 @@ describe("clearing the renderer's hover", () => {
         jest.advanceTimersByTime(100);
         expect(pending).not.toHaveBeenCalled();
         expect(gl.hoverDebounceTimeout).toBeNull();
+    });
+
+    it("forgets where the hover last reported, so a right click there no longer goes by the store", () => {
+        const { gl } = renderer({ hoveridx: -1, hover_point: -1, hoverIndices: [] });
+        gl.hoveredAt = [120, 80];
+        clearRendererHover(gl);
+        expect(gl.hoveredAt).toBeNull();
     });
 });
 

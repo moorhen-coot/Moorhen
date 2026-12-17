@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { RootState, enqueueSnackbar } from "@/store";
 import { useCommandCentre, useMoorhenInstance } from "../../InstanceManager";
 import { setActiveMap } from "../../store/generalStatesSlice";
-import { addMap } from "../../store/mapsSlice";
+import { addMapList } from "../../store/mapsSlice";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenMap } from "../../utils/MoorhenMap";
 import { MoorhenButton, MoorhenFileInput, MoorhenToggle } from "../inputs";
@@ -25,7 +25,7 @@ export const ImportMap = () => {
             const newMaps = [];
             try {
                 for (const file of files) {
-                    let newMap
+                    let newMap;
                     try {
                         newMap = await MoorhenMap.loadToCootFromMapFile(file, moorhenInstance, isDiff);
                     } catch (err) {
@@ -48,9 +48,8 @@ export const ImportMap = () => {
                 }
 
                 batch(() => {
-                    newMaps.forEach(map => {
-                        dispatch(addMap(map));
-                    });
+                    // Together: map files opened together are linked (mapLinks)
+                    dispatch(addMapList(newMaps));
                     if (newMaps.length > 0) {
                         dispatch(setActiveMap(newMaps[0]));
                     }

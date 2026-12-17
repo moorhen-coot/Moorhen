@@ -264,6 +264,7 @@ export {
     setEdit2DPoints,
     setMovingMapSlice,
     setActiveMap,
+    setRefinementMap,
     setMapMultiRepresentation,
     setViewOnly,
     setTheme,
@@ -280,7 +281,6 @@ export {
     setCidResidueSelection,
     setIsRotatingAtoms,
     setIsChangingRotamers,
-    setShowResidueSelection,
     toggleCootCommandExit,
     toggleCootCommandStart,
     setIsAnimatingTrajectory,
@@ -298,6 +298,15 @@ export {
     setAllowMergeFittedLigand,
     setDisableFileUpload,
 }  from "./generalStatesSlice";
+export { setCursorStyle, setEnableAtomHovering, setHoveredAtom, setHoveredSection, resetHoveringStates }  from "./hoveringStatesSlice";
+export { linkMap, unlinkMap, setMapLinks, setMapScroll, setScrollMaps }  from "./mapLinksSlice";
+export {
+    setAnimateRefine,
+    setEnableRefineAfterMod,
+    setUseRamaRefinementRestraints,
+    setuseTorsionRefinementRestraints,
+    resetRefinementSettings,
+}  from "./refinementSettingsSlice";
 export {
     setBusy,
     setTimeCapsuleBusy,
@@ -312,21 +321,11 @@ export {
     setShownControl,
     lockControls,
     unlockControls,
-    closeResidueSelectionTools,
     pauseClickAwayListener,
     resumeClickAwayListener,
     showErrorReport,
     dismissErrorReport,
 }  from "./globalUISlice";
-export { setCursorStyle, setEnableAtomHovering, setHoveredAtom, setHoveredSection, resetHoveringStates }  from "./hoveringStatesSlice";
-export {
-    setAnimateRefine,
-    setEnableRefineAfterMod,
-    setUseRamaRefinementRestraints,
-    setuseTorsionRefinementRestraints,
-    setRefinementSelection,
-    resetRefinementSettings,
-}  from "./refinementSettingsSlice";
 
 // Export store configuration and types
 export { reducers, type MoorhenReduxStoreType, type RootState, type AppDispatch } from "./MoorhenReduxStore";

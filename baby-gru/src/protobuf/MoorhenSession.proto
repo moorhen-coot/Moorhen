@@ -144,6 +144,11 @@ message Representation {
      */
     bool surfaceExcludeBondedLigands = 20;
     bool surfaceExcludeFreeLigands = 21;
+    /**
+     * What made it (MoleculeRepresentation.tag), for the code that made it to find it again: the
+     * radial menu's side chains. Absent for one made by hand, and in older sessions.
+     */
+    optional string tag = 22;
 }
 
 message MoleculeSessionData {
@@ -190,6 +195,13 @@ message MapDataSession {
   // shows on a transparent map, but it is saved whatever the opacity is, so that turning the
   // opacity back down after a reload finds the switch where it was left.
   optional bool viewDependentTransparency = 17;
+  // The map this one belongs to (store mapLinks, map-links.md): for a difference map, the map it is
+  // the difference of. The parent's uniqueId, which a session keeps. Absent for a map with no
+  // parent, and in older sessions.
+  optional string parentUniqueId = 18;
+  // Whether the mouse wheel changes its contour level. Absent in older sessions, where the active
+  // map's was the one the wheel changed.
+  optional bool scroll = 19;
 }
 
 message MapSliceSession {

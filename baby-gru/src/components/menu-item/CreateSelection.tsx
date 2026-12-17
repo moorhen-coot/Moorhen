@@ -1,12 +1,12 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useRef, useState } from "react";
-import { enqueueSnackbar, setShownControl } from "@/store";
+import { enqueueSnackbar } from "@/store";
 import { setResidueSelection } from "../../store/generalStatesSlice";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenButton } from "../inputs";
 import { MoorhenMoleculeSelect } from "../inputs";
 import { MoorhenCidInputForm } from "../inputs/Cid/MoorhenCidInputForm";
-import { MoorhenStack } from "../interface-base/Stack/Stack"
+import { MoorhenStack } from "../interface-base/Stack/Stack";
 
 export const CreateSelection = () => {
     const dispatch = useDispatch();
@@ -51,7 +51,6 @@ export const CreateSelection = () => {
         setInvalidCid(false);
         await molecule.drawResidueSelection(selectedCid);
         dispatch(setResidueSelection(newSelection));
-        dispatch(setShownControl({ name: "selectionTools" }));
     };
 
     return (

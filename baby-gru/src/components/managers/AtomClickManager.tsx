@@ -1,6 +1,5 @@
 import { useDispatch, useSelector } from "react-redux";
 import { useCallback, useEffect } from "react";
-import { setShownControl } from "@/store/globalUISlice";
 import { clearResidueSelection, setResidueSelection } from "../../store/generalStatesSlice";
 import { moorhen } from "../../types/moorhen";
 import { atomInfoToResSpec, cidToSpec } from "../../utils/utils";
@@ -59,7 +58,6 @@ export const AtomClickManager = () => {
                         label: `/${resSpec.mol_no}/${resSpec.chain_id}/${resSpec.res_no}`,
                     })
                 );
-                dispatch(setShownControl({ name: "selectionTools" }));
                 return;
             }
 
@@ -83,7 +81,6 @@ export const AtomClickManager = () => {
                         label: `/${startResSpec.mol_no}/${startResSpec.chain_id}/${sortedResNums[0]}-${sortedResNums[1]}`,
                     })
                 );
-                dispatch(setShownControl({ name: "selectionTools" }));
             }
         },
         [residueSelection, isRotatingAtoms, isChangingRotamers, isDraggingAtoms, viewOnly]

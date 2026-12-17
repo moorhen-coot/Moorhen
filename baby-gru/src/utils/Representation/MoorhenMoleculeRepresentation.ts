@@ -304,6 +304,13 @@ const WATER_RESIDUE_NAMES = ["WAT", "HOH", "OH2", "H2O"];
 
 export class MoleculeRepresentation {
     uniqueId: string;
+    /**
+     * What made this representation, for the code that made it to find it again; null for one
+     * made by hand. Saved and restored with it (backup(), sessions, scenes). The radial menu's
+     * side chains are "radial-menu:side-chains" (radial-menu/actions/sideChains.ts): one
+     * representation per molecule whose CID grows and shrinks as side chains are shown and hidden.
+     */
+    tag: string | null = null;
     style: RepresentationStyles;
     cid: string;
     neighboursCid: string;
@@ -525,7 +532,10 @@ export class MoleculeRepresentation {
      * selection is invalid).
      */
     static create(params: Omit<CreateRepresentationParams, "existingRepresentation">) { return createRepresentation(params)}
-    public edit(params: Omit<CreateRepresentationParams, "molecule" | "existingRepresentation">)  {createRepresentation({...params, molecule: this.parentMolecule, existingRepresentation: this })}
+    /** Change it in place and draw it again: params not given keep their current values. Resolves once drawn. */
+    public edit(params: Omit<CreateRepresentationParams, "molecule" | "existingRepresentation">) {
+        return createRepresentation({ ...params, molecule: this.parentMolecule, existingRepresentation: this });
+    }
 
     /**
      * Snapshot everything needed to rebuild this representation as plain, JSON-serialisable data

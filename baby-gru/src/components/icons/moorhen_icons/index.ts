@@ -62,11 +62,8 @@ import MatSymVisibilityOff from "./MatSymVisibilityOff.svg"
 import MatSymWarning from "./MatSymWarning.svg"
 import MoorhenLogo from "./MoorhenLogo.svg"
 import SecondaryStructure from "./SecondaryStructure.svg"
-import clapperboard from "./clapperboard.svg"
 import ligand from "./ligand.svg"
 import menu2DObjects from "./menu2DObjects.svg"
-import menu3DObjects from "./menu3DObjects.svg"
-import annotations from "./annotations.svg"
 import menuLigands from "./menuLigands.svg"
 import menuMaps from "./menuMaps.svg"
 import menuModels from "./menuModels.svg"
@@ -94,8 +91,14 @@ import MatSymSwapVert from "./MatSymSwapVert.svg"
 import MatSymSwipeRight from "./MatSymSwipeRight.svg"
 import MatSymZoomIn from "./MatSymZoomIn.svg"
 import MatSymZoomOut from "./MatSymZoomOut.svg"
-import MatSymWallpaperSlideshow from "./MatSymWallpaperSlideshow.svg"
 import MatSymBuild from "./MatSymBuild.svg"
+import MatSymWallpaperSlideshow from "./MatSymWallpaperSlideshow.svg"
+import annotations from "./annotations.svg"
+import clapperboard from "./clapperboard.svg"
+import menu3DObjects from "./menu3DObjects.svg"
+import MatSymLinkOff from "./MatSymLinkOff.svg"
+import MatSymLink from "./MatSymLink.svg"
+import MatSymSelectArrow from "./MatSymSelectArrow.svg"
 
 export const moorhenSVGs = {"MatSymAdd": MatSymAdd,
  "MatSymAlbum": MatSymAlbum,
@@ -161,11 +164,8 @@ export const moorhenSVGs = {"MatSymAdd": MatSymAdd,
  "MatSymWarning": MatSymWarning,
  "MoorhenLogo": MoorhenLogo,
  "SecondaryStructure": SecondaryStructure,
- "clapperboard": clapperboard,
  "ligand": ligand,
  "menu2DObjects": menu2DObjects,
- "menu3DObjects": menu3DObjects,
- "annotations": annotations,
  "menuLigands": menuLigands,
  "menuMaps": menuMaps,
  "menuModels": menuModels,
@@ -193,8 +193,14 @@ export const moorhenSVGs = {"MatSymAdd": MatSymAdd,
  "MatSymSwipeRight": MatSymSwipeRight,
  "MatSymZoomIn": MatSymZoomIn,
  "MatSymZoomOut": MatSymZoomOut,
- "MatSymWallpaperSlideshow": MatSymWallpaperSlideshow,
  "MatSymBuild": MatSymBuild,
+ "MatSymWallpaperSlideshow": MatSymWallpaperSlideshow,
+ "annotations": annotations,
+ "clapperboard": clapperboard,
+ "menu3DObjects": menu3DObjects,
+ "MatSymLinkOff": MatSymLinkOff,
+ "MatSymLink": MatSymLink,
+ "MatSymSelectArrow": MatSymSelectArrow,
  }
 
 export type MoorhenSVG = "MatSymAdd" |
@@ -261,11 +267,8 @@ export type MoorhenSVG = "MatSymAdd" |
  "MatSymWarning" |
  "MoorhenLogo" |
  "SecondaryStructure" |
- "clapperboard" |
  "ligand" |
  "menu2DObjects" |
- "menu3DObjects" |
- "annotations" |
  "menuLigands" |
  "menuMaps" |
  "menuModels" |
@@ -293,5 +296,11 @@ export type MoorhenSVG = "MatSymAdd" |
  "MatSymSwipeRight" |
  "MatSymZoomIn" |
  "MatSymZoomOut" |
+ "MatSymBuild" |
  "MatSymWallpaperSlideshow" |
- "MatSymBuild"
+ "annotations" |
+ "clapperboard" |
+ "menu3DObjects" |
+ "MatSymLinkOff" |
+ "MatSymLink" |
+ "MatSymSelectArrow"

@@ -13,7 +13,7 @@ import { setDrawCrosshairs, setDrawScaleBar, setDrawMissingLoops, setDefaultBond
     setDoCrossEyedStereo, setDoSideBySideStereo, setDoThreeWayView, setDoMultiView, setMultiViewRows, setMultiViewColumns,
     setSpecifyMultiViewRowsColumns, setThreeWayViewOrder} from "../store/sceneSettingsSlice"
 import {setAnimateRefine, setEnableRefineAfterMod, setUseRamaRefinementRestraints, 
-  setuseTorsionRefinementRestraints, setRefinementSelection, resetRefinementSettings } from "../store/refinementSettingsSlice"
+  setuseTorsionRefinementRestraints, resetRefinementSettings } from "../store/refinementSettingsSlice"
 import { MoleculeRepresentation } from "./Representation/MoorhenMoleculeRepresentation";
 import { ColourRule } from "./MoorhenColourRule";
 import { MoorhenMap } from "./MoorhenMap";
@@ -177,7 +177,6 @@ export class MoorhenScriptApi  {
             setEnableRefineAfterMod: setEnableRefineAfterMod,
             setUseRamaRefinementRestraints: setUseRamaRefinementRestraints,
             setuseTorsionRefinementRestraints: setuseTorsionRefinementRestraints,
-            setRefinementSelection: setRefinementSelection,
             resetRefinementSettings: resetRefinementSettings
         };
 

@@ -6,14 +6,26 @@ import { useFastContourMode } from "../../../hooks/useFastContourMode";
 import { useMapDisplay } from "../../../hooks/useMapDisplay";
 import { RootState } from "../../../store/MoorhenReduxStore";
 import { selectMapRepresentationsOfMap } from "../../../store/mapRepresentationsSlice";
-import { isViewOutside } from "../../../utils/Representation/mapRepresentationData";
 import { moorhen } from "../../../types/moorhen";
+import { isViewOutside } from "../../../utils/Representation/mapRepresentationData";
 
 /**
  * @param allShown - Move all shown representations of the map together, `mapContourLevel` being the lowest of their
  * levels (multi-representation mode)
+ * @param showLevel - Say the new level in the contour level popup (default true). The wheel can change several maps at
+ * once (`mapLinks.scrollMapUids`), and the popup says one level.
+ * @param warnWhenHidden - Warn when the wheel is turned and the map is not displayed (default true). Off for a hidden
+ * map that scrolls with others that are shown.
  */
-export const MapScrollWheelListener = (props: { mapContourLevel: number; mapIsVisible: boolean; map: moorhen.Map; allShown?: boolean }) => {
+export const MapScrollWheelListener = (props: {
+    mapContourLevel: number;
+    mapIsVisible: boolean;
+    map: moorhen.Map;
+    allShown?: boolean;
+    showLevel?: boolean;
+    warnWhenHidden?: boolean;
+}) => {
+    const { showLevel = true, warnWhenHidden = true } = props;
     const mapContourLevelRef = useRef<number>(1);
     mapContourLevelRef.current = props.mapContourLevel;
 
@@ -57,7 +69,9 @@ export const MapScrollWheelListener = (props: { mapContourLevel: number; mapIsVi
             }
 
             if (!props.mapIsVisible) {
-                dispatch(enqueueSnackbar({ message: "Active map not displayed, cannot change contour lvl.", variant: "warning" }));
+                if (warnWhenHidden) {
+                    dispatch(enqueueSnackbar({ message: "Scroll map not displayed, cannot change contour lvl.", variant: "warning" }));
+                }
                 return;
             }
 
@@ -85,17 +99,19 @@ export const MapScrollWheelListener = (props: { mapContourLevel: number; mapIsVi
             debounceTimeoutRef.current = setTimeout(() => {
                 if (newMapContourLevel) {
                     fastMapContourLevel(newMapContourLevel);
-                    dispatch(
-                        setShownControl({
-                            name: "mapContourLvl",
-                            payload: { molNo: props.map.molNo, mapPrecision: props.map.levelRange[0] },
-                        })
-                    );
+                    if (showLevel) {
+                        dispatch(
+                            setShownControl({
+                                name: "mapContourLvl",
+                                payload: { molNo: props.map.molNo, mapPrecision: props.map.levelRange[0] },
+                            })
+                        );
+                    }
                 }
                 debounceTimeoutRef.current = null;
             }, debounceDelayMs);
         },
-        [props.map, mapContourLevelRef, fastMapContourLevel, enqueueSnackbar, outOfMap]
+        [props.map, props.mapIsVisible, mapContourLevelRef, fastMapContourLevel, enqueueSnackbar, outOfMap, showLevel, warnWhenHidden]
     );
 
     useDocumentEventListener<moorhen.WheelContourLevelEvent>("wheelContourLevelChanged", handleWheelContourLevel);

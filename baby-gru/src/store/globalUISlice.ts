@@ -25,7 +25,6 @@ const initialState: {
     bottomPanelHeight: number | null;
     shownControl: ShownControl | null;
     controlLocked: number | null;
-    selectionToolsActive: boolean;
     clickAwayListenerPauseCount: number;
     /** Shown one at a time, oldest first */
     errorReports: ErrorReport[];
@@ -42,7 +41,6 @@ const initialState: {
     bottomPanelHeight: 0,
     shownControl: null,
     controlLocked: null,
-    selectionToolsActive: false,
     clickAwayListenerPauseCount: 0,
     errorReports: [],
 };
@@ -92,18 +90,7 @@ const globalUISlice = createSlice({
         setShownControl: (state, action: PayloadAction<ShownControl | null>) => {
             if (state.controlLocked) return;
 
-            if (action.payload) {
-                state.shownControl = action.payload;
-                if (action.payload.name === "selectionTools") {
-                    state.selectionToolsActive = true;
-                }
-            } else {
-                if (state.selectionToolsActive) {
-                    state.shownControl = { name: "selectionTools" };
-                } else {
-                    state.shownControl = null;
-                }
-            }
+            state.shownControl = action.payload;
         },
         lockControls: (state, action: PayloadAction<number>) => {
             state.controlLocked = action.payload;
@@ -112,10 +99,6 @@ const globalUISlice = createSlice({
             if (state.controlLocked === action.payload) {
                 state.controlLocked = null;
             }
-        },
-        closeResidueSelectionTools: state => {
-            state.selectionToolsActive = false;
-            state.shownControl = null;
         },
         // Reference-counted pausing: independent pauses stack, and an early resume can
         // never leave the click-away listeners disabled for the remaining pauses (the
@@ -150,7 +133,6 @@ export const {
     setShownControl,
     lockControls,
     unlockControls,
-    closeResidueSelectionTools,
     pauseClickAwayListener,
     resumeClickAwayListener,
     showErrorReport,

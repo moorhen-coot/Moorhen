@@ -2,7 +2,6 @@ import { useSelector, useStore } from "react-redux";
 import { Dispatch, UnknownAction } from "redux";
 import { useCallback, useMemo } from "react";
 import { ResidueValidationData, ValidationData } from "@/InstanceManager/CommandCentre/WorkerWrapper";
-import { setShownControl } from "@/store/globalUISlice";
 import { libcootApi } from "@/types/libcoot";
 import { RootState } from "../../store/MoorhenReduxStore";
 import { type ResidueSelection, setResidueSelection } from "../../store/generalStatesSlice";
@@ -73,7 +72,6 @@ export function MoleculeToSeqViewerSequences(molecule: MoorhenMolecule | null, g
     return newSequenceList;
 }
 
-
 export const cootValidationDataToSeqViewer = (cootData, valueName: string): ValidationData => {
     const validationData: ValidationData = {};
     const chainIDs: string[] = Array.from(new Set(cootData.map(item => item.chainId)));
@@ -104,15 +102,11 @@ export const addValidationDataToSeqViewerSequences = (
     validationData: ValidationData,
     category: string,
     reverseGradient?: boolean,
-    scoreTransform?: (value: number) => number,
+    scoreTransform?: (value: number) => number
 ): SeqElement[] => {
-
-
-
-
     const newSequences = [...sequences];
     for (const sequence of newSequences) {
-        const validationTracks = new Map<string, {categorie: string, name: string }>();
+        const validationTracks = new Map<string, { categorie: string; name: string }>();
         for (const track of sequence.validationTracks ?? []) {
             const trackKey = `${track.categorie}::${track.name}`;
             validationTracks.set(trackKey, { categorie: track.categorie, name: track.name });
@@ -160,7 +154,6 @@ export const addValidationDataToSeqViewerSequences = (
                     }
                 }
             }
-
         }
         sequence.validationTracks = Array.from(validationTracks.values());
     }
@@ -197,7 +190,6 @@ export const handleResiduesSelection = (selection: ResiduesSelection, molecule: 
     };
     dispatch(setResidueSelection(newSelection));
     molecule.drawResidueSelection(newSelection.cid as string);
-    dispatch(setShownControl({ name: "selectionTools" }));
 };
 
 export const useHoveredResidue = (): {

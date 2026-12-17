@@ -1,4 +1,4 @@
-import { createSlice, PayloadAction } from "@reduxjs/toolkit";
+import { PayloadAction, createSlice } from "@reduxjs/toolkit";
 import { moorhen } from "@/types/moorhen";
 import { MoorhenMolecule } from "../utils/MoorhenMolecule";
 
@@ -6,6 +6,12 @@ export type HoveredAtom = {
     molecule: MoorhenMolecule | null;
     cid: string | null;
     atomInfo: moorhen.AtomInfo | null;
+    /**
+     * The renderer's buffer the hover settled on - the atom's, or the ribbon's or surface's piece
+     * that outranked it - so a right click can tell what the residue is drawn as there. Absent
+     * when the hover did not come from the renderer (the sequence viewer, say).
+     */
+    bufferId?: string | null;
 };
 
 /**
@@ -55,6 +61,7 @@ const hoveringStatesSlice = createSlice({
     },
 });
 
-export const { setCursorStyle, setEnableAtomHovering, setHoveredAtom, setHoveredSection, resetHoveringStates } = hoveringStatesSlice.actions;
+export const { setCursorStyle, setEnableAtomHovering, setHoveredAtom, setHoveredSection, resetHoveringStates } =
+    hoveringStatesSlice.actions;
 
 export default hoveringStatesSlice.reducer;
