@@ -11,6 +11,7 @@ import { centreOnMesh, coarseSectionPosition, meshCentringSetting, meshResidueCi
 import { getOffsetRect, MGWebGL } from '../mgWebGL';
 import type { moorhen } from '../../types/moorhen';
 import { webGL } from '../../types/mgWebGL';
+import { samePlacement, symmetryCopies } from '../symmetryHover';
 
 /**
  * Pointer / keyboard event handlers for the MGWebGL canvas. These were methods
@@ -171,23 +172,29 @@ export function doHover(self: MGWebGL, event) {
          * object reports the same thing many times a second, and redrawing the scene for each
          * of those would cost far more than the highlight is worth.
          */
-        const setHover = (hoveridx: number, hover_point: number, hoverIndices: number[]) => {
+        const setHover = (hoveridx: number, hover_point: number, hoverIndices: number[], hover_symmetry: ArrayLike<number> | null = null) => {
             const held = self.state.hoverIndices ?? []
             if (self.state.hoveridx === hoveridx
                 && self.state.hover_point === hover_point
+                && samePlacement(self.state.hover_symmetry ?? null, hover_symmetry)
                 && held.length === hoverIndices.length
                 && hoverIndices.every((v, i) => held[i] === v)) {
                 return
             }
-            self.setState({ hoveridx, hover_point, hoverIndices }, () => self.drawScene())
+            self.setState({ hoveridx, hover_point, hoverIndices, hover_symmetry }, () => self.drawScene())
         }
 
             const [minidx, minj, mindist, minsym, minx, miny, minz, minidx_pi,minj_pi,mindist_pi,minsym_pi,minx_pi,miny_pi,minz_pi] = self.getAtomFomMouseXY(event, self);
+            // The symmetry copy the hover is on, by its placement (symmetryHover.ts): the mesh's or pick point's, else the
+            // atom's. Everything the hover lights - here, and anything lit for the residue it names - lights on that copy.
+            const hoverSymmetry = minidx_pi > -1
+                ? (minsym_pi > -1 ? symmetryCopies(displayBuffers[minidx_pi])[minsym_pi] ?? null : null)
+                : (minidx > -1 && minsym > -1 ? symmetryCopies(displayBuffers[minidx])[minsym] ?? null : null)
             // A smooth mesh with influence lists (MetaBalls, surfaces). Asked of the lists, not of
             // WebGL's textures made from them: those exist only once WebGL has drawn the buffer,
             // and with WebGPU drawing the view they may never.
             if(minidx_pi > -1 && displayBuffers[minidx_pi].pick_info && influenceOf(displayBuffers[minidx_pi].pick_info) && displayBuffers[minidx_pi].pick_info.pick_points){
-                setHover(minidx_pi, minj_pi, [])
+                setHover(minidx_pi, minj_pi, [], hoverSymmetry)
             } else if (minidx_pi > -1 && displayBuffers[minidx_pi].pick_info && displayBuffers[minidx_pi].pick_info.point_triangles && displayBuffers[minidx_pi].pick_info.point_triangles.length>0 && displayBuffers[minidx_pi].pick_info.point_triangles[minj_pi].length>0) {
                 //Hmm, I am worried, could triangleIndexs.length > 1 ?
                 const completeHoverIndices = []
@@ -196,15 +203,15 @@ export function doHover(self: MGWebGL, event) {
                     completeHoverIndices.push(displayBuffers[minidx_pi].triangleIndexs[0][3*idx+1])
                     completeHoverIndices.push(displayBuffers[minidx_pi].triangleIndexs[0][3*idx+2])
                 })
-                setHover(minidx_pi, -1, completeHoverIndices)
+                setHover(minidx_pi, -1, completeHoverIndices, hoverSymmetry)
             } else if (minidx_pi > -1 && displayBuffers[minidx_pi].pick_info && displayBuffers[minidx_pi].pick_info.pick_points) {
                 // A buffer offering only pick_points, with no per-vertex influence data and no
                 // triangle lists: the instanced shapes, where one pick point stands for one whole
                 // instance. hover_point is then the instance index, which the instanced vertex
                 // shader compares against gl_InstanceID.
-                setHover(minidx_pi, minj_pi, [])
+                setHover(minidx_pi, minj_pi, [], hoverSymmetry)
             } else {
-                setHover(-1, -1, [])
+                setHover(-1, -1, [], hoverSymmetry)
             }
             if (minidx > -1) {
                 self.props.onAtomHovered({ atom: displayBuffers[minidx].atoms[minj], buffer: displayBuffers[minidx] });
@@ -380,16 +387,23 @@ export function doMouseUp(self: MGWebGL, event) {
                 // there is nearly always one near the ray). At the residue grain the atom keeps
                 // its precedence either way.
                 const grain = meshCentringSetting.followHighlight ? self.pickLevel : 0
-                const coarse = minidx_pi > -1 && !displayBuffers[minidx_pi]?.pick_info?.claims_pointer
+                // A mesh's position, on the symmetry copy it was picked on (symmetryHover.ts): its pick points are the original's
+                const copy = minidx_pi > -1 && minsym_pi > -1 ? symmetryCopies(displayBuffers[minidx_pi])[minsym_pi] ?? null : null
+                const onCopy = <T extends ArrayLike<number> | null | undefined>(at: T): T => {
+                    if (!at || !copy) return at
+                    const placed = vec3.transformMat4(vec3.create(), [at[0], at[1], at[2]], Array.from(copy).slice(0, 16) as unknown as mat4.mat4)
+                    return [placed[0], placed[1], placed[2]] as unknown as T
+                }
+                const coarse = onCopy(minidx_pi > -1 && !displayBuffers[minidx_pi]?.pick_info?.claims_pointer
                     ? coarseSectionPosition(displayBuffers, minidx_pi, minj_pi, grain)
-                    : null
+                    : null)
                 // At the residue grain, the mesh's residue when the hover has settled on it rather
                 // than on the atom (centreOnMesh): what is lit and labelled is where centring goes.
                 const hoveredCid = self.store.getState().hoveringStates?.hoveredAtom?.cid
-                const meshResidue = !coarse && minidx_pi > -1 && !displayBuffers[minidx_pi]?.pick_info?.claims_pointer
+                const meshResidue = onCopy(!coarse && minidx_pi > -1 && !displayBuffers[minidx_pi]?.pick_info?.claims_pointer
                     && centreOnMesh(displayBuffers, minidx_pi, minj_pi, hoveredCid)
                     ? pickedMeshPosition(displayBuffers, minidx_pi, minj_pi, 0)
-                    : null
+                    : null)
                 if(coarse) {
                     self.props.onOriginChanged([-coarse[0], -coarse[1], -coarse[2]])
                 } else if(meshResidue) {
@@ -416,7 +430,7 @@ export function doMouseUp(self: MGWebGL, event) {
                         && !!displayBuffers[minidx_pi]?.pick_info?.claims_pointer
                     const meshPosition = claimsPointer
                         ? null
-                        : pickedMeshPosition(displayBuffers, minidx_pi, minj_pi, grain)
+                        : onCopy(pickedMeshPosition(displayBuffers, minidx_pi, minj_pi, grain))
                     if(meshPosition){
                         self.props.onOriginChanged([-meshPosition[0], -meshPosition[1], -meshPosition[2]])
                     }
@@ -616,9 +630,9 @@ export function doMouseMove(self: MGWebGL, event) {
     // the pointer no longer is - and a lit smooth mesh (a surface) is drawn again over itself every
     // frame, which slows the whole drag. Dropped until the button is released, when doMouseUp hovers
     // again. A hover still waiting on its debounce would bring it back mid-drag: cancelled too.
-    if (self.state.hoveridx > -1 || self.state.hoverIndices?.length) {
+    if (self.state.hoveridx > -1 || self.state.hoverIndices?.length || self.state.hover_symmetry) {
         clearTimeout(self.hoverDebounceTimeout);
-        self.setState({ hoveridx: -1, hover_point: -1, hoverIndices: [] });
+        self.setState({ hoveridx: -1, hover_point: -1, hoverIndices: [], hover_symmetry: null });
     }
     // So is the residue it named, kept in the store (hoveredAtom, and from it hoveredSection), from which the other
     // representations light it: else they went on lighting it all through the drag - the bonds inside an opaque

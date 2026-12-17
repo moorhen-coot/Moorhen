@@ -19,6 +19,7 @@ import type { DisplayBuffer } from '../WebGLgComponents/displayBuffer';
 import * as mat4 from 'gl-matrix/mat4';
 import { viewProjection } from '../WebGLgComponents/mgWebGLParts/projection';
 import { instanceBall, planeMayCut } from '../WebGLgComponents/clipCaps';
+import { hoveredCopyOf } from '../WebGLgComponents/symmetryHover';
 import * as quat from 'gl-matrix/quat';
 import { BufferUsage, GpuSpanTimer, MapMode, ShaderStage, TextureUsage, getGpuContext, withGpuOwner } from './gpu';
 import { SnapshotTile, expandTile, narrowToTile, planTiles } from './snapshotTiles';
@@ -406,6 +407,8 @@ export class WebGPUPreviewRenderer {
     private readonly hoverOutline: HoverOutlineLayer;
     /** What the hover lights in the frame being drawn (hoverHighlight.ts); set by drawFrame. */
     private hover: HoverHighlight = NO_HOVER;
+    /** The symmetry copy the hover is on, by its placement; null for the original (symmetryHover.ts) */
+    private hoverSymmetry: ArrayLike<number> | null = null;
     /** Whether the frame being drawn shades smooth surfaces per pixel from their fields, and colours them; set by drawFrame. */
     private perPixel = { normals: true, colours: true };
     /** On the shared device: removed again by destroy(), which must not destroy the device. */
@@ -723,6 +726,7 @@ export class WebGPUPreviewRenderer {
         const uploads = this.syncResources(displayBuffers, plan.draws);
         // What the hover lights: read by writeDrawBlocks and drawHoverOverlay, in every view.
         this.hover = hoverHighlight(camera, displayBuffers);
+        this.hoverSymmetry = camera.hoverSuppressed ? null : camera.state?.hover_symmetry ?? null;
         this.selectionShown = !camera.hoverSuppressed;
         // What can be seen of what is lit (outlineVisibility.ts): bonds in an opaque surface, or a see-through surface round bonds, not
         this.hoverShows = whatShows(this.hover.overlays.map(overlay => overlay.buffer),
@@ -1442,13 +1446,16 @@ export class WebGPUPreviewRenderer {
         // The hover lights instanced meshes in their draw (hoverHighlight.ts); the copies too, as
         // WebGL's uniforms stay set across them.
         const highlight = item.instanced && item.primitive === "triangles" ? this.hover.forBuffer(item.buffer, item.index) : NO_HIGHLIGHT;
+        // Lit on the copy the hover is on alone (symmetryHover.ts): -1 the original, n copy n, null none
+        const litCopy = hoveredCopyOf(item.copies, this.hoverSymmetry);
         chunks.forEach((chunk, c) => {
             const firstVertex = chunk ? chunk.firstVertex : 0;
             const at = (k: number) => (c * copies + k) * DRAW_STRIDE / 4;
             const edgeDense = !!b.viewDependentTransparency;
-            drawBlock(custom, alpha, halfWidth, null, model, data, at(0), segmentColours, glow, !item.transparent, highlight, firstVertex, edgeDense);
+            drawBlock(custom, alpha, halfWidth, null, model, data, at(0), segmentColours, glow, !item.transparent,
+                litCopy === -1 ? highlight : NO_HIGHLIGHT, firstVertex, edgeDense);
             item.copies.forEach((model, n) => drawBlock(custom, alpha, halfWidth, grey, model, data, at(n + 1), segmentColours, null,
-                !item.transparent, highlight, firstVertex, edgeDense));
+                !item.transparent, litCopy === n ? highlight : NO_HIGHLIGHT, firstVertex, edgeDense));
         });
         this.device.queue.writeBuffer(sub.drawUniforms, 0, data);
     }
@@ -1548,12 +1555,22 @@ export class WebGPUPreviewRenderer {
      * The draws the hover overlays light, those the frame (or view) draws: each lit smooth mesh's
      * first sub-buffer, a mesh not instanced, as drawCore requires.
      */
-    private hoverOverlayItems(items: readonly PreviewDraw[]): { overlay: HoverOverlay; item: PreviewDraw }[] {
+    private hoverOverlayItems(items: readonly PreviewDraw[]): { overlay: HoverOverlay; item: PreviewDraw; block: number }[] {
         return this.hover.overlays.flatMap(overlay => {
             if (!this.hoverShows.mesh(overlay.buffer)) return [];
             const item = items.find(d => d.buffer === overlay.buffer && d.index === 0 && d.primitive === "triangles" && !d.instanced);
-            return item ? [{ overlay, item }] : [];
+            const block = item ? this.hoverBlock(item) : null;
+            return item && block !== null ? [{ overlay, item, block }] : [];
         });
+    }
+
+    /**
+     * Which of each chunk's Draw blocks the hover's part of `item` is drawn with: 0 the original's, n + 1 its copy n's
+     * where the hover is on that symmetry copy; null where the hover is on a copy it does not have (symmetryHover.ts)
+     */
+    private hoverBlock(item: PreviewDraw): number | null {
+        const copy = hoveredCopyOf(item.copies, this.hoverSymmetry);
+        return copy === null ? null : copy + 1;
     }
 
     /**
@@ -1595,26 +1612,26 @@ export class WebGPUPreviewRenderer {
         // Fainter where an outline marks the hovered part too (hoverOutline.ts), as in WebGL
         const fill = hoverOutlineSettings.enabled && hoverOutlineSettings.meshes ? hoverOutlineSettings.meshFill : 1.0;
         const hoverColour = [HOVER_ORANGE[0], HOVER_ORANGE[1], HOVER_ORANGE[2], fill];
-        for (const { overlay, item } of this.hoverOverlayItems(items)) {
+        for (const { overlay, item, block } of this.hoverOverlayItems(items)) {
             const sub = this.resources.get(item.buffer)?.[0];
             if (!sub || sub.chunks.length === 0) continue;
             const copies = 1 + item.copies.length;
-            // Lit as the mesh under it is: per pixel from its field, if it is drawn that way.
-            this.hoverOverlay.draw(pass, overlay, sub.chunks, sub.chunks.map((_, c) => sub.bindGroups[c * copies]),
+            // Lit as the mesh under it is: per pixel from its field, if it is drawn that way. On the copy the hover is on.
+            this.hoverOverlay.draw(pass, overlay, sub.chunks, sub.chunks.map((_, c) => sub.bindGroups[c * copies + block]),
                 { transparent: item.transparent, field: !item.material ? this.fieldOf(item) : null, colour: hoverColour });
         }
     }
 
     /** The lit part of each overlay's mesh, for the outline's mask: drawn as `layer` draws its overlay */
-    private outlineMeshes(layer: HoverOverlayLayer, lit: readonly { overlay: HoverOverlay; item: PreviewDraw }[],
+    private outlineMeshes(layer: HoverOverlayLayer, lit: readonly { overlay: HoverOverlay; item: PreviewDraw; block?: number }[],
                           colour: readonly number[]): OutlineMesh[] {
-        return lit.flatMap(({ overlay, item }) => {
+        return lit.flatMap(({ overlay, item, block = 0 }) => {
             const sub = this.resources.get(item.buffer)?.[0];
             if (!sub || sub.chunks.length === 0) return [];
             const group = layer.groupFor(overlay, colour);
             if (!group) return [];
             const copies = 1 + item.copies.length;
-            return [{ chunks: sub.chunks, drawGroups: sub.chunks.map((_, c) => sub.bindGroups[c * copies]), group }];
+            return [{ chunks: sub.chunks, drawGroups: sub.chunks.map((_, c) => sub.bindGroups[c * copies + block]), group }];
         });
     }
 
@@ -1643,17 +1660,22 @@ export class WebGPUPreviewRenderer {
             const sub = this.resources.get(item.buffer)?.[item.index];
             if (!sub?.instanceOrigin || !sub.instanceSize || !sub.instanceOrientation) continue;
             // A ball's cap goes into the mask with it, drawn with each chunk's Draw block for the original (drawClipCaps)
+            // Each chunk's Draw block for a copy (0 the original): where it is drawn, and (a ball's cap goes into the mask with
+            // it) what the clip caps are drawn with (drawClipCaps). The selection on the original; the hover on the copy it is on.
             const copies = 1 + item.copies.length;
+            const blocks = (k: number) => sub.chunks.map((_, c) => sub.bindGroups[c * copies + k]);
             const sphere = !!item.buffer.pick_info?.sphere_geometries?.includes(item.index);
             const cylinder = !!item.buffer.pick_info?.cylinder_geometries?.includes(item.index);
-            const cap = sub.instanceColour && (sphere || cylinder)
-                ? { colour: sub.instanceColour, drawGroups: sub.chunks.map((_, c) => sub.bindGroups[c * copies]), cylinder } : undefined;
-            const drawnFrom = { chunks: sub.chunks, origin: sub.instanceOrigin, size: sub.instanceSize, orientation: sub.instanceOrientation, cap };
+            const drawnFrom = (k: number) => ({
+                chunks: sub.chunks, origin: sub.instanceOrigin!, size: sub.instanceSize!, orientation: sub.instanceOrientation!, drawGroups: blocks(k),
+                cap: sub.instanceColour && (sphere || cylinder) ? { colour: sub.instanceColour, drawGroups: blocks(k), cylinder } : undefined,
+            });
             if (this.selectionShows.runs(item.buffer)) {
-                for (const [from, to] of selectedInstanceRuns(item.buffer, item.index)) selected.push({ ...drawnFrom, from, to });
+                for (const [from, to] of selectedInstanceRuns(item.buffer, item.index)) selected.push({ ...drawnFrom(0), from, to });
             }
             const { runFrom, runTo } = this.hover.forBuffer(item.buffer, item.index);
-            if (runFrom >= 0 && runTo > runFrom && this.hoverShows.runs(item.buffer)) hovered.push({ ...drawnFrom, from: runFrom, to: runTo });
+            const block = this.hoverBlock(item);
+            if (runFrom >= 0 && runTo > runFrom && block !== null && this.hoverShows.runs(item.buffer)) hovered.push({ ...drawnFrom(block), from: runFrom, to: runTo });
             // Each buffer's bounds once, for all its sub-buffers
             if (boxed.has(item.buffer)) continue;
             boxed.add(item.buffer);
@@ -1683,6 +1705,8 @@ export class WebGPUPreviewRenderer {
                     ? meshPartBox(first.buffer.pick_info, point, camera.pickLevel ?? 0, this.hover.overlays.length > 1) : null);
             }
         }
+        // The box is the original's: for a hover on a symmetry copy, the whole view
+        if (this.hoverSymmetry) hoveredBox = null;
         return [
             { kind: "selection" as const, runs: selected, meshes: selectedMeshes, colour: selectionOutlineColour(background), box: selectedBox ?? null },
             { kind: "hover" as const, runs: hovered, meshes: hoveredMeshes, colour: outlineColour(background), box: hoveredBox ?? null },

@@ -72,7 +72,7 @@ export interface PreviewCameraSource extends TextSource, OverlayLinesSource {
      * that buffer's pick points), and the grain the zoom has chosen (utils/pickLevel.ts): what the
      * hover highlight lights (hoverHighlight.ts).
      */
-    state?: { hoveridx?: number; hover_point?: number };
+    state?: { hoveridx?: number; hover_point?: number; hover_symmetry?: ArrayLike<number> | null };
     pickLevel?: number;
     /**
      * Depth peeling for transparent geometry (MGWebGL's, on unless switched off), with the scene's

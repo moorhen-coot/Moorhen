@@ -60,6 +60,8 @@ export interface OutlineRun {
     orientation: GPUBuffer;
     from: number;
     to: number;
+    /** Each chunk's Draw block: where the run is drawn (its model matrix: the original, a drag, or a symmetry copy) */
+    drawGroups: readonly GPUBindGroup[];
     /**
      * For balls: their colours and each chunk's Draw block, to draw the caps the front clip plane cuts into the mask too
      * (fs_clip_cap_mask): a cut ball is solid in the outline as it is in the picture
@@ -230,11 +232,13 @@ export class HoverOutlineLayer {
         const maskModule = device.createShaderModule({ label: "hover outline mask", code: MASK_WGSL });
         const float3 = (location: number, stepMode: GPUVertexStepMode): GPUVertexBufferLayout =>
             ({ arrayStride: 12, stepMode, attributes: [{ shaderLocation: location, offset: 0, format: "float32x3" }] });
+        // Placed by each chunk's Draw block (vs_outline_run_mask), where the preview's shaders are to hand: the original, a
+        // drag, or the symmetry copy the hover is on
         const mask = (honourDepth: boolean) => device.createRenderPipeline({
             label: `hover outline mask${honourDepth ? "" : " (through)"}`,
-            layout: device.createPipelineLayout({ bindGroupLayouts: [frameLayout] }),
+            layout: device.createPipelineLayout({ bindGroupLayouts: meshes ? [frameLayout, meshes.drawLayout] : [frameLayout] }),
             vertex: {
-                module: maskModule, entryPoint: "vs_mask",
+                module: meshes ? meshes.module : maskModule, entryPoint: meshes ? "vs_outline_run_mask" : "vs_mask",
                 buffers: [
                     float3(0, "vertex"), float3(1, "instance"), float3(2, "instance"),
                     { arrayStride: 64, stepMode: "instance",
@@ -414,7 +418,11 @@ export class HoverOutlineLayer {
                 mask.setVertexBuffer(1, run.origin);
                 mask.setVertexBuffer(2, run.size);
                 mask.setVertexBuffer(3, run.orientation);
-                for (const chunk of run.chunks) {
+                for (const [c, chunk] of run.chunks.entries()) {
+                    if (this.meshMaskPipelines) {
+                        if (!run.drawGroups[c]) continue;
+                        mask.setBindGroup(1, run.drawGroups[c]);
+                    }
                     mask.setVertexBuffer(0, chunk.position);
                     mask.setIndexBuffer(chunk.index, "uint32");
                     mask.drawIndexed(chunk.indexCount, run.to - run.from, 0, chunk.baseVertex, run.from);

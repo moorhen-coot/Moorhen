@@ -19,6 +19,7 @@
  * peel's layers.
  */
 import * as mat4 from 'gl-matrix/mat4';
+import { samePlacement } from './symmetryHover';
 import { instanceRunToLight } from "./instanceRuns";
 import { hoverOutlineSettings } from "./hoverOutline";
 
@@ -29,7 +30,7 @@ export type ClipCapSource = {
     doPerspectiveProjection: boolean;
     hoverSuppressed?: boolean;
     pickLevel: number;
-    state: { hoveridx?: number; hover_point?: number };
+    state: { hoveridx?: number; hover_point?: number; hover_symmetry?: ArrayLike<number> | null };
     store: { getState(): { glRef: { displayBuffers: unknown[] }; hoveringStates: { hoveredSection?: { bufferId: string; section: number } | null } } };
     mvMatrix: Float32Array | number[];
     pMatrix: Float32Array | number[];
@@ -312,7 +313,7 @@ const copyGrey = (background: ArrayLike<number>): number[] => {
  * grey a copy is drawn in, or null for its own colours
  */
 export const capPlacements = (buffer: CappedBuffer, mv: ArrayLike<number>, origin: ArrayLike<number>,
-                              background: ArrayLike<number>): { modelView: ArrayLike<number>; grey: number[] | null }[] => {
+                              background: ArrayLike<number>): { modelView: ArrayLike<number>; grey: number[] | null; copy: ArrayLike<number> | null }[] => {
     const original = buffer.transformMatrixInteractive
         ? draggedModelView(mv, buffer.transformMatrixInteractive, buffer.transformOriginInteractive, origin)
         : mv;
@@ -320,9 +321,9 @@ export const capPlacements = (buffer: CappedBuffer, mv: ArrayLike<number>, origi
     const copies = matrices.filter((m): m is ArrayLike<number> => !!m && m.length === 16);
     const grey = buffer.changeColourWithSymmetry !== false ? copyGrey(background) : null;
     return [
-        { modelView: original, grey: null },
+        { modelView: original, grey: null, copy: null },
         ...copies.map(m => ({ modelView: mat4.multiply(mat4.create(), Array.from(mv).slice(0, 16) as unknown as mat4.mat4,
-                                                       Array.from(m).slice(0, 16) as unknown as mat4.mat4), grey })),
+                                                       Array.from(m).slice(0, 16) as unknown as mat4.mat4), grey, copy: m })),
     ];
 };
 
@@ -363,6 +364,8 @@ export const drawClipCaps = (self: ClipCapSource): void => {
     const hoveridx = hoverSuppressed ? -1 : self.state.hoveridx ?? -1;
     const hoverPoint = hoverSuppressed ? -1 : self.state.hover_point ?? -1;
     const hoveredSection = hoverSuppressed ? null : self.store.getState().hoveringStates.hoveredSection ?? null;
+    // The symmetry copy the hover is on, lit alone (symmetryHover.ts); null for the original
+    const hoverSymmetry = hoverSuppressed ? null : self.state.hover_symmetry ?? null;
     try {
         gl.useProgram(o.program);
         gl.bindVertexArray(o.vao);
@@ -392,8 +395,6 @@ export const drawClipCaps = (self: ClipCapSource): void => {
             const orientations = buffer.triangleInstanceOrientationBuffer?.[j];
             if (!vertices || !indices || !colours || !origins || !sizes || !orientations) continue;
             const [from, to] = instanceRunToLight(buffer, j, self.pickLevel, idx === hoveridx ? hoverPoint : -1, hoveredSection);
-            gl.uniform1i(U.uLitFrom, from);
-            gl.uniform1i(U.uLitTo, to);
             const attribute = (location: number, glBuffer: GLBuffer, size: number, divisor: number) => {
                 gl.enableVertexAttribArray(location);
                 gl.bindBuffer(gl.ARRAY_BUFFER, glBuffer);
@@ -411,7 +412,10 @@ export const drawClipCaps = (self: ClipCapSource): void => {
                 gl.vertexAttribDivisor(A.orientation + c, 1);
             }
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
-            for (const { modelView, grey } of placements) {
+            for (const { modelView, grey, copy } of placements) {
+                const lit = samePlacement(copy, hoverSymmetry);
+                gl.uniform1i(U.uLitFrom, lit ? from : -1);
+                gl.uniform1i(U.uLitTo, lit ? to : -1);
                 gl.uniformMatrix4fv(U.uMVMatrix, false, modelView as Float32Array);
                 gl.uniform1i(U.uCopy, grey ? 1 : 0);
                 if (grey) gl.uniform4fv(U.uCopyColour, grey);
@@ -432,7 +436,7 @@ export const drawClipCaps = (self: ClipCapSource): void => {
 };
 
 /** A run of a buffer's instances, as the outline draws them (hoverOutline.ts) */
-export type MaskRun = { buffer: CappedBuffer; j: number; from: number; to: number };
+export type MaskRun = { buffer: CappedBuffer; j: number; from: number; to: number; modelView?: ArrayLike<number> };
 
 /**
  * The caps of the balls among `runs`, into the outline's mask: into whatever is bound, with whatever depth test is set.
@@ -460,6 +464,8 @@ export const drawCapsIntoMask = (gl: WebGL2RenderingContext, runs: readonly Mask
     for (let a = 0; a < 16; a++) gl.disableVertexAttribArray(a);
     for (const run of balls) {
         const { buffer, j, from, to } = run;
+        // Where the run is drawn: a symmetry copy the hover is on, if it is (symmetryHover.ts)
+        gl.uniformMatrix4fv(U.uMVMatrix, false, (run.modelView ?? source.mvMatrix) as Float32Array);
         gl.uniform1i(U.uCylinder, isCylinder(run) ? 1 : 0);
         const vertices = buffer.triangleVertexPositionBuffer?.[j];
         const indices = buffer.triangleVertexIndexBuffer?.[j];

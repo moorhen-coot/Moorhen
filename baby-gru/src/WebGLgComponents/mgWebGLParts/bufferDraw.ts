@@ -2,6 +2,7 @@ import * as vec3 from 'gl-matrix/vec3';
 import * as mat4 from 'gl-matrix/mat4';
 import { webGL } from '../../types/mgWebGL';
 import type { MGWebGL } from '../mgWebGL';
+import { gateHoverLit } from '../symmetryHover';
 
 /**
  * The low-level buffer-draw helpers - bind instance/vertex attribute arrays
@@ -99,6 +100,8 @@ export function drawBuffer(self: MGWebGL, theBuffer:any,theShaderIn:webGL.MGWebG
                 for (let isym = 0; isym < theBuffer.symmetryMatrices.length; isym++) {
 
                     self.applySymmetryMatrix(theShader,theBuffer.symmetryMatrices[isym],tempMVMatrix,tempMVInvMatrix)
+                    // The hover lights on the copy it is on alone (symmetryHover.ts)
+                    gateHoverLit(self.gl, theShader, theBuffer, j, isym)
                     if (self.WEBGL2) {
                         self.gl.drawElementsInstanced(vertexType, drawBuffer.numItems, self.gl.UNSIGNED_INT, 0, theBuffer.triangleInstanceOriginBuffer[j].numItems);
                     } else {
@@ -177,6 +180,8 @@ export function drawBuffer(self: MGWebGL, theBuffer:any,theShaderIn:webGL.MGWebG
                 for (let isym = 0; isym < theBuffer.symmetryMatrices.length; isym++) {
 
                     self.applySymmetryMatrix(theShader,theBuffer.symmetryMatrices[isym],tempMVMatrix,tempMVInvMatrix)
+                    // The hover lights on the copy it is on alone (symmetryHover.ts)
+                    gateHoverLit(self.gl, theShader, theBuffer, j, isym)
                     if (self.WEBGL2) {
                         drawMaxElementsUInt(self, vertexType, drawBuffer.numItems);
                     } else {

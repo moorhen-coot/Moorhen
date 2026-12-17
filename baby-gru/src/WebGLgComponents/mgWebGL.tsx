@@ -121,6 +121,7 @@ import { initInstanceState, initGraphicsContext, attachCanvasListeners, initGrap
 import { getDeviceScale} from './webGLUtils'
 import { rayMeshHit, buildMeshIndex } from './rayMesh'
 import type { MeshCrossing, MeshHit } from './rayMesh'
+import { pickPlacements } from './symmetryHover'
 import { instanceHits } from './instancePick'
 import type { ExactInstances } from './instancePick'
 import {getShader, initInstancedShadowShaders, initShadowShaders, initEdgeDetectShader, initSSAOShader, initBlurXShader, initBlurYShader, initSimpleBlurXShader, initSimpleBlurYShader, initRenderFrameBufferShaders, initCirclesShaders, initTextInstancedShaders, initTextBackgroundShaders, initGBufferShadersPerfectSphere, initGBufferShadersInstanced, initGBufferShaders, initShadersDepthPeelAccum, initShadersTextured, initShaders, initShadersInstanced, initGBufferThickLineNormalShaders, initThickLineNormalShaders, initThickLineShaders, initLineShaders, initDepthShadowPerfectSphereShaders, initPerfectSphereShaders, initImageShaders, initTwoDShapesShaders, initPointSpheresShaders } from './mgWebGLShaders'
@@ -312,7 +313,9 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         showCrosshairs: boolean;
         showScaleBar: boolean;
         showFPS: boolean;
-        declare state:  {width: number, height: number, hover_point: number, hoveridx: number, hoverIndices: number[] };
+        declare state:  {width: number, height: number, hover_point: number, hoveridx: number, hoverIndices: number[],
+            /** The symmetry copy the hover is on, by its placement; null for the original (symmetryHover.ts) */
+            hover_symmetry?: ArrayLike<number> | null };
         displayBuffers: any[];
         gl:  any;
         canvasRef: any;
@@ -722,7 +725,7 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
 
         //Set to false to use WebGL 1
         this.WEBGL2 = false;
-        this.state = { width: this.props.width, height: this.props.height,  hover_point: -1, hoveridx: -1, hoverIndices: [] };
+        this.state = { width: this.props.width, height: this.props.height,  hover_point: -1, hoveridx: -1, hoverIndices: [], hover_symmetry: null };
         this.animating = false
         this.cameraPumpHandle = null
         this.cameraTime = null
@@ -2272,7 +2275,7 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
         //       We will start with metaballs, displayBuffers need something other than atoms?
 
         let minsym = -1;
-        //TODO- Do not ignore non-atom hovering with symmetry.
+        // The symmetry copy the pick point or mesh hit is on, -1 for the original (pickPlacements)
         let minsym_pi = -1;
 
         const defaultClickTol = 3.65 * this.zoom;
@@ -2296,7 +2299,8 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
          * the thing can be seen through, which ranks it below anything else genuinely under the
          * pointer (hitBeats).
          */
-        const considerMeshHit = (idx: number, hit: MeshHit, pickPointOf: (seen: MeshCrossing) => number, seeThrough: boolean) => {
+        const considerMeshHit = (idx: number, hit: MeshHit, pickPointOf: (seen: MeshCrossing) => number, seeThrough: boolean,
+                                 placedMV: ArrayLike<number> = mvMatrix, copy = -1) => {
             // The chord the ray cuts through the mesh, in eye space, where a
             // larger z is nearer the viewer.
             //
@@ -2308,8 +2312,8 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
             // planes themselves.
             const entryTrans = vec3Create([0, 0, 0]);
             const exitTrans = vec3Create([0, 0, 0]);
-            vec3.transformMat4(entryTrans, vec3Create(hit.entry.point), mvMatrix);
-            vec3.transformMat4(exitTrans, vec3Create(hit.exit.point), mvMatrix);
+            vec3.transformMat4(entryTrans, vec3Create(hit.entry.point), placedMV as mat4.mat4);
+            vec3.transformMat4(exitTrans, vec3Create(hit.exit.point), placedMV as mat4.mat4);
             const entryZ = entryTrans[2];
             const exitZ = exitTrans[2];
             const nearestZ = Math.max(entryZ, exitZ);
@@ -2359,6 +2363,7 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
                 : true;
             if(beatsBest && onScreen){
                 minidx_pi = idx;
+                minsym_pi = copy;
                 minj_pi = pickPoint;
                 mindist_pi = 0;
                 bestIsHit_pi = true;
@@ -2377,151 +2382,158 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
             const clickTol = displayBuffers[idx].clickTol ? displayBuffers[idx].clickTol : defaultClickTol;
 
             if(displayBuffers[idx].pick_info&&displayBuffers[idx].visible){
-                // A mesh that asks to be tested exactly is not measured against sample points
-                // at all: the ray is intersected with its own triangles, which the buffer
-                // already keeps on this side for building its GL buffers from.
-                //
-                // The answer slots into the rule below without changing any of it. An
-                // intersection reports a distance of zero and the depth of the point where the
-                // ray enters, so two meshes the pointer is genuinely over are separated by
-                // depth - the nearer wins, which is what occlusion means - while a mesh the
-                // ray misses is not a candidate at all and cannot win on a near miss.
-                //
-                // This replaces a sampled approximation with a tolerance that had no right
-                // value: too generous and something merely nearby stole the pick, too tight and
-                // something behind could be picked through what was in front of it.
-                if(displayBuffers[idx].pick_info.pick_exact){
-                    const verts = displayBuffers[idx].triangleVertices?.[0]
-                    const tris = displayBuffers[idx].triangleIndexs?.[0]
-                    if(verts && tris && tris.length > 2){
-                        // A mesh with many owners gets its triangles grouped by owner, each
-                        // group with its own box, the first time it is hovered.
-                        //
-                        // Without it a surface is swept whole on every hover, because its
-                        // bounding box is the molecule: 24 ms on a ribosome, against 0.08 ms
-                        // grouped. Built here rather than when the pick information is made,
-                        // so a surface nobody hovers costs nothing - the price is that the
-                        // first hover after a surface is drawn pauses for about 60 ms at that
-                        // size.
-                        //
-                        // A mesh that is one whole thing, like a cavity, has a single owner
-                        // and would group into a single box, so it is left alone.
-                        const pickInfo = displayBuffers[idx].pick_info
-                        const ownerCount = pickInfo.pick_points?.length ?? 0
-                        if(pickInfo.vertex_pick_points && ownerCount > 1 && !pickInfo.mesh_index){
-                            pickInfo.mesh_index = buildMeshIndex(
-                                verts, tris, pickInfo.vertex_pick_points, ownerCount)
-                        }
-                        const hit = rayMeshHit(
-                            verts, tris,
-                            modelPointArrayResultsFront, modelPointArrayResultsBack,
-                            pickInfo.pick_bounds,
-                            pickInfo.mesh_index
-                        )
-                        if(hit){
-                            considerMeshHit(idx, hit, seen => {
-                                // Which pickable piece that is. A mesh that knows where its
-                                // vertices came from names the residue at a corner of the triangle
-                                // the ray crossed; a mesh that is one whole thing - a cavity - has
-                                // only pick point zero, its centroid, which is what centring wants
-                                // however it was hit.
-                                const vertexPickPoints = displayBuffers[idx].pick_info.vertex_pick_points
-                                if(vertexPickPoints && seen.triangle > -1){
-                                    const corner = tris[3 * seen.triangle]
-                                    const owner = vertexPickPoints[corner]
-                                    if(owner !== undefined && owner < 0xFFFFFFFF) return owner;
-                                }
-                                return 0;
-                            // A see-through mesh gives way to anything else genuinely under the pointer: the bonds
-                            // inside a transparent surface are what is looked at (outlineVisibility.ts)
-                            }, !!displayBuffers[idx].transparent);
-                        }
-                    }
-                } else if(displayBuffers[idx].pick_info.pick_points){
-                    // A 3D object's instances, intersected exactly (instancePick.ts). Its sample
-                    // points below still catch a near miss; a genuine hit outranks them all.
-                    const exactInstances: ExactInstances | undefined = displayBuffers[idx].pick_info.exact_instances
-                    if(exactInstances){
-                        for(const { instance, hit } of instanceHits(exactInstances, modelPointArrayResultsFront, modelPointArrayResultsBack)){
-                            considerMeshHit(idx, hit, () => instance * exactInstances.stride, exactInstances.seeThrough[instance]);
-                        }
-                    }
-                    const pickSpans = displayBuffers[idx].pick_info.pick_spans
-                    // How near a candidate has to be to count as under the cursor rather than
-                    // merely nearby. A tube supplies its own radius; anything that does not keeps
-                    // the plain nearest-to-the-ray rule.
-                    const pickRadius = displayBuffers[idx].pick_info.pick_radius
-                    const claimsPointer = !!displayBuffers[idx].pick_info.claims_pointer
-                    // Only consulted between two claimed hits; everything else is unranked.
-                    const priority = displayBuffers[idx].pick_info.pick_priority ?? 0
-                    for (let j = 0; j < displayBuffers[idx].pick_info.pick_points.length; j++) {
-                        const atx = displayBuffers[idx].pick_info.pick_points[j][0];
-                        const aty = displayBuffers[idx].pick_info.pick_points[j][1];
-                        const atz = displayBuffers[idx].pick_info.pick_points[j][2];
-                        const p = vec3Create([atx, aty, atz]);
-
-                        // A pick point is only a fair stand-in for something small. Where a buffer
-                        // offers the extent of each pickable piece as a polyline, measure against
-                        // that instead: a long section is then picked anywhere along it rather
-                        // than only near its middle, and cannot win from behind just because its
-                        // midpoint happens to lie nearer the ray.
-                        const span = pickSpans ? pickSpans[j] : null
-                        let distance
-                        let testPoint = p
-                        if (span && span.length >= 6) {
-                            const [spanDistance, closest] = DistanceBetweenLineAndPolyline(
-                                modelPointArrayResultsFront, modelPointArrayResultsBack, span
-                            );
-                            if (spanDistance >= 0 && closest) {
-                                distance = spanDistance;
-                                testPoint = vec3Create(closest);
-                            } else {
-                                distance = DistanceBetweenPointAndLine(modelPointArrayResultsFront, modelPointArrayResultsBack, p)[0];
+                // The original, and each symmetry copy the ray passes near: the copy's atoms are the original's placed by its
+                // operator, so the original's pick points, meshes and instances are tested against the ray carried into
+                // the copy's own frame (symmetryHover.ts). The winner's copy is minsym_pi, -1 for the original.
+                for (const { front: rayFront, back: rayBack, modelView: placedMV, copy } of pickPlacements(displayBuffers[idx],
+                        modelPointArrayResultsFront, modelPointArrayResultsBack, mvMatrix, clickTol + (displayBuffers[idx].pick_info.pick_radius ?? 0) + 2)) {
+                    // A mesh that asks to be tested exactly is not measured against sample points
+                    // at all: the ray is intersected with its own triangles, which the buffer
+                    // already keeps on this side for building its GL buffers from.
+                    //
+                    // The answer slots into the rule below without changing any of it. An
+                    // intersection reports a distance of zero and the depth of the point where the
+                    // ray enters, so two meshes the pointer is genuinely over are separated by
+                    // depth - the nearer wins, which is what occlusion means - while a mesh the
+                    // ray misses is not a candidate at all and cannot win on a near miss.
+                    //
+                    // This replaces a sampled approximation with a tolerance that had no right
+                    // value: too generous and something merely nearby stole the pick, too tight and
+                    // something behind could be picked through what was in front of it.
+                    if(displayBuffers[idx].pick_info.pick_exact){
+                        const verts = displayBuffers[idx].triangleVertices?.[0]
+                        const tris = displayBuffers[idx].triangleIndexs?.[0]
+                        if(verts && tris && tris.length > 2){
+                            // A mesh with many owners gets its triangles grouped by owner, each
+                            // group with its own box, the first time it is hovered.
+                            //
+                            // Without it a surface is swept whole on every hover, because its
+                            // bounding box is the molecule: 24 ms on a ribosome, against 0.08 ms
+                            // grouped. Built here rather than when the pick information is made,
+                            // so a surface nobody hovers costs nothing - the price is that the
+                            // first hover after a surface is drawn pauses for about 60 ms at that
+                            // size.
+                            //
+                            // A mesh that is one whole thing, like a cavity, has a single owner
+                            // and would group into a single box, so it is left alone.
+                            const pickInfo = displayBuffers[idx].pick_info
+                            const ownerCount = pickInfo.pick_points?.length ?? 0
+                            if(pickInfo.vertex_pick_points && ownerCount > 1 && !pickInfo.mesh_index){
+                                pickInfo.mesh_index = buildMeshIndex(
+                                    verts, tris, pickInfo.vertex_pick_points, ownerCount)
                             }
-                        } else {
-                            distance = DistanceBetweenPointAndLine(modelPointArrayResultsFront, modelPointArrayResultsBack, p)[0];
+                            const hit = rayMeshHit(
+                                verts, tris,
+                                rayFront, rayBack,
+                                pickInfo.pick_bounds,
+                                pickInfo.mesh_index
+                            )
+                            if(hit){
+                                considerMeshHit(idx, hit, seen => {
+                                    // Which pickable piece that is. A mesh that knows where its
+                                    // vertices came from names the residue at a corner of the triangle
+                                    // the ray crossed; a mesh that is one whole thing - a cavity - has
+                                    // only pick point zero, its centroid, which is what centring wants
+                                    // however it was hit.
+                                    const vertexPickPoints = displayBuffers[idx].pick_info.vertex_pick_points
+                                    if(vertexPickPoints && seen.triangle > -1){
+                                        const corner = tris[3 * seen.triangle]
+                                        const owner = vertexPickPoints[corner]
+                                        if(owner !== undefined && owner < 0xFFFFFFFF) return owner;
+                                    }
+                                    return 0;
+                                // A see-through mesh gives way to anything else genuinely under the pointer: the bonds
+                                // inside a transparent surface are what is looked at (outlineVisibility.ts)
+                                }, !!displayBuffers[idx].transparent, placedMV, copy);
+                            }
                         }
+                    } else if(displayBuffers[idx].pick_info.pick_points){
+                        // A 3D object's instances, intersected exactly (instancePick.ts). Its sample
+                        // points below still catch a near miss; a genuine hit outranks them all.
+                        const exactInstances: ExactInstances | undefined = displayBuffers[idx].pick_info.exact_instances
+                        if(exactInstances){
+                            for(const { instance, hit } of instanceHits(exactInstances, rayFront, rayBack)){
+                                considerMeshHit(idx, hit, () => instance * exactInstances.stride, exactInstances.seeThrough[instance], placedMV, copy);
+                            }
+                        }
+                        const pickSpans = displayBuffers[idx].pick_info.pick_spans
+                        // How near a candidate has to be to count as under the cursor rather than
+                        // merely nearby. A tube supplies its own radius; anything that does not keeps
+                        // the plain nearest-to-the-ray rule.
+                        const pickRadius = displayBuffers[idx].pick_info.pick_radius
+                        const claimsPointer = !!displayBuffers[idx].pick_info.claims_pointer
+                        // Only consulted between two claimed hits; everything else is unranked.
+                        const priority = displayBuffers[idx].pick_info.pick_priority ?? 0
+                        for (let j = 0; j < displayBuffers[idx].pick_info.pick_points.length; j++) {
+                            const atx = displayBuffers[idx].pick_info.pick_points[j][0];
+                            const aty = displayBuffers[idx].pick_info.pick_points[j][1];
+                            const atz = displayBuffers[idx].pick_info.pick_points[j][2];
+                            const p = vec3Create([atx, aty, atz]);
 
-                        // Clipped on the point actually measured, which for a span is the nearest
-                        // point of the piece rather than its middle.
-                        const atPosTrans = vec3Create([0, 0, 0]);
-                        vec3.transformMat4(atPosTrans, testPoint, mvMatrix);
-                        const azDot = this.gl_clipPlane0[3]-atPosTrans[2];
-                        const bzDot = this.gl_clipPlane1[3]+atPosTrans[2];
+                            // A pick point is only a fair stand-in for something small. Where a buffer
+                            // offers the extent of each pickable piece as a polyline, measure against
+                            // that instead: a long section is then picked anywhere along it rather
+                            // than only near its middle, and cannot win from behind just because its
+                            // midpoint happens to lie nearer the ray.
+                            const span = pickSpans ? pickSpans[j] : null
+                            let distance
+                            let testPoint = p
+                            if (span && span.length >= 6) {
+                                const [spanDistance, closest] = DistanceBetweenLineAndPolyline(
+                                    rayFront, rayBack, span
+                                );
+                                if (spanDistance >= 0 && closest) {
+                                    distance = spanDistance;
+                                    testPoint = vec3Create(closest);
+                                } else {
+                                    distance = DistanceBetweenPointAndLine(rayFront, rayBack, p)[0];
+                                }
+                            } else {
+                                distance = DistanceBetweenPointAndLine(rayFront, rayBack, p)[0];
+                            }
 
-                        // Eye space looks down -z, so the larger z is the nearer the viewer.
-                        const depth = atPosTrans[2];
-                        const isHit = pickRadius !== undefined && distance <= pickRadius;
+                            // Clipped on the point actually measured, which for a span is the nearest
+                            // point of the piece rather than its middle.
+                            const atPosTrans = vec3Create([0, 0, 0]);
+                            vec3.transformMat4(atPosTrans, testPoint, placedMV as mat4.mat4);
+                            const azDot = this.gl_clipPlane0[3]-atPosTrans[2];
+                            const bzDot = this.gl_clipPlane1[3]+atPosTrans[2];
 
-                        // Two pieces that both contain the ray score the same zero, and distance
-                        // alone then picks whichever happened to come first - which is how a
-                        // section behind wins. Where both are pieces the cursor is over, let the
-                        // nearer to the eye take it; in every other case the old rule stands, so
-                        // nothing that does not supply a radius behaves differently.
-                        // A claim only outranks while the cursor is genuinely on the thing;
-                        // otherwise a handle anywhere within the click tolerance would swallow
-                        // every pick in the scene. Where neither claims, the rule is as before.
-                        const claimsThis = claimsPointer && isHit;
-                        const beatsBest =
-                            claimsThis !== bestClaims_pi ? claimsThis
-                            : (claimsThis && priority !== bestPriority_pi) ? priority > bestPriority_pi
-                            : (isHit && bestIsHit_pi) ? hitBeats(depth, false)
-                            : distance < mindist_pi;
+                            // Eye space looks down -z, so the larger z is the nearer the viewer.
+                            const depth = atPosTrans[2];
+                            const isHit = pickRadius !== undefined && distance <= pickRadius;
 
-                        if (
-                                distance < clickTol //* targetFactor //clickTol modified to reflect proximity to rptation origin
-                                && beatsBest
-                                && azDot > 0 //Beyond near clipping plane
-                                && bzDot > 0 //In front of far clipping plan
-                           ) {
-                            minidx_pi = idx;
-                            minj_pi = j;
-                            mindist_pi = distance;
-                            bestIsHit_pi = isHit;
-                            bestDepth_pi = depth;
-                            bestClaims_pi = claimsPointer && isHit;
-                            bestPriority_pi = priority;
-                            bestSeeThrough_pi = false;
+                            // Two pieces that both contain the ray score the same zero, and distance
+                            // alone then picks whichever happened to come first - which is how a
+                            // section behind wins. Where both are pieces the cursor is over, let the
+                            // nearer to the eye take it; in every other case the old rule stands, so
+                            // nothing that does not supply a radius behaves differently.
+                            // A claim only outranks while the cursor is genuinely on the thing;
+                            // otherwise a handle anywhere within the click tolerance would swallow
+                            // every pick in the scene. Where neither claims, the rule is as before.
+                            const claimsThis = claimsPointer && isHit;
+                            const beatsBest =
+                                claimsThis !== bestClaims_pi ? claimsThis
+                                : (claimsThis && priority !== bestPriority_pi) ? priority > bestPriority_pi
+                                : (isHit && bestIsHit_pi) ? hitBeats(depth, false)
+                                : distance < mindist_pi;
+
+                            if (
+                                    distance < clickTol //* targetFactor //clickTol modified to reflect proximity to rptation origin
+                                    && beatsBest
+                                    && azDot > 0 //Beyond near clipping plane
+                                    && bzDot > 0 //In front of far clipping plan
+                               ) {
+                                minidx_pi = idx;
+                                minsym_pi = copy;
+                                minj_pi = j;
+                                mindist_pi = distance;
+                                bestIsHit_pi = isHit;
+                                bestDepth_pi = depth;
+                                bestClaims_pi = claimsPointer && isHit;
+                                bestPriority_pi = priority;
+                                bestSeeThrough_pi = false;
+                            }
                         }
                     }
                 }
@@ -2602,6 +2614,7 @@ export class MGWebGL extends React.Component implements webGL.MGWebGL {
            && minAtomZ + ATOM_FRONT_SLACK >= bestDepth_pi){
             minidx_pi = -1;
             minj_pi = -1;
+            minsym_pi = -1;
         }
 
         // Last, 1 if the pointer is genuinely on the mesh piece reported rather than near it, else

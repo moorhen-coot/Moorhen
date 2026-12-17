@@ -654,6 +654,22 @@ fn fs_clip_cap_mask(in: CapOut) -> CapFragment {
     return out;
 }
 
+// A run of instances as the outline's mask (hoverOutline.ts, with its fs_mask), placed by its Draw block's model: where the
+// run is drawn - the original, a drag, or the symmetry copy the hover is on (symmetryHover.ts)
+struct OutlineRunOut {
+    @builtin(position) position: vec4f,
+    @location(0) eye: vec4f,
+};
+
+@vertex
+fn vs_outline_run_mask(@location(0) position: vec3f, @location(1) origin: vec3f, @location(2) size: vec3f,
+                       @location(3) o0: vec4f, @location(4) o1: vec4f, @location(5) o2: vec4f, @location(6) o3: vec4f) -> OutlineRunOut {
+    var out: OutlineRunOut;
+    out.eye = frame.view * draw.model * instanceWorld(position, origin, size, o0, o1, o2, o3);
+    out.position = frame.projection * out.eye;
+    return out;
+}
+
 // The hover's (or the selection's) part of a mesh as the outline's mask (hoverOutline.ts): where its share passes a
 // half, the edge there antialiased over a pixel by the share's slope, as WebGL's MESH_MASK_FS
 @fragment
