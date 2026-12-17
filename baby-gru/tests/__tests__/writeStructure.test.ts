@@ -424,7 +424,8 @@ describe("a PDB file (5a3h)", () => {
         const before = categoriesOf(await molecule.writeStructure());
         await cloud.instance.workerCommand.delete_using_cid(molecule.molNo, "//A/10", "LITERAL");
         const categories = categoriesOf(await molecule.writeStructure());
-        expect(moorhenRows(categories)).toEqual([`5 'model building' Moorhen ${version} ? ? ? ?`]);
+        // gemmi writes _software's date, description and contact columns only when a program has them (0.7.1 on)
+        expect(moorhenRows(categories)).toEqual([`5 'model building' Moorhen ${version}`]);
         expect(categories.get("atom_site")).not.toMatch(/ A 1 10 /);
         // The remarks that stay true whatever the atoms are kept: references, resolution, experiment, crystal,
         // symmetry, assemblies, compound. Those of the refinement (3), of what is missing (465), of the geometry

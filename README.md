@@ -18,7 +18,7 @@ The following libraries/programs are compiled to Web Assembly:
 * clipper ('gemmi' branch)
 * ssm (1.4.0)
 * mmdb2 (2.0.22)
-* gemmi 0.7.0
+* gemmi 0.7.5
 * libcoot (commit hash specified in `VERSIONS`; latest release is 1.3.3)
 * Lhasa (commit 4e11ebf3b6)
 * fftw 2.1.5
