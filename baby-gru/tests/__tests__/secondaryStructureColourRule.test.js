@@ -168,7 +168,8 @@ describe("colour by secondary structure in a molecule", () => {
             const fresh = secondaryStructureRule(molecule, rep)
             rep.colourRules = [fresh]
             expect(fresh.multiColourData).toBe("")
-            await rep.applyColourRules()
+            // forCoot: with Moorhen's own bonds (PR #838) a plain call leaves Coot alone
+            await rep.applyColourRules(undefined, true)
             expect(fresh.multiColourData).toBe(rule.multiColourData)
             const [mesh] = await rep.getCootSelectionBondBuffers("CBs", "/*/*/*/*")
             const at = new Map()
