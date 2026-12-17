@@ -4,4 +4,5 @@ export { usePersistentState } from "@/store/menusSlice";
 export { useMoorhenInstance } from "../InstanceManager/useMoorhenInstance";
 export { useControlLock } from "./useControlsLock";
 export { useMoleculeChanged } from "./useMoleculeChange";
+export { useColourRulesChanged } from "./useColourRulesChanged";
 export { useMapDisplay, mapDisplayOf } from "./useMapDisplay";

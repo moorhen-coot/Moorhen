@@ -49,6 +49,11 @@ export type MoorhenMultiColourPickerProps = {
      * places (`colourPalettePresets`). A preset with fewer colours than there are places leaves the rest as they are.
      */
     presets?: readonly ColourPreset[];
+    /**
+     * Controls of the caller's own, shown above the colours: for what decides which colours there are to choose
+     * (how the chains of a molecule share them, say). The picker follows the `colours` it is then given.
+     */
+    controls?: React.ReactNode;
 };
 
 /** How many colours a row of the picker holds: more wrap to further rows. */
@@ -62,7 +67,7 @@ const sameColours = (a: readonly string[], b: readonly string[]) =>
  * that set them all at once. For as many colours as it is given: seven to a row, and past four rows they scroll.
  */
 export const MoorhenMultiColourPicker = (props: MoorhenMultiColourPickerProps) => {
-    const { colours, onChange, labels, names } = props;
+    const { colours, onChange, labels, names, controls } = props;
     const count = colours.length;
     const [chosen, setChosen] = useState<number>(0);
     const selected = Math.min(chosen, count - 1);
@@ -74,6 +79,7 @@ export const MoorhenMultiColourPicker = (props: MoorhenMultiColourPickerProps) =
     if (count === 0) return null;
     return (
         <MoorhenStack direction="column" gap="0.5rem" style={{ padding: "0.5rem", minWidth: "17rem" }}>
+            {controls}
             {/* Each colour: the one chosen is the one the picker below changes */}
             <div
                 role="radiogroup"

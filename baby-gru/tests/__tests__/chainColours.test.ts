@@ -13,12 +13,15 @@ import {
     chainColourRule,
     chainColoursFromPalette,
     chainColoursOfData,
+    chainColoursOfSelection,
     chainGroupsBySequence,
     chainPaletteColours,
     defaultChainColourRules,
     distinctChainNames,
+    hasChainsTogether,
     isChainNameSelectable,
     moleculeChainColours,
+    regroupedChainColours,
     withChainColours,
 } from "../../src/utils/chainColours";
 import { COLOUR_PALETTES, colourPalette, colourPalettePresets, cootChainColours, paletteColours } from "../../src/utils/colourPalettes";
@@ -335,6 +338,186 @@ describe("chains added to a rule", () => {
         expect(chainColourInData(data, "")).toBeUndefined();
         // The first entry that has it
         expect(chainColourInData("//A^#111111|//A,B^#222222", "A")).toBe("#111111");
+    });
+});
+
+describe("the colours a rule gives a selection", () => {
+    const data = "//A,C^#111111|//B^#222222|//D^#111111|//E^#555555";
+
+    it("are those of the chain it names, whatever it takes of the chain", () => {
+        expect(chainColoursOfSelection(data, "//B")).toEqual(["#222222"]);
+        expect(chainColoursOfSelection(data, "//C")).toEqual(["#111111"]);
+        expect(chainColoursOfSelection(data, "/1/E/10-20")).toEqual(["#555555"]);
+        expect(chainColoursOfSelection(data, "/1/B/301(ATP)/*[!H]")).toEqual(["#222222"]);
+        expect(chainColoursOfSelection(data, "//B/*/*:*")).toEqual(["#222222"]);
+    });
+
+    it("are those of every chain it names, in the rule's order, a colour once", () => {
+        expect(chainColoursOfSelection(data, "//E,B")).toEqual(["#222222", "#555555"]);
+        expect(chainColoursOfSelection(data, "/1/E/301(ATP)||/1/A/302(ATP)")).toEqual(["#111111", "#555555"]);
+        expect(chainColoursOfSelection(data, " //B || //E ")).toEqual(["#222222", "#555555"]);
+        // A and D have one colour, and C shares A's
+        expect(chainColoursOfSelection(data, "//A,C,D")).toEqual(["#111111"]);
+        expect(chainColoursOfSelection(data, "//A||//D/5")).toEqual(["#111111"]);
+    });
+
+    it("are all the rule's for a selection of any chain, or one not written from the model down", () => {
+        const all = ["#111111", "#222222", "#555555"];
+        for (const cid of [
+            "/*/*/*/*",
+            "/*/*/*/*:*",
+            "//*//:*",
+            "//",
+            "/",
+            "",
+            "//*/(ATP)",
+            "//B||/*/*/*/*",
+            "B/10",
+            "B/10/CA",
+            "//B||B/10",
+        ]) {
+            expect(chainColoursOfSelection(data, cid)).toEqual(all);
+        }
+    });
+
+    it("are none where the rule has none of its chains", () => {
+        expect(chainColoursOfSelection(data, "//X")).toEqual([]);
+        expect(chainColoursOfSelection(data, "//X,Y/5")).toEqual([]);
+        expect(chainColoursOfSelection(data, "//X||//B")).toEqual(["#222222"]);
+        // A chain is its whole name
+        expect(chainColoursOfSelection("//AA^#111111|//B^#222222", "//A")).toEqual([]);
+    });
+});
+
+describe("a rule's chains put together another way", () => {
+    // A and B are one protein, C and D another
+    const sequences = [polymer("A", UBIQUITIN), polymer("B", UBIQUITIN), polymer("C", LYSOZYME), polymer("D", LYSOZYME)];
+    const molecule = (molNo = 0) => ({ molNo, sequences, ligands: [] });
+    const of = (name: string, count: number, molNo = 0) => chainPaletteColours(palette(name), count, molNo);
+
+    it("with a palette in use: the chains of one sequence share a colour of that palette, and each has its own again after", () => {
+        const [m1, m2, m3, m4] = of("Mandarin", 4);
+        const apart = chainColoursFromPalette(singly(["A", "B", "C", "D"]), "Mandarin");
+        expect(hasChainsTogether(apart)).toBe(false);
+        const together = regroupedChainColours(apart, molecule(), true);
+        // The palette's two colours for two: not the colours the groups' first chains had (C's was the third)
+        expect(together).toEqual([
+            { chains: ["A", "B"], colour: of("Mandarin", 2)[0] },
+            { chains: ["C", "D"], colour: of("Mandarin", 2)[1] },
+        ]);
+        expect(together[1].colour).not.toBe(m3);
+        expect(hasChainsTogether(together)).toBe(true);
+        // And back: every chain its own colour of the palette's four
+        expect(regroupedChainColours(together, molecule(), false)).toEqual([
+            { chains: ["A"], colour: m1 },
+            { chains: ["B"], colour: m2 },
+            { chains: ["C"], colour: m3 },
+            { chains: ["D"], colour: m4 },
+        ]);
+        expect(new Set([m1, m2, m3, m4]).size).toBe(4);
+    });
+
+    it("with Coot's colours: Coot's for that molecule still, and the rule the molecule started with comes back", () => {
+        const [c1, c2, c3, c4] = cootChainColours(4, 3);
+        const start = [
+            { chains: ["A"], colour: c1 },
+            { chains: ["B"], colour: c2 },
+            { chains: ["C"], colour: c3 },
+            { chains: ["D"], colour: c4 },
+        ];
+        const together = regroupedChainColours(start, molecule(3), true);
+        expect(together).toEqual([
+            { chains: ["A", "B"], colour: cootChainColours(2, 3)[0] },
+            { chains: ["C", "D"], colour: cootChainColours(2, 3)[1] },
+        ]);
+        expect(together[1].colour).not.toBe(c3);
+        expect(regroupedChainColours(together, molecule(3), false)).toEqual(start);
+        // Coot's colours of another molecule are not this one's palette: they are kept, as colours chosen by hand are
+        expect(regroupedChainColours(start, molecule(0), true).map(({ colour }) => colour)).toEqual([c1, c3]);
+    });
+
+    it("with colours chosen by hand: chains put together take the first one's, and taken apart each keeps the one they shared", () => {
+        const byHand = [
+            { chains: ["A"], colour: "#111111" },
+            { chains: ["B"], colour: "#222222" },
+            { chains: ["C"], colour: "#333333" },
+            { chains: ["D"], colour: "#444444" },
+        ];
+        const together = regroupedChainColours(byHand, molecule(), true);
+        expect(together).toEqual([
+            { chains: ["A", "B"], colour: "#111111" },
+            { chains: ["C", "D"], colour: "#333333" },
+        ]);
+        expect(regroupedChainColours(together, molecule(), false)).toEqual([
+            { chains: ["A"], colour: "#111111" },
+            { chains: ["B"], colour: "#111111" },
+            { chains: ["C"], colour: "#333333" },
+            { chains: ["D"], colour: "#333333" },
+        ]);
+        // One colour of a palette changed is colours chosen by hand: none is taken from the palette again
+        const m3 = of("Mandarin", 4)[2];
+        const changed = chainColoursFromPalette(singly(["A", "B", "C", "D"]), "Mandarin").map((entry, index) =>
+            index === 0 ? { ...entry, colour: "#abcdef" } : entry
+        );
+        expect(regroupedChainColours(changed, molecule(), true).map(({ colour }) => colour)).toEqual(["#abcdef", m3]);
+        // A palette is in use whatever the case its colours are written in
+        const shouted = chainColoursFromPalette(singly(["A", "B", "C", "D"]), "Mandarin").map(entry => ({
+            ...entry,
+            colour: entry.colour.toUpperCase(),
+        }));
+        expect(regroupedChainColours(shouted, molecule(), true).map(({ colour }) => colour)).toEqual(of("Mandarin", 2));
+    });
+
+    it("takes the chains in Coot's order whatever the rule's: the first of a group is the first by name", () => {
+        const backwards = [
+            { chains: ["D"], colour: "#444444" },
+            { chains: ["C"], colour: "#333333" },
+            { chains: ["B"], colour: "#222222" },
+            { chains: ["A"], colour: "#111111" },
+        ];
+        expect(regroupedChainColours(backwards, molecule(), true)).toEqual([
+            { chains: ["A", "B"], colour: "#111111" },
+            { chains: ["C", "D"], colour: "#333333" },
+        ]);
+        expect(regroupedChainColours(backwards, molecule(), false).map(({ chains }) => chains)).toEqual(singly(["A", "B", "C", "D"]));
+    });
+
+    it("is of the rule's chains: one the molecule has and the rule has not is not added, one only the rule has stays", () => {
+        const rule = [
+            { chains: ["A"], colour: "#111111" },
+            { chains: ["B"], colour: "#222222" },
+            { chains: ["X"], colour: "#999999" },
+        ];
+        expect(regroupedChainColours(rule, molecule(), true)).toEqual([
+            { chains: ["A", "B"], colour: "#111111" },
+            { chains: ["X"], colour: "#999999" },
+        ]);
+        // Chains together is some of them together, not all
+        expect(hasChainsTogether(regroupedChainColours(rule, molecule(), true))).toBe(true);
+        expect(hasChainsTogether(rule)).toBe(false);
+        // A chain the rule names twice has the colour it is drawn in, the later one
+        const twice = [...rule, { chains: ["A"], colour: "#555555" }];
+        expect(regroupedChainColours(twice, molecule(), false)).toEqual([
+            { chains: ["A"], colour: "#555555" },
+            { chains: ["B"], colour: "#222222" },
+            { chains: ["X"], colour: "#999999" },
+        ]);
+    });
+
+    it("puts chains of the same ligands together, and nothing where no two chains are alike", () => {
+        const sugars = {
+            molNo: 0,
+            sequences: [polymer("A", UBIQUITIN)],
+            ligands: [ligand("B", "NAG"), ligand("B", "NAG"), ligand("C", "NAG"), ligand("C", "NAG"), ligand("D", "MAN")],
+        };
+        const apart = singly(["A", "B", "C", "D"]).map((chains, index) => ({ chains, colour: `#00000${index}` }));
+        expect(regroupedChainColours(apart, sugars, true).map(({ chains }) => chains)).toEqual([["A"], ["B", "C"], ["D"]]);
+        const unlike = { molNo: 0, sequences: [polymer("A", UBIQUITIN), polymer("B", LYSOZYME)], ligands: [] };
+        const two = apart.slice(0, 2);
+        expect(regroupedChainColours(two, unlike, true)).toEqual(two);
+        expect(hasChainsTogether(regroupedChainColours(two, unlike, true))).toBe(false);
+        // A molecule with neither sequences nor ligands known, and a rule of no chains
+        expect(regroupedChainColours([], { molNo: 0 }, true)).toEqual([]);
     });
 });
 

@@ -201,8 +201,8 @@ describe("a rule for all chains, in the molecule's colour rules", () => {
 });
 
 describe("a chain colours rule's card", () => {
-    const card = (rule: ColourRule, molNo = 0) => {
-        const molecule = { molNo, redraw: jest.fn(async () => {}) };
+    const card = (rule: ColourRule, molNo = 0, sequences: object[] = []) => {
+        const molecule = { molNo, sequences, ligands: [], redraw: jest.fn(async () => {}) };
         const element = () => (
             <MoorhenInstanceProvider menuSystem={mockMenuSystem}>
                 <MoorhenColourRuleCard molecule={molecule as never} index={0} rule={rule} setRuleList={jest.fn()} reversedOrder={false} />
@@ -344,6 +344,89 @@ describe("a chain colours rule's card", () => {
         await user.click(screen.getByRole("button", { name: "Mallard colours" }));
         const [first, second, third] = of("Mallard", 3);
         expect(rule.multiColourData).toBe(`//A,C,D^${first}|//B,E^${second}|//F^${third}`);
+    });
+
+    test("has a switch for the chains of one sequence to share a colour, in the palette in use - and back to a colour each", async () => {
+        const user = userEvent.setup();
+        // A and B are one protein, C and D another
+        const sequences = [polymer("A", UBIQUITIN), polymer("B", UBIQUITIN), polymer("C", INSULIN_B), polymer("D", INSULIN_B)];
+        const rule = ruleFor(["A", "B", "C", "D"], "Mandarin");
+        const start = rule.multiColourData;
+        const molecule = card(rule, 0, sequences);
+        await user.click(screen.getByRole("button", { name: BUTTON }));
+        const toggle = () => screen.getByLabelText("Same sequence, same colour") as HTMLInputElement;
+        const places = () => screen.getAllByRole("radio").map(radio => radio.getAttribute("aria-label"));
+        const pressed = () => screen.queryAllByRole("button", { pressed: true }).map(button => button.getAttribute("aria-label"));
+        expect(toggle()).not.toBeChecked();
+        expect(toggle()).not.toBeDisabled();
+        // Above the colours it decides the number of
+        expect(toggle().compareDocumentPosition(screen.getAllByRole("radio")[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(places()).toEqual(["A colour", "B colour", "C colour", "D colour"]);
+
+        await user.click(toggle());
+        const [first, second] = of("Mandarin", 2);
+        expect(rule.multiColourData).toBe(`//A,B^${first}|//C,D^${second}`);
+        expect(toggle()).toBeChecked();
+        expect(places()).toEqual(["Chains A, B colour", "Chains C, D colour"]);
+        expect(buttonColours()).toEqual([first, second].map(rgb));
+        expect(pressed()).toEqual(["Mandarin colours"]);
+        await waitFor(() => expect(molecule.redraw).toHaveBeenCalledTimes(1));
+
+        // Colours chosen by hand are kept: each chain has the one its chains shared
+        await user.click(screen.getByRole("radio", { name: "Chains C, D colour" }));
+        fireEvent.change(screen.getByLabelText("Hex input"), { target: { value: "12AB34" } });
+        await user.click(toggle());
+        expect(rule.multiColourData).toBe(`//A^${first}|//B^${first}|//C^#12ab34|//D^#12ab34`);
+        expect(toggle()).not.toBeChecked();
+        expect(places()).toEqual(["A colour", "B colour", "C colour", "D colour"]);
+        expect(pressed()).toEqual([]);
+
+        // With a palette in use again, the switch there and back gives the rule as it was
+        await user.click(screen.getByRole("button", { name: "Mandarin colours" }));
+        expect(rule.multiColourData).toBe(start);
+        await user.click(toggle());
+        await user.click(toggle());
+        expect(rule.multiColourData).toBe(start);
+        await waitFor(() => expect(molecule.redraw.mock.calls.length).toBeGreaterThanOrEqual(2));
+    });
+
+    test("has the switch off and out of use where no two chains are of one sequence, and in use to take apart chains that share a colour", async () => {
+        const user = userEvent.setup();
+        const unlike = [polymer("A", UBIQUITIN), polymer("B", INSULIN_B)];
+        const rule = ruleFor(["A", "B"], "Moorhen");
+        const start = rule.multiColourData;
+        const { unmount } = renderWithinInstance(
+            <MoorhenInstanceProvider menuSystem={mockMenuSystem}>
+                <MoorhenColourRuleCard
+                    molecule={{ molNo: 0, sequences: unlike, ligands: [], redraw: jest.fn(async () => {}) } as never}
+                    index={0}
+                    rule={rule}
+                    setRuleList={jest.fn()}
+                    reversedOrder={false}
+                />
+            </MoorhenInstanceProvider>
+        );
+        await user.click(screen.getByRole("button", { name: BUTTON }));
+        const toggle = () => screen.getByLabelText("Same sequence, same colour") as HTMLInputElement;
+        expect(toggle()).not.toBeChecked();
+        expect(toggle()).toBeDisabled();
+        await user.click(toggle());
+        expect(rule.multiColourData).toBe(start);
+        unmount();
+
+        // Chains that share a colour in the same molecule (a rule from a session, say): the switch takes them apart
+        const shared = chainColourRule({ molNo: 0, commandCentre: null, getChainNames: () => [] } as never, [
+            { chains: ["A", "B"], colour: "#ff0000" },
+        ]);
+        card(shared, 0, unlike);
+        await user.click(screen.getByRole("button", { name: BUTTON }));
+        expect(toggle()).toBeChecked();
+        expect(toggle()).not.toBeDisabled();
+        await user.click(toggle());
+        expect(shared.multiColourData).toBe("//A^#ff0000|//B^#ff0000");
+        // And now there is nothing to put together
+        expect(toggle()).not.toBeChecked();
+        expect(toggle()).toBeDisabled();
     });
 
     test("is not what another multi-colour rule gets", () => {

@@ -218,6 +218,33 @@ describe("the multi-colour picker", () => {
         expect(button).toHaveAttribute("aria-expanded", "false");
     });
 
+    test("shows the controls it is given above its colours, and none of its own otherwise", async () => {
+        const user = userEvent.setup();
+        const { unmount } = render(<MoorhenMultiColourPicker colours={["#ff0000", "#00ff00"]} onChange={() => {}} presets={[]} />);
+        expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+        unmount();
+        const onClick = jest.fn();
+        render(
+            <MoorhenMultiColourPickerButton
+                colours={["#ff0000", "#00ff00"]}
+                onChange={() => {}}
+                tooltip="Chain colours"
+                controls={
+                    <button type="button" onClick={onClick}>
+                        Another way
+                    </button>
+                }
+            />
+        );
+        // Behind the button with the rest
+        expect(screen.queryByRole("button", { name: "Another way" })).not.toBeInTheDocument();
+        await user.click(screen.getByRole("button", { name: "Chain colours" }));
+        const control = screen.getByRole("button", { name: "Another way" });
+        expect(control.compareDocumentPosition(screen.getAllByRole("radio")[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        await user.click(control);
+        expect(onClick).toHaveBeenCalledTimes(1);
+    });
+
     test("the button takes a name and a width", () => {
         render(<MoorhenMultiColourPickerButton colours={["#ff0000"]} onChange={() => {}} tooltip="Chain colours" width={80} />);
         const button = screen.getByRole("button", { name: "Chain colours" });

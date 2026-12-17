@@ -366,6 +366,49 @@ export const defaultChainColourRules = (molecule: MoorhenMolecule, chainNames: r
 };
 
 /**
+ * A chain colours rule's chains put together another way: the chains of one sequence one colour between them
+ * (`chainGroupsBySequence`), or every chain its own. The chains are the rule's own, in Coot's order (by name), as
+ * in the rule a molecule starts with.
+ *
+ * The colours: with a palette in use - the colours are those a palette gives that many, for this molecule - the
+ * same palette's for the new number of them. Otherwise the colours there are, which were chosen by hand: chains
+ * put together take the colour of the first of them, and chains taken apart each keep the colour they shared.
+ * @param chainColours - The rule's chains and colours (`chainColoursOfData`)
+ * @param molecule - The molecule: its sequences and ligands tell which chains are of one sequence
+ * @param sameSequenceSameColour - Give the chains of one sequence one colour, rather than every chain its own
+ */
+export const regroupedChainColours = (
+    chainColours: readonly ChainColour[],
+    molecule: Pick<ChainColoursMolecule, "sequences" | "ligands" | "molNo">,
+    sameSequenceSameColour: boolean
+): ChainColour[] => {
+    // A chain named twice has the colour it is drawn in: the later one, which is painted over the earlier
+    const colourOfChain = new Map<string, string>();
+    for (const { chains, colour } of chainColours) {
+        for (const chain of chains) colourOfChain.set(chain, colour);
+    }
+    const chains = inCootOrder([...colourOfChain.keys()]);
+    const groups = sameSequenceSameColour
+        ? chainGroupsBySequence(chains, molecule.sequences ?? [], molecule.ligands ?? [])
+        : chains.map(chain => [chain]);
+    const moleculeNumber = molecule.molNo ?? 0;
+    // A palette's colours are written in lower case
+    const current = chainColours.map(({ colour }) => colour.toLowerCase());
+    const inUse = COLOUR_PALETTES.find(palette => {
+        const colours = chainPaletteColours(palette, current.length, moleculeNumber);
+        return colours.length === current.length && colours.every((colour, index) => colour === current[index]);
+    });
+    if (inUse) return chainColoursFromPalette(groups, inUse, moleculeNumber);
+    return groups.map(group => ({ chains: group, colour: colourOfChain.get(group[0]) }));
+};
+
+/**
+ * Whether a chain colours rule has chains that share a colour: it was made, or put (`regroupedChainColours`), with
+ * the chains of one sequence together.
+ */
+export const hasChainsTogether = (chainColours: readonly ChainColour[]): boolean => chainColours.some(({ chains }) => chains.length > 1);
+
+/**
  * A chain colours rule's data with more chains in it, each in its colour, after those it has. A chain the rule
  * already has keeps the colour it has there.
  * @param data - The rule's data (`rule.multiColourData`)
@@ -386,3 +429,25 @@ export const withChainColours = (data: string, added: readonly { chain: string; 
 /** The colour a chain has in a chain colours rule's data; undefined if the rule does not have the chain. */
 export const chainColourInData = (data: string, chain: string): string | undefined =>
     chainColoursOfData(data).find(({ chains }) => chains.includes(chain))?.colour;
+
+/**
+ * The colours a chain colours rule gives what a selection covers: those of the chains the selection names, each
+ * colour once, in the rule's order - all the rule's colours for a selection of any chain. None if the rule has
+ * none of the selection's chains.
+ * @param data - The rule's data (`rule.multiColourData`)
+ * @param cid - The selection: "//A", "/1/A,B/10-20", "/1/A/301(ATP)||/1/B/302(ATP)", or one of every chain
+ */
+export const chainColoursOfSelection = (data: string, cid: string): string[] => {
+    const named = new Set<string>();
+    let anyChain = false;
+    for (const part of cid.split("||")) {
+        // /model/chain/residue/atom: a part not written from the model down is not looked into
+        const chain = part.trim().startsWith("/") ? (part.trim().split("/")[2] ?? "") : "";
+        if (chain === "" || chain === "*") anyChain = true;
+        else chain.split(",").forEach(name => named.add(name));
+    }
+    const colours = chainColoursOfData(data)
+        .filter(({ chains }) => anyChain || chains.some(chain => named.has(chain)))
+        .map(({ colour }) => colour);
+    return [...new Set(colours)];
+};
