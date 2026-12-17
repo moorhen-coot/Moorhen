@@ -1206,7 +1206,7 @@ export class MoorhenMolecule {
         this.unitCellRepresentation?.deleteBuffers();
         this.environmentRepresentation?.deleteBuffers();
         this.selectionRepresentation?.deleteBuffers();
-        this.representations.forEach(representation => representation.deleteBuffers());
+        this.representations.forEach(representation => representation.discard());
         this.closeRecord();
         this.store.dispatch(setRequestDrawScene(true));
         if (popBackImol) {
@@ -2399,7 +2399,7 @@ export class MoorhenMolecule {
         } else if (style === "NEFRestraints") {
             this.NEFRestraintRepresentation?.deleteBuffers();
         } else {
-            this.representations.forEach(representation => (representation.style === style ? representation.deleteBuffers() : null));
+            this.representations.forEach(representation => (representation.style === style ? representation.discard() : null));
             this.representations = this.representations.filter(representation => representation.style !== style);
         }
     }
@@ -2543,9 +2543,8 @@ export class MoorhenMolecule {
      * @param {string} representationId - The unique identifier for the representation
      */
     removeRepresentation(representationId: string) {
-        this.representations.forEach(representation =>
-            representation.uniqueId === representationId ? representation.deleteBuffers() : null
-        );
+        // discard, not deleteBuffers: a draw of it still running must not put its mesh on screen afterwards
+        this.representations.forEach(representation => (representation.uniqueId === representationId ? representation.discard() : null));
         this.representations = this.representations.filter(representation => representation.uniqueId !== representationId);
     }
 
