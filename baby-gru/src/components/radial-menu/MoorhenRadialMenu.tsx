@@ -26,6 +26,7 @@ import type { RootState } from "@/store";
 import { getTooltipShortcutLabel } from "@/utils/utils";
 import { usePaths } from "../../InstanceManager";
 import { MoorhenIcon } from "../icons";
+import { Icon } from "./Icon";
 import { modelFor } from "./actions";
 import { resolveTarget } from "./context";
 import {
@@ -47,7 +48,7 @@ import {
 import type { PointerPlace, Wedge } from "./geometry";
 import { lastVariantId, noteVariantUsed, variantToRun } from "./lastVariants";
 import "./radial-menu.css";
-import type { RadialEnv, RadialIcon, RadialItem, RadialMenuModel, RadialWarning } from "./types";
+import type { RadialEnv, RadialItem, RadialMenuModel, RadialWarning } from "./types";
 import { warningsFor } from "./warnings";
 
 /**
@@ -79,16 +80,6 @@ const findLeaf = (model: RadialMenuModel, id: string): { item: RadialItem; paren
         }
     }
     return null;
-};
-
-const Icon = (props: { icon: RadialIcon; urlPrefix: string }) => {
-    const { icon } = props;
-    if ("pixmap" in icon) {
-        return <img className="moorhen__radial-icon" draggable={false} alt="" src={`${props.urlPrefix}/pixmaps/${icon.pixmap}`} />;
-    }
-    if ("svg" in icon) return <MoorhenIcon moorhenSVG={icon.svg} className="moorhen__radial-icon" />;
-    if ("swatch" in icon) return <span className="moorhen__radial-swatch" style={{ background: icon.swatch }} />;
-    return <span className="moorhen__radial-code">{icon.text}</span>;
 };
 
 export const MoorhenRadialMenu = (props: { viewOnly: boolean; glRef: React.RefObject<MGWebGL> }) => {

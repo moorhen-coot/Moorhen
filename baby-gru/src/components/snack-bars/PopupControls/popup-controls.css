@@ -19,9 +19,12 @@
     align-items: center;
     top: 0.5rem;
     z-index: 5;
+    /* As wide as the view: only the control in it takes the pointer, beside it is the view */
+    pointer-events: none;
 }
 
 .moorhen__popup-control {
+    pointer-events: auto;
     position: relative;
     width: fit-content;
     z-index: 5;
