@@ -13,35 +13,58 @@
  *
  * WHAT IS NOT HERE
  *
- * The movie's modes - shadows, SSAO, edge detection, depth blur - are those of the movie's scene,
- * edited in the scene settings panel while that scene is shown ("Go to scene"). Only the things
- * that vary *within* a movie are edited here.
+ * What a keyframe shows - its representations, its maps, its modes (shadows, SSAO, edge
+ * detection, depth blur) - is not edited here but on screen, with everything else in Moorhen, and
+ * put in the keyframe with "Update" (see A KEYFRAME IS A SNAPSHOT). Here are the things that
+ * belong to the movie: the order of the keyframes, the time and the motion between them.
+ *
+ * PAUSING ON A KEYFRAME
+ *
+ * The row under a keyframe starts with its pause: how long the movie stays there once it has
+ * arrived, before the motion beside it leads away. "Go there, stay, go on" is that one number;
+ * a `hold` is something else - it stays on the keyframe it leaves and the movie is at the next
+ * keyframe when it ends, a cut.
+ *
+ * A KEYFRAME IS A SNAPSHOT
+ *
+ * A keyframe holds a whole look as well as a view: a copy of everything that was shown when it was
+ * made - representations, settings, maps, vectors, annotations - from the screen ("Add keyframe",
+ * "Update") or from a snapshot. It is not in the scene selector; the keyframe list is where it
+ * lives. Clicking a keyframe shows it as a snapshot is shown: the movie scene then holds that
+ * keyframe and nothing of the others, so what is listed and edited is what is seen. Changes made
+ * there are the screen's until "Update" puts them in the keyframe.
+ *
+ * To play or export, the keyframes are compiled into a stage (utils/movieCompile.ts): the movie
+ * scene with everything any keyframe shows, faded in and out. It is built when the movie starts
+ * and replaced by the keyframe the movie ended on when it stops. The fades and the scene's
+ * quantities are worked out from the looks, so there is nothing here to set them by hand.
+ *
+ * A VIEW, NOT THE OWNER
+ *
+ * Everything that touches the scene or the renderer - taking a keyframe, showing one, playing,
+ * exporting - is `moorhenInstance.movie` (InstanceManager/MovieManager.ts), which also says
+ * what happened (`movie.status`) and whether it is busy. A panel is unmounted when it is closed,
+ * and a movie has to go on playing, and be playable, without one.
  */
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useState } from "react";
 import { useDispatch, useSelector, useStore } from "react-redux";
 import { MoorhenStack } from "@/components/interface-base";
-import { MoorhenButton, MoorhenPopoverButton, MoorhenSelect, MoorhenSlider, MoorhenTextInput } from "@/components/inputs";
+import { MoorhenButton, MoorhenCheckList, MoorhenPopoverButton, MoorhenSelect, MoorhenTextInput } from "@/components/inputs";
 import { MoorhenNumberInput } from "@/components/inputs";
 import { RootState } from "@/store";
-import { MOVIE_SCENE_ID } from "@/store/userScenesSlice";
+import { MOVIE_SCENE_ID, MOVIE_SCENE_NAME } from "@/store/userScenesSlice";
 import {
-    addObjectToMovie, appendKeyframe, clearTrailingMotion, duplicateKeyframe, enqueueSnackbar, removeKeyframe,
-    removeObjectFromMovie, reorderKeyframe, selectKeyframe, setMovieFileName, setMovieName, setMoviePlaying, spreadSceneFromKeyframe, updateKeyframe, updateMotion, updateMovieOutput,
-    updateObjectOpacity, updateSegment,
+    clearTrailingMotion, duplicateKeyframe, removeKeyframe, reorderKeyframe, setMovieName,
+    updateKeyframe, updateMovieOutput, updateSegment,
 } from "@/store";
+// A selector, not an action: scripts/CreateStoreExport.py does not put it in store/index.ts
+import { movieList } from "@/store/movieSlice";
 import { useMoorhenInstance } from "@/InstanceManager";
 import { documentDuration, documentFrameCount, movieProblems } from "@/utils/movieDocument";
-import { animatedObjects } from "@/utils/movieEditing";
-import { applySample, captureKeyframe } from "@/utils/sceneKeyframe";
-import { drawThenCapture } from "@/utils/keyframeThumbnail";
-import { fadeableObjects, sceneHostFrom, type NamedFadeable, type SceneHostInputs } from "@/utils/sceneHostAdapter";
-import { downloadMovie, previewMovie, recordMovieToMp4, type PreviewHandle } from "@/utils/moviePlayer";
-import { MOVIE_EXTENSION, packMovie } from "@/utils/movieContainer";
-import { openMovieFile } from "@/utils/openMovieFile";
-import { moorhensession } from "@/protobuf/MoorhenSession";
-import { doDownload } from "@/utils/utils";
-import type { Motion, MovieSample } from "@/utils/cameraPath";
+import { followingMove, keyframePause, turnsOnTheSpot, withPause } from "@/utils/cameraPath";
+import { DEFAULT_SEGMENT_SECONDS } from "@/utils/movieEditing";
+import type { Motion } from "@/utils/cameraPath";
 import { DEFAULT_QUALITY } from "@/utils/videoBitrate";
 import type { VideoQuality } from "@/utils/videoBitrate";
 import { SidePanelContainer } from "../utils/SidePanelContainer";
@@ -52,416 +75,46 @@ export const MoviePanel = () => {
     const dispatch = useDispatch();
     const store = useStore<RootState>();
     const moorhenInstance = useMoorhenInstance();
+    const movie = moorhenInstance.movie;
 
     const document = useSelector((state: RootState) => state.movie.document);
     const selected = useSelector((state: RootState) => state.movie.selected);
-    // The file this movie was last saved to or opened from. Shown rather than merely recorded:
-    // once a movie can be saved and reopened, "which one am I editing" is a real question.
-    const fileName = useSelector((state: RootState) => state.movie.fileName);
+    // What the movie manager last did, and whether it is exporting, saving or opening
+    const status = useSelector((state: RootState) => state.movie.status);
+    const busy = useSelector((state: RootState) => state.movie.busy);
+    // Playing in the view. An export holds the scene too (isPlaying), and is busy.
+    const playing = useSelector((state: RootState) => state.movie.isPlaying && !state.movie.busy);
     // The movie plays in a scene of its own (MOVIE_SCENE_ID)
     const movieScene = useSelector((state: RootState) =>
         state.userScenes.scenes.find(scene => scene.id === MOVIE_SCENE_ID));
     const selectedScene = useSelector((state: RootState) => state.userScenes.selectedScene);
-    const molecules = useSelector((state: RootState) => state.molecules.moleculeList);
-    const threeDObjects = useSelector((state: RootState) => state.threeDObjects.objects);
-    const displayBuffers = useSelector((state: RootState) => state.glRef.displayBuffers);
+    // What a keyframe can take its look from
+    const snapshots = useSelector((state: RootState) => state.userScenes.snapshots);
 
-    const [status, setStatus] = useState<string>("");
-    // Both: the ref is what stop() is called on, and the flag is what the button renders from.
-    // A ref alone would not re-render, so the button would stay saying "Play" while playing.
-    const previewRef = useRef<PreviewHandle | null>(null);
-    const [playing, setPlaying] = useState<boolean>(false);
-    // Saving, opening and exporting all take long enough to need the panel to say so, and none of
-    // them should be startable twice.
-    const [busy, setBusy] = useState<boolean>(false);
-    const openInputRef = useRef<HTMLInputElement | null>(null);
+    // The session's movies, for the selector: names only, so that editing a keyframe does not redraw it
+    const movieNames = useSelector(
+        (state: RootState) => movieList(state.movie).map(listed => listed.document.name),
+        (a, b) => a.length === b.length && a.every((name, index) => name === b[index])
+    );
+    const moviePosition = useSelector((state: RootState) => state.movie.position);
+    // The snapshots ticked in "Keyframes from snapshots", and whether it is open
+    const [tickedSnapshots, setTickedSnapshots] = useState<string[]>([]);
+    const [snapshotsShown, setSnapshotsShown] = useState(false);
+    // Whether "Delete movie" is asking to be confirmed
+    const [deleteShown, setDeleteShown] = useState(false);
+
     const glRef = moorhenInstance.getVideoRecorderRef().current?.glRef;
-
-    /**
-     * The live scene, in the shape captureKeyframe wants.
-     *
-     * Rebuilt whenever the scene changes rather than held, because what is fadeable changes as
-     * molecules and representations come and go - and a stale host would offer a slider for a
-     * representation that has been deleted.
-     */
-    const hostInputs: SceneHostInputs | null = useMemo(() => glRef ? {
-        glRef,
-        molecules,
-        threeDObjects,
-        displayBuffers,
-        // Read at the moment of capture rather than subscribed: a keyframe records what the scene
-        // was when the button was pressed.
-        get sceneSettings() { return store.getState().sceneSettings; },
-        writeScene: () => { /* applying a sample is #163's business; capture does not write. */ },
-        redraw: () => glRef.current?.drawScene(),
-    } as SceneHostInputs : null, [glRef, molecules, threeDObjects, displayBuffers, store]);
-
-    const fadeable: NamedFadeable[] = useMemo(
-        () => hostInputs ? fadeableObjects(hostInputs) : [], [hostInputs]);
-    const fadeableById = useMemo(
-        () => new Map(fadeable.map(object => [object.id, object])), [fadeable]);
 
     const keyframes = document.path.keyframes;
     const segments = document.path.segments;
     const problems = movieProblems(document);
-    const movieObjects = animatedObjects(document);
 
-    /**
-     * What to do with each frame of a playing movie, beyond the camera.
-     *
-     * applySample is what puts the fades on the scene, and until now nothing called it outside its
-     * tests: playback drove the camera and dropped the opacity half of every sample on the floor,
-     * so an authored fade was saved correctly, reloaded correctly, and never seen.
-     *
-     * The fadeable list is gathered once, when play starts, rather than on every frame. Rebuilding
-     * it per frame means walking every molecule's representations and filtering the display buffers
-     * sixty times a second, which is the sort of thing this renderer is careful not to do - and the
-     * set of objects cannot change while a movie is playing anyway.
-     */
-    const playbackApplier = useCallback(() => {
-        if (!hostInputs) return undefined;
-
-        // No redraw from inside a fade, which is not an optimisation but a correctness fix.
-        //
-        // A sample is produced from *inside* drawScene: the renderer ticks the camera at the top
-        // of a frame, the controller asks the movie's sampler where to be, and this runs. Setting
-        // an opacity normally asks for a redraw - right when a slider moves, catastrophic here,
-        // because that redraw re-enters drawScene, which ticks again, which samples again at a
-        // slightly later time. During a fade every nested sample differs from the last, so the
-        // "unchanged, skip it" guard never fires and the recursion only unwinds once the fade
-        // stops changing. A whole segment was being consumed inside one animation frame, which
-        // looked like the fade-in being skipped with the odd frame of it flashing past.
-        //
-        // The player draws every frame itself, so there is nothing to ask for.
-        const quiet: SceneHostInputs = { ...hostInputs, redraw: () => { /* the player draws */ } };
-        const host = sceneHostFrom(quiet);
-        const objects = fadeableObjects(quiet);
-        const frozen = { ...host, fadeable: () => objects };
-        return (sample: MovieSample) => applySample(frozen, sample);
-    }, [hostInputs]);
-
-    /**
-     * The scene as a keyframe, picture and all.
-     *
-     * The picture is taken here rather than inside captureKeyframe because captureKeyframe knows
-     * nothing about canvases - it takes a host of plain values so it can be tested without a
-     * renderer, and a DOM dependency would end that.
-     */
-    const capture = useCallback(() => {
-        if (!hostInputs) return null;
-        const keyframe = captureKeyframe(sceneHostFrom(hostInputs));
-        const gl = glRef?.current;
-        const thumbnail = gl ? drawThenCapture(gl) : undefined;
-        return thumbnail ? { ...keyframe, thumbnail } : keyframe;
-    }, [hostInputs, glRef]);
-
-    /**
-     * Show the movie's scene before playing or exporting: its modes and the representations it
-     * fades are the movie's. A movie opened without its session plays over the scene shown.
-     * @param explain - Say why the scene changed: true unless the user asked for the switch.
-     * @returns False if the scene could not be shown (a scene switch already running).
-     */
-    const goToMovieScene = async (explain: boolean = true): Promise<boolean> => {
-        // A scene switch or a session load is running: the scene may change under the movie
-        if (moorhenInstance.userScene.isBusy) return false;
-        if (!movieScene || selectedScene === movieScene.id) return true;
-        const switched = await moorhenInstance.userScene.select(movieScene.id);
-        if (switched && explain) {
-            dispatch(enqueueSnackbar({
-                message: `Switched to the movie scene. Movie can be modified or played only here.\n`
-                        + "Change its settings to change how the movie looks; your other scenes are not affected.",
-            variant: "info",
-            autoHideDuration: 5000,
-            }));
-        }
-        return switched;
-    };
-
-    /** Like goToMovieScene, but the first keyframe creates the scene, as a copy of the one shown */
-    const ensureMovieScene = async (): Promise<boolean> => {
-        if (movieScene) return goToMovieScene();
-        const name = `Movie: ${document.name}`;
-        if (!(await moorhenInstance.userScene.createMovieScene(name))) return false;
-        dispatch(enqueueSnackbar({
-            message: `Created a copy of the current scene, for this movie to play in.\n`
-                + "Change its settings to change how the movie looks; your other scenes are not affected.",
-            variant: "info",
-            autoHideDuration: 5000,
-        }));
-        return true;
-    };
-
-    const addFromView = async () => {
-        if (!hostInputs) {
-            setStatus("No 3D view yet");
-            return;
-        }
-        if (!(await ensureMovieScene())) {
-            setStatus("Could not switch to the movie's scene, try again");
-            return;
-        }
-        const keyframe = capture();
-        if (!keyframe) {
-            setStatus("No 3D view yet");
-            return;
-        }
-        dispatch(appendKeyframe(keyframe));
-        setStatus(`Keyframe ${keyframes.length + 1} captured`);
-    };
-
-    const updateFromView = async (index: number) => {
-        if (!(await ensureMovieScene())) {
-            setStatus("Could not switch to the movie's scene, try again");
-            return;
-        }
-        const keyframe = capture();
-        if (!keyframe) return;
-        dispatch(updateKeyframe({ index, keyframe }));
-        setStatus(`Keyframe ${index + 1} updated to this view`);
-    };
-
-    /**
-     * Put the camera where a keyframe says, so it can be judged and corrected.
-     *
-     * Through a hold rather than by writing the camera directly, for the same reason a movie does:
-     * the camera has one owner. `restoreView` is false here - the whole point is to land on the
-     * keyframe and stay there - and the hold is released immediately, which leaves the view where
-     * it was put and hands the camera back to whatever wants it next.
-     */
-    const goTo = (index: number) => {
-        const keyframe = keyframes[index];
-        const gl = glRef?.current;
-        if (!keyframe || !gl) return;
-        dispatch(selectKeyframe(index));
-
-        // Through moveCameraTo rather than a movie hold, which is what this used to do and was
-        // wrong twice over.
-        //
-        // A hold *acquires* the camera, and acquiring supersedes whatever was driving it. That is
-        // right for a movie, which is meant to take over, and wrong for a button that should put
-        // the view somewhere and get out of the way - it cancelled any move in flight and left the
-        // camera between owners. moveCameraTo instead declines when another driver is active.
-        //
-        // And its instant branch redraws. The hold did not, so the camera was moved and the screen
-        // was not: the view only caught up when something else happened to cause a frame, which
-        // from the outside looked like the button doing nothing until the mouse entered the canvas.
-        const controller = gl.cameraController;
-        const previousPolicy = controller.slabPolicy;
-        // The keyframe's own slab, not one re-derived from its zoom by the auto policy. The policy
-        // is a plain field that is consulted on the next write, so putting it back straight away
-        // costs nothing here and leaves the user's auto-clip setting in force for whatever they do
-        // next.
-        controller.slabPolicy = { kind: "manual" };
-        try {
-            gl.moveCameraTo({
-                // Copied element by element: these come out of Redux, which freezes state in
-                // development, and the camera writes its arrays in place.
-                quat: [keyframe.quat[0], keyframe.quat[1], keyframe.quat[2], keyframe.quat[3]],
-                origin: [keyframe.origin[0], keyframe.origin[1], keyframe.origin[2]],
-                zoom: keyframe.zoom,
-                clipFront: keyframe.clipFront,
-                clipBack: keyframe.clipBack,
-                fogFront: keyframe.fogFront,
-                fogBack: keyframe.fogBack,
-            }, { kind: "instant" });
-        } finally {
-            controller.slabPolicy = previousPolicy;
-        }
-
-        // And the fades. Opening a keyframe should show the keyframe, not its camera angle over
-        // whatever the scene happens to be faded to - otherwise judging a fade means pressing Play
-        // and watching it go past.
-        //
-        // Only what this keyframe names, which is the rule playback follows too: an object the
-        // movie says nothing about is the scene's business, not the movie's.
-        const fades = keyframe.opacity ?? {};
-        fadeable.forEach(object => {
-            const wanted = fades[object.id];
-            if (wanted !== undefined && object.opacity !== wanted) object.setOpacity(wanted);
-        });
-    };
-
-    const play = async () => {
-        if (previewRef.current) {
-            previewRef.current.stop();
-            return;
-        }
-        if (!glRef?.current) {
-            setStatus("No 3D view yet");
-            return;
-        }
-        // Segments, not keyframes: one keyframe with a motion under it is a movie - that is what
-        // the trailing slot is for - and a list of keyframes with nothing between them is not.
-        if (segments.length === 0) {
-            setStatus("Nothing to play yet. Add a keyframe to move to, or a motion to end on.");
-            return;
-        }
-        if (!(await goToMovieScene())) {
-            setStatus("Could not switch to the movie's scene, try again");
-            return;
-        }
-        try {
-            const handle = previewMovie(glRef, document.path, {
-                onSample: playbackApplier(),
-                // Stay where the movie ends. previewMovie restores the view by
-                // default, which is right for "show me this once"; here the playing is the work,
-                // and snapping back to wherever Play was pressed reads as the movie undoing
-                // itself.
-                restoreView: false,
-                onProgress: (seconds, total) =>
-                    setStatus(`Playing ${seconds.toFixed(1)}s of ${total.toFixed(1)}s`),
-            });
-            previewRef.current = handle;
-            setPlaying(true);
-            dispatch(setMoviePlaying(true));
-            await handle.finished;
-            setStatus("Played");
-        } finally {
-            previewRef.current = null;
-            setPlaying(false);
-            dispatch(setMoviePlaying(false));
-        }
-    };
-
-    /**
-     * The movie and the scene it was authored against, as one file.
-     *
-     * The session goes in. A movie without one is a few kilobytes of camera path that needs the
-     * right scene already open to mean anything; with one it opens anywhere, which is what makes
-     * it a saved movie rather than a note to self. The three lines that fetch and encode the
-     * session are the ones ManageSession uses to write a .pb, so what lands in the container is
-     * exactly what loadSessionFromArrayBuffer reads back.
-     */
-    /** A file name from the movie's name, safe on every platform this lands on. */
-    const baseName = () => (document.name || "moorhen_movie").replace(/[^\w.-]+/g, "_");
-
-    /** Fetch the session, pack it with the document, and hand the user the file. */
-    const writeMovieFile = async (name: string): Promise<number> => {
-        setStatus("Fetching the session...");
-        const timeCapsule = moorhenInstance.getTimeCapsuleRef().current;
-        const sessionData = await timeCapsule.fetchSession(true);
-        const sessionBytes = moorhensession.Session
-            .encode(moorhensession.Session.fromObject(sessionData)).finish();
-
-        setStatus("Packing...");
-        const blob = await packMovie(
-            { movie: document, session: sessionBytes },
-            { type: "blob", writtenBy: "Moorhen" }) as Blob;
-
-        doDownload([blob], `${name}${MOVIE_EXTENSION}`);
-        dispatch(setMovieFileName(`${name}${MOVIE_EXTENSION}`));
-        return blob.size;
-    };
-
-    const saveMovie = async () => {
-        setBusy(true);
-        try {
-            const size = await writeMovieFile(baseName());
-            setStatus(`Saved ${(size / 1e6).toFixed(2)} MB`);
-        } catch (err) {
-            console.error(err);
-            setStatus(`Could not save: ${err instanceof Error ? err.message : String(err)}`);
-        } finally {
-            setBusy(false);
-        }
-    };
-
-    /**
-     * A movie file, opened.
-     *
-     * The work is in openMovieFile, shared with File -> Open and with dropping a .mhm on the
-     * window, so that all three ways in restore the scene, load the document and show the panel in
-     * the same order. This button only has to say what happened.
-     */
-    const openMovie = async (file: File) => {
-        setBusy(true);
-        try {
-            setStatus((await openMovieFile(file, moorhenInstance, setStatus)).message);
-        } finally {
-            setBusy(false);
-        }
-    };
-
-    /**
-     * The movie, rendered out as an MP4.
-     *
-     * Refused outright when the document has problems, rather than started and failed somewhere in
-     * the middle: an odd output width is rejected by some encoders and silently cropped by others,
-     * and finding that out after waiting for a render is the worst way to learn it.
-     */
-    const exportMovie = async () => {
-        if (problems.length > 0) {
-            setStatus(`Cannot export: ${problems.join("; ")}`);
-            return;
-        }
-        if (!glRef?.current) {
-            setStatus("No 3D view yet");
-            return;
-        }
-        if (!(await goToMovieScene())) {
-            setStatus("Could not switch to the movie's scene, try again");
-            return;
-        }
-        setBusy(true);
-        dispatch(setMoviePlaying(true));
-        try {
-            const result = await recordMovieToMp4(glRef, document.path, {
-                onSample: playbackApplier(),
-                mapDisplay: moorhenInstance.mapDisplay,
-                width: document.output.width,
-                height: document.output.height,
-                fps: document.output.fps,
-                quality: document.output.quality ?? DEFAULT_QUALITY,
-                onProgress: (done, total) => {
-                    if (done % 10 === 0 || done === total) {
-                        setStatus(`Rendering frame ${done} of ${total}...`);
-                    }
-                },
-            });
-            dispatch(setMoviePlaying(false));
-            const name = baseName();
-            downloadMovie(result.blob, `${name}.mp4`);
-
-            // And the movie file beside it, unasked.
-            //
-            // An MP4 is a finished thing that cannot be edited back into the movie that made it.
-            // Rendering is also exactly the moment someone discovers a shot they want two seconds
-            // longer - so the version that produced this MP4, scene and all, is worth having
-            // without having had the foresight to press Save first. It is a few megabytes against
-            // a render that just took minutes.
-            let saved = "";
-            try {
-                setStatus("Saving the movie beside it...");
-                const size = await writeMovieFile(name);
-                saved = `, saved as ${name}${MOVIE_EXTENSION} (${(size / 1e6).toFixed(1)} MB)`;
-            } catch (err) {
-                // The MP4 is already written and downloaded. Failing to also save the editable
-                // version is worth saying, and not worth reporting as a failed export.
-                console.error(err);
-                saved = `. The movie file could not be saved alongside it: `
-                    + `${err instanceof Error ? err.message : String(err)}`;
-            }
-
-            setStatus(
-                `${result.frames} frames, ${result.width}x${result.height}, ` +
-                `${(result.blob.size / 1e6).toFixed(1)} MB, rendered in ` +
-                `${result.elapsedSeconds.toFixed(1)}s${saved}`);
-        } catch (err) {
-            console.error(err);
-            setStatus(`Could not export: ${err instanceof Error ? err.message : String(err)}`);
-        } finally {
-            dispatch(setMoviePlaying(false));
-            setBusy(false);
-        }
-    };
+    /** The snapshots a keyframe can be made from: those with a view (all of them, unless a file was edited by hand). */
+    const snapshotsWithView = snapshots.filter(snapshot => snapshot.content?.camera);
 
     const keyframeCard = (index: number) => {
         const keyframe = keyframes[index];
         const isSelected = selected === index;
-        // Only what this keyframe actually animates, with a picker to introduce more. A molecule
-        // with ribbons, bonds and a surface would otherwise put three rows in every card whether
-        // or not the movie touches them.
-        const faded = Object.keys(keyframe.opacity ?? {}).sort();
 
         return (
             <div
@@ -470,7 +123,7 @@ export const MoviePanel = () => {
                 // The whole card opens the frame. A "Go to" button beside "Update" and "Delete"
                 // read as a third thing you might do to the keyframe, when it is really the one
                 // thing you do with it; clicking the card is what people try first anyway.
-                onClick={() => goTo(index)}
+                onClick={() => void movie.showKeyframe(index)}
                 style={{
                     border: isSelected ? "2px solid var(--moorhen-primary, #3f51b5)" : "1px solid #ccc",
                     borderRadius: "6px", padding: "0.5rem", marginBottom: "0.25rem",
@@ -481,7 +134,11 @@ export const MoviePanel = () => {
                     <strong style={{ flex: 1 }}>Keyframe {index + 1}</strong>
                     {/* Buttons inside a clickable card have to stop the click reaching it, or
                         deleting a keyframe would first open it. */}
-                    <MoorhenButton onClick={event => { event.stopPropagation(); updateFromView(index); }}>
+                    <MoorhenButton
+                        disabled={busy || playing}
+                        tooltip="Make this keyframe what is shown now: the view and everything in it"
+                        onClick={event => { event.stopPropagation(); movie.updateKeyframe(index); }}
+                    >
                         Update
                     </MoorhenButton>
                     {/* A second keyframe exactly here. The companion to a motion that ends where
@@ -520,12 +177,18 @@ export const MoviePanel = () => {
                     </div>
                 )}
 
+                {/* Where its look is from, when that is worth saying: a snapshot, by name, or the
+                    keyframe before - a keyframe of an older movie that only moved the camera. One
+                    taken from the screen is its own picture. */}
+                {(keyframe.look ? keyframe.lookName !== undefined : index > 0) && (
+                    <div style={{ fontSize: "0.8rem", opacity: 0.8, marginTop: "0.25rem" }}>
+                        {keyframe.look ? `From snapshot: ${keyframe.lookName}` : "Shows what the keyframe before shows"}
+                    </div>
+                )}
+
                 {isSelected && (
                     <MoorhenStack>
                         <div style={{ display: "flex", gap: "0.25rem", alignItems: "center" }}>
-                            <MoorhenButton onClick={event => { event.stopPropagation(); dispatch(spreadSceneFromKeyframe(index)); }}>
-                                Scene to all
-                            </MoorhenButton>
                             <span style={{ flex: 1 }} />
                             <MoorhenButton
                                 type="icon-only"
@@ -539,95 +202,6 @@ export const MoviePanel = () => {
                                 disabled={index === keyframes.length - 1}
                                 onClick={event => { event.stopPropagation(); dispatch(reorderKeyframe({ from: index, to: index + 1 })); }}
                             />
-                        </div>
-
-                        {faded.map(id => (
-                            <div key={id} style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}
-                                 onClick={event => event.stopPropagation()}>
-                                <MoorhenSlider
-                                    sliderTitle={fadeableById.get(id)?.label ?? `${id.slice(0, 8)} (not in this scene)`}
-                                    minVal={0}
-                                    maxVal={1}
-                                    decimalPlaces={2}
-                                    value={keyframe.opacity?.[id] ?? 1}
-                                    setValue={value => {
-                                        // Present at every keyframe first, solid where it is not
-                                        // already mentioned. An object the movie animates at one
-                                        // keyframe and not the next is not interpolated between
-                                        // them - it is set at one and left alone at the other - so
-                                        // fading it here and saying nothing elsewhere means it
-                                        // simply stays faded for the rest of the movie. Filling
-                                        // the gaps with 1 is what makes this a fade rather than a
-                                        // one-way change, and introduceObject only fills gaps, so
-                                        // keyframes that already say something keep saying it.
-                                        dispatch(addObjectToMovie({ id, value: 1 }));
-                                        dispatch(updateObjectOpacity({ index, id, value: value as number }));
-                                        // And show it. The slider edits the movie, which is a
-                                        // description of what will happen later; without this the
-                                        // control appeared to do nothing until you pressed Play.
-                                        // The keyframe being edited is the one on screen, so
-                                        // applying it live is both honest and what you want.
-                                        fadeableById.get(id)?.setOpacity(value as number);
-                                    }}
-                                />
-                                <MoorhenButton
-                                    type="icon-only"
-                                    icon="MatSymClose"
-                                    variant="danger"
-                                    onClick={event => {
-                                        event.stopPropagation();
-                                        // Out of the movie entirely, so the scene has it back:
-                                        // put it back to solid rather than leaving it wherever the
-                                        // fade had got to.
-                                        dispatch(removeObjectFromMovie(id));
-                                        fadeableById.get(id)?.setOpacity(1);
-                                    }}
-                                />
-                            </div>
-                        ))}
-
-                        {/* Wrapped rather than given its own handler: MoorhenSelect takes no
-                            onClick, and a select inside a clickable card must not re-open it. */}
-                        <div onClick={event => event.stopPropagation()}>
-                        {/* An empty picker is indistinguishable from a broken one, so say which.
-                            There are two ways to have nothing to offer and they want different
-                            answers. */}
-                        {fadeable.length === 0 ? (
-                            <span style={{ fontSize: "0.8rem", opacity: 0.8 }}>
-                                {glRef?.current?.supportsObjectFading === false
-                                    ? "This browser is using WebGL1, where objects cannot be faded."
-                                    : "Nothing here can be faded yet. Load a molecule, or add a mesh object."}
-                            </span>
-                        ) : fadeable.every(object => movieObjects.includes(object.id)) ? (
-                            <span style={{ fontSize: "0.8rem", opacity: 0.8 }}>
-                                Every object in the scene is already in the movie.
-                            </span>
-                        ) : (
-                        <MoorhenSelect
-                            label="Fade an object"
-                            value=""
-                            onChange={event => {
-                                const id = event.target.value;
-                                if (!id) return;
-                                // Introduced at the opacity it has right now, at every keyframe,
-                                // so that picking an object changes nothing about how the movie
-                                // looks. It used to go in at zero everywhere, which meant
-                                // choosing an object made it vanish from every keyframe but this
-                                // one - a surprising amount to happen on a selection.
-                                //
-                                // Every keyframe, because an object the movie mentions at one and
-                                // not the next is not interpolated between them.
-                                dispatch(addObjectToMovie({ id, value: fadeableById.get(id)?.opacity ?? 1 }));
-                            }}
-                        >
-                            <option value="">Choose...</option>
-                            {fadeable
-                                .filter(object => !movieObjects.includes(object.id))
-                                .map(object => (
-                                    <option key={object.id} value={object.id}>{object.label}</option>
-                                ))}
-                        </MoorhenSelect>
-                        )}
                         </div>
                     </MoorhenStack>
                 )}
@@ -647,58 +221,137 @@ export const MoviePanel = () => {
      * stops when its last shot arrives is the ordinary case and should not have to be chosen.
      * `move` is disabled there: a move is defined by where it is going, and there is nowhere.
      */
+    /** How long the movie stays on a keyframe once it is there. From the store: the row's own keyframe may be a render behind. */
+    const setPause = (index: number, seconds: number) => {
+        const current = store.getState().movie.document.path.keyframes[index];
+        if (current) dispatch(updateKeyframe({ index, keyframe: withPause(current, seconds) }));
+    };
+    /** One action of a row with its time: laid out in a line, and never broken across two */
+    const block: React.CSSProperties = { display: "inline-flex", alignItems: "center", gap: "0.15rem", whiteSpace: "nowrap", flex: "0 0 auto" };
+    const unit = <span style={{ fontSize: "0.85rem", opacity: 0.8 }}>s</span>;
+
     const segmentRow = (index: number) => {
         const segment = segments[index];
         const isTrailing = index === keyframes.length - 1;
         if (!segment && !isTrailing) return null;
+        const pause = keyframePause(keyframes[index]);
+        const following = followingMove(document.path, index);
 
         return (
             <div
                 key={`segment-${index}`}
                 style={{
-                    display: "flex", alignItems: "center", gap: "0.25rem",
-                    padding: "0.25rem 1rem", marginBottom: "0.25rem",
+                    display: "flex", alignItems: "center", gap: "0.25rem 0.35rem", flexWrap: "wrap",
+                    padding: "0.25rem 0.4rem", marginBottom: "0.25rem",
                     borderLeft: "3px solid #bbb",
                 }}
             >
-                {segment && (
+                {/* Each thing the movie does here, with the time it takes: the action, the
+                    seconds, the unit - kept together as one block, so that where the row wraps it
+                    wraps between two of them and never inside one. */}
+
+                {/* The keyframe's own: stay this long, then go. Zero is not staying, which is how
+                    a movie made before this plays. */}
+                <span style={block}>
                     <MoorhenNumberInput
-                        label="s"
-                        width="4rem"
+                        label="Pause"
+                        width="2.6rem"
                         decimalDigits={1}
-                        value={segment.seconds}
-                        setValue={value => {
-                            dispatch(updateSegment({ index, change: { seconds: value } }));
-                        }}
+                        allowNegativeValues={false}
+                        tooltip="Seconds the movie stays on this keyframe once it is there, before going on"
+                        value={pause}
+                        setValue={value => setPause(index, value)}
                     />
-                )}
-                <MoorhenSelect
-                    inline
-                    value={segment?.motion.kind ?? ""}
-                    onChange={event => {
-                        const kind = event.target.value;
-                        // The empty choice is only offered at the end, and it is how a trailing
-                        // motion is taken away again: whatever this dropdown can add, it has to be
-                        // able to remove.
-                        if (!kind) dispatch(clearTrailingMotion());
-                        else dispatch(updateMotion({ index, motion: { kind } as Motion }));
-                    }}
-                >
-                    {isTrailing && <option value="">ends here</option>}
-                    {MOTIONS.map(kind => (
-                        <option
-                            key={kind}
-                            value={kind}
-                            // A move needs a destination. Left visible rather than filtered out so
-                            // that the four motions are always the same four in the same order.
-                            disabled={isTrailing && kind === "move"}
+                    {unit};
+                </span>
+
+                {/* What leads away from it */}
+                <span style={block}>
+                    <MoorhenSelect
+                        inline
+                        value={segment?.motion.kind ?? ""}
+                        onChange={event => {
+                            const kind = event.target.value;
+                            // The empty choice is only offered at the end, and it is how a trailing
+                            // motion is taken away again: whatever this dropdown can add, it has to be
+                            // able to remove.
+                            if (!kind) {
+                                dispatch(clearTrailingMotion());
+                                return;
+                            }
+                            const motion = { kind } as Motion;
+                            // A spin or a rock newly chosen goes on to the next keyframe when it is
+                            // done, which is what is expected of it: cutting there is the choice to
+                            // make. One that was a spin or a rock already keeps what it was followed by.
+                            const startsTurning = turnsOnTheSpot(motion) && !(segment && turnsOnTheSpot(segment.motion));
+                            dispatch(updateSegment({ index, change: { motion, ...(startsTurning && { thenMove: DEFAULT_SEGMENT_SECONDS }) } }));
+                        }}
+                    >
+                        {isTrailing && <option value="">end</option>}
+                        {MOTIONS.map(kind => (
+                            <option
+                                key={kind}
+                                value={kind}
+                                // A move needs a destination. Left visible rather than filtered out so
+                                // that the four motions are always the same four in the same order.
+                                disabled={isTrailing && kind === "move"}
+                            >
+                                {kind}
+                            </option>
+                        ))}
+                    </MoorhenSelect>
+                    {segment && (
+                        <>
+                            <MoorhenNumberInput
+                                width="2.6rem"
+                                decimalDigits={1}
+                                tooltip="Seconds the motion that leads away from this keyframe takes"
+                                value={segment.seconds}
+                                setValue={value => {
+                                    dispatch(updateSegment({ index, change: { seconds: value } }));
+                                }}
+                            />
+                            {unit}
+                            {/* Something follows: what a spin or a rock goes on to, or the end */}
+                            {(turnsOnTheSpot(segment.motion) || isTrailing) && ";"}
+                        </>
+                    )}
+                </span>
+
+                {/* What a spin or a rock is followed by. It ends where it began, so the movie can go
+                    on from there to the next keyframe without a second keyframe to go on from; or
+                    cut to it, as it always did. Under the last keyframe there is only the end. */}
+                {segment && turnsOnTheSpot(segment.motion) && !isTrailing && (
+                    <span style={block}>
+                        <MoorhenSelect
+                            inline
+                            value={following > 0 ? "move" : ""}
+                            onChange={event =>
+                                dispatch(updateSegment({
+                                    index,
+                                    change: { thenMove: event.target.value === "move" ? DEFAULT_SEGMENT_SECONDS : undefined },
+                                }))}
                         >
-                            {kind}
-                        </option>
-                    ))}
-                </MoorhenSelect>
+                            <option value="">cut</option>
+                            <option value="move">move</option>
+                        </MoorhenSelect>
+                        {following > 0 && (
+                            <>
+                                <MoorhenNumberInput
+                                    width="2.6rem"
+                                    decimalDigits={1}
+                                    allowNegativeValues={false}
+                                    tooltip="Seconds the move to the next keyframe takes, once the spin or the rock is done"
+                                    value={following}
+                                    setValue={value => { dispatch(updateSegment({ index, change: { thenMove: value > 0 ? value : undefined } })); }}
+                                />
+                                {unit}
+                            </>
+                        )}
+                    </span>
+                )}
                 {isTrailing && segment && (
-                    <span style={{ fontSize: "0.75rem", opacity: 0.7 }}>then ends</span>
+                    <span style={{ ...block, fontSize: "0.85rem", opacity: 0.8 }}>end</span>
                 )}
             </div>
         );
@@ -713,7 +366,61 @@ export const MoviePanel = () => {
                 sets no gap by default, so every child used to sit flush against the next and the
                 spacing came from whatever ad-hoc margin each happened to carry - which is why the
                 name box touched the heading and the buttons touched the first keyframe. */}
-            <MoorhenStack gap="0.6rem" style={{ padding: "0.6rem 0.5rem 0 0.5rem" }}>
+            {/* As tall as the panel and no taller: the keyframes scroll in their own container
+                below, under controls that stay where they are. */}
+            <MoorhenStack gap="0.6rem" style={{ padding: "0.6rem 0.5rem 0 0.5rem", height: "100%", boxSizing: "border-box" }}>
+                {/* Which of the session's movies this is. All of them are kept with the session;
+                    they share the movie scene, which shows the one chosen here. */}
+                <MoorhenStack direction="row" align="center" gap="0.25rem" flex={0}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                        <MoorhenSelect
+                            label="Movie"
+                            value={String(moviePosition)}
+                            disabled={busy || playing}
+                            onChange={event => void movie.select(Number(event.target.value))}
+                        >
+                            {movieNames.map((name, index) => (
+                                <option key={index} value={String(index)}>{name || "(no name)"}</option>
+                            ))}
+                        </MoorhenSelect>
+                    </div>
+                    <MoorhenButton
+                        type="icon-only"
+                        icon="MatSymAdd"
+                        ariaLabel="New movie"
+                        tooltip="Start another movie. The others are kept."
+                        disabled={busy || playing}
+                        onClick={() => movie.create()}
+                    />
+                    {/* Asked again before it goes: a movie is not put back, and the button sits
+                        beside the one that makes them */}
+                    <MoorhenPopoverButton
+                        icon="MatSymDelete"
+                        ariaLabel="Delete movie"
+                        tooltip="Delete this movie. Snapshots and scenes are not affected."
+                        disabled={busy || playing || (movieNames.length === 1 && keyframes.length === 0)}
+                        popoverPlacement="bottom"
+                        isShown={deleteShown}
+                        setIsShown={setDeleteShown}
+                        popoverContent={
+                            <MoorhenStack gap="0.5rem" style={{ padding: "0.25rem" }}>
+                                <span>
+                                    {`Delete "${document.name}"`}
+                                    {keyframes.length > 0 ? ` and its ${keyframes.length} keyframe${keyframes.length > 1 ? "s" : ""}` : ""}?
+                                </span>
+                                <MoorhenStack direction="row" gap="0.25rem" justify="flex-end" flex={0}>
+                                    <MoorhenButton variant="secondary" onClick={() => setDeleteShown(false)}>Cancel</MoorhenButton>
+                                    <MoorhenButton
+                                        variant="danger"
+                                        onClick={() => { setDeleteShown(false); void movie.remove(); }}
+                                    >
+                                        Delete movie
+                                    </MoorhenButton>
+                                </MoorhenStack>
+                            </MoorhenStack>
+                        }
+                    />
+                </MoorhenStack>
                 <MoorhenStack direction="row" align="center" gap="0.25rem" flex={0}>
                     <div style={{ flex: 1, minWidth: 0 }}>
                         <MoorhenTextInput
@@ -772,33 +479,24 @@ export const MoviePanel = () => {
                     />
                 </MoorhenStack>
 
-                {/* Two lines rather than one long one: what the movie is, then where it lives.
-                    Run together they were a single run of small print that nobody reads. */}
-                <MoorhenStack gap="0.15rem" flex={0}>
-                    <div style={{ fontSize: "0.95rem" }}>
-                        {keyframes.length} keyframes · {documentDuration(document).toFixed(1)}s ·{" "}
-                        {documentFrameCount(document)} frames at {document.output.fps}fps
-                    </div>
-                    <div style={{ fontSize: "0.95rem", opacity: 0.7, textAlign: "right" }}
-                         title={fileName ? "The file this movie was last saved to or opened from" : undefined}>
-                        {fileName ?? "Not saved yet"}
-                    </div>
-                </MoorhenStack>
+                {/* What the movie is. Where it lives needs no line: it is kept with the session. */}
+                <div style={{ fontSize: "0.95rem" }}>
+                    {keyframes.length} keyframes · {documentDuration(document).toFixed(1)}s ·{" "}
+                    {documentFrameCount(document)} frames at {document.output.fps}fps
+                </div>
 
-                {/* Where the movie plays: its own scene, holding its shadows, SSAO, edge
-                    detection and depth blur, and the representations it fades */}
+                {/* Where the movie plays: its own scene, which shows a keyframe alone when one is
+                    shown and everything the keyframes show while the movie plays */}
                 <MoorhenStack direction="row" align="center" gap="0.25rem" flex={0}>
                     <div style={{ flex: 1, fontSize: "0.95rem" }}>
-                        {movieScene
-                            ? `Scene: ${movieScene.name}`
-                            : document.path.keyframes.length > 0
-                              ? "Scene: not in this session, plays over the current scene"
-                              : "Scene: created with the first keyframe"}
+                        {keyframes.length > 0
+                            ? `Scene: ${MOVIE_SCENE_NAME}, built from the keyframes`
+                            : `Scene: ${MOVIE_SCENE_NAME}`}
                     </div>
                     <MoorhenButton
-                        onClick={() => goToMovieScene(false)}
-                        disabled={!movieScene || selectedScene === movieScene.id || busy || playing}
-                        tooltip="Show the movie's scene, to change how the movie looks"
+                        onClick={() => void movie.goToStage()}
+                        disabled={(!!movieScene && selectedScene === movieScene.id) || busy || playing}
+                        tooltip="Show the movie stage, at the selected keyframe"
                     >
                         Go to scene
                     </MoorhenButton>
@@ -818,37 +516,62 @@ export const MoviePanel = () => {
                     "Add keyframe from this view" said where the shot comes from, which is the one
                     thing the button cannot help being - there is nowhere else it could come from.
                     The tooltip keeps the explanation for anyone who wants it. */}
-                <MoorhenButton onClick={addFromView} tooltip="Capture the current view as a new keyframe">
-                    Add keyframe
-                </MoorhenButton>
+                <MoorhenStack direction="row" align="center" gap="0.25rem" flex={0} style={{ flexWrap: "wrap" }}>
+                    <MoorhenButton
+                        onClick={() => movie.addKeyframe()}
+                        disabled={busy || playing}
+                        tooltip="Capture what is shown now as a new keyframe: the view and everything in it"
+                    >
+                        Keyframe from current view
+                    </MoorhenButton>
 
-                <MoorhenStack direction="row" align="center" gap="0.25rem" flex={0}>
-                    <MoorhenButton onClick={play}>{playing ? "Stop" : "Play"}</MoorhenButton>
-                    <MoorhenButton onClick={exportMovie} disabled={busy || problems.length > 0}>
-                        Export MP4…
-                    </MoorhenButton>
-                    <span style={{ flex: 1 }} />
-                    <MoorhenButton onClick={() => openInputRef.current?.click()} disabled={busy}>
-                        Open…
-                    </MoorhenButton>
-                    <MoorhenButton onClick={saveMovie} disabled={busy}>Save…</MoorhenButton>
+                    {/* Keyframes copied from snapshots instead of from the screen: tick those wanted,
+                        and they are added in the order they are listed. There with no snapshot too,
+                        saying where snapshots come from - an absent control teaches nobody that it
+                        exists. */}
+                    <MoorhenPopoverButton
+                        type="default"
+                        icon="MatSymAdd"
+                        label="Keyframes from snapshots"
+                        tooltip="Add keyframes from snapshots: each with its view and all it shows"
+                        disabled={busy || playing}
+                        popoverPlacement="bottom"
+                        isShown={snapshotsShown}
+                        setIsShown={setSnapshotsShown}
+                        popoverContent={
+                            <MoorhenStack gap="0.5rem" style={{ padding: "0.25rem", minWidth: "16rem" }}>
+                                <MoorhenCheckList
+                                    label="Snapshots"
+                                    options={snapshotsWithView.map(snapshot => ({ value: snapshot.id, label: snapshot.name }))}
+                                    selected={tickedSnapshots}
+                                    setSelected={setTickedSnapshots}
+                                    emptyText="No snapshot yet. Take one from the scene selector."
+                                    maxHeight="16rem"
+                                />
+                                <MoorhenButton
+                                    disabled={busy || playing || tickedSnapshots.length === 0}
+                                    onClick={() => {
+                                        const ids = tickedSnapshots;
+                                        setSnapshotsShown(false);
+                                        setTickedSnapshots([]);
+                                        void movie.addKeyframesFromSnapshots(ids);
+                                    }}
+                                >
+                                    {tickedSnapshots.length > 1 ? `Add ${tickedSnapshots.length} keyframes` : "Add keyframe"}
+                                </MoorhenButton>
+                            </MoorhenStack>
+                        }
+                    />
                 </MoorhenStack>
 
-                <input
-                    ref={openInputRef}
-                    type="file"
-                    accept={MOVIE_EXTENSION}
-                    style={{ display: "none" }}
-                    onChange={event => {
-                        const file = event.target.files?.[0];
-                        // Cleared so that choosing the same file twice still fires a change, which
-                        // is exactly what reopening a movie you have just saved wants to do.
-                        event.target.value = "";
-                        if (file) void openMovie(file);
-                    }}
-                />
-
-
+                <MoorhenStack direction="row" align="center" gap="0.25rem" flex={0}>
+                    <MoorhenButton onClick={() => (playing ? movie.stop() : void movie.play())} disabled={busy}>
+                        {playing ? "Stop" : "Play"}
+                    </MoorhenButton>
+                    <MoorhenButton onClick={() => void movie.exportMp4()} disabled={busy || playing || problems.length > 0}>
+                        Export MP4…
+                    </MoorhenButton>
+                </MoorhenStack>
 
                 {!glRef?.current?.supportsObjectFading && (
                     <div style={{ fontSize: "0.8rem", color: "var(--moorhen-warning, #b26a00)" }}>
@@ -859,7 +582,16 @@ export const MoviePanel = () => {
 
                 {/* The list of shots is the other half of the panel, so it starts with a visible
                     break rather than butting straight up against the buttons. */}
-                <MoorhenStack gap="0.25rem" style={{ marginTop: "0.5rem" }}>
+                <MoorhenStack
+                    gap="0.25rem"
+                    className="moorhen__movie-keyframes"
+                    // Their own container, which scrolls: what is above stays in reach however many
+                    // there are. Never so short that a card cannot be seen - the panel scrolls then.
+                    style={{
+                        marginTop: "0.5rem", flex: "1 1 0", minHeight: "12rem", overflowY: "auto",
+                        paddingRight: "0.25rem", paddingBottom: "0.5rem",
+                    }}
+                >
                 {keyframes.length === 0
                     ? <span>No keyframes yet. Set up a view and add one.</span>
                     : keyframes.map((_, index) => (

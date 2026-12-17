@@ -10,6 +10,12 @@ var lines_fragment_shader_source = `#version 300 es\n
 
     uniform vec4 fogColour;
 
+    // A fade applied to the whole buffer, as in the triangle shader: 1.0 leaves it alone. A map
+    // drawn as a mesh is lines, and fades in a movie like one drawn as a surface. Every program
+    // built from this shader starts it at 1.0 (locateLinesFade) and whoever draws a faded buffer
+    // puts it back to 1.0 after: the axes, the crosshairs and the rest share these programs.
+    uniform float alphaMultiplier;
+
 ${anaglyph_colour_snippet}
 
     uniform vec4 clipPlane0;
@@ -73,6 +79,7 @@ ${anaglyph_colour_snippet}
       float fogFactor = (fog_end - FogFragCoord)/(fog_end - fog_start);
       fogFactor = 1.0 - clamp(fogFactor,0.0,1.0);
       fragColor = fogMix(anaglyphColour(vColor), fogColour, fogFactor);
+      fragColor.a *= alphaMultiplier;
       // Last: with a see-through background, the fog fades the alpha (anaglyph-colour-snippet.js).
       fragColor = fadeWithFog(fragColor, fogFactor);
 

@@ -61,7 +61,7 @@ import { showErrorReport } from "../store/globalUISlice";
 import type { MapStyle } from "../store/mapContourSettingsSlice";
 import { linkMap, setScrollMaps } from "../store/mapLinksSlice";
 import { selectIsMapVisible, selectPrimaryMapRepresentation } from "../store/mapRepresentationsSlice";
-import { newMovie } from "../store/movieSlice";
+import { newMovie, selectKeyframe, setMovies } from "../store/movieSlice";
 import { addShapeOverlay, setOverlayDrawOrder, shapesFromSession } from "../store/overlaysSlice";
 import type {
     Overlay2DCircle,
@@ -88,7 +88,8 @@ import { DEFAULT_SLICE_CONTOUR_SPACING } from "./mapSlice/mapSlice";
 import { cameraFromSession, sessionFromCamera } from "./sessionCamera";
 import { mapLinksFromSession, mapLinksToSession } from "./sessionMapLinks";
 import { representationIdForRestore } from "./sessionRepresentation";
-import { withMigratedTags } from "./tags";
+import { exportMovieState, readMovieData } from "./movieSession";
+import { isTransient, withMigratedTags } from "./tags";
 import { guid } from "./utils";
 
 export interface backupKey {
@@ -288,6 +289,11 @@ export type backupSession = {
      * when the session was saved; sessions saved without it load into the "General" scene.
      */
     sceneData?: string;
+    /**
+     * The movie (JSON of a MovieSessionState, movieSession.ts). Absent when there is none: loading a session
+     * replaces the movie, by this one or by none.
+     */
+    movieData?: string;
     /**
      * Every ligand dictionary read into Coot (store `dictionaries`), including those whose molecule has
      * since been deleted. Older sessions only have each molecule's own copy (moleculeData[].ligandDicts).
@@ -803,7 +809,8 @@ export class MoorhenTimeCapsule {
         };
 
         const vectorData: MoorhenVector[] = this.store.getState().vectors.vectorsList;
-        const threeDObjectData: ThreeDObject[] = this.store.getState().threeDObjects.objects;
+        // Not a draft being made, nor an angle arc: they belong to an editor and a panel, not to the session
+        const threeDObjectData: ThreeDObject[] = this.store.getState().threeDObjects.objects.filter(object => !isTransient(object));
 
         const overlay2dData: Overlay2DSessionData = {
             fracPath2D: this.store.getState().overlays.fracPathOverlayList,
@@ -830,12 +837,14 @@ export class MoorhenTimeCapsule {
             dataIsEmbedded: embedData,
             overlay2dData: overlay2dData,
             vectorData: vectorData,
-            annotationData: this.store.getState().annotations.annotationsList,
+            annotationData: this.store.getState().annotations.annotationsList.filter(annotation => !isTransient(annotation)),
             threeDObjectData: threeDObjectData,
             dictionaries: Object.values(this.store.getState().dictionaries?.loaded ?? {}),
         };
         const sceneData = this.getSceneData?.();
         if (sceneData) session.sceneData = sceneData;
+        const movieState = exportMovieState(state.movie);
+        if (movieState) session.movieData = JSON.stringify(movieState);
 
         return { session, failures };
     }
@@ -1083,6 +1092,12 @@ export class MoorhenTimeCapsule {
                 return MoorhenTimeCapsule.NEWER_VERSION_STATUS;
             }
         }
+        const movieRead = readMovieData(sessionData.movieData);
+        if (movieRead.newer) {
+            console.warn(MoorhenTimeCapsule.NEWER_VERSION_MESSAGE);
+            return MoorhenTimeCapsule.NEWER_VERSION_STATUS;
+        }
+        const sessionMovie = movieRead.movie;
         if (!Object.hasOwn(sessionData, "version") || timeCapsuleRef.current.version !== sessionData.version) {
             if (!MoorhenTimeCapsule.supportedLegacyVersions.includes(sessionData.version)) {
                 console.warn(`Outdated session backup version (${sessionData.version}), wont load...`);
@@ -1091,19 +1106,28 @@ export class MoorhenTimeCapsule {
         }
         // Loading deletes every molecule: no scene switch may run meanwhile (a running one finishes first)
         return moorhenInstance.userScene.whileLocked(async () => {
-            // Checked once no switch runs: Play waits for the scenes too (see the movie panel)
+            // Checked once no switch runs: Play waits for the scenes too (see MovieManager.play)
             if (store.getState().movie.isPlaying) {
                 console.warn(MoorhenTimeCapsule.MOVIE_PLAYING_MESSAGE);
                 return MoorhenTimeCapsule.MOVIE_PLAYING_STATUS;
             }
             timeCapsuleRef.current.setBusy(true);
             // A session replaces everything, the movie included: its scene and the objects it
-            // fades are about to go (a movie file sets its own movie after loading its session)
+            // fades are about to go. The session's own movie is set once its objects are back (a movie
+            // file sets its own after loading its session, which is written without one).
             store.dispatch(newMovie());
             try {
                 await whileRestoringSession(moorhenInstance, () =>
                     MoorhenTimeCapsule.restoreSessionData(sessionData, sceneState, moorhenInstance, fetchExternalUrl)
                 );
+                if (sessionMovie) {
+                    store.dispatch(setMovies({ movies: movieRead.movies, active: movieRead.active }));
+                    // Otherwise the first, as for any movie that arrives
+                    if (sessionMovie.selected !== undefined) store.dispatch(selectKeyframe(sessionMovie.selected));
+                    // A movie of views only (a session saved before keyframes held looks) takes the scene
+                    // it was made in as its look now, while that scene is the one the session restored
+                    moorhenInstance.movie.adoptSceneAsLook();
+                }
             } catch (error) {
                 // Molecules may already be deleted: drop the old scenes, which refer to them
                 moorhenInstance.userScene.resetForLegacySession();

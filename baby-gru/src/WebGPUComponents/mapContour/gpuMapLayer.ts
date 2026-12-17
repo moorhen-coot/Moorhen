@@ -4,7 +4,8 @@
  * Each frame it reads the map representation records Moorhen draws from (map-display.md: visible,
  * radius, level, style, opacity, colours, locked origin) from the store, one contour set per
  * record, remakes a contour on the GPU only when its centre, radius or level has changed, and
- * returns what to draw. Records coloured by another map are left to Coot (MapRepresentation), and
+ * returns what to draw. How faded each one is (objectFade.ts) is not read from its record but asked
+ * for (`MapFade`): a movie fades a representation every frame without writing the store. Records coloured by another map are left to Coot (MapRepresentation), and
  * 2D slices to the map (MoorhenMap.drawMapSlice): both are among the ordinary display buffers. Each map's
  * unit-cell grid is fetched from the Coot worker and kept on the GPU while the layer lasts, and
  * fetched again when the map's dataRevision goes up (MoorhenMap.markDataChanged); the old
@@ -21,8 +22,24 @@ import { formatCount } from "../rendererReport";
 import { GpuIsosurface, GpuMapGrid, MapContourKernels } from "./gpuMapContour";
 import type { MapUnitCellGrid } from "./mapContourBox";
 import { gpuMapContourSetting, onMapDataChanged } from "./setting";
-import { currentAlpha, currentRadius } from "../../utils/Representation/mapRepresentationData";
+import { type MapRepresentationData, currentAlpha, currentRadius } from "../../utils/Representation/mapRepresentationData";
 import { drawnColours } from "../../utils/Representation/colourShift";
+import { clampFade, isInvisible, OPAQUE_ABOVE } from "../../WebGLgComponents/objectFade";
+
+/**
+ * How faded a map representation is now, 0-1, by its record's id (`MapRepresentation.fade`: the record's `fade`,
+ * or what a movie playing has it at); undefined when nothing draws that record, and the record's own is used.
+ */
+export type MapFade = (recordId: string) => number | undefined;
+
+/**
+ * The opacity a record's contours are drawn with: its own, times how faded it is now. Null when faded right out,
+ * and nothing is drawn (a see-through draw would still be peeled, and a lit one written to the G-buffer).
+ */
+export const gpuMapOpacity = (record: MapRepresentationData, liveFade?: MapFade): number | null => {
+    const fade = clampFade(liveFade?.(record.id) ?? record.fade ?? 1);
+    return isInvisible(fade) ? null : currentAlpha(record) * fade;
+};
 
 interface MapEntry {
     grid: GpuMapGrid | null;
@@ -44,14 +61,19 @@ export class GpuMapLayer {
     /** What is being contoured, or what went wrong, on one line (for the GPU tests and debugging). */
     status = "";
 
-    private constructor(private readonly kernels: MapContourKernels, private readonly requestDraw: () => void) {
+    private constructor(
+        private readonly kernels: MapContourKernels,
+        private readonly requestDraw: () => void,
+        private readonly liveFade?: MapFade
+    ) {
         // A map can change with nothing else in the scene changing (updating maps after a
         // refinement): the next frame is when its grid is fetched again.
         this.stopListening = onMapDataChanged(requestDraw);
     }
 
-    static async create(device: GPUDevice, requestDraw: () => void): Promise<GpuMapLayer> {
-        return new GpuMapLayer(await MapContourKernels.create(device), requestDraw);
+    /** @param liveFade how faded each representation is now (see `MapFade`); without it, as its record says */
+    static async create(device: GPUDevice, requestDraw: () => void, liveFade?: MapFade): Promise<GpuMapLayer> {
+        return new GpuMapLayer(await MapContourKernels.create(device), requestDraw, liveFade);
     }
 
     /**
@@ -111,7 +133,8 @@ export class GpuMapLayer {
                 radius = Math.max(radius, currentRadius(record));
                 const level = record.contourLevel;
                 const style = record.style;
-                const alpha = currentAlpha(record);
+                // As faded as it is this frame; null when faded out: still contoured below, ready to fade in
+                const alpha = gpuMapOpacity(record, this.liveFade);
                 // Record centres are world coordinates; the view origin is the negated view centre.
                 const centre = record.originLock
                     ? ([...record.originLock.centre] as [number, number, number])
@@ -137,7 +160,7 @@ export class GpuMapLayer {
                     }
                     this.sayLimit(map, currentRadius(record), surface);
                     const buffers = surface.buffers;
-                    if (!buffers) continue;
+                    if (!buffers || alpha === null) continue;
                     const solid = style === "solid";
                     draws.push({
                         key,
@@ -151,7 +174,7 @@ export class GpuMapLayer {
                         // Null until the preferences are read; MGWebGL takes 1 then too.
                         lineWidth: settings.mapLineWidth ?? 1,
                         colour: [colour.r, colour.g, colour.b, alpha],
-                        transparent: alpha < 0.99,
+                        transparent: alpha < OPAQUE_ABOVE,
                         // From the record: a GPU-contoured map has no Coot buffers to carry it
                         viewDependentTransparency: record.viewDependentTransparency ?? false,
                     });

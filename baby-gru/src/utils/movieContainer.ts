@@ -41,6 +41,7 @@
 
 import JSZip from "jszip";
 import type { MovieDocument } from "./movieDocument";
+import { readMovieDocument } from "./movieRead";
 
 /**
  * The format's version, for the manifest.
@@ -163,6 +164,13 @@ export async function unpackMovie(data: ArrayBuffer | Uint8Array | Blob): Promis
     if (!manifest.movie || !Array.isArray(manifest.movie.path?.keyframes)) {
         throw new MovieFileError(`${MANIFEST_ENTRY} contains no movie.`);
     }
+    // Read, not taken at its word: this JSON is meant to be edited by hand (movieRead.ts)
+    const movie = readMovieDocument(manifest.movie);
+    if (!movie) {
+        throw new MovieFileError(
+            `${MANIFEST_ENTRY} holds a movie that cannot be read: one of its keyframes has no view, or one of `
+            + "its segments no motion.");
+    }
 
     const sessionEntry = zip.file(SESSION_ENTRY);
     // The manifest and the entries disagreeing means the file was assembled by something other
@@ -175,7 +183,7 @@ export async function unpackMovie(data: ArrayBuffer | Uint8Array | Blob): Promis
     }
 
     return {
-        movie: manifest.movie,
+        movie,
         ...(sessionEntry ? { session: await sessionEntry.async("uint8array") } : {}),
     };
 }

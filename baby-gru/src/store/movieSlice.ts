@@ -32,8 +32,23 @@ import {
     setSegment,
 } from "../utils/movieEditing";
 
+/** A movie that is not the one being worked on, with what is put back when it is chosen again. */
+export interface ShelvedMovie {
+    document: MovieDocument;
+    selected: number | null;
+    fileName: string | null;
+}
+
 export interface MovieState {
     document: MovieDocument;
+    /**
+     * The session's other movies, in the order the selector lists them. The one being worked on is
+     * not among them: it is `document`, `selected` and `fileName` above, which is where everything
+     * that edits or plays a movie reads it, and it is listed at `position`. See `movieList`.
+     */
+    shelf: ShelvedMovie[];
+    /** Where the movie being worked on is listed among the others: 0 to `shelf.length`. */
+    position: number;
     /**
      * Which keyframe the panel is working on, or null for none.
      *
@@ -49,13 +64,25 @@ export interface MovieState {
      * deletes the representations it fades, and a snapshot moves the camera it holds.
      */
     isPlaying: boolean;
+    /**
+     * The movie is being exported, saved or opened: long enough that none of them, nor Play, may be
+     * started meanwhile. In the store with `status` because whoever does the work is not the panel
+     * (MovieManager): closing the panel must not lose either.
+     */
+    busy: boolean;
+    /** The last thing that happened to the movie, in words for the panel. Empty for nothing to say. */
+    status: string;
 }
 
 const initialState: MovieState = {
     document: emptyMovie(),
+    shelf: [],
+    position: 0,
     selected: null,
     fileName: null,
     isPlaying: false,
+    busy: false,
+    status: "",
 };
 
 /** Keep the selection pointing at something, after the list it indexes has changed length. */
@@ -65,6 +92,39 @@ const clampSelection = (state: MovieState) => {
     else if (state.selected === null) state.selected = 0;
     else state.selected = Math.max(0, Math.min(state.selected, count - 1));
 };
+
+type Listed = Pick<MovieState, "document" | "selected" | "fileName" | "shelf" | "position">;
+
+/** Every movie of the session, in the order the selector lists them, the one being worked on among them. */
+export const movieList = (state: Listed): ShelvedMovie[] => {
+    const current: ShelvedMovie = { document: state.document, selected: state.selected, fileName: state.fileName };
+    return [...state.shelf.slice(0, state.position), current, ...state.shelf.slice(state.position)];
+};
+
+/** Make the movie listed at `index` the one being worked on. The list is otherwise as it was. */
+const work = (state: MovieState, movies: ShelvedMovie[], index: number) => {
+    const at = Math.max(0, Math.min(index, movies.length - 1));
+    const { document, selected, fileName } = movies[at];
+    state.shelf = movies.filter((_, listed) => listed !== at);
+    state.position = at;
+    state.document = document;
+    state.selected = selected;
+    state.fileName = fileName;
+    clampSelection(state);
+};
+
+/** A name no movie of the session has: "Untitled movie", then "Untitled movie 2"... */
+const freeName = (movies: ShelvedMovie[]): string => {
+    const taken = new Set(movies.map(movie => movie.document.name));
+    const base = emptyMovie().name;
+    if (!taken.has(base)) return base;
+    let count = 2;
+    while (taken.has(`${base} ${count}`)) count++;
+    return `${base} ${count}`;
+};
+
+/** Changing which movie is worked on while it plays or is exported would take it from under the player. */
+const held = (state: MovieState): boolean => state.isPlaying || state.busy;
 
 export const movieSlice = createSlice({
     name: "movie",
@@ -80,14 +140,57 @@ export const movieSlice = createSlice({
         setMovieFileName: (state, action: PayloadAction<string | null>) => {
             state.fileName = action.payload;
         },
+        /** One empty movie and no other: what a session that is being replaced leaves. */
         newMovie: state => {
             state.document = emptyMovie();
+            state.shelf = [];
+            state.position = 0;
             state.selected = null;
             state.fileName = null;
+        },
+        /**
+         * Another movie, listed last, which becomes the one worked on: empty, or the one given (a
+         * movie file opened beside the movies there are). The others are kept.
+         */
+        addMovie: (state, action: PayloadAction<{ document: MovieDocument; fileName?: string | null } | undefined>) => {
+            if (held(state)) return;
+            const movies = movieList(state);
+            const document = action.payload?.document ?? emptyMovie(freeName(movies));
+            work(state, [...movies, { document, selected: null, fileName: action.payload?.fileName ?? null }], movies.length);
+        },
+        /** Work on the movie listed at this index (`movieList`). */
+        selectMovie: (state, action: PayloadAction<number>) => {
+            const movies = movieList(state);
+            if (held(state) || action.payload === state.position || !movies[action.payload]) return;
+            work(state, movies, action.payload);
+        },
+        /** Take away the movie being worked on. The one listed after it is worked on, or the last; the only one is emptied. */
+        removeMovie: state => {
+            if (held(state)) return;
+            if (state.shelf.length === 0) {
+                state.document = emptyMovie();
+                state.selected = null;
+                state.fileName = null;
+                return;
+            }
+            work(state, [...state.shelf], state.position);
+        },
+        /** The movies of a session that was loaded, in place of those there are. Nothing is done with none. */
+        setMovies: (state, action: PayloadAction<{ movies: MovieDocument[]; active?: number }>) => {
+            const { movies, active = 0 } = action.payload;
+            if (movies.length === 0) return;
+            work(state, movies.map(document => ({ document, selected: null, fileName: null })), active);
         },
 
         setMoviePlaying: (state, action: PayloadAction<boolean>) => {
             state.isPlaying = action.payload;
+        },
+
+        setMovieBusy: (state, action: PayloadAction<boolean>) => {
+            state.busy = action.payload;
+        },
+        setMovieStatus: (state, action: PayloadAction<string>) => {
+            state.status = action.payload;
         },
 
         selectKeyframe: (state, action: PayloadAction<number | null>) => {
@@ -158,7 +261,8 @@ export const movieSlice = createSlice({
 
 export const {
     setMovieDocument, setMovieName, setMovieFileName, newMovie,
-    setMoviePlaying, selectKeyframe,
+    addMovie, selectMovie, removeMovie, setMovies,
+    setMoviePlaying, setMovieBusy, setMovieStatus, selectKeyframe,
     appendKeyframe, insertKeyframe, updateKeyframe, removeKeyframe, reorderKeyframe,
     duplicateKeyframe,
     updateSegment, updateMotion, clearTrailingMotion,

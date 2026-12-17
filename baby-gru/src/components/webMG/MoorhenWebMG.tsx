@@ -7,13 +7,14 @@ import { MGWebGL } from '../../WebGLgComponents/mgWebGL';
 import { buildBuffers, appendOtherData, } from '../../WebGLgComponents/buildBuffers'
 import { getVectorsBuffers } from '../../WebGLgComponents/vectorsDraw'
 import { getAnnotationLabels } from '../../WebGLgComponents/annotationsDraw'
-import { getThreeDObjectsBuffers } from '../../WebGLgComponents/threeDObjectsDraw'
+import { getThreeDObjectsBuffers, getThreeDObjectsLabelBuffers } from '../../WebGLgComponents/threeDObjectsDraw'
 import { getGizmoBuffers } from '../../WebGLgComponents/gizmoDraw'
 import { currentRadius } from '../../utils/Representation/mapRepresentationData'
 import { MoorhenRadialMenu } from "../radial-menu/MoorhenRadialMenu"
 import { useMoorhenInstance } from '../../InstanceManager';
 import { cidToSpec } from '../../utils/utils';
 import { goToBlob } from '../../utils/goToBlob';
+import { reportRebuildFailure, trackRebuild } from '../../utils/bufferRebuilds';
 import { moorhen } from "../../types/moorhen";
 import { webGL } from "../../types/mgWebGL";
 import { moorhenKeyPress } from '../../utils/MoorhenKeyboardPress';
@@ -79,6 +80,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
     const ssaoRadius = useSelector((state: moorhen.State) => state.sceneSettings.ssaoRadius)
     const ssaoBias = useSelector((state: moorhen.State) => state.sceneSettings.ssaoBias)
     const autoFog = useSelector((state: RootState) => state.sceneSettings.autoFog)
+    const moviePlaying = useSelector((state: RootState) => state.movie.isPlaying)
     const autoClip = useSelector((state: RootState) => state.sceneSettings.autoClip)
     const doFog = useSelector((state: RootState) => state.sceneSettings.doFog)
     const doClip = useSelector((state: RootState) => state.sceneSettings.doClip)
@@ -158,6 +160,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
     // dragged. A stale read here would clear the wrong buffers and leak the new ones.
     const vectorBuffersRef = useRef<DisplayBuffer[]>([])
     const vectorLabelBuffersRef = useRef<any[]>([])
+    const threeDObjectLabelBuffersRef = useRef<any[]>([])
     const gizmoBuffersRef = useRef<any[]>([])
     const threeDObjectsBuffersRef = useRef<DisplayBuffer[]>([])
     const shortcutsBlocked = useSelector((state: RootState) => state.globalUI.areShortcutsBlocked)
@@ -188,7 +191,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
     }, [store, dispatch])
 
     /**
-     * The same for label buffers, which only the vectors produce here.
+     * The same for label buffers, which the vectors and the labelled 3D objects produce here.
      *
      * Note these are identified by `uuid`, not `id` - that is what MoorhenMoleculeRepresentation
      * uses when it prunes them, and what getVectorsBuffers actually sets.
@@ -196,7 +199,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
      * @param {Set<string>} droppedUuids - uuids this rebuild has just retired
      */
     const publishLabelBuffers = useCallback((droppedUuids: Set<string>) => {
-        const owned = vectorLabelBuffersRef.current
+        const owned = [...vectorLabelBuffersRef.current, ...threeDObjectLabelBuffersRef.current]
         const ownedUuids = new Set(owned.map(buffer => buffer.uuid))
         const others = (store.getState().glRef.labelBuffers ?? []).filter(
             buffer => !ownedUuids.has(buffer.uuid) && !droppedUuids.has(buffer.uuid)
@@ -245,7 +248,9 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
             publishLabelBuffers(new Set(retiredLabels.map(buffer => buffer.uuid)))
         }
 
-        rebuildVectors()
+        // Counted while it runs: a movie export waits for it before drawing a frame (bufferRebuilds).
+        // Counting it handles its failure, so that is reported here.
+        trackRebuild(store, rebuildVectors().catch(reportRebuildFailure("vectors")))
         return () => { superseded = true }
     }, [vectorsList, backgroundColor, glRef, store, buildDisplayBuffers, publishDisplayBuffers, publishLabelBuffers])
 
@@ -265,11 +270,19 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
             threeDObjectsBuffersRef.current = buildDisplayBuffers(objects, "3D objects")
 
             publishDisplayBuffers(new Set(retired.map(buffer => buffer.id)))
+
+            const retiredLabels = threeDObjectLabelBuffersRef.current
+            const labels = getThreeDObjectsLabelBuffers(store)
+            // Most objects have none: leave the labels alone rather than republish nothing.
+            if (retiredLabels.length > 0 || labels.length > 0) {
+                threeDObjectLabelBuffersRef.current = labels
+                publishLabelBuffers(new Set(retiredLabels.map(buffer => buffer.uuid)))
+            }
         }
 
-        rebuildThreeDObjects()
+        trackRebuild(store, rebuildThreeDObjects().catch(reportRebuildFailure("3D objects")))
         return () => { superseded = true }
-    }, [threeDObjects, glRef, store, buildDisplayBuffers, publishDisplayBuffers])
+    }, [threeDObjects, glRef, store, buildDisplayBuffers, publishDisplayBuffers, publishLabelBuffers])
 
     // The manipulation handles rebuild on their own, so that neither editing an object nor
     // dragging a handle drags the other along with it. Zoom is a dependency because the handles
@@ -750,7 +763,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
             fill(gl.annotationsOnTopTextCanvasTexture, onTop)
             gl.drawScene()
         }
-        rebuildAnnotations()
+        trackRebuild(store, rebuildAnnotations().catch(reportRebuildFailure("annotations")))
         return () => { superseded = true }
     }, [annotationsList, molecules, backgroundColor, glRef, store])
 
@@ -780,6 +793,10 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
      * scripting API - stands until the next zoom, as it always did.
      */
     useEffect(() => {
+        // Not under a movie, which holds the slab itself (holdCameraForMovie) and reaches keyframes
+        // that turn these on: the camera would take the planes back from it for the rest of the
+        // movie. Done when the movie ends, with whatever it left them at.
+        if (moviePlaying) return
         if (glRef !== null && typeof glRef !== 'function' && glRef.current) {
             glRef.current.cameraController.slabPolicy = autoFog || autoClip
                 ? { kind: "auto", fieldDepthFront: FIELD_DEPTH_FRONT, fieldDepthBack: FIELD_DEPTH_BACK, fog: autoFog, clip: autoClip }
@@ -787,7 +804,7 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
             glRef.current.cameraController.reapplySlab()
             glRef.current.drawScene()
         }
-    }, [autoFog, autoClip, glRef])
+    }, [autoFog, autoClip, moviePlaying, glRef])
 
     // Fog and clipping on or off: applySlabToRenderer reads them on every frame, so a frame is enough
     useEffect(() => {
@@ -860,8 +877,10 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
 
     useEffect(() => {
         if (glRef !== null && typeof glRef !== 'function' && glRef.current) {
-            glRef.current.labelledAtoms = []
-            glRef.current.measuredAtoms = []
+            // A measure or arrow half made is let go. The measures, arrows and atom labels
+            // themselves are records, removed by the clear shortcut alone (MoorhenKeyboardPress):
+            // resetting the view also flips this switch, and must keep them.
+            glRef.current.measureEnds = []
             glRef.current.measurePointsArray = []
             glRef.current.clearMeasureCylinderBuffers()
             glRef.current.drawScene()

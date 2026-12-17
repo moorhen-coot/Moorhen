@@ -21,6 +21,8 @@ const initialState: {
     isSearchBarActive: boolean;
     areShortcutsBlocked: boolean;
     shownSidePanel: SidePanelIDs | null;
+    /** The side panels with a tab, in the order opened: shown, or minimised. */
+    sidePanelTabs: SidePanelIDs[];
     sidePanelWidth: number;
     bottomPanelHeight: number | null;
     shownControl: ShownControl | null;
@@ -37,6 +39,7 @@ const initialState: {
     isSearchBarActive: false,
     areShortcutsBlocked: false,
     shownSidePanel: null,
+    sidePanelTabs: [],
     sidePanelWidth: 450,
     bottomPanelHeight: 0,
     shownControl: null,
@@ -79,6 +82,16 @@ const globalUISlice = createSlice({
         @param value SidePanelIDs | null */
         setShownSidePanel: (state, action: PayloadAction<SidePanelIDs | null>) => {
             state.shownSidePanel = action.payload;
+            if (action.payload !== null && !state.sidePanelTabs.includes(action.payload)) state.sidePanelTabs.push(action.payload);
+        },
+        /* Open a side panel's tab without showing the panel: whatever is shown stays in front. */
+        addSidePanelTab: (state, action: PayloadAction<SidePanelIDs>) => {
+            if (!state.sidePanelTabs.includes(action.payload)) state.sidePanelTabs.push(action.payload);
+        },
+        /* Close a side panel's tab, hiding the panel if it is the one shown. */
+        removeSidePanelTab: (state, action: PayloadAction<SidePanelIDs>) => {
+            state.sidePanelTabs = state.sidePanelTabs.filter(id => id !== action.payload);
+            if (state.shownSidePanel === action.payload) state.shownSidePanel = null;
         },
         // API
         setSidePanelWidth: (state, action: PayloadAction<number>) => {
@@ -128,6 +141,8 @@ export const {
     setSceneSelectorOpen,
     setShortCutsBlocked,
     setShownSidePanel,
+    addSidePanelTab,
+    removeSidePanelTab,
     setSidePanelWidth,
     setBottomPanelHeight,
     setShownControl,

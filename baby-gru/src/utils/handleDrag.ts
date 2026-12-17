@@ -141,6 +141,18 @@ export const rotatedOrientation = (orientation: number[], axis: number[], angle:
     return out;
 };
 
+/** A point turned by `angle` about the line through `centre` along `axis` (Rodrigues). */
+export const rotatedPointAbout = (point: number[], centre: number[], axis: number[], angle: number): [number, number, number] => {
+    const [x, y, z] = normalise(axis);
+    const v = [point[0] - centre[0], point[1] - centre[1], point[2] - centre[2]];
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    const dot = x * v[0] + y * v[1] + z * v[2];
+    const cross = [y * v[2] - z * v[1], z * v[0] - x * v[2], x * v[1] - y * v[0]];
+    const k = [x, y, z];
+    return [0, 1, 2].map(i => centre[i] + v[i] * c + cross[i] * s + k[i] * dot * (1 - c)) as [number, number, number];
+};
+
 /**
  * The world axis a handle's label names, or null where it names no fixed axis.
  *

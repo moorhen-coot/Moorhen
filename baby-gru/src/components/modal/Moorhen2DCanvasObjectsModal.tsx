@@ -38,9 +38,10 @@ import { MoorhenButton, MoorhenColourPicker, MoorhenCoordinateInput, MoorhenFile
 import type { MoorhenTextStyle } from "../../utils/textStyle";
 import { MoorhenStack } from "../interface-base";
 import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/DraggableModalBase";
-import { ModalComponentProps } from "../interface-base/ModalBase/ModalsContainer";
+import type { ObjectEditorProps } from "./Moorhen3DObjectsModal";
+import { Moorhen2DObjectsPanel } from "../panels/SidePanels/ObjectPanels";
 
-export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
+export const Moorhen2DCanvasObjects = (props: ObjectEditorProps = {}) => {
     const isDark = useSelector((state: moorhen.State) => state.sceneSettings.isDark);
 
     const imageOverlays = useSelector((state: moorhen.State) => state.overlays.imageOverlayList);
@@ -59,7 +60,6 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
     const viewHeight = useSelector((state: moorhen.State) => state.sceneSettings.GlViewportHeight);
     const defaultBondSmoothness = useSelector((state: moorhen.State) => state.sceneSettings.defaultBondSmoothness);
 
-    const vectorSelectRef = useRef<null | HTMLSelectElement>(null);
     const drawModeRef = useRef<null | HTMLSelectElement>(null);
     const pathRef = useRef<null | HTMLInputElement>(null);
 
@@ -213,7 +213,6 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
      * position - rather than a new one.
      */
     const startNewObject = (mode: string) => {
-        if (vectorSelectRef.current) vectorSelectRef.current.value = "new";
         setSelectedOption("new");
         const drawStyle = mode === "svgpath" || mode === "fracpath" ? "stroke" : "fill";
         setOverlayObject({ ...newOverlayObject(), drawMode: mode, drawStyle });
@@ -232,6 +231,7 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
         deleteCurrentObject();
         // Keep the type, so deleting a polygon and pressing Apply makes a new, regular one.
         startNewObject(drawMode);
+        props.onEditIdChange?.(null);
     };
 
     /** Which panel type an object in the store is, or null if it is not there. */
@@ -265,7 +265,7 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
             if (shapeOverlays.some(element => element.uniqueId === shape.uniqueId)) {
                 dispatch(updateOverlay({ uniqueId: shape.uniqueId, changes: { ...shape } }));
             } else {
-                if (vectorSelectRef.current.value !== "new") deleteCurrentObject();
+                if (selectedOption !== "new") deleteCurrentObject();
                 dispatch(addShapeOverlay(shape));
             }
             setSelectedOption(shape.uniqueId);
@@ -279,9 +279,9 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
         // put it last in its list - on top of everything else at its depth - and lost whatever
         // the panel does not hold: where the handles had moved an SVG path to, how far text or an
         // image had been turned. Only a change of type needs a new object.
-        const existingType = vectorSelectRef.current.value !== "new" ? storedTypeOf(theOverlayObject.uniqueId) : null;
+        const existingType = selectedOption !== "new" ? storedTypeOf(theOverlayObject.uniqueId) : null;
         const inPlace = existingType === objectType;
-        if (vectorSelectRef.current.value !== "new" && !inPlace) {
+        if (selectedOption !== "new" && !inPlace) {
             deleteCurrentObject();
         }
         const put = <T extends { uniqueId: string }>(add: (o: T) => { type: string; payload: unknown }, o: T) =>
@@ -414,9 +414,8 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
     };
 
     const handleObjectChange = (evt: React.ChangeEvent<HTMLSelectElement>) => {
-        if (vectorSelectRef !== null && typeof vectorSelectRef !== "function") {
-            vectorSelectRef.current.value = evt.target.value;
-            if (vectorSelectRef.current.value === "new") {
+        {
+            if (evt.target.value === "new") {
                 setSelectedOption("new");
                 setPathText("");
                 setPositionText("0.1, 0.9");
@@ -597,65 +596,10 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
         updateObject({ strokeStyle: color, fillStyle: color }, drawModeRef.current.value);
     };
 
-    const combinedArrays = [...imageOverlays, ...textOverlays, ...svgPathOverlays, ...fracPathOverlays, ...shapeOverlays];
-
-    const headerContent = (
-        <MoorhenSelect ref={vectorSelectRef} label="Object" onChange={handleObjectChange} value={selectedOption}>
-            <option value="new">New</option>
-            {combinedArrays.length > 0 &&
-                combinedArrays.map((vec, i) => {
-                    if (vec.type === "SvgPath") {
-                        return (
-                            <option key={i} value={vec.uniqueId}>
-                                {"SVG path: " + vec.path.substring(0, 50)}
-                            </option>
-                        );
-                    } else if (vec.type === "FracPath") {
-                        return (
-                            <option key={i} value={vec.uniqueId}>
-                                {"Fractional points path: " +
-                                    vec.path
-                                        .flat()
-                                        .map(number => number.toFixed(3))
-                                        .toString()
-                                        .substring(0, 50)}
-                            </option>
-                        );
-                    } else if (vec.type === "Circle" || vec.type === "Polygon" || vec.type === "Line") {
-                        const where = vec.type === "Line" ? vec.x1.toFixed(2) + ", " + vec.y1.toFixed(2) : vec.x.toFixed(2) + ", " + vec.y.toFixed(2);
-                        const what = vec.type === "Polygon" ? `Polygon (${vec.sides} sides)` : vec.type;
-                        return (
-                            <option key={i} value={vec.uniqueId}>
-                                {what + " at " + where}
-                            </option>
-                        );
-                    } else if (vec.type === "Image") {
-                        return (
-                            <option key={i} value={vec.uniqueId}>
-                                {"Image: " + vec.src.substring(0, 50)}
-                            </option>
-                        );
-                    } else if (vec.text) {
-                        return (
-                            <option key={i} value={vec.uniqueId}>
-                                {(vec.latex ? "LaTeX: " : "Text: ") + vec.text.substring(0, 50)}
-                            </option>
-                        );
-                    } else {
-                        return (
-                            <option key={i} value={vec.uniqueId}>
-                                {vec.uniqueId}
-                            </option>
-                        );
-                    }
-                })}
-        </MoorhenSelect>
-    );
-
     const footer = (
         <>
             <MoorhenStack direction="line">
-                {vectorSelectRef.current && selectedOption !== "new" && (
+                {selectedOption !== "new" && (
                     <MoorhenButton className="m-2" variant="danger" onClick={handleDelete}>
                         Delete
                     </MoorhenButton>
@@ -826,6 +770,18 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [textOverlays, imageOverlays, svgPathOverlays, fracPathOverlays, shapeOverlays]);
 
+    // Show what the panel asks for...
+    useEffect(() => {
+        if (props.editId === undefined || props.editId === selectedOption) return;
+        handleObjectChange({ target: { value: props.editId } } as React.ChangeEvent<HTMLSelectElement>);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [props.editId]);
+    // ...and tell it when the editor moves on to an object by itself.
+    useEffect(() => {
+        if (selectedOption !== "new") props.onEditIdChange?.(selectedOption);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedOption]);
+
     const drawModeNow = drawMode;
     const isTextObject = drawModeNow === "text";
     const isImageObject = drawModeNow === "image";
@@ -876,7 +832,6 @@ export const Moorhen2DCanvasObjects = (props: ModalComponentProps) => {
     return (
         <>
             <MoorhenStack card inputGrid>
-                {headerContent}
                 <MoorhenSelect
                     label="Type"
                     ref={drawModeRef}
@@ -1323,7 +1278,7 @@ export const Moorhen2DCanvasObjectsModal = () => {
             overflowX="auto"
             headerTitle="2D Overlay objects"
             resizeNodeRef={resizeNodeRef}
-            body={<Moorhen2DCanvasObjects />}
+            body={<Moorhen2DObjectsPanel />}
             footer={null}
         />
     );

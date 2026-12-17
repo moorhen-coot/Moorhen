@@ -24,6 +24,7 @@ import {
     setZoom,
 } from "../store";
 import type { RootState } from "../store";
+import { setRequestDrawScene } from "../store/glRefSlice";
 import { replaceMapRepresentationsOfMaps } from "../store/mapRepresentationsSlice";
 import { setMoleculesVisible } from "../store/moleculesSlice";
 import {
@@ -40,8 +41,12 @@ import {
     USER_SCENE_FORMAT_VERSION,
     type UserSceneFileEntry,
     type UserSceneState,
+    drawnJson,
+    drawnKey,
+    drawnShapeKey,
     emptyContent,
     fromFileEntry,
+    ownOpacity,
     readSceneList,
     toFileEntry,
 } from "../store/userSceneFormat";
@@ -49,6 +54,7 @@ import {
     BUILT_IN_SCENE_IDS,
     type BuiltInSceneId,
     MOVIE_SCENE_ID,
+    MOVIE_SCENE_NAME,
     type UserScene,
     builtInSceneDefaults,
     isBuiltInScene,
@@ -60,6 +66,8 @@ import type { MoorhenMolecule } from "../utils/MoorhenMolecule";
 import type { MoleculeRepresentation } from "../utils/Representation/MoorhenMoleculeRepresentation";
 import type { RepresentationBackup } from "../utils/Representation/RepresentationBuilder";
 import { drawDefaultRepresentation } from "../utils/Representation/defaultRepresentation";
+import { mapDrawnKey } from "../utils/Representation/mapRepresentationData";
+import { isTransient } from "../utils/tags";
 // Type only: MoorhenInstance imports this module, a value import would be undefined while it loads
 import type { MoorhenInstance } from "./MoorhenInstance";
 
@@ -111,20 +119,6 @@ const replaceContent = (
         ...(representations?.maps && { maps: representations.maps.records }),
     },
 });
-
-/** Fields of a representation backup or colour rule that identify it or say whether it is shown, rather than what it draws */
-const NOT_DRAWN_FIELDS = ["uniqueId", "parentRepresentationUniqueId", "parentMoleculeMolNo", "visible", "interfaceVisible"];
-
-const drawnJson = (value: unknown) => JSON.stringify(value, (key, item) => (NOT_DRAWN_FIELDS.includes(key) ? undefined : item));
-
-/**
- * What a representation draws: two representations with the same key are identical except for
- * their ids and visibility, so one can stand in for the other without being rebuilt.
- * @param defaultColourRules - The molecule's default colour rules, which a representation using
- * them is drawn with.
- */
-const drawnKey = (moleculeUniqueId: string, params: RepresentationBackup, defaultColourRules: ColourRuleData[] | null): string =>
-    `${moleculeUniqueId} ${drawnJson(params)} ${params.useDefaultColours ? drawnJson(defaultColourRules) : ""}`;
 
 const colourRulesData = (molecule: MoorhenMolecule): ColourRuleData[] | null =>
     molecule.defaultColourRules?.map(rule => rule.objectify()) ?? null;
@@ -329,9 +323,10 @@ export class MoorhenUserSceneManager {
         // start from their saved settings if the file has none
         const fromFile = readSceneList(state.scenes, id => !isSnapshot(id));
         const withContent = new Set(fromFile.filter(scene => scene.content).map(scene => scene.id));
-        const scenes = fromFile.map(scene =>
-            isBuiltInScene(scene.id) && !scene.content ? this.savedBuiltInScene(scene.id, scene.name) : scene
-        );
+        const scenes = fromFile
+            .map(scene => (isBuiltInScene(scene.id) && !scene.content ? this.savedBuiltInScene(scene.id, scene.name) : scene))
+            // The movie scene has one name (a session saved when it was named after its movie: "Movie: Tour")
+            .map(scene => (scene.id === MOVIE_SCENE_ID && scene.name !== MOVIE_SCENE_NAME ? { ...scene, name: MOVIE_SCENE_NAME } : scene));
         const missingBuiltIns = BUILT_IN_SCENE_IDS.filter(sceneId => !scenes.some(scene => scene.id === sceneId));
         scenes.unshift(...missingBuiltIns.map(sceneId => this.savedBuiltInScene(sceneId)));
         const snapshots = readSceneList(state.snapshots, isSnapshot);
@@ -421,7 +416,9 @@ export class MoorhenUserSceneManager {
      * the current one. There is only one (id "movie"): if it already exists it is shown, unchanged. It
      * cannot be deleted while the movie has keyframes.
      *
-     * **Internal use only.** Called by the movie panel when the first keyframe is captured.
+     * **Internal use only.** Called by the movie manager when the movie stage is gone to before the movie has a
+     * keyframe (`MovieManager.goToStage`); with keyframes, the movie scene is created with the first one shown
+     * (`showMovieStage`). It is also how a session saved before keyframes held looks came by its movie scene.
      * @private
      * @param name - Display name, numbered "Name (2)"... if already used.
      * @returns The id of the new scene, or null if it could not be shown (the scene is then not added).
@@ -429,6 +426,145 @@ export class MoorhenUserSceneManager {
     public async createMovieScene(name: string): Promise<string | null> {
         if (!this.find(MOVIE_SCENE_ID)) return this.addAndSelect(MOVIE_SCENE_ID, name);
         return this.selected === MOVIE_SCENE_ID || (await this.select(MOVIE_SCENE_ID)) ? MOVIE_SCENE_ID : null;
+    }
+
+    /**
+     * Show the movie scene with this content: one keyframe's look, alone, when a keyframe is shown, or the stage
+     * the movie plays on (utils/movieCompile.ts) when it is played or exported. Created if the session has none.
+     * What is drawn already is kept, as on any switch, so only what the content lacks is built and what it does
+     * not have is removed.
+     *
+     * **Internal use only.** Called by the movie manager (`moorhenInstance.movie`) to show a keyframe, and before the movie plays or is exported.
+     * @private
+     * @param content - A keyframe's look (`lookAt`), or the stage as it is at a keyframe (`stageAt`).
+     * @param name - Display name of the movie scene, if it has to be created.
+     * @returns False if it could not be shown (a switch running or a movie playing).
+     */
+    public async showMovieStage(content: SceneContent, name: string): Promise<boolean> {
+        if (!this.canChange) return false;
+        if (!this.find(MOVIE_SCENE_ID)) {
+            this.instance.dispatch(addUserScene({ id: MOVIE_SCENE_ID, name: uniqueName(this.allScenes, name), content }));
+            if (await this.select(MOVIE_SCENE_ID)) return true;
+            this.instance.dispatch(removeUserScene(MOVIE_SCENE_ID));
+            return false;
+        }
+        if (this.selected === MOVIE_SCENE_ID) {
+            await this.replaceScene(MOVIE_SCENE_ID, content, true);
+            return true;
+        }
+        this.setContent(MOVIE_SCENE_ID, content);
+        return this.select(MOVIE_SCENE_ID);
+    }
+
+    /**
+     * What the movie scene shows (as on screen now if it is the scene shown), or undefined if the
+     * session has none.
+     *
+     * **Internal use only.** A movie whose keyframes are views only takes it as the look of its first
+     * keyframe (`MovieManager.adoptSceneAsLook`).
+     * @private
+     */
+    public movieSceneContent(): SceneContent | undefined {
+        return this.find(MOVIE_SCENE_ID) ? this.workingContent(MOVIE_SCENE_ID) : undefined;
+    }
+
+    /**
+     * What is shown now, as a scene's content, without a camera: what a movie keyframe keeps as its look.
+     *
+     * **Internal use only.** Called by the movie manager when a keyframe is added or updated from the screen.
+     * @private
+     */
+    public shownContent(): SceneContent {
+        return this.capture();
+    }
+
+    /**
+     * Whether what is shown is this stage: the movie scene, with every one of the stage's
+     * representations drawn as the stage has it (apart from how faded). False after the user
+     * changed or removed one, or left the scene: the stage is then shown again.
+     *
+     * **Internal use only.**
+     * @private
+     * @param exactly - And nothing else: no other representation of a molecule or of a map, and each shown or
+     *     hidden as the content has it. For a keyframe's look, which is shown alone; the stage of a movie may
+     *     have more on screen than it asks for.
+     */
+    public isMovieStageShown(stage: SceneContent, exactly: boolean = false): boolean {
+        if (this.selected !== MOVIE_SCENE_ID || this.isChanging) return false;
+        const rules = new Map<string, ColourRuleData[] | null>();
+        const shown = new Map<string, string>();
+        const visible = new Map<string, boolean>();
+        for (const molecule of this.instance.getMoleculeList()) {
+            const shownRules = colourRulesData(molecule);
+            // Coot's own colours, or a molecule the stage does not mention: whatever the molecule has
+            const stageRules = stage.sections.moleculeDefaults?.[molecule.uniqueId]?.colourRules ?? shownRules;
+            // Default colours other than the stage's: what uses them is drawn in the wrong ones
+            if (drawnJson(stageRules) !== drawnJson(shownRules)) return false;
+            rules.set(molecule.uniqueId, stageRules);
+            for (const representation of this.instance.representation.getList(molecule.uniqueId)) {
+                shown.set(representation.uniqueId, drawnKey(molecule.uniqueId, representation.backup(), stageRules));
+                visible.set(representation.uniqueId, representation.visible);
+            }
+        }
+        const wanted = stage.sections.representations.filter(({ moleculeUniqueId }) => rules.has(moleculeUniqueId));
+        const representationsShown = wanted.every(
+            ({ moleculeUniqueId, params }) => shown.get(params.uniqueId) === drawnKey(moleculeUniqueId, params, rules.get(moleculeUniqueId))
+        );
+        if (!representationsShown) return false;
+        if (
+            exactly &&
+            (shown.size !== wanted.length || wanted.some(({ params }) => visible.get(params.uniqueId) !== (params.visible ?? true)))
+        ) {
+            return false;
+        }
+        // The stage's map representations, of the maps loaded: drawing what the stage has them draw. Whether a 2D
+        // slice is shown changes from keyframe to keyframe, and how faded the others are: neither is the stage's.
+        const mapRecords = this.instance.store.getState().mapRepresentations.representations;
+        const loadedMaps = new Set(this.instance.getMapList().map(map => map.uniqueId));
+        const wantedMaps = (stage.sections.maps ?? []).filter(record => loadedMaps.has(record.mapUid));
+        // A look saved before maps were in scenes says nothing about them: whatever is drawn is its maps
+        if (
+            exactly &&
+            stage.sections.maps &&
+            Object.values(mapRecords).filter(record => loadedMaps.has(record.mapUid)).length !== wantedMaps.length
+        ) {
+            return false;
+        }
+        return wantedMaps.every(record => {
+            const drawn = mapRecords[record.id];
+            return !!drawn && mapDrawnKey(drawn) === mapDrawnKey(record) && (record.style === "slice" || drawn.visible === record.visible);
+        });
+    }
+
+    /**
+     * Put a movie keyframe's look on the stage that is shown: how faded each representation is,
+     * and what a movie cannot interpolate - the look's modes and settings, its maps, vectors,
+     * annotations and 3D objects. Nothing is built, so this is immediate; what is already as the
+     * look has it is left alone.
+     *
+     * Not refused while a movie plays: it is how the player cuts to a keyframe's look when the
+     * keyframe is reached. It does not change which scene is selected.
+     *
+     * **Internal use only.**
+     * @private
+     * @param look - The look in force at the keyframe, as the movie's compile gives it (the stage's map
+     *     representations as faded as the keyframe has them), or null to leave settings and lists as they are.
+     * @param fades - How solid each molecule representation is, by id. One not mentioned is left as it is.
+     */
+    public applyMovieLook(look: SceneContent | null, fades: Record<string, number> = {}): void {
+        for (const molecule of this.instance.getMoleculeList()) {
+            for (const representation of this.instance.representation.getList(molecule.uniqueId)) {
+                const fade = fades[representation.uniqueId];
+                // One request for a draw below, not one per representation
+                if (fade !== undefined) representation.setFade(fade, false);
+            }
+        }
+        if (look) {
+            this.applySceneSettings(look);
+            this.showAnnotations(look);
+            this.showMaps(look);
+        }
+        this.instance.dispatch(setRequestDrawScene(true));
     }
 
     /**
@@ -629,6 +765,30 @@ export class MoorhenUserSceneManager {
         return true;
     }
 
+    /**
+     * Move the camera to a snapshot's view (centre, zoom and rotation) without showing the snapshot: the
+     * scene shown stays as it is, with its representations and settings.
+     * @param snapshotId - Id of the snapshot.
+     * @returns False if there is no such snapshot, or while a scene switch runs or a movie plays (they hold
+     * the camera).
+     * @example
+     * const id = moorhenInstance.userScene.takeSnapshot("Active site");
+     * // ... later, from any scene
+     * moorhenInstance.userScene.recallView(id);
+     */
+    public recallView(snapshotId: string): boolean {
+        const camera = isSnapshot(snapshotId) ? this.contentOf(snapshotId)?.camera : undefined;
+        if (!camera || !this.canChange) return false;
+        this.moveCameraTo(camera);
+        return true;
+    }
+
+    private moveCameraTo(camera: SceneContent["camera"]) {
+        this.instance.dispatch(setOrigin([...camera.origin]));
+        this.instance.dispatch(setZoom(camera.zoom));
+        this.instance.dispatch(setQuat([...camera.quat]));
+    }
+
     /** Neither a scene switch running nor a movie playing (the scene must not change under it) */
     private get canChange(): boolean {
         return !this.isChanging && !this.instance.store.getState().movie.isPlaying;
@@ -749,15 +909,18 @@ export class MoorhenUserSceneManager {
         const { vectors, threeDObjects, annotations } = this.instance.store.getState();
         // Copies: the store freezes what it holds, and the shown lists keep changing
         content.sections.vectors = structuredClone(vectors.vectorsList);
-        content.sections.annotations = structuredClone(annotations.annotationsList);
-        content.sections.threeDObjects = structuredClone(threeDObjects.objects);
+        // Not a draft being made, nor an angle arc: they belong to an editor and a panel, not to the scene
+        content.sections.annotations = structuredClone(annotations.annotationsList.filter(annotation => !isTransient(annotation)));
+        content.sections.threeDObjects = structuredClone(threeDObjects.objects.filter(object => !isTransient(object)));
         // The map representation records (map-display.md), of the maps loaded now
         const maps = this.instance.getMapList();
         content.objects.maps = Object.fromEntries(maps.map(map => [map.uniqueId, map.name]));
+        // As faded as they are drawn: a movie fades the representation and not its record (MapRepresentation.setFade)
+        const mapDisplay = this.instance.mapDisplay;
         content.sections.maps = structuredClone(
-            Object.values(this.instance.store.getState().mapRepresentations.representations).filter(record =>
-                Object.hasOwn(content.objects.maps, record.mapUid)
-            )
+            Object.values(this.instance.store.getState().mapRepresentations.representations)
+                .filter(record => Object.hasOwn(content.objects.maps, record.mapUid))
+                .map(record => mapDisplay?.withLiveFade(record) ?? record)
         );
         content.sections.moleculeDefaults = {};
         for (const molecule of this.instance.getMoleculeList()) {
@@ -802,6 +965,23 @@ export class MoorhenUserSceneManager {
                 params,
                 kept: shown.get(drawnKey(moleculeUniqueId, params, sceneRules(moleculeUniqueId)))?.shift(),
             }));
+        // The same thing at another opacity is kept too, and given the scene's opacity below: setting it builds
+        // nothing (a movie's stage draws a representation as solid as its most solid keyframe has it, and showing
+        // one of the others must not rebuild it)
+        const leftByShape = new Map<string, MoleculeRepresentation[]>();
+        for (const molecule of this.instance.getMoleculeList()) {
+            const left = new Set([...shown.values()].flat());
+            for (const representation of this.instance.representation.getList(molecule.uniqueId)) {
+                if (!left.has(representation)) continue;
+                const shape = drawnShapeKey(molecule.uniqueId, representation.backup(), shownRules.get(molecule.uniqueId));
+                leftByShape.set(shape, [...(leftByShape.get(shape) ?? []), representation]);
+            }
+        }
+        for (const item of wanted) {
+            if (item.kept) continue;
+            item.kept = leftByShape.get(drawnShapeKey(item.moleculeUniqueId, item.params, sceneRules(item.moleculeUniqueId)))?.shift();
+            if (item.kept) shown.forEach(same => same.includes(item.kept) && same.splice(same.indexOf(item.kept), 1));
+        }
         // Deleted by id: before the kept ones take theirs, which a deleted one may still hold
         for (const representation of [...shown.values()].flat()) {
             await this.instance.representation.delete(representation.uniqueId);
@@ -818,20 +998,21 @@ export class MoorhenUserSceneManager {
             const rules = sceneRules(molecule.uniqueId);
             if (drawnJson(rules) !== drawnJson(shownRules.get(molecule.uniqueId))) await this.setDefaultColourRules(molecule, rules);
         }
-        if (content.camera) {
-            // Before the scene settings: automatic fog and clipping follow the zoom
-            this.instance.dispatch(setOrigin([...content.camera.origin]));
-            this.instance.dispatch(setZoom(content.camera.zoom));
-            this.instance.dispatch(setQuat([...content.camera.quat]));
-        }
+        // Before the scene settings: automatic fog and clipping follow the zoom
+        if (content.camera) this.moveCameraTo(content.camera);
         this.applySceneSettings(content);
         this.showAnnotations(content);
         this.showMaps(content);
         for (const { moleculeUniqueId, params, kept } of wanted) {
             if (kept) {
-                // As a rebuilt one: unfaded (a movie fade is not part of the scene), shown or hidden
-                // as create() does (both default to shown)
-                kept.resetFade();
+                // As a rebuilt one: with the scene's opacity (one kept for its shape may have another), faded as
+                // the scene has it (solid unless it says otherwise), shown or hidden as create() does (both
+                // default to shown)
+                if (kept.nonCustomOpacity !== ownOpacity(params)) kept.setNonCustomOpacity(ownOpacity(params));
+                if (kept.viewDependentTransparency !== !!params.viewDependentTransparency) {
+                    kept.setViewDependentTransparency(!!params.viewDependentTransparency);
+                }
+                kept.setFade(params.fade ?? 1);
                 const visible = params.visible ?? true;
                 kept.interfaceOption.visible = params.interfaceVisible ?? true;
                 if (visible && !kept.visible) await kept.show();
@@ -885,22 +1066,28 @@ export class MoorhenUserSceneManager {
     private showAnnotations(content: SceneContent) {
         const { vectors, threeDObjects, annotations, generalStates } = this.instance.store.getState();
         const { vectors: sceneVectors, threeDObjects: sceneObjects, annotations: sceneAnnotations } = content.sections;
-        if (sceneAnnotations && JSON.stringify(sceneAnnotations) !== JSON.stringify(annotations.annotationsList)) {
+        // A draft stays through a switch, as it is not the scene's
+        const transientAnnotations = annotations.annotationsList.filter(annotation => isTransient(annotation));
+        const shownAnnotations = annotations.annotationsList.filter(annotation => !isTransient(annotation));
+        if (sceneAnnotations && JSON.stringify(sceneAnnotations) !== JSON.stringify(shownAnnotations)) {
             this.instance.dispatch(emptyAnnotations());
-            this.instance.dispatch(addAnnotations(structuredClone(sceneAnnotations)));
+            this.instance.dispatch(addAnnotations([...structuredClone(sceneAnnotations), ...transientAnnotations]));
         }
         if (sceneVectors && JSON.stringify(sceneVectors) !== JSON.stringify(vectors.vectorsList)) {
             this.instance.dispatch(emptyVectors());
             // Copies: the scene's are frozen in the store, the shown ones can be edited
             this.instance.dispatch(addVectors(structuredClone(sceneVectors)));
         }
-        if (sceneObjects && JSON.stringify(sceneObjects) !== JSON.stringify(threeDObjects.objects)) {
+        // The transient ones (a draft, an angle arc) stay through a switch, as they are not the scene's
+        const transient = threeDObjects.objects.filter(object => isTransient(object));
+        const shownObjects = threeDObjects.objects.filter(object => !isTransient(object));
+        if (sceneObjects && JSON.stringify(sceneObjects) !== JSON.stringify(shownObjects)) {
             this.instance.dispatch(emptyObjects());
-            structuredClone(sceneObjects).forEach(object => this.instance.dispatch(addObject(object)));
-            // The selected shape (its handles) may not be in this scene
+            [...structuredClone(sceneObjects), ...transient].forEach(object => this.instance.dispatch(addObject(object)));
+            // The selected shape (its handles) may not be in this scene - unless it is one that stays (a draft)
             const selected = generalStates.selectedThreeDObjectId;
-            if (selected && !sceneObjects.some(object => object.uniqueId === selected))
-                this.instance.dispatch(setSelectedThreeDObject(null));
+            const stays = [...sceneObjects, ...transient].some(object => object.uniqueId === selected);
+            if (selected && !stays) this.instance.dispatch(setSelectedThreeDObject(null));
         }
     }
 
@@ -922,9 +1109,12 @@ export class MoorhenUserSceneManager {
             mapUids.includes(record.mapUid)
         );
         const wanted = sceneRecords.filter(record => mapUids.includes(record.mapUid));
-        if (JSON.stringify(shown) === JSON.stringify(wanted)) return;
-        // Copies: the scene's are frozen in the store, the shown ones change
-        this.instance.dispatch(replaceMapRepresentationsOfMaps({ mapUids, records: structuredClone(wanted) }));
+        if (JSON.stringify(shown) !== JSON.stringify(wanted)) {
+            // Copies: the scene's are frozen in the store, the shown ones change
+            this.instance.dispatch(replaceMapRepresentationsOfMaps({ mapUids, records: structuredClone(wanted) }));
+        }
+        // As faded as the scene has them, whatever a movie left the drawn ones at
+        this.instance.mapDisplay?.fadesFromRecords();
     }
 
     /**

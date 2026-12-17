@@ -18,6 +18,7 @@
  */
 import { appendOtherData, buildBuffers } from "../../WebGLgComponents/buildBuffers";
 import type { DisplayBuffer } from "../../WebGLgComponents/displayBuffer";
+import { clampFade, isFaded, isInvisible } from "../../WebGLgComponents/objectFade";
 import { setDisplayBuffers, setRequestDrawScene } from "../../store";
 import { selectMapRepresentation } from "../../store/mapRepresentationsSlice";
 import type { MoorhenInstance } from "../../InstanceManager/MoorhenInstance";
@@ -25,6 +26,7 @@ import type { MapContourMesh, MapContourMeshType } from "../../InstanceManager/C
 import { LatestRun } from "../../InstanceManager/CommandCentre/LatestRun";
 import type { WorkerCommandOptions } from "../../InstanceManager/CommandCentre/WorkerQueue";
 import { gpuMapContourSetting, mapContourTiming } from "../../WebGPUComponents/mapContour/setting";
+import { trackRebuild } from "../bufferRebuilds";
 import type { MoorhenMap } from "../MoorhenMap";
 import { drawnColours } from "./colourShift";
 import { type MapColour, type MapRepresentationData, type MapStyle, type Vec3, currentAlpha, currentRadius } from "./mapRepresentationData";
@@ -85,6 +87,15 @@ export class MapRepresentation {
     private showingSlice = false;
     private disposed = false;
     /**
+     * How solid a movie has it now (`setFade`), on top of the record's opacity. Starts as the record's `fade` and
+     * follows it when that changes (a scene shown, a keyframe reached); in between a movie sets it frame by frame
+     * without writing the store. Contours made meanwhile are built with it. Kept whoever contours: with GPU contours
+     * there are no buffers here to put it on, and the GPU map layer asks for it each frame (`fade`, GpuMapLayer).
+     */
+    private liveFade = 1;
+    /** The record's fade as update() last saw it, to tell a change of it from a change of anything else */
+    private recordFade = 1;
+    /**
      * Contours of this representation squash each other in the worker queue: only the latest one waiting is sent,
      * and whoever awaits a squashed contour resumes once the latest one is drawn.
      */
@@ -116,9 +127,47 @@ export class MapRepresentation {
         return !!data?.visible && data.style !== "slice" && drawnByCoot(data);
     }
 
+    /** How solid a movie has it now, 0-1 (see `setFade`) */
+    get fade(): number {
+        return this.liveFade;
+    }
+
+    /**
+     * Fade the representation: one uniform per buffer (or, contoured on the GPU, read by its layer at the next
+     * frame), nothing contoured or painted. For a movie, frame by frame; the caller asks for the redraw. Kept until the record's own `fade` changes, or `fadeFromRecord`.
+     */
+    setFade(fade: number): void {
+        this.liveFade = clampFade(fade);
+        this.applyFade(this.buffers);
+    }
+
+    /** Back to what the record says: a scene shown, a movie keyframe landed on */
+    fadeFromRecord(): void {
+        this.recordFade = clampFade(this.data?.fade ?? 1);
+        this.setFade(this.recordFade);
+    }
+
+    /**
+     * Put the fade on buffers. A faded buffer is drawn as transparent whatever its own opacity (setAlphaMultiplier);
+     * a solid one is transparent only if its opacity makes it so, which `paint` decided and this puts back.
+     */
+    private applyFade(buffers: ContourBuffer[]): void {
+        const ownTransparent = (this.lastAppearance?.alpha ?? 1) < OPAQUE_ALPHA;
+        buffers.forEach(({ buffer }) => {
+            buffer.setAlphaMultiplier(this.liveFade);
+            if (!isFaded(this.liveFade)) buffer.transparent = ownTransparent;
+        });
+    }
+
     /** Called by the driver when the record changed: does the minimum (hide, re-contour or recolour) */
     update(): void {
         const data = this.data;
+        // The record's fade, when it is that which changed: anything else leaves a movie's fade alone
+        const recordFade = clampFade(data?.fade ?? 1);
+        if (recordFade !== this.recordFade) {
+            this.recordFade = recordFade;
+            this.setFade(recordFade);
+        }
         if (!data || !data.visible) {
             this.hide();
             return;
@@ -171,12 +220,20 @@ export class MapRepresentation {
      * Contour around `centre` (world coordinates) rather than the view in the store, and resolve once drawn: for a
      * movie export, where the store's view is deliberately behind the camera. Does nothing for what does not follow
      * the view (hidden, locked, a slice) or is not Coot's to draw (GPU contours).
+     *
+     * Nor for one a movie has faded right out: it is not drawn (objectFade.isInvisible), so nothing of it is in the
+     * frame. A movie's stage holds every map representation any keyframe shows, each faded out wherever it is not
+     * shown, and contouring them all for every frame is most of an export's time for nothing seen. The export sets
+     * a frame's fades before it asks for its contours, so one that fades in is contoured for the first frame it
+     * is in; and its last contour, about wherever it was then, is replaced like any that is not about the view
+     * (`update`) when the movie hands the view back.
      */
     contourAround(centre: Vec3): Promise<void> {
         const data = this.data;
         if (!data?.visible || data.style === "slice" || !drawnByCoot(data) || (data.originLock && this.fastRadius === null)) {
             return Promise.resolve();
         }
+        if (isInvisible(this.liveFade)) return Promise.resolve();
         return this.contour({ ...this.contourKey(data), centre: [...centre] as Vec3 }).catch(err => {
             console.error(`Map representation ${this.id}: contour failed`, err);
         });
@@ -265,6 +322,13 @@ export class MapRepresentation {
 
     /** Resolves once this contour, or a newer one that squashed it, is drawn */
     private contour(key: ContourKey): Promise<void> {
+        const drawn = this.contourOnce(key);
+        // Counted while it runs: a movie export waits for it before drawing a frame (bufferRebuilds.ts)
+        trackRebuild(this.instance.store, drawn);
+        return drawn;
+    }
+
+    private contourOnce(key: ContourKey): Promise<void> {
         return this.contourRun.run(async options => {
             this.pendingContour = key;
             try {
@@ -305,9 +369,10 @@ export class MapRepresentation {
         }
         // Painted as the record is now: a colour or opacity change made while it ran was applied to the old buffers
         const current = this.appearanceKey(now);
+        // Before the buffers: they are built as faded as the representation is (applyFade reads the appearance)
+        this.lastAppearance = current;
         this.buildContourBuffers(mesh, current, key.colourByMap !== null);
         this.lastContour = key;
-        this.lastAppearance = current;
     }
 
     /**
@@ -351,6 +416,8 @@ export class MapRepresentation {
             buffer.statsLabel = this.map.isDifference ? "map (difference)" : "map";
         });
         this.paint(newBuffers, appearance, keepCootColours);
+        // As faded as the ones they replace: a contour made while a movie fades it must not flash solid
+        this.applyFade(newBuffers);
         buildBuffers(
             newBuffers.map(({ buffer }) => buffer),
             this.instance.store
@@ -364,11 +431,13 @@ export class MapRepresentation {
         // Coot's colours were kept only if the buffers were contoured coloured by a map: not if the record names a
         // map that is not there (closed, or not loaded), which is contoured plainly
         this.paint(this.buffers, appearance, this.lastContour?.colourByMap != null);
+        // paint decided what is transparent from the opacity alone
+        this.lastAppearance = appearance;
+        this.applyFade(this.buffers);
         buildBuffers(
             this.buffers.map(({ buffer }) => buffer),
             this.instance.store
         );
-        this.lastAppearance = appearance;
         this.instance.dispatch(setRequestDrawScene(true));
     }
 

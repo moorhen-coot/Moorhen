@@ -10,7 +10,7 @@
  * Neither function touches the renderer, the store or React. They take a host that exposes only
  * what they need - the camera, the fadeable objects, and the scene's animatable quantities - in
  * the same way movieCamera takes a CameraHost. The adapter that builds one of these out of
- * MGWebGL, the Redux store and the molecule list belongs with the movie panel; keeping it out of
+ * MGWebGL, the Redux store and the molecule list belongs with the movie manager; keeping it out of
  * here is what lets a movie be exercised without a GL context.
  *
  * THE CAMERA IS CAPTURED BUT NOT APPLIED

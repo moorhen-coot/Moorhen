@@ -541,4 +541,6 @@ message Session {
   // Every dictionary read into Coot, including those whose molecule has since been deleted
   repeated LigandDictionary dictionaries = 12;
   repeated MoorhenAnnotation annotationData = 13;
+  // The movie, as JSON (see MovieSessionState): kept out of the schema as the scenes are
+  optional string movieData = 14;
 }

@@ -223,6 +223,22 @@ const METALLIC_ROUGHNESS_TEXTURE_UNIT = 11;
  *
  * @param program must already be the current program; these are uniform writes.
  */
+/**
+ * The fade of what is drawn next with a program built from the lines fragment shader (the map
+ * mesh, through the thick-lines program).
+ *
+ * Unlike the triangle programs, these two are also used by draws that know nothing of a fade - the
+ * axes, the crosshairs, the overlays - and a uniform stays as it was last written. So whoever
+ * writes a fade here writes 1.0 again once its buffer is drawn.
+ *
+ * @param program must already be the current program; this is a uniform write.
+ */
+function setLinesFade(self: MGWebGL, program: any, alphaMultiplier: number): void {
+    if (program.alphaMultiplier != null) {
+        self.gl.uniform1f(program.alphaMultiplier, alphaMultiplier);
+    }
+}
+
 function setTriangleFragmentUniforms(
     self: MGWebGL, program: any, alphaMultiplier: number, viewDependentTransparency = false, solid = false,
 ): void {
@@ -1581,6 +1597,8 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
             self.gl.enableVertexAttribArray(self.shaderProgramTwoDShapes.vertexColourAttribute);
 
             self.gl.useProgram(self.shaderProgramLines);
+            const linesFaded = bufferFade < 1.0;
+            if (linesFaded) setLinesFade(self, self.shaderProgramLines, bufferFade);
             for (let j = 0; j < triangleVertexIndexBuffer.length; j++) {
                 if (bufferTypes[j] !== "LINE_LOOP" && bufferTypes[j] !== "LINE_STRIP") {
                     continue;
@@ -1609,11 +1627,16 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                 }
             }
 
+            // Still the lines program: back to solid for whoever draws with it next
+            if (linesFaded) setLinesFade(self, self.shaderProgramLines, 1.0);
+
             self.gl.useProgram(self.shaderProgramThickLines);
             self.gl.uniform3fv(self.shaderProgramThickLines.screenZ, self.screenZ);
             self.gl.enableVertexAttribArray(self.shaderProgramThickLines.vertexNormalAttribute);
             self.setMatrixUniforms(self.shaderProgramThickLines);
             self.gl.uniformMatrix4fv(self.shaderProgramThickLines.pMatrixUniform, false, self.pmvMatrix);
+            // A map drawn as a mesh fades here (lines-fragment-shader.js)
+            if (linesFaded) setLinesFade(self, self.shaderProgramThickLines, bufferFade);
 
             for (let j = 0; j < triangleVertexIndexBuffer.length; j++) {
                 if (bufferTypes[j] !== "LINES" && bufferTypes[j] !== "CIRCLES") {
@@ -1650,6 +1673,11 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                         self.gl.drawElements(self.gl.TRIANGLES, triangleVertexIndexBuffer[j].numItems, self.gl.UNSIGNED_SHORT, 0);
                     }
                 }
+            }
+            if (linesFaded) {
+                // The matrix draws above may have changed program: this one, explicitly
+                self.gl.useProgram(self.shaderProgramThickLines);
+                setLinesFade(self, self.shaderProgramThickLines, 1.0);
             }
         }
 

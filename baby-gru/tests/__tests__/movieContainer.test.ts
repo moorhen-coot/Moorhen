@@ -56,6 +56,32 @@ describe("a movie saved with its session", () => {
         expect(container.movie.path.keyframes[1].opacity).toEqual({ surface: 1 });
     });
 
+    it("keeps a keyframe's look: the copy of a snapshot a keyframe plays as", async () => {
+        // Nothing here knows what a look holds, which is the point: it is data on the keyframe,
+        // and a movie that came back without it would play its camera over the wrong scene.
+        const movie = aMovie();
+        const look = {
+            objects: { molecules: { "mol-1": "model.pdb" } },
+            sections: {
+                representations: [{ moleculeUniqueId: "mol-1", params: { representationStyle: "CRs", uniqueId: "a", fade: 0.5 } }],
+                sceneSettings: { doShadow: true, backgroundColor: [1, 1, 1, 1] },
+            },
+        };
+        movie.path.keyframes[0] = { ...movie.path.keyframes[0], look, lookName: "Close-up" } as MovieDocument["path"]["keyframes"][number];
+        const container = await unpackMovie(await packed(movie, bytes(1)));
+        // As it went in, with the fields a representation has gained since filled in (movieRead.ts)
+        expect(container.movie.path.keyframes[0].look).toMatchObject(look);
+        expect(container.movie.path.keyframes[0].lookName).toBe("Close-up");
+    });
+
+    it("keeps a keyframe's pause", async () => {
+        const movie = aMovie();
+        movie.path.keyframes[1] = { ...movie.path.keyframes[1], pause: 1.5 };
+        const container = await unpackMovie(await packed(movie, bytes(1)));
+        expect(container.movie.path.keyframes[1].pause).toBe(1.5);
+        expect("pause" in container.movie.path.keyframes[0]).toBe(false);
+    });
+
     it("writes the movie as readable text beside the session", async () => {
         // Half the reason the format is a zip: `unzip -p movie.mhm moorhen-movie.json` is a
         // debugging tool nobody has to write.

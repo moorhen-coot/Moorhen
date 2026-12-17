@@ -25,8 +25,8 @@ export const LoadTutorialData = () => {
         if (tutorialNumberSelectorRef.current === null) {
             return;
         }
-        const oldRepresentation = moorhenInstance.representation.defaultStyle;
-        moorhenInstance.representation.defaultStyle = "CBs";
+        // const oldRepresentation = moorhenInstance.representation.defaultStyle;
+        // moorhenInstance.representation.defaultStyle = "CBs";
         const tutorialNumber = tutorialNumberSelectorRef.current.value;
         const loadedFiles = await moorhenInstance.files.loadFiles([`${urlPrefix}/tutorials/moorhen-tutorial-structure-number-${tutorialNumber}.ent`,
              `${urlPrefix}/tutorials/moorhen-tutorial-map-number-${tutorialNumber}.mtz`])
@@ -43,7 +43,7 @@ export const LoadTutorialData = () => {
         }
 
         document.body.click();
-        moorhenInstance.representation.defaultStyle = oldRepresentation;
+        // moorhenInstance.representation.defaultStyle = oldRepresentation;
     };
 
     return (

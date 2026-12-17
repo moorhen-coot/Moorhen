@@ -15,7 +15,7 @@
  */
 
 import type { MoorhenInstance } from "@/InstanceManager";
-import { setMovieDocument, setMovieFileName, setShownSidePanel } from "@/store";
+import { addMovie, setMovieDocument, setMovieFileName, setShownSidePanel } from "@/store";
 import { MOVIE_SCENE_ID } from "@/store/userScenesSlice";
 import { MoorhenTimeCapsule } from "./MoorhenTimeCapsule";
 import { MovieFileError, unpackMovie } from "./movieContainer";
@@ -70,8 +70,15 @@ export async function openMovieFile(
             restoredScene = true;
         }
 
-        dispatch(setMovieDocument(container.movie));
-        dispatch(setMovieFileName(file.name));
+        // Beside the movies there are, when the file brought no session to replace them with: opening a
+        // movie does not throw one away. An empty movie is nothing to keep, and is replaced.
+        const { movie: movies } = moorhenInstance.store.getState();
+        if (!restoredScene && movies.document.path.keyframes.length > 0) {
+            dispatch(addMovie({ document: container.movie, fileName: file.name }));
+        } else {
+            dispatch(setMovieDocument(container.movie));
+            dispatch(setMovieFileName(file.name));
+        }
         // Show the movie scene, whichever one the session was saved on. A running scene switch
         // finishes first; a switch can still be refused (a movie playing), and then the user is told
         const { userScene } = moorhenInstance;
@@ -80,6 +87,9 @@ export async function openMovieFile(
             await userScene.waitUntilIdle();
             showsMovieScene = userScene.selected === MOVIE_SCENE_ID || (await userScene.select(MOVIE_SCENE_ID));
         }
+        // A movie of views only takes the scene it plays in as its look (MovieManager): its own scene
+        // if the file brought one, otherwise the one that is open
+        moorhenInstance.movie.adoptSceneAsLook();
         // Show the panel. Opening a movie with nothing visibly happening is the most likely way
         // to conclude that nothing did - and the panel is where every next thing is done.
         dispatch(setShownSidePanel("movie"));

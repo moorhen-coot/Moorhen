@@ -401,18 +401,27 @@ fn viewDependentAlpha(base: f32, normal: vec3f) -> f32 {
 // blend premultiplies it. Lit colour can pass 1 (highlights), which the target would clamp after
 // premultiplying, leaving a colour brighter than its alpha allows: so clamped first, as WebGL's
 // is before it shows over anything.
+//
+// The alpha given is what is drawn, the object fade already in it (faded).
 fn fogged(colour: vec4f, alpha: f32, eyeDistance: f32) -> vec4f {
     let fogStart = frame.params.x;
     let fogEnd = frame.params.y;
     let fogFactor = 1.0 - clamp((fogEnd - eyeDistance) / (fogEnd - fogStart), 0.0, 1.0);
     if (frame.fog.x > 0.5) {
-        let a = alpha * draw.params.x * (1.0 - fogFactor);
+        let a = alpha * (1.0 - fogFactor);
         let c = clamp(colour.rgb, vec3f(0.0), vec3f(1.0));
         return select(vec4f(c, a), vec4f(c * a, a), draw.output.x > 0.5);
     }
     var out = mix(colour, frame.fogColour, fogFactor);
-    out.a = alpha * draw.params.x;
+    out.a = alpha;
     return out;
+}
+
+// An alpha with the object fade in it (a movie fading the object in or out). Before
+// viewDependentAlpha, as in triangle-fragment-shader.js: a surface faded to 80% is the same picture
+// as one whose own opacity is 80%, denser at the edge like it.
+fn faded(alpha: f32) -> f32 {
+    return alpha * draw.params.x;
 }
 
 // The hover highlight on a finished colour, as the end of triangle-fragment-shader.js has it:
@@ -434,7 +443,7 @@ fn meshColour(in: VOut, frontFacing: bool) -> vec4f {
     let colour = select(in.colour * backShade(shadow), lit(in.colour, in.normal, occlusionAt(in.position), shadow), frontFacing);
     return withHighlight(
         fogged(colour * edgeAt(in.position),
-               viewDependentAlpha(in.colour.a, in.normal), in.eyeDistance),
+               viewDependentAlpha(faded(in.colour.a), in.normal), in.eyeDistance),
         in.highlight);
 }
 
@@ -826,7 +835,7 @@ fn texturedColour(in: TexturedOut, frontFacing: bool) -> vec4f {
     // it. A bumped surface should thicken along the bumps.
     return withHighlight(
         fogged(surface * edgeAt(in.position),
-               viewDependentAlpha(in.colour.a, n), in.eyeDistance),
+               viewDependentAlpha(faded(in.colour.a), n), in.eyeDistance),
         in.highlight);
 }
 
@@ -942,7 +951,7 @@ fn fieldColourOf(in: FieldOut, base: vec4f, frontFacing: bool) -> vec4f {
     let shadow = fieldShadow(in, n);
     let colour = select(base * backShade(shadow), lit(base, n, occlusionAt(in.position), shadow), frontFacing);
     // Denser at the edge as a mesh is (meshColour), along the field's normal.
-    return fogged(colour * edgeAt(in.position), viewDependentAlpha(base.a, n), in.eyeDistance);
+    return fogged(colour * edgeAt(in.position), viewDependentAlpha(faded(base.a), n), in.eyeDistance);
 }
 
 @fragment
@@ -1097,13 +1106,13 @@ fn vs_lit_segment(@builtin(vertex_index) vertex: u32) -> VOut {
 
 @fragment
 fn fs_line(in: VOut) -> @location(0) vec4f {
-    return fogged(in.colour, in.colour.a, in.eyeDistance);
+    return fogged(in.colour, faded(in.colour.a), in.eyeDistance);
 }
 
 @fragment
 fn fs_line_peel(in: VOut) -> @location(0) vec4f {
     if (!peelKeep(in.position, in.position.z)) { discard; }
-    return fogged(in.colour, in.colour.a, in.eyeDistance);
+    return fogged(in.colour, faded(in.colour.a), in.eyeDistance);
 }
 
 // Lit lines are drawn with the triangle shader in WebGL, so occlusion and edges darken them too.
@@ -1114,7 +1123,7 @@ fn litLineColour(in: VOut) -> vec4f {
     // its uniform - see the note above litLineColour's WebGL counterpart. Plain lines are not:
     // they have their own fragment shader there, which knows nothing about this.
     return fogged(lit(in.colour, in.normal, occlusionAt(in.position), 1.0) * edgeAt(in.position),
-                  viewDependentAlpha(in.colour.a, in.normal), in.eyeDistance);
+                  viewDependentAlpha(faded(in.colour.a), in.normal), in.eyeDistance);
 }
 
 @fragment
@@ -1205,7 +1214,7 @@ fn sphereFragment(in: SphereOut) -> SphereFragment {
     let shadow = shadowAtNormal(frame.shadowMatrix * vec4f(in.centre + in.radius * n, 1.0), n);
     let lit = shaded((1.5 * base * ambientLight() + 1.2 * base * (frame.diffuse * nl)) * occ, frame.specular * pow(nl, frame.params.z), shadow);
     let eyeDistance = abs(in.eye.z / in.eye.w);
-    out.colour = fogged(lit * edgeAt(in.position), base.a, eyeDistance);
+    out.colour = fogged(lit * edgeAt(in.position), faded(base.a), eyeDistance);
 
     // Clip caps, as perfect-sphere-fragment-shader.js fakes them: where the front surface is
     // beyond the front plane, the sphere shows its flat, unlit colour, as if cut there; where the
@@ -1216,7 +1225,7 @@ fn sphereFragment(in: SphereOut) -> SphereFragment {
         var backPlane = frame.clipPlane0;
         backPlane.w += z * in.radius;
         let back = dot(in.eye, backPlane);
-        if (front < 0.0) { out.colour = fogged(base, base.a, eyeDistance); }
+        if (front < 0.0) { out.colour = fogged(base, faded(base.a), eyeDistance); }
         if (back < 0.0) { discard; }
     }
     return out;
@@ -1303,7 +1312,8 @@ const TEXT_CORNERS = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(1.0
 fn vs_text(@builtin(vertex_index) vertex: u32, @location(0) offset: vec3f, @location(1) size: vec3f,
            @location(2) texOffsets: vec4f, @location(3) screenOffset: vec4f) -> TextOut {
     let corner = TEXT_CORNERS[vertex];
-    var textOffset = size * vec3f(corner, 0.0);
+    // size.z: how much of the width lies left of the point (0: its left edge there, 0.5: centred).
+    var textOffset = size * vec3f(corner, 0.0) - vec3f(size.z * size.x, 0.0, 0.0);
     // Placed beside a world-space vector rather than at the point: across it on the screen.
     if (screenOffset.w != 0.0) {
         let toClip = frame.projection * frame.view;
@@ -1313,7 +1323,10 @@ fn vs_text(@builtin(vertex_index) vertex: u32, @location(0) offset: vec3f, @loca
         let perpendicular = select(vec2f(1.0, 0.0), normalize(vec2f(-screenDir.y, screenDir.x)), length(screenDir) > 0.0001);
         let halfExtent = 0.5 * (abs(perpendicular.x) * size.x + abs(perpendicular.y) * size.y);
         textOffset = size * (vec3f(corner, 0.0) - vec3f(0.5, 0.5, 0.0));
-        textOffset = vec3f(textOffset.xy + perpendicular * (screenOffset.w + halfExtent), textOffset.z);
+        // The gap in model units (Å), zooming with the atoms; the half-extent in screen terms, as the text.
+        // A negative gap puts the label on the other side, as far off.
+        let away = sign(screenOffset.w) * (abs(screenOffset.w) / text.params.x + halfExtent);
+        textOffset = vec3f(textOffset.xy + perpendicular * away, textOffset.z);
     }
     // uMVINVMatrix (the inverse view rotation) times the offset: screen axes in model space.
     let p = text.params.x * textOffset;

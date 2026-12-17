@@ -36,7 +36,7 @@ import type { PictureWizardType } from "@/utils/Representation/PictureWizard";
 import { INTERNAL_REPRESENTATION_STYLES } from "@/utils/Representation/RepresentationBuilder";
 import type { CreateRepresentationParams, PublicRepresentationStyles } from "@/utils/Representation/RepresentationBuilder";
 import { flushDictionaryRecords, readDictionary, splitDictionary } from "@/utils/dictionaries";
-import { Tags, matchesTags } from "@/utils/tags";
+import { Tags, isTransient, matchesTags } from "@/utils/tags";
 import { AllowedObjectKeys, OBJECT_TYPES, ThreeDObjectCreateParams, newObjectOfType } from "@/utils/threeDObjectFactories";
 import { guid } from "@/utils/utils";
 import { newVector } from "@/utils/vectorFactories";
@@ -52,6 +52,7 @@ import { StoreExtension } from "./StoreExtension";
 import { startStoreSyncs } from "./StoreSync";
 import { StructureHistory } from "./StructureHistory";
 import { MoorhenUiExtensions } from "./UiExtensions";
+import { MovieManager } from "./MovieManager";
 import { MoorhenUserSceneManager } from "./UserSceneManager";
 import { makeMapRepresentationApi } from "./mapRepresentationApi";
 import type { MapRepresentationApi } from "./mapRepresentationApi";
@@ -263,6 +264,7 @@ export class MoorhenInstance extends StoreExtension {
     private storeSyncsUnsubscribe: (() => void) | null = null;
     private _mapDisplay: MapDisplayDriver | null = null;
     private _userScene: MoorhenUserSceneManager;
+    private _movie: MovieManager;
 
     /**
      * Create a new Moorhen instance.
@@ -298,6 +300,7 @@ export class MoorhenInstance extends StoreExtension {
         this._menuSystem = menuSystem || null;
         this.containerRef = containerRef;
         this._userScene = new MoorhenUserSceneManager(this);
+        this._movie = new MovieManager(this);
         // The one place molecule-changed callbacks are fired from for a change of atoms: a molecule of this
         // instance, once the change is resolved (its gemmi structure and the worker both have the atoms). Not a
         // molecule made on the side (a fragment being refined, a copy not yet added), which nobody was shown
@@ -1222,6 +1225,19 @@ export class MoorhenInstance extends StoreExtension {
     }
 
     /**
+     * Movie API for this instance: make keyframes from what is shown or from snapshots, show them,
+     * play the movie and export it (see {@link MovieManager}). The movie itself is in the `movie`
+     * store slice.
+     * @example
+     * const id = instance.userScene.takeSnapshot("Active site");
+     * await instance.movie.addKeyframeFromSnapshot(id);
+     * await instance.movie.play();
+     */
+    public get movie(): MovieManager {
+        return this._movie;
+    }
+
+    /**
      * 3D object API for this instance.
      *
      * Lets you get, create, edit and delete the geometric shapes - spheres, cylinders,
@@ -1276,7 +1292,8 @@ export class MoorhenInstance extends StoreExtension {
              * instance.object.list({ source: "myApp" }).length;
              */
             list(tags?: Tags): ThreeDObject[] {
-                const all = moorhenInstance.store.getState().threeDObjects.objects;
+                // Not the transient ones (an editor's draft, the Vectors panel's angle arc): the UI's own, for the moment.
+                const all = moorhenInstance.store.getState().threeDObjects.objects.filter(obj => !isTransient(obj));
                 return tags ? all.filter(obj => matchesTags(obj, tags)) : all;
             },
 
@@ -1579,7 +1596,8 @@ export class MoorhenInstance extends StoreExtension {
              * @returns The matching annotations, to be treated as read-only.
              */
             list(tags?: Tags): MoorhenAnnotation[] {
-                const all = moorhenInstance.store.getState().annotations.annotationsList;
+                // Not an editor's draft: the UI's own, for the moment.
+                const all = moorhenInstance.store.getState().annotations.annotationsList.filter(a => !isTransient(a));
                 return tags ? all.filter(a => matchesTags(a, tags)) : all;
             },
 

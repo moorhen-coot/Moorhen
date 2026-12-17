@@ -1,13 +1,13 @@
 import { Store } from "@reduxjs/toolkit";
 import type { RootState } from "../store/MoorhenReduxStore";
-import type { MoorhenAnnotation } from "../store/annotationsSlice";
+import { annotationScreenOffsetOf, type MoorhenAnnotation } from "../store/annotationsSlice";
 import type { gemmi } from "../types/gemmi";
 import { contrastingTextColour, rasteriseTextStyle, textStyleKey } from "../utils/textStyle";
 import { selectionCentroid } from "./vectorsDraw";
 
 /** One annotation, ready for a TextCanvasTexture's addBigTextureTextImage. */
 export interface AnnotationLabel {
-    label: { imgData: ImageData; font: string; text: string; x: number; y: number; z: number };
+    label: { imgData: ImageData; font: string; text: string; x: number; y: number; z: number; screenOffsetDistance?: number };
     uuid: string;
 }
 
@@ -41,7 +41,7 @@ export const getAnnotationLabels = async (
     atlasWidth = 1024
 ): Promise<{ inScene: AnnotationLabel[]; onTop: AnnotationLabel[] }> => {
     const state = store.getState();
-    const annotations = state.annotations.annotationsList;
+    const annotations = state.annotations.annotationsList.filter(annotation => annotation.visible !== false);
     const molecules = state.molecules.moleculeList;
     const fallbackColour = contrastingTextColour(state.sceneSettings.backgroundColor);
     const pixelRatio = window.devicePixelRatio || 1;
@@ -63,6 +63,8 @@ export const getAnnotationLabels = async (
                 x: position[0],
                 y: position[1],
                 z: position[2],
+                // To the right on screen, centred: the text shader's offset with no direction to stand across.
+                screenOffsetDistance: annotationScreenOffsetOf(annotation),
             },
             uuid: annotation.uniqueId,
         };

@@ -90,3 +90,22 @@ export const viewDependentAlpha = (base: number, facing: number): number => {
     const shell = 1 - Math.pow(transmitted, 1 / towards);
     return Math.pow(shell, BULK_FALLOFF);
 };
+
+/**
+ * The opacity a fragment is drawn at: the surface's own, faded, seen at this angle.
+ *
+ * The fade (DisplayBuffer.alphaMultiplier, a movie's) goes in before the shell, not after: a
+ * surface faded to 80% is then the same picture as one whose own opacity is 80%, denser at the
+ * edge like it. A movie that takes a surface from solid to see-through plays it as one solid
+ * surface fading (movieCompile), and a solid surface has no shell for a fade applied afterwards
+ * to act on - it came out as a flat 80%. So with this on, fading a surface out thins its shell:
+ * the middle goes first and the silhouette last, as it does when the opacity slider is dragged
+ * down, and it still reaches nothing at 0 however edge-on it is.
+ *
+ * @param base the surface's own opacity (the vertex alpha), 0 to 1.
+ * @param fade how much of it is there at this moment, 0 to 1.
+ * @param facing |N·V|: 1 looking straight at the surface, 0 along it.
+ * @param edgeDense whether the surface thickens edge-on.
+ */
+export const fadedAlpha = (base: number, fade: number, facing: number, edgeDense: boolean): number =>
+    edgeDense ? viewDependentAlpha(base * fade, facing) : base * fade;

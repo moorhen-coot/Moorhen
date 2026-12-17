@@ -29,7 +29,28 @@ export interface MoorhenAnnotation extends MoorhenTextStyle {
     tags?: Tags;
     /** Set by an owner to mean "do not edit in place"; the API's edit leaves a locked one alone. */
     locked?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
+    /** Drawn or not. Absent means shown, so annotations made before this existed still are. */
+    visible?: boolean;
+    /**
+     * How far the text stands off where it is, in Å (so it zooms with the atoms), to its right on screen and centred on it, so as not
+     * to sit on its atoms (0: starting there, as before this existed). Absent: see
+     * annotationScreenOffsetOf.
+     */
+    screenOffsetDistance?: number;
 }
+
+/** The text's distance off its atoms when it sets none, in Å. */
+export const DEFAULT_ATOM_ANNOTATION_OFFSET = 0.2;
+
+/** How far an annotation's text stands off: its own setting, else off its atoms, or on its point. */
+export const annotationScreenOffsetOf = (annotation: Pick<MoorhenAnnotation, "positionMode" | "screenOffsetDistance">): number =>
+    annotation.screenOffsetDistance ?? (annotation.positionMode === "atom" ? DEFAULT_ATOM_ANNOTATION_OFFSET : 0);
 
 /**
  * A default annotation, with any fields given in place of the defaults.

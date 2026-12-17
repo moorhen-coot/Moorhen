@@ -4,11 +4,13 @@
  * camera it holds.
  */
 import * as quat4 from "gl-matrix/quat";
+import { setQuat } from "@/store/glRefSlice";
 import { appendKeyframe, setMovieDocument, setMoviePlaying } from "@/store/movieSlice";
+import { setDrawCrosshairs, setOrigin, setZoom } from "@/store/sceneSettingsSlice";
 import { MOVIE_SCENE_ID } from "@/store/userScenesSlice";
 import type { Keyframe } from "@/utils/cameraPath";
 import { emptyMovie } from "@/utils/movieDocument";
-import { createCloudInstance, loadCootModules, type CloudInstance } from "./cloudHost/cloudHostHarness";
+import { type CloudInstance, createCloudInstance, loadCootModules } from "./cloudHost/cloudHostHarness";
 
 jest.setTimeout(60000);
 
@@ -18,7 +20,10 @@ const keyframe: Keyframe = {
     quat: quat4.fromValues(0, 0, 0, -1),
     origin: [0, 0, 0],
     zoom: 1,
-    clipFront: 8, clipBack: 21, fogFront: 8, fogBack: 21,
+    clipFront: 8,
+    clipBack: 21,
+    fogFront: 8,
+    fogBack: 21,
 };
 
 beforeAll(loadCootModules);
@@ -43,6 +48,54 @@ describe("scene changes while a movie plays", () => {
         cloud.store.dispatch(setMoviePlaying(false));
         expect(await userScene.select("Model Building")).toBe(true);
         expect(userScene.selected).toBe("Model Building");
+    });
+});
+
+describe("a snapshot's view alone", () => {
+    const view = () => {
+        const { sceneSettings, glRef } = cloud.store.getState();
+        return { origin: [...sceneSettings.origin], zoom: sceneSettings.zoom, quat: [...glRef.quat] };
+    };
+    const moveTo = (origin: [number, number, number], zoom: number, quat: number[]) => {
+        cloud.store.dispatch(setOrigin(origin));
+        cloud.store.dispatch(setZoom(zoom));
+        cloud.store.dispatch(setQuat(quat));
+    };
+
+    test("moves the camera there and leaves the scene shown as it is", async () => {
+        const userScene = cloud.instance.userScene;
+        moveTo([1, 2, 3], 0.4, [0, 1, 0, 0]);
+        const there = view();
+        const snapshotId = userScene.takeSnapshot("There");
+
+        // Elsewhere, in another scene, with a setting the snapshot does not have
+        await userScene.select("Model Building");
+        cloud.store.dispatch(setDrawCrosshairs(!cloud.store.getState().sceneSettings.drawCrosshairs));
+        moveTo([9, 9, 9], 2, [0, 0, 0, 1]);
+        const settings = { ...cloud.store.getState().sceneSettings };
+        const snapshot = cloud.store.getState().userScenes.snapshots[0];
+
+        expect(userScene.recallView(snapshotId)).toBe(true);
+        expect(view()).toEqual(there);
+        expect(userScene.selected).toBe("Model Building");
+        expect(cloud.store.getState().sceneSettings).toEqual({ ...settings, origin: there.origin, zoom: there.zoom });
+        expect(cloud.store.getState().userScenes.snapshots[0]).toBe(snapshot);
+    });
+
+    test("is refused for a scene, for no snapshot, and while a movie plays", async () => {
+        const userScene = cloud.instance.userScene;
+        const snapshotId = userScene.takeSnapshot("There");
+        moveTo([9, 9, 9], 2, [0, 0, 0, 1]);
+        const elsewhere = view();
+
+        expect(userScene.recallView("General")).toBe(false);
+        expect(userScene.recallView("snapshot-99")).toBe(false);
+        cloud.store.dispatch(setMoviePlaying(true));
+        expect(userScene.recallView(snapshotId)).toBe(false);
+        expect(view()).toEqual(elsewhere);
+
+        cloud.store.dispatch(setMoviePlaying(false));
+        expect(userScene.recallView(snapshotId)).toBe(true);
     });
 });
 
@@ -86,9 +139,11 @@ describe("scene changes during a session load", () => {
         expect(selectedDuringLoad).toBe(false);
         expect(userScene.selected).toBe("General");
 
-        await expect(userScene.whileLocked(async () => {
-            throw new Error("load failed");
-        })).rejects.toThrow("load failed");
+        await expect(
+            userScene.whileLocked(async () => {
+                throw new Error("load failed");
+            })
+        ).rejects.toThrow("load failed");
         expect(userScene.isBusy).toBe(false);
         expect(await userScene.select("Model Building")).toBe(true);
     });

@@ -92,6 +92,30 @@ export class MapDisplayDriver {
         return [...this.representations.values()].filter(representation => representation.map.uniqueId === mapUid);
     }
 
+    /** The representation drawing a record, if its map is loaded */
+    getRepresentation(id: string): MapRepresentation | undefined {
+        return this.representations.get(id);
+    }
+
+    /**
+     * Every representation as faded as its record says (`MapRepresentationData.fade`), whatever a movie left it at:
+     * a scene shown, a movie keyframe landed on. The caller asks for the redraw.
+     */
+    fadesFromRecords(): void {
+        this.onStoreChange();
+        this.representations.forEach(representation => representation.fadeFromRecord());
+    }
+
+    /**
+     * A record with the fade its representation has now, for whoever saves what is shown (a scene recorded): a movie
+     * fades the representation and not the record. The field is left out when solid.
+     */
+    withLiveFade(record: MapRepresentationData): MapRepresentationData {
+        const { fade: _fade, ...rest } = record;
+        const live = this.representations.get(record.id)?.fade ?? record.fade ?? 1;
+        return live < 1 ? { ...rest, fade: live } : rest;
+    }
+
     /**
      * Contour a map's representations again (its data changed: map updated after a refinement, reflections
      * replaced...). Resolves once drawn.

@@ -2,27 +2,33 @@
  * Scenes in session files (src/.roadmaps/sessions-to-scenes.md): a session replaces every scene and
  * the movie, never changes the saved preferences, and is refused while a movie plays.
  */
-import { appendKeyframe, setMoviePlaying } from "@/store/movieSlice";
+import * as quat4 from "gl-matrix/quat";
+import { moorhensession } from "@/protobuf/MoorhenSession";
+import { addAnnotation, newAnnotation, removeAnnotationById } from "@/store/annotationsSlice";
 import { setSelectedThreeDObject } from "@/store/generalStatesSlice";
-import { setDoSSAO, setDrawCrosshairs } from "@/store/sceneSettingsSlice";
-import { builtInSceneDefaults } from "@/store/userScenesSlice";
-import { ColourRule } from "@/utils/MoorhenColourRule";
-import { MoleculeRepresentation } from "@/utils/Representation/MoorhenMoleculeRepresentation";
-import { cidModel, withCidModel } from "@/utils/Representation/RepresentationBuilder";
-import { readSceneList } from "@/store/userSceneFormat";
 import {
     selectPrimaryMapRepresentation,
     setPrimaryMapRepresentation,
     setPrimaryMapRepresentationAlpha,
 } from "@/store/mapRepresentationsSlice";
-import { currentAlpha } from "@/utils/Representation/mapRepresentationData";
-import { MoorhenTimeCapsule } from "@/utils/MoorhenTimeCapsule";
-import { moorhensession } from "@/protobuf/MoorhenSession";
 import { removeMap } from "@/store/mapsSlice";
-import { setMoleculeVisible } from "@/utils/moleculeVisibility";
+import { appendKeyframe, newMovie, selectKeyframe, setMoviePlaying } from "@/store/movieSlice";
+import { setDoSSAO, setDrawCrosshairs } from "@/store/sceneSettingsSlice";
+import { addObject } from "@/store/threeDObjectsSlice";
+import { readSceneList } from "@/store/userSceneFormat";
+import { builtInSceneDefaults } from "@/store/userScenesSlice";
+import { ColourRule } from "@/utils/MoorhenColourRule";
+import { MoorhenTimeCapsule } from "@/utils/MoorhenTimeCapsule";
+import { MoleculeRepresentation } from "@/utils/Representation/MoorhenMoleculeRepresentation";
+import { cidModel, withCidModel } from "@/utils/Representation/RepresentationBuilder";
+import { currentAlpha } from "@/utils/Representation/mapRepresentationData";
+import { ADDED_BACKUP_FIELD_DEFAULTS } from "@/utils/Representation/representationBackupDefaults";
 import type { Keyframe } from "@/utils/cameraPath";
-import * as quat4 from "gl-matrix/quat";
-import { createCloudInstance, flush, jobUrl, loadCootModules, readTestData, type CloudInstance } from "./cloudHost/cloudHostHarness";
+import { setMoleculeVisible } from "@/utils/moleculeVisibility";
+import { keyframeFromScreen, lookAt } from "@/utils/movieCompile";
+import { MOVIE_DATA_FORMAT_VERSION } from "@/utils/movieSession";
+import { newArcObject, newCubeObject } from "@/utils/threeDObjectFactories";
+import { type CloudInstance, createCloudInstance, flush, jobUrl, loadCootModules, readTestData } from "./cloudHost/cloudHostHarness";
 
 jest.setTimeout(120000);
 
@@ -42,7 +48,10 @@ afterEach(async () => {
 
 const state = () => cloud.store.getState();
 const sceneNames = () => state().userScenes.scenes.map(scene => scene.name);
-const representationStyles = () => state().molecules.customRepresentations.map(rep => rep.style).sort();
+const representationStyles = () =>
+    state()
+        .molecules.customRepresentations.map(rep => rep.style)
+        .sort();
 const storedKeys = async () => (await cloud.instance.getPreferences().localStorageInstance.keys()).sort();
 
 /** The session as saved now, as JSON (what the time capsule stores) */
@@ -54,7 +63,10 @@ const keyframe: Keyframe = {
     quat: quat4.fromValues(0, 0, 0, -1),
     origin: [0, 0, 0],
     zoom: 1,
-    clipFront: 8, clipBack: 21, fogFront: 8, fogBack: 21,
+    clipFront: 8,
+    clipBack: 21,
+    fogFront: 8,
+    fogBack: 21,
 };
 
 describe("loading a session", () => {
@@ -142,11 +154,101 @@ describe("loading a session", () => {
         }
     });
 
-    test("clears the movie", async () => {
+    test("clears the movie when the session has none", async () => {
         const session = await saveSession();
+        expect(JSON.parse(session).movieData).toBeUndefined();
         cloud.store.dispatch(appendKeyframe(keyframe));
         expect(await loadSession(session)).toBe(0);
         expect(state().movie.document.path.keyframes).toEqual([]);
+    });
+
+    test("gives a movie saved before keyframes held looks its scene as the look of its first keyframe", async () => {
+        const { userScene } = cloud.instance;
+        const moleculeUid = cloud.instance.getMoleculeList()[0].uniqueId;
+        // As an older session has it: a movie scene, with spheres the other scenes do not have, and two
+        // keyframes that are views only. Saved from another scene.
+        await userScene.createMovieScene("Movie: test");
+        await cloud.instance.representation.create(moleculeUid, { representationStyle: "VdwSpheres", cid: "//A/10" });
+        const inMovieScene = cloud.instance.representation.getList(moleculeUid).length;
+        await userScene.select("General");
+        cloud.store.dispatch(appendKeyframe(keyframe));
+        cloud.store.dispatch(appendKeyframe({ ...keyframe, zoom: 2 }));
+        expect(state().movie.document.path.keyframes.map(each => !!each.look)).toEqual([false, false]);
+        const json = await saveSession();
+
+        cloud.store.dispatch(newMovie());
+        expect(await loadSession(json)).toBe(0);
+
+        // The movie scene, though it is not the one shown: the session knows what it holds
+        expect(userScene.selected).toBe("General");
+        const { keyframes } = state().movie.document.path;
+        expect(keyframes.map(each => !!each.look)).toEqual([true, false]);
+        expect(keyframes.map(each => each.zoom)).toEqual([1, 2]);
+        expect(keyframes[0].look.sections.representations).toHaveLength(inMovieScene);
+        expect(keyframes[0].look.sections.representations.some(({ params }) => params.representationStyle === "VdwSpheres")).toBe(true);
+    });
+
+    test("restores its movie: the keyframes with all they show and the one selected, shown over what the session restored", async () => {
+        const { userScene } = cloud.instance;
+        const moleculeUid = cloud.instance.getMoleculeList()[0].uniqueId;
+        const camera = { ...keyframe, quat: [0, 0, 0, -1] } as unknown as Keyframe;
+        const spheres = () =>
+            cloud.instance.representation.getList(moleculeUid).filter(representation => representation.style === "VdwSpheres");
+        // Two keyframes taken from the screen: as loaded, then with spheres on one residue. The first is selected.
+        const asLoaded = cloud.instance.representation.getList(moleculeUid).length;
+        cloud.store.dispatch(appendKeyframe(keyframeFromScreen(camera, userScene.shownContent())));
+        await cloud.instance.representation.create(moleculeUid, { representationStyle: "VdwSpheres", cid: "//A/10" });
+        cloud.store.dispatch(appendKeyframe(keyframeFromScreen(camera, userScene.shownContent())));
+        cloud.store.dispatch(selectKeyframe(0));
+        const saved = state().movie.document;
+        expect(saved.path.keyframes.map(each => each.look.sections.representations.length)).toEqual([asLoaded, asLoaded + 1]);
+
+        // As the time capsule stores it (JSON) and as a session file (protobuf)
+        const json = await saveSession();
+        const session = await cloud.instance.getTimeCapsuleRef().current.fetchSession(true);
+        const bytes = moorhensession.Session.encode(moorhensession.Session.fromObject(session)).finish();
+        const loads = [
+            () => loadSession(json),
+            () =>
+                MoorhenTimeCapsule.loadSessionFromArrayBuffer(
+                    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+                    cloud.instance
+                ),
+        ];
+        for (const load of loads) {
+            // Another movie meanwhile: the session's replaces it
+            cloud.store.dispatch(newMovie());
+            cloud.store.dispatch(appendKeyframe(camera));
+            expect(await load()).toBe(0);
+            expect(state().movie.document).toEqual(saved);
+            expect([state().movie.selected, state().movie.fileName]).toEqual([0, null]);
+
+            // Its keyframes name the molecule by the uid the session restored it under: each is shown alone
+            expect(cloud.instance.getMoleculeList()[0].uniqueId).toBe(moleculeUid);
+            const { keyframes } = state().movie.document.path;
+            expect(await userScene.showMovieStage(lookAt(keyframes, 0), "Movie")).toBe(true);
+            expect(spheres()).toHaveLength(0);
+            expect(await userScene.showMovieStage(lookAt(keyframes, 1), "Movie")).toBe(true);
+            expect(spheres()).toHaveLength(1);
+            expect(userScene.isMovieStageShown(lookAt(keyframes, 1), true)).toBe(true);
+        }
+    });
+
+    test("is refused when its movie is in a format from a more recent Moorhen", async () => {
+        cloud.store.dispatch(
+            appendKeyframe(
+                keyframeFromScreen({ ...keyframe, quat: [0, 0, 0, -1] } as unknown as Keyframe, cloud.instance.userScene.shownContent())
+            )
+        );
+        const session = JSON.parse(await saveSession());
+        const movieData = JSON.parse(session.movieData);
+        expect(movieData.formatVersion).toBe(MOVIE_DATA_FORMAT_VERSION);
+        const newer = { ...session, movieData: JSON.stringify({ ...movieData, formatVersion: MOVIE_DATA_FORMAT_VERSION + 1 }) };
+        const moleculesBefore = state().molecules.moleculeList;
+
+        expect(await loadSession(JSON.stringify(newer))).toBe(MoorhenTimeCapsule.NEWER_VERSION_STATUS);
+        expect(state().molecules.moleculeList).toBe(moleculesBefore);
+        expect(state().movie.document.path.keyframes).toHaveLength(1);
     });
 
     test("is refused while a movie plays, leaving everything as it was", async () => {
@@ -242,6 +344,84 @@ describe("switching between scenes that draw the same representations", () => {
         const after = shownRepresentations();
         expect(after.length).toBeGreaterThan(0);
         expect(after.some(rep => before.includes(rep))).toBe(false);
+    });
+});
+
+describe("representations saved by a Moorhen older than some of their fields", () => {
+    const shownRepresentations = () => [...state().molecules.customRepresentations];
+    const ADDED_FIELDS = Object.keys(ADDED_BACKUP_FIELD_DEFAULTS);
+
+    /**
+     * The saved representations as that Moorhen wrote them: without the fields added since, and a worm's own
+     * options without the ones added since
+     */
+    const asOlderMoorhen = (representations: { params: Record<string, unknown> }[]) => {
+        for (const { params } of representations) {
+            const ownWormOptions = params.wormOptions as { radiusSource: string } | null;
+            for (const field of ADDED_FIELDS) delete params[field];
+            if (ownWormOptions) params.wormOptions = { radiusSource: ownWormOptions.radiusSource };
+        }
+    };
+
+    /** The defaults, a worm with its own options and spheres on one residue */
+    const draw = async () => {
+        const { representation } = cloud.instance;
+        const moleculeUid = cloud.instance.getMoleculeList()[0].uniqueId;
+        await representation.create(moleculeUid, { representationStyle: "Worm", wormOptions: { radiusSource: "uniform" } });
+        await representation.create(moleculeUid, { representationStyle: "VdwSpheres", cid: "//A/10" });
+    };
+
+    test("are kept, not rebuilt, when a snapshot from the session shows them as they are", async () => {
+        const { userScene } = cloud.instance;
+        await draw();
+        const snapshotId = userScene.takeSnapshot("Same look");
+        const session = JSON.parse(await saveSession());
+        const sceneData = JSON.parse(session.sceneData);
+        for (const entry of [...sceneData.scenes, ...sceneData.snapshots]) asOlderMoorhen(entry.sections?.representations ?? []);
+        session.sceneData = JSON.stringify(sceneData);
+        expect(session.sceneData).not.toContain("viewDependentTransparency");
+
+        expect(await loadSession(JSON.stringify(session))).toBe(0);
+        const loaded = shownRepresentations();
+        expect(loaded.map(rep => rep.style)).toEqual(expect.arrayContaining(["Worm", "VdwSpheres"]));
+
+        expect(await userScene.select(snapshotId)).toBe(true);
+        const shown = shownRepresentations();
+        expect(shown).toHaveLength(loaded.length);
+        expect(shown.every(rep => loaded.includes(rep))).toBe(true);
+        // And back to the scene, itself read from the session
+        expect(await userScene.select("General")).toBe(true);
+        expect(shownRepresentations().every(rep => loaded.includes(rep))).toBe(true);
+        expect(shownRepresentations()).toHaveLength(loaded.length);
+    });
+
+    test("are kept when a movie keyframe shows them, which no file reader filled in", async () => {
+        const { userScene } = cloud.instance;
+        await draw();
+        const look = structuredClone(userScene.shownContent());
+        asOlderMoorhen(look.sections.representations as never);
+        expect(look.sections.representations[0].params).not.toHaveProperty("viewDependentTransparency");
+        const before = shownRepresentations();
+
+        expect(await userScene.showMovieStage(look, "Movie")).toBe(true);
+        const shown = shownRepresentations();
+        expect(shown).toHaveLength(before.length);
+        expect(shown.every(rep => before.includes(rep))).toBe(true);
+        expect(userScene.isMovieStageShown(look, true)).toBe(true);
+    });
+
+    test("when rebuilt, say for each of those fields the default it is counted as", async () => {
+        const { representation } = cloud.instance;
+        const moleculeUid = cloud.instance.getMoleculeList()[0].uniqueId;
+        await draw();
+        for (const shown of shownRepresentations()) {
+            const older = Object.fromEntries(Object.entries(shown.backup()).filter(([field]) => !ADDED_FIELDS.includes(field)));
+            const uid = await representation.create(moleculeUid, { ...older, uniqueId: undefined } as never);
+            const rebuilt = shownRepresentations()
+                .find(rep => rep.uniqueId === uid)
+                .backup();
+            expect(Object.fromEntries(ADDED_FIELDS.map(field => [field, rebuilt[field]]))).toEqual(ADDED_BACKUP_FIELD_DEFAULTS);
+        }
     });
 });
 
@@ -342,7 +522,10 @@ describe("the model shown by a representation of a multi-model molecule", () => 
         expect(molecule.numberOfModels).toBe(2);
         const uid = await representation.create(molecule.uniqueId, { representationStyle: "CBs" });
         const shownModel = () => representation.getList(molecule.uniqueId).find(rep => rep.uniqueId === uid)?.cid;
-        representation.getList(molecule.uniqueId).find(rep => rep.uniqueId === uid).setShownMultimodel(2);
+        representation
+            .getList(molecule.uniqueId)
+            .find(rep => rep.uniqueId === uid)
+            .setShownMultimodel(2);
         expect(cidModel(shownModel())).toBe(2);
 
         // Model Building shows other representations: back in General, this one is rebuilt
@@ -512,6 +695,39 @@ describe("vectors and 3D shapes", () => {
         expect(state().generalStates.selectedThreeDObjectId).toBeNull();
     });
 
+    test("a draft or an angle arc is not the scene's: neither recorded, nor taken away by a switch", async () => {
+        const { userScene, object } = cloud.instance;
+        const sphere = object.create({ type: "sphere", origin: [0, 0, 0], radius: 2 });
+        const draft = { ...newCubeObject(), tags: { source: "draft" } };
+        const arc = { ...newArcObject(), tags: { source: "vector-angle" } };
+        cloud.store.dispatch(addObject(draft));
+        cloud.store.dispatch(addObject(arc));
+
+        const snapshotId = userScene.takeSnapshot("With a draft");
+        const recorded = state().userScenes.snapshots.find(entry => entry.id === snapshotId);
+        expect(recorded.content.sections.threeDObjects.map(o => o.uniqueId)).toEqual([sphere]);
+
+        object.delete(sphere);
+        await userScene.select(snapshotId);
+        expect(objectIds()).toEqual([sphere, draft.uniqueId, arc.uniqueId]);
+    });
+
+    test("a draft annotation is not the scene's either: not recorded, and kept through a switch", async () => {
+        const { userScene } = cloud.instance;
+        const kept = newAnnotation({ text: "kept" });
+        const draft = newAnnotation({ text: "half made", tags: { source: "draft" } });
+        cloud.store.dispatch(addAnnotation(kept));
+        cloud.store.dispatch(addAnnotation(draft));
+
+        const snapshotId = userScene.takeSnapshot("With a draft annotation");
+        const recorded = state().userScenes.snapshots.find(entry => entry.id === snapshotId);
+        expect(recorded.content.sections.annotations.map(a => a.uniqueId)).toEqual([kept.uniqueId]);
+
+        cloud.store.dispatch(removeAnnotationById(kept.uniqueId));
+        await userScene.select(snapshotId);
+        expect(state().annotations.annotationsList.map(a => a.uniqueId)).toEqual([kept.uniqueId, draft.uniqueId]);
+    });
+
     test("are saved with the scenes in a session", async () => {
         const { userScene, vectors, object } = cloud.instance;
         await userScene.select("Model Building");
@@ -581,12 +797,20 @@ describe("maps", () => {
     test("are saved with the scenes in a session: opacity per style, radius per draw mode, colouring map, slice", async () => {
         const { userScene } = cloud.instance;
         const [mapUid, diffUid] = await loadMaps();
-        const gradient: [number, [number, number, number]][] = [[0, [255, 0, 0]], [1, [0, 0, 255]]];
+        const gradient: [number, [number, number, number]][] = [
+            [0, [255, 0, 0]],
+            [1, [0, 0, 255]],
+        ];
         change(mapUid, {
             alpha: { lines: 0.3, solid: 0.6, "lit-lines": 0.9 },
             radius: { local: 17, full: 33 },
             colourByMap: { mapUid: diffUid, min: -0.4, max: 0.4, gradient },
-            slice: { origin: [1, 2, 3], orientation: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], nodalLines: true, contourSpacing: "geometric" },
+            slice: {
+                origin: [1, 2, 3],
+                orientation: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                nodalLines: true,
+                contourSpacing: "geometric",
+            },
         });
         await userScene.select("Model Building");
         change(diffUid, { visible: false });
@@ -595,7 +819,12 @@ describe("maps", () => {
         const session = await cloud.instance.getTimeCapsuleRef().current.fetchSession(true);
         const bytes = moorhensession.Session.encode(moorhensession.Session.fromObject(session)).finish();
 
-        expect(await MoorhenTimeCapsule.loadSessionFromArrayBuffer(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, cloud.instance)).toBe(0);
+        expect(
+            await MoorhenTimeCapsule.loadSessionFromArrayBuffer(
+                bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+                cloud.instance
+            )
+        ).toBe(0);
         // The shown scene's maps as they were, ids and all; the other scene's when it is shown
         expect(recordOf(mapUid)).toEqual(saved.map);
         expect(recordOf(diffUid)).toEqual(saved.diff);

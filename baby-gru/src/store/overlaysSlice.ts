@@ -11,6 +11,14 @@ export interface Overlay2DFracPath {
     lineWidth?: number;
     uniqueId: string;
     zIndex?: number;
+    /** Drawn or not. Absent means shown. */
+    visible?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
 }
 export interface Overlay2DSvgPath {
     type: "SvgPath";
@@ -25,6 +33,14 @@ export interface Overlay2DSvgPath {
     lineWidth?: number;
     uniqueId: string;
     zIndex?: number;
+    /** Drawn or not. Absent means shown. */
+    visible?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
 }
 
 export interface Overlay2DTextFrac {
@@ -40,6 +56,14 @@ export interface Overlay2DTextFrac {
     lineWidth?: number;
     uniqueId: string;
     zIndex?: number;
+    /** Drawn or not. Absent means shown. */
+    visible?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
     /** Clockwise turn in degrees, about the middle of the text. */
     rotation?: number;
     /**
@@ -58,6 +82,14 @@ export interface Overlay2DImageSrcFrac {
     src: string;
     uniqueId: string;
     zIndex?: number;
+    /** Drawn or not. Absent means shown. */
+    visible?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
     /** Clockwise turn in degrees, about the middle of the image. */
     rotation?: number;
 }
@@ -74,6 +106,14 @@ interface Overlay2DShapeBase {
     lineWidth?: number;
     uniqueId: string;
     zIndex?: number;
+    /** Drawn or not. Absent means shown. */
+    visible?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
 }
 
 /**
@@ -116,6 +156,14 @@ export interface Overlay2DLine {
     lineWidth?: number;
     uniqueId: string;
     zIndex?: number;
+    /** Drawn or not. Absent means shown. */
+    visible?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
 }
 
 export type Overlay2DShape = Overlay2DCircle | Overlay2DPolygon | Overlay2DLine;
@@ -230,6 +278,14 @@ export interface Overlay2DLatexSrcFrac {
     text: string;
     uniqueId: string;
     zIndex?: number;
+    /** Drawn or not. Absent means shown. */
+    visible?: boolean;
+    /**
+     * Shown in its side panel's list. Absent means listed. False keeps it out of the list - and so
+     * out of "Delete all" - while it is still drawn, kept in scenes and sessions, and reached through
+     * the API: for what an app draws and manages itself.
+     */
+    listed?: boolean;
 }
 
 /**
@@ -357,9 +413,11 @@ export const overlaysInDrawOrder = (overlays: OverlayLists & { drawOrder?: strin
     const order = normaliseDrawOrder(overlays.drawOrder, overlays);
     const byId = new Map(allOverlays(overlays).map(o => [o.uniqueId, o]));
     const scene = order.indexOf(OVERLAY_SCENE_ID);
+    // A hidden object is neither drawn nor picked, so it is left out of both.
+    const shown = (ids: string[]) => ids.map(id => byId.get(id)).filter(o => o.visible !== false);
     return {
-        behind: order.slice(0, scene).map(id => byId.get(id)),
-        front: order.slice(scene + 1).map(id => byId.get(id)),
+        behind: shown(order.slice(0, scene)),
+        front: shown(order.slice(scene + 1)),
     };
 };
 

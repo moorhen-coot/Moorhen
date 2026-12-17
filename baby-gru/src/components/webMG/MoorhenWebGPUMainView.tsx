@@ -344,7 +344,8 @@ export const MoorhenWebGPUMainView = (props: { glRef: React.RefObject<MGWebGL> }
                     }
                     view.drawScene();
                     // Maps contoured on the GPU, on this renderer's device.
-                    GpuMapLayer.create(created.gpuDevice, () => view.drawScene())
+                    // As faded as the representations are now: a movie fades them without writing their records.
+                    GpuMapLayer.create(created.gpuDevice, () => view.drawScene(), id => moorhenInstance.mapDisplay?.getRepresentation(id)?.fade)
                         .then(layer => {
                             if (cancelled || renderer !== created) layer.destroy();
                             else { maps = layer; view.drawScene(); }

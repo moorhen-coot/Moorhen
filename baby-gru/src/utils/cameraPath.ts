@@ -16,6 +16,14 @@
  * endpoint keyframes are the same. That is what lets them compose with moves instead of being a
  * special case inside them.
  *
+ * PAUSING ON A KEYFRAME
+ *
+ * A keyframe can say how long the movie stays on it once it is there (`pause`). That is the
+ * keyframe's, not a segment's: "go there, stay two seconds, go on" is one keyframe with a pause,
+ * where a `hold` segment needs the keyframe twice - a hold stays on the keyframe it leaves and the
+ * movie is at the next one when it ends. The pause comes before whatever leads away from the
+ * keyframe, so the first keyframe can open the movie on a still and the last can close it on one.
+ *
  * TURNING THE CORNER
  *
  * Interpolating A->B and B->C as separate eased segments makes the camera stop dead at B, which
@@ -28,8 +36,9 @@
  *   - everything else by centripetal Catmull-Rom. The uniform variety overshoots when the direction
  *     changes sharply, swinging the camera wide of a keyframe it was supposed to pass through.
  *
- * Easing is applied at the ends of a run, not at every keyframe. A spin or a hold breaks the run,
- * because there the camera really has stopped and should ease into and out of it.
+ * Easing is applied at the ends of a run, not at every keyframe. A spin, a hold or a keyframe's
+ * pause breaks the run, because there the camera really has stopped and should ease into and out
+ * of it.
  *
  * A caveat worth knowing: time maps linearly to the curve parameter within a segment, and equal
  * steps in parameter are not quite equal steps in distance on a curve. With keyframes spaced
@@ -38,8 +47,28 @@
  */
 
 import * as quat4 from "gl-matrix/quat";
+// Type only: what a look is made of is the scenes' business, this module only carries it
+import type { SceneContent } from "../store/userSceneFormat";
+import { slabForZoom } from "../WebGLgComponents/slab";
 
 export type Vec3 = [number, number, number];
+
+/**
+ * How a keyframe holds its clip planes, or its fog.
+ *
+ *  - "set": where the keyframe's four slab fields say. A run of these is splined, like the zoom.
+ *  - "auto": where the zoom puts them (slabForZoom). On the way to or from such a keyframe they
+ *    follow the zoom of each frame, not a line between two values worked out at the ends: the zoom
+ *    is splined, and a slab that kept to a straight line beside it would not be the auto one
+ *    anywhere but on the keyframes.
+ *  - "off": not clipping, or not fogging. Its fields are where the planes wait: far enough out to
+ *    do nothing (movieCompile, withOpenSlab), so that they slide in from there, and out to there.
+ *
+ * Between two keyframes that are not both "set", the planes go straight from the one's to the
+ * other's as the move does. No spline through an "off": its planes are an order of magnitude
+ * farther out than any other's, and a curve through one overshoots on the far side of the next.
+ */
+export type SlabMode = "set" | "auto" | "off";
 
 /** Where the camera is, and how solid the things it looks at are. */
 export interface Keyframe {
@@ -58,6 +87,13 @@ export interface Keyframe {
     clipBack: number;
     fogFront: number;
     fogBack: number;
+    /**
+     * How the clip planes, and the fog, are held at this keyframe (see SlabMode). Absent: "set".
+     *
+     * Not saved with a movie: movieCompile works it out from the keyframe's look, where the modes
+     * are (Auto clip, Auto fog, and clipping or fog turned off).
+     */
+    slabMode?: { clip?: SlabMode; fog?: SlabMode };
     /**
      * How solid each object is at this keyframe, by unique id, from 0 to 1.
      *
@@ -101,6 +137,28 @@ export interface Keyframe {
      * falls back to the numbers.
      */
     thumbnail?: string;
+    /**
+     * A whole look for this keyframe: a copy of what a snapshot shows (its representations, scene
+     * settings, maps, vectors, annotations), without its camera, which is in the fields above.
+     *
+     * A copy and not the snapshot's id, so deleting the snapshot does not take the keyframe's look
+     * with it. A keyframe without one keeps the look of the keyframe before it; a movie in which
+     * no keyframe has one plays over the scene shown, as movies always did.
+     *
+     * Nothing here reads it: movieCompile turns the looks into the opacities and quantities this
+     * module interpolates, and into what the player switches when a keyframe is reached.
+     */
+    look?: SceneContent;
+    /** The name of the snapshot the look was copied from, for the panel. */
+    lookName?: string;
+    /**
+     * Seconds the movie stays on this keyframe once it is there, before the segment that leads
+     * away from it (or before the movie ends, on the last). Absent or zero: it does not stay.
+     *
+     * The camera arrives at rest and leaves from rest, as it does around a hold. Read through
+     * keyframePause, which is what makes a value that is not a positive number mean no pause.
+     */
+    pause?: number;
 }
 
 /** A colour or a position, as the store holds them. */
@@ -161,6 +219,19 @@ export type Motion =
 export interface Segment {
     seconds: number;
     motion: Motion;
+    /**
+     * After a spin or a rock: seconds of a move from there to the next keyframe. Absent or zero,
+     * the movie cuts to the next keyframe when the spin is done, as it always did - which is what
+     * a movie made before this does. The panel gives a spin or a rock one when it is chosen: going
+     * on is what is expected, and cutting is the choice.
+     *
+     * "Spin here, and then go there" used to take the keyframe twice - once to spin on, and a copy
+     * to move from. This is that copy, made by the sampler instead of by the author (`unfolded`):
+     * what the movie does is the same, and there is one keyframe fewer to keep in step. Read
+     * through `followingMove`, which is what makes it mean nothing on any other motion, or under
+     * the last keyframe, where there is nowhere to move to.
+     */
+    thenMove?: number;
 }
 
 export interface Movie {
@@ -182,6 +253,25 @@ export interface MovieSample {
     opacity: Record<string, number>;
     /** Only the scene quantities this movie animates; likewise. */
     scene: SceneKeyframe;
+    /**
+     * The keyframe whose discrete state is in force: the last one reached.
+     *
+     * What cannot be interpolated - a mode, a list of annotations - changes on arriving at a
+     * keyframe, not on the way to it. A move reports its destination only once it is there; a
+     * hold, a spin or a rock stays on the keyframe it started at, as its opacities do; a pause is
+     * on its own keyframe.
+     */
+    keyframe: number;
+    /**
+     * The keyframe a move is under way to, while it is under way: absent on a keyframe (paused on
+     * it, at the very start of the move that leaves it, or arrived), and through a hold, a spin or
+     * a rock, which stay on the keyframe they started at.
+     *
+     * What `keyframe` has and this one does not goes on leaving, rather than staying to the end of
+     * a move towards a keyframe that does not show it (movieCompile.lookLeaving); what this one adds
+     * comes on arriving, as `keyframe` says.
+     */
+    towards?: number;
 }
 
 const SPIN_DEFAULTS = { turns: 1, axis: "y" as const };
@@ -249,8 +339,90 @@ export const rampedClock = (u: number, ramp = ROCK_RAMP): number => {
 /** Catmull-Rom's exponent: 0 uniform, 0.5 centripetal, 1 chordal. */
 const CENTRIPETAL = 0.5;
 
+/**
+ * How long the movie stays on a keyframe made from a snapshot, in seconds, until it is told
+ * otherwise.
+ *
+ * A snapshot is a picture someone composed, to be looked at: the movie stops on it. And what only
+ * one keyframe shows - a label, an arrow - comes on arriving at it and goes on leaving it, so a
+ * keyframe passed through without stopping never shows it. A keyframe taken from the screen has no
+ * pause until it is given one: it is as likely a point on the way as a place to stop.
+ */
+export const SNAPSHOT_KEYFRAME_PAUSE = 2;
+
+/** How long a keyframe is paused on, in seconds: its `pause` if that is a positive number, else 0. */
+export const keyframePause = (keyframe: Pick<Keyframe, "pause"> | undefined): number => {
+    const pause = keyframe?.pause;
+    return typeof pause === "number" && Number.isFinite(pause) && pause > 0 ? pause : 0;
+};
+
+/** A keyframe paused on for so long: the field is left out for no pause, so documents stay as they were. */
+export const withPause = (keyframe: Keyframe, seconds: number): Keyframe => {
+    const { pause: _pause, ...rest } = keyframe;
+    const wanted = keyframePause({ pause: seconds });
+    return wanted > 0 ? { ...rest, pause: wanted } : rest;
+};
+
+/** Whether a motion turns the view about where it is held, and ends where it began: what a move can follow */
+export const turnsOnTheSpot = (motion: Motion): boolean => motion.kind === "spin" || motion.kind === "rock";
+
+/**
+ * The seconds of the move that follows a segment's spin or rock (`Segment.thenMove`), or 0 for none.
+ * @param movie - The movie the segment is in.
+ * @param index - The segment, which leaves the keyframe of the same index.
+ */
+export const followingMove = (movie: Movie, index: number): number => {
+    const segment = movie.segments[index];
+    if (!segment || !turnsOnTheSpot(segment.motion) || index + 1 >= movie.keyframes.length) return 0;
+    return typeof segment.thenMove === "number" && segment.thenMove > 0 ? segment.thenMove : 0;
+};
+
+/** A movie with its following moves written out, and for each of its keyframes the one of the movie it stands for */
+type Unfolded = { movie: Movie; original: number[] };
+
+const unfoldedMovies = new WeakMap<Movie, Unfolded | null>();
+
+/**
+ * The movie with each spin or rock that a move follows written out as it would be authored by
+ * hand: the spin, a copy of its keyframe, and a move from the copy to the next keyframe. Null for a
+ * movie that has none, which is sampled as it is.
+ *
+ * The copy has no pause (the keyframe's was before the spin), and is a keyframe like any other to
+ * the sampler: the move from it joins the moves after it in one run, eases away from rest, and
+ * blends the opacities and the quantities on the way. Kept per movie - a movie is not written to,
+ * and is sampled once a frame.
+ */
+const unfolded = (movie: Movie): Unfolded | null => {
+    if (unfoldedMovies.has(movie)) return unfoldedMovies.get(movie);
+    let result: Unfolded | null = null;
+    if (movie.segments.some((_, index) => followingMove(movie, index) > 0)) {
+        const keyframes: Keyframe[] = [];
+        const segments: Segment[] = [];
+        const original: number[] = [];
+        movie.keyframes.forEach((keyframe, index) => {
+            keyframes.push(keyframe);
+            original.push(index);
+            const segment = movie.segments[index];
+            if (!segment) return;
+            const { thenMove: _thenMove, ...turning } = segment;
+            segments.push(turning);
+            const seconds = followingMove(movie, index);
+            if (seconds === 0) return;
+            const { pause: _pause, ...copy } = keyframe;
+            keyframes.push(copy);
+            original.push(index);
+            segments.push({ seconds, motion: { kind: "move" } });
+        });
+        result = { movie: { keyframes, segments }, original };
+    }
+    unfoldedMovies.set(movie, result);
+    return result;
+};
+
+/** The movie's length: its segments, the moves that follow their spins and rocks, and the pauses on its keyframes. */
 export const movieDuration = (movie: Movie): number =>
-    movie.segments.reduce((total, segment) => total + Math.max(0, segment.seconds), 0);
+    movie.segments.reduce((total, segment, index) => total + Math.max(0, segment.seconds) + followingMove(movie, index), 0)
+    + movie.keyframes.reduce((total, keyframe) => total + keyframePause(keyframe), 0);
 
 /**
  * Smooth start and stop.
@@ -367,25 +539,41 @@ const extrapolateQuat = (from: quat4.quat, to: quat4.quat): quat4.quat => {
  * and so where easing belongs.
  */
 const runContaining = (movie: Movie, segmentIndex: number): { first: number; last: number } => {
+    // Segment i leaves keyframe i: the keyframe between segments i - 1 and i is keyframe i, and a
+    // pause on it ends the run there as a hold would
+    const passedThrough = (keyframeIndex: number) => keyframePause(movie.keyframes[keyframeIndex]) === 0;
     let first = segmentIndex;
-    while (first > 0 && movie.segments[first - 1]?.motion.kind === "move") first--;
+    while (first > 0 && movie.segments[first - 1]?.motion.kind === "move" && passedThrough(first)) first--;
     let last = segmentIndex;
-    while (last + 1 < movie.segments.length && movie.segments[last + 1]?.motion.kind === "move") last++;
+    while (last + 1 < movie.segments.length && movie.segments[last + 1]?.motion.kind === "move" && passedThrough(last + 1)) last++;
     return { first, last: last + 1 };
 };
 
-/** The segment covering a time, and how far through it we are. */
-const locate = (movie: Movie, seconds: number): { index: number; u: number } => {
-    if (movie.segments.length === 0) return { index: -1, u: 0 };
+/**
+ * What covers a time: a keyframe's pause (`pausedOn`), or a segment and how far through it we are.
+ *
+ * The movie runs pause 0, segment 0, pause 1, segment 1 and so on: each keyframe's pause comes
+ * before the segment that leaves it. A time past the end is the end: the last keyframe's pause if
+ * it has one and no motion follows it, otherwise the end of the last segment.
+ */
+const locate = (movie: Movie, seconds: number): { index: number; u: number; pausedOn: number | null } => {
+    if (movie.segments.length === 0) return { index: -1, u: 0, pausedOn: null };
     let remaining = Math.max(0, seconds);
-    for (let index = 0; index < movie.segments.length; index++) {
-        const length = Math.max(0, movie.segments[index].seconds);
-        if (remaining <= length || index === movie.segments.length - 1) {
-            return { index, u: length > 0 ? Math.min(1, remaining / length) : 1 };
+    for (let index = 0; index < movie.keyframes.length; index++) {
+        const pause = keyframePause(movie.keyframes[index]);
+        const segment = movie.segments[index];
+        if (pause > 0 && (remaining < pause || !segment)) return { index, u: 0, pausedOn: index };
+        remaining -= pause;
+        if (!segment) break;
+        const length = Math.max(0, segment.seconds);
+        // Nothing after this segment: no further segment, and no pause on the keyframe it arrives at
+        const isLast = index === movie.segments.length - 1 && keyframePause(movie.keyframes[index + 1]) === 0;
+        if (remaining <= length || isLast) {
+            return { index, u: length > 0 ? Math.min(1, remaining / length) : 1, pausedOn: null };
         }
         remaining -= length;
     }
-    return { index: movie.segments.length - 1, u: 1 };
+    return { index: movie.segments.length - 1, u: 1, pausedOn: null };
 };
 
 /**
@@ -446,7 +634,8 @@ const blendScene = (from: Keyframe, to: Keyframe, t: number): SceneKeyframe => {
     return blended;
 };
 
-const sampleOf = (keyframe: Keyframe, quat: quat4.quat): MovieSample => ({
+const sampleOf = (keyframe: Keyframe, quat: quat4.quat, index: number): MovieSample => ({
+    keyframe: index,
     quat,
     origin: [...keyframe.origin] as Vec3,
     zoom: keyframe.zoom,
@@ -470,10 +659,25 @@ export function sampleMovie(movie: Movie, seconds: number): MovieSample {
     // one-shot spin could not be made at all.
     if (movie.segments.length === 0) {
         const only = movie.keyframes[0];
-        return sampleOf(only, quat4.clone(only.quat));
+        return sampleOf(only, quat4.clone(only.quat), 0);
+    }
+    // A spin or a rock with a move after it: sampled written out, and said in the movie's own keyframes
+    const written = unfolded(movie);
+    if (written) {
+        const { towards, ...sample } = sampleMovie(written.movie, seconds);
+        return {
+            ...sample,
+            keyframe: written.original[sample.keyframe],
+            ...(towards !== undefined && { towards: written.original[towards] }),
+        };
     }
 
-    const { index, u } = locate(movie, seconds);
+    const { index, u, pausedOn } = locate(movie, seconds);
+    // Paused on a keyframe: all of it as the keyframe has it, and its discrete state in force
+    if (pausedOn !== null) {
+        const paused = movie.keyframes[pausedOn];
+        return sampleOf(paused, quat4.clone(paused.quat), pausedOn);
+    }
     const segment = movie.segments[index];
     const from = movie.keyframes[index];
     const to = movie.keyframes[Math.min(index + 1, movie.keyframes.length - 1)];
@@ -482,12 +686,12 @@ export function sampleMovie(movie: Movie, seconds: number): MovieSample {
         // The camera stays put in all three of these, so the opacities do too - a spin or a rock
         // is one pose held while the view turns, not a journey between two keyframes.
         case "hold":
-            return sampleOf(from, quat4.clone(from.quat));
+            return sampleOf(from, quat4.clone(from.quat), index);
 
         case "spin": {
             const { turns, axis } = { ...SPIN_DEFAULTS, ...segment.motion };
             // Eased, so a spin starts and stops smoothly rather than snapping into full speed.
-            return sampleOf(from, rotatedBy(from.quat, easeInOut(u) * 360 * turns, axis));
+            return sampleOf(from, rotatedBy(from.quat, easeInOut(u) * 360 * turns, axis), index);
         }
 
         case "rock": {
@@ -514,7 +718,7 @@ export function sampleMovie(movie: Movie, seconds: number): MovieSample {
             // about its neighbours - as the move segments already do through `runContaining`.
             const cycles = rockCycles(segment.motion, segment.seconds);
             const swing = degrees * Math.sin(2 * Math.PI * cycles * rampedClock(u));
-            return sampleOf(from, rotatedBy(from.quat, swing, axis));
+            return sampleOf(from, rotatedBy(from.quat, swing, axis), index);
         }
 
         case "move":
@@ -547,18 +751,42 @@ export function sampleMovie(movie: Movie, seconds: number): MovieSample {
                     after ? pick(after) : reflect(pick(to), pick(from)),
                     eased);
 
+            const zoom = spline(k => k.zoom);
+            // The slab: see SlabMode
+            const auto = slabForZoom(zoom);
+            const modeOf = (keyframe: Keyframe | null, part: "clip" | "fog"): SlabMode => keyframe?.slabMode?.[part] ?? "set";
+            const slab = (part: "clip" | "fog", field: "clipFront" | "clipBack" | "fogFront" | "fogBack"): number => {
+                const leaving = modeOf(from, part);
+                const reaching = modeOf(to, part);
+                if (leaving === "set" && reaching === "set") {
+                    // Splined, through the neighbours that are set too
+                    return catmullRom(
+                        before && modeOf(before, part) === "set" ? before[field] : reflect(from[field], to[field]),
+                        from[field], to[field],
+                        after && modeOf(after, part) === "set" ? after[field] : reflect(to[field], from[field]),
+                        eased);
+                }
+                const start = leaving === "auto" ? auto[field] : from[field];
+                const end = reaching === "auto" ? auto[field] : to[field];
+                return start + (end - start) * eased;
+            };
+
             return {
+                // There, not nearly there: the cut belongs to the arrival
+                keyframe: u >= 1 && index + 1 < movie.keyframes.length ? index + 1 : index,
+                // Under way: it has left the one and is not at the other
+                ...(u > 0 && u < 1 && index + 1 < movie.keyframes.length && { towards: index + 1 }),
                 quat: orientation,
                 origin: [
                     spline(k => k.origin[0]),
                     spline(k => k.origin[1]),
                     spline(k => k.origin[2]),
                 ],
-                zoom: spline(k => k.zoom),
-                clipFront: spline(k => k.clipFront),
-                clipBack: spline(k => k.clipBack),
-                fogFront: spline(k => k.fogFront),
-                fogBack: spline(k => k.fogBack),
+                zoom,
+                clipFront: slab("clip", "clipFront"),
+                clipBack: slab("clip", "clipBack"),
+                fogFront: slab("fog", "fogFront"),
+                fogBack: slab("fog", "fogBack"),
                 // Eased like the rest of the move, so a fade keeps step with the camera, but
                 // blended straight rather than splined. See blendOpacity.
                 opacity: blendOpacity(from, to, eased),

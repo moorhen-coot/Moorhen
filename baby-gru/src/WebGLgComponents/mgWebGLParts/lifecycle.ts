@@ -201,8 +201,8 @@ export function initInstanceState(self: MGWebGL): void {
     self.drawEnvBOcc = false;
     self.environmentRadius = 3.5;
     self.environmentAtoms = [];
-    self.labelledAtoms = [];
-    self.measuredAtoms = [];
+    self.measureEnds = [];
+    self.measureStartKind = "measure";
 
     self.gl_cursorPos = new Float32Array(2);
     self.gl_cursorPos[0] = self.canvas.width / 2.;

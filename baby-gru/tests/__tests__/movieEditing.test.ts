@@ -102,6 +102,35 @@ describe("deleting keyframes", () => {
     });
 });
 
+describe("deleting a keyframe whose look the next ones keep", () => {
+    // A keyframe without a look keeps the look of the keyframe before it (movieCompile.looksInForce)
+    const aLook = { objects: { molecules: {} }, sections: { representations: [], sceneSettings: {} } };
+
+    it("hands its look to the next keyframe, which had none: what the movie shows does not change", () => {
+        const first = { ...movieOf(3).path.keyframes[0], look: aLook, lookName: "Close-up" };
+        const after = deleteKeyframe(replaceKeyframe(movieOf(3), 0, first), 0);
+        expect(after.path.keyframes).toHaveLength(2);
+        expect(after.path.keyframes[0].look).toBe(aLook);
+        expect(after.path.keyframes[0].lookName).toBe("Close-up");
+        expect(after.path.keyframes[0].zoom).toBe(movieOf(3).path.keyframes[1].zoom);
+        expect(after.path.keyframes[1].look).toBeUndefined();
+    });
+
+    it("leaves the next keyframe its own look when it has one", () => {
+        const other = { ...aLook, objects: { molecules: { m: "other" } } };
+        let document = replaceKeyframe(movieOf(3), 0, { ...movieOf(3).path.keyframes[0], look: aLook });
+        document = replaceKeyframe(document, 1, { ...document.path.keyframes[1], look: other });
+        expect(deleteKeyframe(document, 0).path.keyframes[0].look).toBe(other);
+    });
+
+    it("takes its look with it when it was the last keyframe", () => {
+        const last = { ...movieOf(2).path.keyframes[1], look: aLook };
+        const after = deleteKeyframe(replaceKeyframe(movieOf(2), 1, last), 1);
+        expect(after.path.keyframes).toHaveLength(1);
+        expect(after.path.keyframes[0].look).toBeUndefined();
+    });
+});
+
 describe("rearranging and replacing", () => {
     it("updates one keyframe to a new view", () => {
         const document = replaceKeyframe(movieOf(3), 1, frameAt(42));
@@ -289,6 +318,32 @@ describe("cloning a keyframe", () => {
         // start from the same place or the movie cuts.
         const document = cloneKeyframe(movieOf(2), 0);
         expect(zooms(document)).toEqual([0, 0, 1]);
+    });
+
+    it("leaves what led away from the original as long as it was, and holds between the two", () => {
+        const movie = setSegment(setSegment(movieOf(3), 0, { seconds: 5, motion: { kind: "move" } }), 1, { seconds: 7 });
+        const document = cloneKeyframe(movie, 0);
+        expect(zooms(document)).toEqual([0, 0, 1, 2]);
+        // Not 2.5 and 2.5: the journey to the next keyframe takes what it took
+        expect(seconds(document)).toEqual([DEFAULT_SEGMENT_SECONDS, 5, 7]);
+        expect(document.path.segments.map(segment => segment.motion.kind)).toEqual(["hold", "move", "move"]);
+        expect(document.path.segments[1]).toBe(movie.path.segments[0]);
+    });
+
+    it("has a trailing motion of the last keyframe lead to its copy, as long as it was", () => {
+        const movie = setSegment(movieOf(2), 1, { seconds: 4, motion: { kind: "spin" } });
+        const document = cloneKeyframe(movie, 1);
+        expect(zooms(document)).toEqual([0, 1, 1]);
+        expect(seconds(document)).toEqual([DEFAULT_SEGMENT_SECONDS, 4]);
+        expect(document.path.segments[1].motion.kind).toBe("spin");
+    });
+
+    it("does not copy its pause: the two would be paused on one after the other", () => {
+        const movie = movieOf(2);
+        movie.path.keyframes[0] = { ...movie.path.keyframes[0], pause: 2 };
+        const document = cloneKeyframe(movie, 0);
+        expect(document.path.keyframes[0].pause).toBe(2);
+        expect("pause" in document.path.keyframes[1]).toBe(false);
     });
 
     it("copies the arrays rather than sharing them", () => {

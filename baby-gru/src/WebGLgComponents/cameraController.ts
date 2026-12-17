@@ -27,7 +27,7 @@
  */
 
 import * as quat4 from "gl-matrix/quat";
-import { Movie, sampleMovie } from "../utils/cameraPath";
+import { Movie, movieDuration, sampleMovie } from "../utils/cameraPath";
 
 export type Vec3 = [number, number, number];
 export type Quat = [number, number, number, number];
@@ -511,7 +511,7 @@ export class CameraController {
         if (transition.kind === "path") {
             // An authored movie means every field in its keyframes, which is the whole point of
             // having authored them.
-            const duration = transition.movie.segments.reduce((t, s) => t + Math.max(0, s.seconds), 0);
+            const duration = movieDuration(transition.movie);
             return new Promise(resolve => {
                 this.move = {
                     movie: transition.movie, startedAt: null, duration,

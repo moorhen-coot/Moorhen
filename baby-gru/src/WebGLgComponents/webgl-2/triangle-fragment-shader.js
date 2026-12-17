@@ -84,7 +84,8 @@ const triangle_fragment_shader_body = (discards) => `#version 300 es\n
 
     // A fade applied to the whole buffer: 1.0 leaves it alone, 0.0 makes it vanish. Set per draw
     // from DisplayBuffer.alphaMultiplier, so a movie can fade an object in or out without touching
-    // a single vertex. Defaults to 1.0 for the many draws that never set it.
+    // a single vertex. Defaults to 1.0 for the many draws that never set it. It multiplies the
+    // vertex alpha, before viewDependentAlpha.
     uniform float alphaMultiplier;
 
     // Whether a transparent surface thickens where it is seen edge-on. See
@@ -468,9 +469,11 @@ ${discards ? clipAndPeelDiscards : ""}
       color.a = vColor.a;
 
       fragColor = fogMix(anaglyphColour(color), fogColour, fogFactor);
-      // Before the hover fade and the object fade below, so that both still scale whatever this
-      // decided - a movie fading a surface out must still reach nothing, however edge-on it is.
-      fragColor.a = viewDependentAlpha(vColor.a, norm, E);
+      // The object fade is part of the opacity the shell is worked out from: a surface faded to 80% is
+      // the same picture as one whose own opacity is 80%, denser at the edge like it (a movie that takes
+      // a surface from solid to see-through fades one solid surface). Off, this is the vertex alpha times
+      // the fade; on, a fade thins the shell, and still reaches nothing at 0 however edge-on it is.
+      fragColor.a = viewDependentAlpha(vColor.a * alphaMultiplier, norm, E);
 
       // vHighlight in 0..1 is a smooth mesh influence weight: it fades everything away from the
       // hovered point. (There used to be a green ring on the 0.45 isoline; the weight is
@@ -484,10 +487,6 @@ ${discards ? clipAndPeelDiscards : ""}
       float boost = clamp(vHighlight - 1.0, 0.0, 1.0);
       fragColor.rgb = mix(fragColor.rgb, vec3(1.0, 1.0, 1.0), 0.5 * boost);
       fragColor.a *= min(vHighlight, 1.0);
-
-      // Last, so it scales whatever the rest of the shader decided the alpha was - the vertex
-      // colour, the hover highlight's fade, all of it.
-      fragColor.a *= alphaMultiplier;
 
       // Last: with a see-through background, the fog fades the alpha (anaglyph-colour-snippet.js).
       fragColor = fadeWithFog(fragColor, fogFactor);
