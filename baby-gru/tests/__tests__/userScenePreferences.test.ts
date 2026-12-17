@@ -16,6 +16,7 @@ import {
     setFogStart,
     setDoFog,
     setDoSSAO,
+    setDrawMissingLoops,
     setZoom,
 } from "@/store/sceneSettingsSlice";
 import { builtInSceneDefaults } from "@/store/userScenesSlice";
@@ -206,6 +207,38 @@ describe("the preference registry", () => {
                 expect([key, pref.label, pref.selector(state)]).toEqual([key, pref.label, pref.selector(base)]);
             }
         }
+    });
+});
+
+// "Show missing loops" is a switch of the Preferences menu: it was a per-scene setting, so it came
+// back on with the other scene and the next time Moorhen was opened, unless the scene was saved
+describe("a setting that is not a scene's (show missing loops)", () => {
+    test("is stored when it is changed, and is the same in every scene", async () => {
+        const { instance } = await start();
+        expect(sceneSettings().drawMissingLoops).toBe(true);
+        cloud.store.dispatch(setDrawMissingLoops(false));
+        await flush(100);
+        expect(await storedKeys()).toEqual(["drawMissingLoops"]);
+        // Not something a scene has to be saved for
+        expect(instance.userScene.hasUnsavedChanges("General")).toBe(false);
+
+        await instance.userScene.select("Model Building");
+        expect(sceneSettings().drawMissingLoops).toBe(false);
+        await instance.userScene.select("General");
+        expect(sceneSettings().drawMissingLoops).toBe(false);
+    });
+
+    test("is left alone when a scene is reset", async () => {
+        const { instance } = await start();
+        cloud.store.dispatch(setDrawMissingLoops(false));
+        await instance.userScene.reset("General", "default", false);
+        expect(sceneSettings().drawMissingLoops).toBe(false);
+    });
+
+    test("comes back with the preferences", async () => {
+        const { instance } = await start();
+        await instance.preferences.import({ format: "moorhen-1.0", entries: { drawMissingLoops: { version: 1, value: false } } });
+        expect(sceneSettings().drawMissingLoops).toBe(false);
     });
 });
 

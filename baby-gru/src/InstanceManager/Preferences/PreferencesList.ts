@@ -66,6 +66,7 @@ import {
     setShadowSoftness,
     setDoShadowDepthDebug,
     setDrawFPS,
+    setDrawMissingLoops,
     setShortCuts, setShortcutOnHoveredAtom, setShowShortcutToast, 
     setUseWebGPU,
     setAnaglyphColours,
@@ -136,6 +137,14 @@ export const PREFERENCES_MAP: { [key: number]: PreferenceEntry } = {
         valueSetter: setDrawFPS,
         selector: (state: RootState) => state.sceneSettings.drawFPS,
         defaultValue: sceneSettingsInitialState.drawFPS,
+    },
+    // Not one of a scene's settings: a switch in the Preferences menu must stay as it is set,
+    // whatever scene is shown and the next time Moorhen is opened
+    11: {
+        label: "drawMissingLoops",
+        valueSetter: setDrawMissingLoops,
+        selector: (state: RootState) => state.sceneSettings.drawMissingLoops,
+        defaultValue: sceneSettingsInitialState.drawMissingLoops,
     },
     12: {
         label: "mapLineWidth",
