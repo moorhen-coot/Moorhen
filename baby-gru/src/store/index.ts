@@ -259,6 +259,34 @@ export {
     removeVectorsByIds
 }  from "./vectorsSlice";
 export {
+    setBusy,
+    setTimeCapsuleBusy,
+    setGlobalInstanceReady,
+    setSearchBarActive,
+    setMainMenuOpen,
+    setSceneSelectorOpen,
+    setShortCutsBlocked,
+    setShownSidePanel,
+    setSidePanelWidth,
+    setBottomPanelHeight,
+    setShownControl,
+    lockControls,
+    unlockControls,
+    pauseClickAwayListener,
+    resumeClickAwayListener,
+    showErrorReport,
+    dismissErrorReport,
+}  from "./globalUISlice";
+export { setCursorStyle, setEnableAtomHovering, setHoveredAtom, setHoveredSection, resetHoveringStates }  from "./hoveringStatesSlice";
+export { linkMap, unlinkMap, setMapLinks, setMapScroll, setScrollMaps }  from "./mapLinksSlice";
+export {
+    setAnimateRefine,
+    setEnableRefineAfterMod,
+    setUseRamaRefinementRestraints,
+    setuseTorsionRefinementRestraints,
+    resetRefinementSettings,
+}  from "./refinementSettingsSlice";
+export {
     setSelectedThreeDObject,
     setSelected2DObject,
     setEdit2DPoints,
@@ -292,40 +320,14 @@ export {
     setTransparentModalsOnMouseOut,
     setUseGemmi,
     setUseSmoothSurface,
+    setUseAnalyticSurface,
+    setGlycoBlocksPrivateerSymbols,
     setShowHoverInfo,
     setAllowScripting,
     setAllowAddNewFittedLigand,
     setAllowMergeFittedLigand,
     setDisableFileUpload,
 }  from "./generalStatesSlice";
-export { setCursorStyle, setEnableAtomHovering, setHoveredAtom, setHoveredSection, resetHoveringStates }  from "./hoveringStatesSlice";
-export { linkMap, unlinkMap, setMapLinks, setMapScroll, setScrollMaps }  from "./mapLinksSlice";
-export {
-    setAnimateRefine,
-    setEnableRefineAfterMod,
-    setUseRamaRefinementRestraints,
-    setuseTorsionRefinementRestraints,
-    resetRefinementSettings,
-}  from "./refinementSettingsSlice";
-export {
-    setBusy,
-    setTimeCapsuleBusy,
-    setGlobalInstanceReady,
-    setSearchBarActive,
-    setMainMenuOpen,
-    setSceneSelectorOpen,
-    setShortCutsBlocked,
-    setShownSidePanel,
-    setSidePanelWidth,
-    setBottomPanelHeight,
-    setShownControl,
-    lockControls,
-    unlockControls,
-    pauseClickAwayListener,
-    resumeClickAwayListener,
-    showErrorReport,
-    dismissErrorReport,
-}  from "./globalUISlice";
 
 // Export store configuration and types
 export { reducers, type MoorhenReduxStoreType, type RootState, type AppDispatch } from "./MoorhenReduxStore";

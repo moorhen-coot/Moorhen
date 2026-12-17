@@ -173,6 +173,21 @@ const STORE_SYNCS: StoreSync<unknown>[] = [
             }
         },
     }),
+    sync({
+        // Every glycoblocks representation on screen drawn again with the symbol table the
+        // preference now says; hidden ones are drawn that way when next shown.
+        name: "glycoblocks symbol table",
+        selector: state => state.generalStates.glycoBlocksPrivateerSymbols,
+        apply: async instance => {
+            for (const molecule of instance.getMoleculeList()) {
+                for (const representation of molecule.representations) {
+                    if (representation.visible && representation.style === "glycoBlocks") {
+                        await representation.redraw();
+                    }
+                }
+            }
+        },
+    }),
     // The spinner is kept on while a task reports its progress, whatever the worker's queue
     // (MoorhenInstance, onActiveMessagesChanged): once it reports none it follows the queue again,
     // which may have emptied before that (a host clearing globalUI.setJobProgress after its last command)

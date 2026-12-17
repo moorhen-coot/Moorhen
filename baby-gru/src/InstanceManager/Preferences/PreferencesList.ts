@@ -44,6 +44,7 @@ import {
     setUseAnalyticSurface,
     setUseGemmi,
     setUseSmoothSurface,
+    setGlycoBlocksPrivateerSymbols,
 } from "../../store/generalStatesSlice";
 import { defaultValidationGradient, setValidationGradient } from "../../store/bottomPanelsSlice";
 import { setElementsIndicesRestrict } from "../../store/glRefSlice";
@@ -322,6 +323,13 @@ export const PREFERENCES_MAP: { [key: number]: PreferenceEntry } = {
         valueSetter: setUseAnalyticSurface,
         selector: (state: RootState) => state.generalStates.useAnalyticSurface,
         defaultValue: false,
+    },
+    // study-weekend-27: 60 in PR #840, which main's useAnalyticSurface has since taken
+    61: {
+        label: "glycoBlocksPrivateerSymbols",
+        valueSetter: setGlycoBlocksPrivateerSymbols,
+        selector: (state: RootState) => state.generalStates.glycoBlocksPrivateerSymbols,
+        defaultValue: true,
     },
 };
 

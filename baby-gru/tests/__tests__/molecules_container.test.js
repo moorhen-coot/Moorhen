@@ -161,7 +161,7 @@ describe('Testing molecules_container_js', () => {
 
     test('glycoblocks', async () => {
         const coordMolNo = molecules_container.read_pdb('./5fjj.pdb')
-        const glycoMeshData = molecules_container.DrawGlycoBlocks(coordMolNo, "//")
+        const glycoMeshData = molecules_container.DrawGlycoBlocks(coordMolNo, "//", 0)
         const geom = glycoMeshData.geom
         const meshData = geom.get(0)
         const triangles = meshData.triangles
