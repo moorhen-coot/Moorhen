@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
-import { useDispatch, useSelector } from "react-redux";
+import { useDispatch, useSelector, useStore } from "react-redux";
 import { MoorhenSequenceViewer, MoorhenSequenceViewerSequence } from "@/components/sequence-viewer";
+import type { ResiduesSelection } from "@/components/sequence-viewer/MoorhenSeqViewTypes";
 import type { GradientColourTable, GradientPreset } from "@/components/inputs/MoorhenGradientPicker/gradientPresets";
 import {
     MoorhenSelectionToSeqViewer,
@@ -40,6 +41,7 @@ export const BaseSequenceViewerPanel = ({
     columnWidth = 1,
 }: BaseSequenceViewerPanelProps) => {
     const dispatch = useDispatch();
+    const store = useStore<RootState>();
     const moleculeList = useSelector((state: RootState) => state.molecules.moleculeList);
     const residueSelection = useSelector((state: RootState) => state.generalStates.residueSelection);
     const viewOnly = useSelector((state: RootState) => state.generalStates.viewOnly);
@@ -64,11 +66,12 @@ export const BaseSequenceViewerPanel = ({
     );
 
     const residueSelectionCallback = useCallback(
-        (selection) => {
+        (selection: ResiduesSelection, add?: boolean) => {
             if (!molecule || viewOnly) return;
-            handleResiduesSelection(selection, molecule, dispatch);
+            // Added (Control held): to the selection of now, read when it happens
+            handleResiduesSelection(selection, molecule, dispatch, add ? store.getState().generalStates.residueSelection : null);
         },
-        [molecule, dispatch, viewOnly]
+        [molecule, dispatch, viewOnly, store]
     );
 
     const handleHoverResidue = useCallback(

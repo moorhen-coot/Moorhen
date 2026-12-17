@@ -1,4 +1,4 @@
-import { useDispatch, useSelector } from "react-redux";
+import { useDispatch, useSelector, useStore } from "react-redux";
 import React, { useCallback, useMemo } from "react";
 import { RootState } from "../../../../store/MoorhenReduxStore";
 import { setHoveredAtom } from "../../../../store/hoveringStatesSlice";
@@ -33,6 +33,7 @@ export const MoorhenSequencesAccordion = (props: {
     >;
 }) => {
     const dispatch = useDispatch();
+    const store = useStore<RootState>();
 
     const residueSelection = useSelector((state: RootState) => state.generalStates.residueSelection);
 
@@ -54,10 +55,11 @@ export const MoorhenSequencesAccordion = (props: {
     );
 
     const residueSelectionCallback = useCallback(
-        selection => {
-            handleResiduesSelection(selection, props.molecule, dispatch);
+        (selection, add?: boolean) => {
+            // Added (Control held): to the selection of now, read when it happens
+            handleResiduesSelection(selection, props.molecule, dispatch, add ? store.getState().generalStates.residueSelection : null);
         },
-        [props.molecule, dispatch]
+        [props.molecule, dispatch, store]
     );
 
     const handleHoverResidue = useCallback(

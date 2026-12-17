@@ -332,24 +332,52 @@ export const MoorhenSelectionToSeqViewer = (residueSelection: ResidueSelection):
     return selection;
 };
 
-/** Make the range of residues selected in a sequence viewer Moorhen's residue selection, and draw it. */
-export const handleResiduesSelection = (selection: ResiduesSelection, molecule: MoorhenMolecule, dispatch: Dispatch<UnknownAction>) => {
+/** A residue selection's pieces, each a CID: its CIDs, or the one residue it starts at when it has no more. */
+const selectionPieces = (residueSelection: ResidueSelection): string[] => {
+    const cids = (Array.isArray(residueSelection.cid) ? residueSelection.cid : [residueSelection.cid]).filter(cid => !!cid);
+    if (cids.length > 0) return cids;
+    const first = parseResidueCid(residueSelection.first);
+    if (!first) return [];
+    const residue = residueNumberCid(first.resNum, first.insCode);
+    return [`/*/${first.chain}/${residue}-${residue}/*`];
+};
+
+/**
+ * Make the range of residues selected in a sequence viewer Moorhen's residue selection, and draw it.
+ * @param addTo - The residue selection there is, for a range made to be added to it (Control held in the viewer):
+ * the selection is then that one and the range, as a piece of its own. One of another molecule, or an empty one,
+ * is replaced as without it.
+ */
+export const handleResiduesSelection = (
+    selection: ResiduesSelection,
+    molecule: MoorhenMolecule,
+    dispatch: Dispatch<UnknownAction>,
+    addTo?: ResidueSelection | null
+) => {
     if (selection.molNo !== molecule.molNo) return;
     let first = residueNumberCid(selection.range[0], selection.insCodes?.[0]);
     let second = residueNumberCid(selection.range[1], selection.insCodes?.[1]);
     if (compareResidueIds(selection.range[0], selection.insCodes?.[0] ?? "", selection.range[1], selection.insCodes?.[1] ?? "") > 0) {
         [first, second] = [second, first];
     }
-    const newSelection: ResidueSelection = {
-        molecule: molecule,
-        first: "/1/" + selection.chain + "/" + first + "/CA",
-        second: "/1/" + selection.chain + "/" + second + "/CA",
-        cid: "/*/" + selection.chain + "/" + first + "-" + second + "/*",
-        isMultiCid: false,
-        label: "/*/" + selection.chain + "/" + first + "-" + second + "/*",
-    };
+    const range = "/*/" + selection.chain + "/" + first + "-" + second + "/*";
+    const pieces = addTo?.molecule?.molNo === molecule.molNo ? selectionPieces(addTo) : [];
+    // Adding a piece it already has changes nothing
+    if (pieces.includes(range)) return;
+    const cids = [...pieces, range];
+    const newSelection: ResidueSelection =
+        pieces.length > 0
+            ? { ...addTo, molecule, cid: cids, isMultiCid: true, label: cids.join("||") }
+            : {
+                  molecule: molecule,
+                  first: "/1/" + selection.chain + "/" + first + "/CA",
+                  second: "/1/" + selection.chain + "/" + second + "/CA",
+                  cid: range,
+                  isMultiCid: false,
+                  label: range,
+              };
     dispatch(setResidueSelection(newSelection));
-    molecule.drawResidueSelection(newSelection.cid as string);
+    molecule.drawResidueSelection(cids.join("||"));
 };
 
 /** The residue of a hovered atom (hoveringStates.hoveredAtom), as the viewer highlights it. */

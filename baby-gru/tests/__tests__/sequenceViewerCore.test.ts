@@ -15,7 +15,13 @@ import {
     residueKey,
 } from "../../src/components/sequence-viewer/residues";
 import { compileSelection, rangeSelection } from "../../src/components/sequence-viewer/selection";
-import { moorhenSequenceToSeqViewer } from "../../src/components/sequence-viewer/utils";
+import {
+    MoorhenSelectionToSeqViewer,
+    handleResiduesSelection,
+    moorhenSequenceToSeqViewer,
+} from "../../src/components/sequence-viewer/utils";
+import { type ResidueSelection, setResidueSelection } from "../../src/store/generalStatesSlice";
+import type { MoorhenMolecule } from "../../src/utils/MoorhenMolecule";
 
 /** "10 11 100A 100B": residues by number and insertion code, all alanines unless named ("12:MSE") */
 const residues = (text: string): Residue[] =>
@@ -273,6 +279,91 @@ describe("the selection", () => {
         expect(compileSelection(null)).toBeNull();
         expect(compileSelection([])).toBeNull();
         expect(compileSelection({ molNo: 0, cid: [] })).toBeNull();
+    });
+});
+
+/**
+ * A range selected in the viewer, on its way to Moorhen's residue selection: alone, or (Control held) added to
+ * the selection there is as a piece of its own.
+ */
+describe("a range selected in the viewer, as Moorhen's residue selection", () => {
+    const moleculeNumbered = (molNo: number) => {
+        const drawn: string[] = [];
+        return { molecule: { molNo, drawResidueSelection: (cid: string) => void drawn.push(cid) } as unknown as MoorhenMolecule, drawn };
+    };
+    /** Select the range as the viewer reports it, and give back the residue selection dispatched, if any */
+    const select = (
+        molecule: MoorhenMolecule,
+        range: [number, number],
+        addTo?: ResidueSelection | null,
+        insCodes?: [string, string]
+    ): ResidueSelection | null => {
+        const dispatched: { type: string; payload: ResidueSelection }[] = [];
+        handleResiduesSelection(
+            { molNo: molecule.molNo, chain: "A", range, ...(insCodes ? { insCodes } : {}) },
+            molecule,
+            action => dispatched.push(action as unknown as { type: string; payload: ResidueSelection }) && action,
+            addTo
+        );
+        // Whatever else is dispatched with it (showing the selection's controls, say)
+        const selections = dispatched.filter(action => action.type === setResidueSelection.type);
+        expect(selections.length).toBeLessThanOrEqual(1);
+        if (selections.length === 0) expect(dispatched).toEqual([]);
+        return selections[0]?.payload ?? null;
+    };
+    /** The residues of chain A, 1 to 30, that a residue selection shows selected in the viewer */
+    const shown = (selection: ResidueSelection): number[] => {
+        const compiled = compileSelection(MoorhenSelectionToSeqViewer(selection));
+        return Array.from({ length: 30 }, (_, i) => i + 1).filter(resNum => compiled.matches(selection.molecule.molNo, "A", resNum, "", "ALA"));
+    };
+
+    it("replaces the selection when it is not made to be added", () => {
+        const { molecule, drawn } = moleculeNumbered(0);
+        const selection = select(molecule, [3, 5]);
+        expect(selection).toMatchObject({ molecule, cid: "/*/A/3-5/*", isMultiCid: false, first: "/1/A/3/CA", second: "/1/A/5/CA" });
+        expect(drawn).toEqual(["/*/A/3-5/*"]);
+        expect(shown(selection)).toEqual([3, 4, 5]);
+    });
+
+    it("adds it to the selection as a piece of its own, leaving out what is in between", () => {
+        const { molecule, drawn } = moleculeNumbered(0);
+        const one = select(molecule, [3, 5]);
+        const two = select(molecule, [10, 11], one);
+        expect(two).toMatchObject({ molecule, cid: ["/*/A/3-5/*", "/*/A/10-11/*"], isMultiCid: true, label: "/*/A/3-5/*||/*/A/10-11/*" });
+        expect(drawn[1]).toBe("/*/A/3-5/*||/*/A/10-11/*");
+        expect(shown(two)).toEqual([3, 4, 5, 10, 11]);
+
+        // And to one already in pieces, insertion codes and all
+        const three = select(molecule, [20, 20], two, ["", "B"]);
+        expect(three.cid).toEqual(["/*/A/3-5/*", "/*/A/10-11/*", "/*/A/20-20.B/*"]);
+        expect(drawn[2]).toBe("/*/A/3-5/*||/*/A/10-11/*||/*/A/20-20.B/*");
+        expect(shown(three)).toEqual([3, 4, 5, 10, 11, 20]);
+    });
+
+    it("adds to a selection that is one residue clicked in the 3D view", () => {
+        const { molecule, drawn } = moleculeNumbered(0);
+        const clicked: ResidueSelection = { molecule, first: "/1/A/7/CA", second: null, cid: null, isMultiCid: false, label: "/0/A/7" };
+        const selection = select(molecule, [10, 11], clicked);
+        expect(selection.cid).toEqual(["/*/A/7-7/*", "/*/A/10-11/*"]);
+        expect(selection.isMultiCid).toBe(true);
+        expect(drawn).toEqual(["/*/A/7-7/*||/*/A/10-11/*"]);
+        expect(shown(selection)).toEqual([7, 10, 11]);
+    });
+
+    it("does nothing when asked to add a piece the selection already has", () => {
+        const { molecule, drawn } = moleculeNumbered(0);
+        const one = select(molecule, [3, 5]);
+        expect(select(molecule, [3, 5], one)).toBeNull();
+        expect(drawn).toHaveLength(1);
+    });
+
+    it("replaces a selection of another molecule, or an empty one, even when made to be added", () => {
+        const { molecule } = moleculeNumbered(0);
+        const other = moleculeNumbered(1);
+        const elsewhere = select(other.molecule, [3, 5]);
+        expect(select(molecule, [10, 11], elsewhere)).toMatchObject({ molecule, cid: "/*/A/10-11/*", isMultiCid: false });
+        const empty: ResidueSelection = { molecule: null, first: null, second: null, cid: null, isMultiCid: false, label: "" };
+        expect(select(molecule, [10, 11], empty)).toMatchObject({ molecule, cid: "/*/A/10-11/*", isMultiCid: false });
     });
 });
 
