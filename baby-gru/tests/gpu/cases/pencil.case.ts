@@ -1,10 +1,11 @@
 /**
- * The pencil look (pencilOverlay.ts) over a small flat-lit, outlined scene: strokes on what is
- * drawn and the background left alone, the same on the canvas as in a snapshot, tiles that join,
- * the same strokes, bigger, in a snapshot bigger than the canvas, and with shading more and darker
- * strokes on the side turned from the light. And a textured mesh (DisplayBuffer.materials) under it
- * is the picture the same colours make untextured. Laid on the model, the strokes move and turn with
- * it; fixed to the screen, they stay.
+ * The pencil look (pencilStrokes.ts) on a small flat-lit, outlined scene: strokes on what is drawn
+ * and the background left alone, the same on the canvas as in a snapshot, tiles that join, the same
+ * strokes, bigger, in a snapshot bigger than the canvas, and with shading more and darker strokes on
+ * the side turned from the light. A textured mesh (DisplayBuffer.materials) under it is the picture
+ * the same colours make untextured. Laid on the model, the strokes move and turn with it; fixed to
+ * the screen, they stay. A transparent surface has its own strokes, and those of what is behind it
+ * show through. Sphere impostors are pencilled, and lines only when the strokes are on the screen.
  */
 import type { DisplayBuffer } from "../../../src/WebGLgComponents/displayBuffer";
 import { type BufferMaterial, registerTexture } from "../../../src/WebGLgComponents/textureRegistry";
@@ -172,7 +173,7 @@ function alike(
     return spread > 0 ? (sab / n - (sa / n) * (sb / n)) / spread : 0;
 }
 
-function quadBuffer(q: Quad, material: BufferMaterial | null): DisplayBuffer {
+function quadBuffer(q: Quad, material: BufferMaterial | null, extra: Record<string, unknown> = {}): DisplayBuffer {
     return {
         visible: true,
         alphaMultiplier: 1,
@@ -185,7 +186,74 @@ function quadBuffer(q: Quad, material: BufferMaterial | null): DisplayBuffer {
         triangleTextureCoords: material ? [new Float32Array(q.uvs)] : [],
         materials: material ? [material] : [],
         symmetryMatrices: [],
+        ...extra,
     } as unknown as DisplayBuffer;
+}
+
+/** A flat rectangle facing the viewer at depth z, for the quad's views. */
+function sheet(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    z: number,
+    colour: number[],
+    extra: Record<string, unknown> = {}
+): DisplayBuffer {
+    const q = emptyQuad();
+    rectangle(q, x0, y0, x1, y1, [0, 0, 1], colour);
+    for (let i = 2; i < q.positions.length; i += 3) q.positions[i] = z;
+    return quadBuffer(q, null, extra);
+}
+
+/** Sphere impostors and a thick line, for the quad's views. */
+function spheres(): DisplayBuffer {
+    return {
+        visible: true,
+        alphaMultiplier: 1,
+        dataVersion: 1,
+        bufferTypes: ["PERFECT_SPHERES"],
+        isHoverBuffer: false,
+        triangleInstanceOrigins: [new Float32Array([-4, 0, 0, 4, 1, 0])],
+        triangleInstanceSizes: [new Float32Array([3, 3, 3, 2.5, 2.5, 2.5])],
+        triangleColours: [new Float32Array([0.4, 0.5, 0.6, 1, 0.6, 0.45, 0.4, 1])],
+        symmetryMatrices: [],
+    } as unknown as DisplayBuffer;
+}
+
+function line(): DisplayBuffer {
+    return {
+        visible: true,
+        alphaMultiplier: 1,
+        dataVersion: 1,
+        bufferTypes: ["LINES"],
+        triangleVertices: [new Float32Array([-7, -3, 0, 7, 3, 0])],
+        triangleColours: [new Float32Array([0.3, 0.5, 0.3, 1, 0.3, 0.5, 0.3, 1])],
+        triangleIndexs: [new Uint32Array([0, 1])],
+        triangleNormals: [new Float32Array(6)],
+        symmetryMatrices: [],
+        supplementary: { useIndices: [true] },
+    } as unknown as DisplayBuffer;
+}
+
+/** The pixels a picture has anything drawn at, or (`drawn` false) nothing: a mask over the image. */
+function mask(plain: Uint8ClampedArray, drawn = true): Uint8Array {
+    const out = new Uint8Array(WIDTH * HEIGHT);
+    for (let i = 0; i < out.length; i++) out[i] = isPaper(plain, 4 * i) !== drawn ? 1 : 0;
+    return out;
+}
+
+/** A mask's pixels that are a few pixels in from its every edge, clear of antialiasing. */
+function inside(of: Uint8Array, margin = 3): Uint8Array {
+    const out = new Uint8Array(WIDTH * HEIGHT);
+    for (let y = margin; y < HEIGHT - margin; y++)
+        for (let x = margin; x < WIDTH - margin; x++) {
+            let all = 1;
+            for (let dy = -margin; dy <= margin && all; dy++)
+                for (let dx = -margin; dx <= margin && all; dx++) all = of[(y + dy) * WIDTH + x + dx];
+            out[y * WIDTH + x] = all;
+        }
+    return out;
 }
 
 /** Pixels differing by more than `tolerance` in any colour channel, and the biggest difference. */
@@ -212,8 +280,12 @@ export interface PencilReport {
     drawn: { pixels: number; lightened: number };
     canvasVsSnapshot: { differ: number; worst: number };
     tiledVsWhole: { differ: number; worst: number; tiles: number };
-    /** A transparent snapshot: pixels whose alpha the pencil changed. */
-    alphaChanged: number;
+    /**
+     * A transparent snapshot: pixels whose alpha the pencil changed, and by how much at most. With
+     * the strokes on the screen, and on the model - where opaque meshes take a depth pre-pass, and a
+     * sample on a silhouette can go to the back face that shares its depth.
+     */
+    alphaChanged: Record<"onScreen" | "onModel", { pixels: number; worst: number }>;
     /**
      * One ball lit from the left or the right: the mean level of its left half less its right half.
      * `lit` is the scene's own diffuse shading without the pencil, to say which side the light is on;
@@ -245,6 +317,19 @@ export interface PencilReport {
      *   twice: a snapshot twice the canvas, each 2 x 2 pixels averaged, against one its size.
      */
     anchored: Record<"onModel" | "onScreen", { moved: { stays: number; follows: number }; turned: number; twice: number }>;
+    /**
+     * A half-transparent sheet in front of an opaque one and reaching past it, peeled (depthPeel.ts)
+     * and blended in the order drawn. Where the two overlap, the picture of both must be the front
+     * sheet's own picture with the back sheet's - strokes and all - showing through by the share the
+     * plain pictures say it lets through: `worstError` is how far it is from that, in levels, and
+     * `through` how much the back sheet's strokes vary there (so that there is something to show).
+     * `own`: where the front sheet is over the background alone, how far the pencil moved it at most.
+     */
+    transparency: Record<"peeled" | "blended", { overlap: number; worstError: number; through: number; alone: number; own: number }>;
+    /** Sphere impostors: their pixels, and how many the pencil lightened towards the paper. */
+    spheres: { drawn: number; lightened: number };
+    /** A thick line: its pixels, and how many the pencil changed with its strokes on the screen, and on the model. */
+    line: { drawn: number; onScreen: number; onModel: number };
 }
 
 export default defineCase(async (_device: GPUDevice): Promise<PencilReport> => {
@@ -286,9 +371,19 @@ export default defineCase(async (_device: GPUDevice): Promise<PencilReport> => {
         }
 
         const clear = await renderer.snapshot(scene, camera(null), [], WIDTH, HEIGHT, { transparentBackground: true });
-        const clearPencil = await renderer.snapshot(scene, camera(full), [], WIDTH, HEIGHT, { transparentBackground: true });
-        let alphaChanged = 0;
-        for (let i = 3; i < clear.data.length; i += 4) if (clear.data[i] !== clearPencil.data[i]) alphaChanged++;
+        const alphaChangedBy = async (onModel: boolean) => {
+            const pencilled = await renderer.snapshot(scene, camera({ ...full, onModel }), [], WIDTH, HEIGHT, {
+                transparentBackground: true,
+            });
+            const changed = { pixels: 0, worst: 0 };
+            for (let i = 3; i < clear.data.length; i += 4) {
+                const d = Math.abs(clear.data[i] - pencilled.data[i]);
+                if (d > 0) changed.pixels++;
+                changed.worst = Math.max(changed.worst, d);
+            }
+            return changed;
+        };
+        const alphaChanged = { onScreen: await alphaChangedBy(false), onModel: await alphaChangedBy(true) };
 
         // Shading: which side of one ball is the darker, by the light's side.
         const ball = [balls(true)];
@@ -390,6 +485,83 @@ export default defineCase(async (_device: GPUDevice): Promise<PencilReport> => {
         };
         const anchored = { onModel: await anchoredReport(true), onScreen: await anchoredReport(false) };
 
+        // Transparency: each surface has its own strokes, blended with its colour.
+        const strong = { strength: 1.5, strokeSize: 3, shading: 0, onModel: true };
+        const back = sheet(-8, -6, 2, 6, -3, [0.45, 0.55, 0.35, 1]);
+        const front = sheet(-2, -4, 8, 4, 2, [0.55, 0.35, 0.45, 0.5], { transparent: true });
+        const transparencyReport = async (peeled: boolean) => {
+            const view = async (buffers: DisplayBuffer[], pencil: Pencil | null) =>
+                (
+                    await renderer.snapshot(
+                        buffers,
+                        { ...quadCamera(pencil), doEdgeDetect: false, doOrderIndependentTransparency: peeled },
+                        [],
+                        WIDTH,
+                        HEIGHT
+                    )
+                ).data;
+            const plain = { back: await view([back], null), front: await view([front], null), both: await view([back, front], null) };
+            const drawn = { back: await view([back], strong), front: await view([front], strong), both: await view([back, front], strong) };
+            const inBack = inside(mask(plain.back)),
+                inFront = inside(mask(plain.front)),
+                outOfBack = inside(mask(plain.back, false));
+            const report = { overlap: 0, worstError: 0, through: 0, alone: 0, own: 0 };
+            // The share of what is behind that the front sheet lets through, a channel, from the plain pictures
+            const share = [0, 0, 0];
+            for (let i = 0; i < WIDTH * HEIGHT; i++) {
+                if (!inBack[i] || !inFront[i]) continue;
+                report.overlap++;
+                for (let c = 0; c < 3; c++) share[c] += (plain.both[4 * i + c] - plain.front[4 * i + c]) / (plain.back[4 * i + c] - 255);
+            }
+            for (let c = 0; c < 3; c++) share[c] /= report.overlap;
+            let sum = 0,
+                squares = 0;
+            for (let i = 0; i < WIDTH * HEIGHT; i++) {
+                if (inFront[i] && outOfBack[i]) {
+                    report.alone++;
+                    for (let c = 0; c < 3; c++)
+                        report.own = Math.max(report.own, Math.abs(drawn.front[4 * i + c] - plain.front[4 * i + c]));
+                }
+                if (!inBack[i] || !inFront[i]) continue;
+                for (let c = 0; c < 3; c++) {
+                    const expected = drawn.front[4 * i + c] + share[c] * (drawn.back[4 * i + c] - 255);
+                    report.worstError = Math.max(report.worstError, Math.abs(drawn.both[4 * i + c] - expected));
+                }
+                sum += drawn.back[4 * i + 1];
+                squares += drawn.back[4 * i + 1] ** 2;
+            }
+            report.through = Math.sqrt(squares / report.overlap - (sum / report.overlap) ** 2);
+            return report;
+        };
+        const transparency = { peeled: await transparencyReport(true), blended: await transparencyReport(false) };
+
+        // Sphere impostors and lines
+        const ballsPlain = (await renderer.snapshot([spheres()], quadCamera(null), [], WIDTH, HEIGHT)).data;
+        const ballsPencil = (await renderer.snapshot([spheres()], quadCamera(strong), [], WIDTH, HEIGHT)).data;
+        const sphereReport = { drawn: 0, lightened: 0 };
+        for (let i = 0; i < ballsPlain.length; i += 4) {
+            if (isPaper(ballsPlain, i)) continue;
+            sphereReport.drawn++;
+            if (
+                Math.max(ballsPencil[i] - ballsPlain[i], ballsPencil[i + 1] - ballsPlain[i + 1], ballsPencil[i + 2] - ballsPlain[i + 2]) >
+                20
+            )
+                sphereReport.lightened++;
+        }
+        const lineShot = async (pencil: Pencil | null) =>
+            (await renderer.snapshot([line()], { ...quadCamera(pencil), doEdgeDetect: false, mapLineWidth: 8 }, [], WIDTH, HEIGHT)).data;
+        const linePlain = await lineShot(null);
+        const lineOnScreen = await lineShot({ ...strong, onModel: false });
+        const lineOnModel = await lineShot(strong);
+        const lineReport = { drawn: 0, onScreen: 0, onModel: 0 };
+        for (let i = 0; i < linePlain.length; i += 4) {
+            if (isPaper(linePlain, i)) continue;
+            lineReport.drawn++;
+            const differs = (other: Uint8ClampedArray) => [0, 1, 2].some(c => Math.abs(other[i + c] - linePlain[i + c]) > 2);
+            if (differs(lineOnScreen)) lineReport.onScreen++;
+            if (differs(lineOnModel)) lineReport.onModel++;
+        }
+
         if (errors.length) throw new Error(errors.join("\n"));
         return {
             pixels: WIDTH * HEIGHT,
@@ -402,6 +574,9 @@ export default defineCase(async (_device: GPUDevice): Promise<PencilReport> => {
             sides,
             textured,
             anchored,
+            transparency,
+            spheres: sphereReport,
+            line: lineReport,
         };
     } finally {
         renderer.destroy();

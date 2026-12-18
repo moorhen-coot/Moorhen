@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { PencilReport } from "./cases/pencil.case";
 import { resultOrSkip, runGpuCase } from "./helpers/gpuPage";
 
-test("the pencil look: strokes on what is drawn following the light and the model, the background left alone, the same in snapshots of any size", async ({
+test("the pencil look: strokes on every surface following the light and the model, transparent ones too, the same in snapshots of any size", async ({
     page,
 }) => {
     const r = resultOrSkip(await runGpuCase<PencilReport>(page, "pencil.case.ts"));
@@ -19,8 +19,10 @@ test("the pencil look: strokes on what is drawn following the light and the mode
     expect(r.canvasVsSnapshot.differ).toBe(0);
     expect(r.tiledVsWhole.tiles).toBe(12);
     expect(r.tiledVsWhole.differ).toBeLessThanOrEqual(r.pixels * 0.001);
-    // A transparent snapshot keeps its alpha.
-    expect(r.alphaChanged).toBe(0);
+    // A transparent snapshot keeps its alpha: exactly with the strokes on the screen; on the model,
+    // but for a silhouette pixel or two (a sample given to the back face at the same depth).
+    expect(r.alphaChanged.onScreen.pixels).toBe(0);
+    expect(r.alphaChanged.onModel.pixels).toBeLessThanOrEqual(r.pixels * 0.0005);
     // Shading: the strokes darken the side of a ball that is turned from the light - the same side
     // the scene's own diffuse light leaves dark, whichever side that is - with or without anything
     // else asking for a g-buffer; without shading the picture is the same wherever the light is, and
@@ -53,4 +55,20 @@ test("the pencil look: strokes on what is drawn following the light and the mode
     expect(r.anchored.onScreen.turned).toBeLessThan(0.4);
     expect(r.anchored.onModel.twice).toBeGreaterThan(0.95);
     expect(r.anchored.onScreen.twice).toBeGreaterThan(0.95);
+    // A transparent surface, peeled or blended: over the background alone it has strokes of its own,
+    // and over an opaque surface the picture is its own with the other's - strokes included - showing
+    // through, to the rounding of the pictures compared.
+    for (const t of [r.transparency.peeled, r.transparency.blended]) {
+        expect(t.overlap).toBeGreaterThan(2000);
+        expect(t.alone).toBeGreaterThan(2000);
+        expect(t.own).toBeGreaterThan(20);
+        expect(t.through).toBeGreaterThan(5);
+        expect(t.worstError).toBeLessThanOrEqual(4);
+    }
+    // Sphere impostors are pencilled too; a line only when the strokes are on the screen.
+    expect(r.spheres.drawn).toBeGreaterThan(5000);
+    expect(r.spheres.lightened).toBeGreaterThan(r.spheres.drawn * 0.1);
+    expect(r.line.drawn).toBeGreaterThan(500);
+    expect(r.line.onScreen).toBeGreaterThan(r.line.drawn * 0.2);
+    expect(r.line.onModel).toBe(0);
 });

@@ -23,9 +23,13 @@
  * same colour, kept only if it is in front of the opaque scene at one of its samples at least and
  * behind the previous layer (peelKeep).
  *
+ * The pencil look's strokes (pencilStrokes.ts) are put on each finished colour: pencilled for a
+ * surface, pencilledLine for a line.
+ *
  * Frame must match the packing in previewScene.ts (frameUniforms, FRAME_FLOATS).
  */
 
+import { PENCIL_WGSL } from "./pencilStrokes";
 import { ATOM_COLOUR_WGSL, ATOM_SHARE_WGSL, FIELD_GRADIENT_WGSL } from "./smoothSurface/surfaceField";
 
 /** The per-frame uniforms, at group 0, shared by every pipeline the renderer draws a frame with. */
@@ -51,12 +55,18 @@ struct Frame {
     fog: vec4f,          // x: 1 to fade into nothing with distance rather than into fogColour (a
                          // transparent snapshot: the picture is premultiplied, on nothing);
                          // y: 1 to draw N.L as contour stripes (shadingDebug, temporary)
+    // The pencil look (pencilStrokes.ts, setPencilFrame): all zero without it.
+    pencil: vec4f,       // strength (0: no pencil); how far the strokes follow the light, 0 to 1;
+                         // 1 where the strokes are laid on the model; angstroms a pattern pixel
+    pencilArea: vec4f,   // where the target's first pixel is in the whole image (x, y); pattern pixels an image pixel
+    viewport: vec4f,     // the frame's part of the target: its corner (x, y), 1 / its size
+    toModel: mat4x4f,    // from the frame's clip space to model space
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 `;
 
-export const PREVIEW_WGSL = FRAME_WGSL + /* wgsl */ `
+export const PREVIEW_WGSL = FRAME_WGSL + PENCIL_WGSL + /* wgsl */ `
 struct Draw {
     colour: vec4f,       // used when the colour comes from a uniform (customColour)
     params: vec4f,       // alpha multiplier (an object fade), thick lines' half width (Å) or
@@ -426,11 +436,14 @@ fn withHighlight(colour: vec4f, h: f32) -> vec4f {
 fn meshColour(in: VOut, frontFacing: bool) -> vec4f {
     // Back faces are drawn flat in their own colour, as in WebGL.
     let shadow = shadowAt(in.shadowPos);
-    let colour = select(in.colour * backShade(shadow), lit(in.colour, in.normal, occlusionAt(in.position), shadow), frontFacing);
-    return withHighlight(
-        fogged(colour * edgeAt(in.position),
-               viewDependentAlpha(in.colour.a, in.normal), in.eyeDistance),
-        in.highlight);
+    let occ = occlusionAt(in.position);
+    let colour = select(in.colour * backShade(shadow), lit(in.colour, in.normal, occ, shadow), frontFacing);
+    return pencilled(
+        withHighlight(
+            fogged(colour * edgeAt(in.position),
+                   viewDependentAlpha(in.colour.a, in.normal), in.eyeDistance),
+            in.highlight),
+        in.position, in.position.z, in.normal, occ);
 }
 
 @fragment
@@ -643,15 +656,18 @@ fn texturedColour(in: TexturedOut, frontFacing: bool) -> vec4f {
     }
     // Back faces flat in their (textured) colour, as fs_main.
     let shadow = shadowAt(in.shadowPos);
+    let occ = occlusionAt(in.position);
     let surface = select(colour * backShade(shadow),
-        litSurface(colour, n, shininess, specularTint, metallic, roughness, occlusionAt(in.position), shadow), frontFacing);
+        litSurface(colour, n, shininess, specularTint, metallic, roughness, occ, shadow), frontFacing);
     // n, not in.normal: where there is a normal map the shell follows the mapped normal, as
     // triangle-fragment-shader.js does - it takes the alpha from norm, after mappedNormal has had
     // it. A bumped surface should thicken along the bumps.
-    return withHighlight(
-        fogged(surface * edgeAt(in.position),
-               viewDependentAlpha(in.colour.a, n), in.eyeDistance),
-        in.highlight);
+    return pencilled(
+        withHighlight(
+            fogged(surface * edgeAt(in.position),
+                   viewDependentAlpha(in.colour.a, n), in.eyeDistance),
+            in.highlight),
+        in.position, in.position.z, n, occ);
 }
 
 @fragment
@@ -757,16 +773,20 @@ fn fieldShadow(in: FieldOut, n: vec3f) -> f32 {
 }
 
 fn fieldColour(in: FieldOut, frontFacing: bool) -> vec4f {
-    return withHighlight(fieldColourOf(in, fieldBase(in), frontFacing), in.highlight);
+    return fieldColourOf(in, fieldBase(in), frontFacing, in.highlight);
 }
 
-// A surface shaded per pixel, in colour base: its own (fieldColour), or the hover's orange.
-fn fieldColourOf(in: FieldOut, base: vec4f, frontFacing: bool) -> vec4f {
+// A surface shaded per pixel, in colour base: its own (fieldColour), or the hover's orange. With
+// the hover highlight h (withHighlight) and the pencil's strokes on it.
+fn fieldColourOf(in: FieldOut, base: vec4f, frontFacing: bool, h: f32) -> vec4f {
     let n = normalize(fieldNormal(in));
     let shadow = fieldShadow(in, n);
-    let colour = select(base * backShade(shadow), lit(base, n, occlusionAt(in.position), shadow), frontFacing);
+    let occ = occlusionAt(in.position);
+    let colour = select(base * backShade(shadow), lit(base, n, occ, shadow), frontFacing);
     // Denser at the edge as a mesh is (meshColour), along the field's normal.
-    return fogged(colour * edgeAt(in.position), viewDependentAlpha(base.a, n), in.eyeDistance);
+    return pencilled(
+        withHighlight(fogged(colour * edgeAt(in.position), viewDependentAlpha(base.a, n), in.eyeDistance), h),
+        in.position, in.position.z, n, occ);
 }
 
 @fragment
@@ -811,7 +831,7 @@ fn fs_hover_overlay_field(in: FieldOut, @builtin(front_facing) frontFacing: bool
         if (share >= 0.0) { h = share; }
         if (h <= 0.0) { discard; }
     }
-    return withHighlight(fieldColourOf(in, in.colour, frontFacing), min(h, 1.0));
+    return fieldColourOf(in, in.colour, frontFacing, min(h, 1.0));
 }
 
 // The depth pre-pass (previewRenderer.ts, Prepass): depth alone, its colour writes masked off.
@@ -921,13 +941,13 @@ fn vs_lit_segment(@builtin(vertex_index) vertex: u32) -> VOut {
 
 @fragment
 fn fs_line(in: VOut) -> @location(0) vec4f {
-    return fogged(in.colour, in.colour.a, in.eyeDistance);
+    return pencilledLine(fogged(in.colour, in.colour.a, in.eyeDistance), in.position);
 }
 
 @fragment
 fn fs_line_peel(in: VOut) -> @location(0) vec4f {
     if (!peelKeep(in.position, in.position.z)) { discard; }
-    return fogged(in.colour, in.colour.a, in.eyeDistance);
+    return pencilledLine(fogged(in.colour, in.colour.a, in.eyeDistance), in.position);
 }
 
 // Lit lines are drawn with the triangle shader in WebGL, so occlusion and edges darken them too.
@@ -937,8 +957,10 @@ fn litLineColour(in: VOut) -> vec4f {
     // Edge-dense too, because in WebGL lit lines are drawn by the triangle program and so share
     // its uniform - see the note above litLineColour's WebGL counterpart. Plain lines are not:
     // they have their own fragment shader there, which knows nothing about this.
-    return fogged(lit(in.colour, in.normal, occlusionAt(in.position), 1.0) * edgeAt(in.position),
-                  viewDependentAlpha(in.colour.a, in.normal), in.eyeDistance);
+    return pencilledLine(
+        fogged(lit(in.colour, in.normal, occlusionAt(in.position), 1.0) * edgeAt(in.position),
+               viewDependentAlpha(in.colour.a, in.normal), in.eyeDistance),
+        in.position);
 }
 
 @fragment
@@ -1029,7 +1051,7 @@ fn sphereFragment(in: SphereOut) -> SphereFragment {
     let shadow = shadowAtNormal(frame.shadowMatrix * vec4f(in.centre + in.radius * n, 1.0), n);
     let lit = shaded((1.5 * base * ambientLight() + 1.2 * base * (frame.diffuse * nl)) * occ, frame.specular * pow(nl, frame.params.z), shadow);
     let eyeDistance = abs(in.eye.z / in.eye.w);
-    out.colour = fogged(lit * edgeAt(in.position), base.a, eyeDistance);
+    out.colour = pencilled(fogged(lit * edgeAt(in.position), base.a, eyeDistance), in.position, out.depth, n, occ);
 
     // Clip caps, as perfect-sphere-fragment-shader.js fakes them: where the front surface is
     // beyond the front plane, the sphere shows its flat, unlit colour, as if cut there; where the
@@ -1040,7 +1062,7 @@ fn sphereFragment(in: SphereOut) -> SphereFragment {
         var backPlane = frame.clipPlane0;
         backPlane.w += z * in.radius;
         let back = dot(in.eye, backPlane);
-        if (front < 0.0) { out.colour = fogged(base, base.a, eyeDistance); }
+        if (front < 0.0) { out.colour = pencilled(fogged(base, base.a, eyeDistance), in.position, out.depth, n, occ); }
         if (back < 0.0) { discard; }
     }
     return out;
