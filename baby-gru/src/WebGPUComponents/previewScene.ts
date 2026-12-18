@@ -63,7 +63,11 @@ export interface PreviewCameraSource extends TextSource, OverlayLinesSource {
      */
     store?: { getState(): {
         glRef?: { hoverSize?: number; texturedShapes?: TexturedShapeSource[] };
-        sceneSettings?: { shadowMapQuality?: ShadowMapQuality; depthPeelLayers?: number };
+        sceneSettings?: {
+            shadowMapQuality?: ShadowMapQuality; depthPeelLayers?: number;
+            /** The pencil look (pencilOverlay.ts). */
+            doPencil?: boolean; pencilStrength?: number; pencilStrokeSize?: number; pencilShading?: number; pencilOnModel?: boolean;
+        };
         /** The section the sequence viewer hovers (hoverHighlight.ts). */
         hoveringStates?: { hoveredSection?: { bufferId: string; section: number } | null };
     } };
@@ -140,6 +144,12 @@ export interface EffectSettings {
     edges: { depthThreshold: number; normalThreshold: number; depthStep: number; normalStep: number } | null;
     /** Depth blur (depthBlur.ts); absent, as null, is off. */
     depthBlur?: DepthBlurSettings | null;
+    /**
+     * The pencil look (pencilOverlay.ts): the scene's pencilStrength, pencilStrokeSize, pencilShading
+     * and pencilOnModel; absent, as null, is off. With shading or on the model it asks for the
+     * g-buffer (EffectPasses.wanted).
+     */
+    pencil?: { strength: number; strokeSize: number; shading: number; onModel: boolean } | null;
 }
 
 /** Pixels of the image's shorter side that make one unit of WebGL's edge scale (effectSettings). */
@@ -162,6 +172,7 @@ export const EDGE_SCALE_SIDE = 2400;
 export function effectSettings(source: PreviewCameraSource, width: number, height: number): EffectSettings {
     const pixelsPerScale = Math.max(1, Math.min(width, height)) / EDGE_SCALE_SIDE;
     const step = (scale: number | undefined) => (scale && scale > 0 ? scale * pixelsPerScale : 0);
+    const scene = source.store?.getState().sceneSettings;
     return {
         ssao: source.doSSAO ? { radius: source.ssaoRadius ?? 5, strength: source.ssaoBias ?? 1 } : null,
         shadow: source.doShadow
@@ -179,6 +190,14 @@ export function effectSettings(source: PreviewCameraSource, width: number, heigh
             }
             : null,
         depthBlur: source.useOffScreenBuffers ? depthBlurSettings(source) : null,
+        pencil: scene?.doPencil
+            ? {
+                  strength: scene.pencilStrength ?? 1,
+                  strokeSize: scene.pencilStrokeSize ?? 1,
+                  shading: scene.pencilShading ?? 0,
+                  onModel: !!scene.pencilOnModel,
+              }
+            : null,
     };
 }
 
