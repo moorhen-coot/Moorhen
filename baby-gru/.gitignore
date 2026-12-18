@@ -35,6 +35,8 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
+deploy/
+
 /public/wasm
 /public/tutorials/moorhen-tutorial-map-number-1.mtz
 /public/tutorials/moorhen-tutorial-structure-number-1.pdb

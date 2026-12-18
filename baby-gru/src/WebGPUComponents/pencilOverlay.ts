@@ -9,6 +9,17 @@
  *      paper - the background's colour - shows through the gaps between strokes, and the colour is
  *      a little darker along their cores, as coloured pencil lies on paper.
  *
+ * Shading (pencilShading): the strokes follow the light, after Praun, Hoppe, Webb and Finkelstein,
+ * "Real-Time Hatching" (SIGGRAPH 2001): more of them, and darker, where the surface is turned from
+ * the light or occluded, fewer where it is lit, and strokes across the others only in the darkest
+ * parts. Their nesting - a stroke of a lighter tone is in every darker one - comes here from
+ * thresholding one noise field at a level that only falls as the tone darkens, so strokes are added
+ * and taken away as the light moves and never jump. The tone is worked out from the g-buffer's
+ * normal (effectPasses.ts) and the light, times the ambient occlusion when that is on: the scene's
+ * own shading is not read, so flat colours (the Goodsell look) still get their shape drawn in.
+ * Without shading, or where the g-buffer has nothing (a surface that writes none), the tone is the
+ * middle one everywhere.
+ *
  * The pattern is worked out in the shader from noise, so there is no image to ship and it never
  * repeats. It is in CSS pixels of the canvas, times the stroke size: a snapshot bigger than the
  * canvas has the same strokes, bigger, and its tiles join (the pattern is addressed by position in
@@ -19,15 +30,24 @@
  * Not done: nothing blended without writing depth (a transparent surface alone) gets strokes; a
  * transparent snapshot has no paper to show through, so there the strokes only darken.
  */
-import { BufferUsage, ShaderStage } from "./gpu";
+import { BufferUsage, ShaderStage, TextureUsage } from "./gpu";
+import { FRAME_WGSL } from "./previewShaders";
 
-export const PENCIL_WGSL = /* wgsl */ `
+export const PENCIL_WGSL =
+    FRAME_WGSL +
+    /* wgsl */ `
 struct Pencil {
     area: vec4f,     // where the target's first pixel is in the whole image (x, y); pattern pixels an image pixel; strength
     paper: vec4f,    // the paper's colour; w: 1 where there is paper to show through the strokes
+    shade: vec4f,    // how far the strokes follow the light, 0 to 1; g-buffer texels a pixel (0: no g-buffer); unused x2
 };
 
 @group(1) @binding(0) var<uniform> pencil: Pencil;
+// The g-buffer's eye-space normals, w = 1 where drawn (effectPasses.ts); a 1 x 1 stand-in without one.
+@group(1) @binding(1) var gNormal: texture_2d<f32>;
+// The frame's ambient occlusion map and its sampler, as previewShaders.ts reads them (occlusionAt).
+@group(0) @binding(1) var aoMap: texture_2d<f32>;
+@group(0) @binding(3) var effectSampler: sampler;
 
 struct PencilOut {
     @builtin(position) position: vec4f,
@@ -79,6 +99,25 @@ fn patternPoint(fragCoord: vec4f) -> vec2f {
     return (fragCoord.xy + pencil.area.xy) * pencil.area.z;
 }
 
+// How dark the surface under this pixel is to draw, 0 in full light to 1 in none: the middle
+// without shading, and moved from it by the shading's amount towards what the light gives - the
+// normal's share of it, times the ambient occlusion.
+fn darknessAt(fragCoord: vec4f) -> f32 {
+    let shading = pencil.shade.x;
+    if (shading <= 0.0 || pencil.shade.y <= 0.0) { return 0.5; }
+    // The pixel in the effects area (frame.effectsArea, as edgeAt has it), then the g-buffer texel at it.
+    let at = fragCoord.xy + frame.effectsArea.xy;
+    let size = vec2i(textureDimensions(gNormal));
+    let n = textureLoad(gNormal, clamp(vec2i(at * pencil.shade.y), vec2i(0), size - 1), 0);
+    if (n.a < 0.5) { return 0.5; }
+    let light = normalize((frame.view * vec4f(frame.lightDir.xyz, 0.0)).xyz);
+    var tone = max(dot(normalize(n.xyz), light), 0.0);
+    if (frame.effects.x > 0.5) {
+        tone *= textureSampleLevel(aoMap, effectSampler, at * 0.5 / vec2f(textureDimensions(aoMap)), 0.0).r;
+    }
+    return 0.5 + shading * (0.5 - tone);
+}
+
 // Multiplied into the picture.
 @fragment
 fn fs_pencil_paper(in: PencilOut) -> @location(0) vec4f {
@@ -88,21 +127,34 @@ fn fs_pencil_paper(in: PencilOut) -> @location(0) vec4f {
 
 // Blended as colour + picture x alpha: the paper showing through by 'gap', the rest of the picture
 // darkened along the strokes' cores.
+//
+// Every threshold below only falls as the surface darkens, so the strokes of a lighter tone are all
+// in a darker one (see the top of the file). At the middle tone they are the pattern without
+// shading: pigment from 0.30, cores from 0.50, no strokes across.
 @fragment
 fn fs_pencil_strokes(in: PencilOut) -> @location(0) vec4f {
     let p = patternPoint(in.position);
     let tooth = toothAt(p);
     // Two lots of strokes nearly the same way, and a fainter lot across them.
+    let across = strokes(p + vec2f(41.0, 211.0), -0.85, 45.0, 2.2);
     let hatch = 0.5 * strokes(p, 0.62, 55.0, 1.7)
         + 0.3 * strokes(p + vec2f(131.0, 57.0), 0.78, 38.0, 2.6)
-        + 0.2 * strokes(p + vec2f(41.0, 211.0), -0.85, 45.0, 2.2);
-    // Pigment lies where a stroke passes and the tooth takes it.
-    let pigment = smoothstep(0.30, 0.62, 0.65 * hatch + 0.35 * tooth);
-    let core = smoothstep(0.50, 0.75, hatch) * (0.5 + 0.5 * tooth);
+        + 0.2 * across;
+    let dark = darknessAt(in.position);
+    // Pigment lies where a stroke passes and the tooth takes it: over more of the paper in the dark.
+    let pigmentFrom = 0.42 - 0.24 * dark;
+    let pigment = smoothstep(pigmentFrom, pigmentFrom + 0.32, 0.65 * hatch + 0.35 * tooth);
+    // The strokes' cores: more of them in the dark, and past the middle tone the ones across too
+    // (the noise never reaches 1, so above it there are none).
+    let coreFrom = 0.75 - 0.50 * dark;
+    let acrossFrom = 1.65 - 1.30 * dark;
+    let core = max(smoothstep(coreFrom, coreFrom + 0.25, hatch), smoothstep(acrossFrom, acrossFrom + 0.25, across))
+        * (0.5 + 0.5 * tooth);
     let strength = pencil.area.w;
     let gap = clamp(strength * 0.55 * (1.0 - pigment), 0.0, 1.0) * pencil.paper.w;
-    let darken = clamp(1.0 - strength * 0.22 * core, 0.0, 1.0);
-    return vec4f(pencil.paper.rgb * gap, (1.0 - gap) * darken);
+    // With shading the cores darken with the tone, whatever the strength: the shape has to read.
+    let depth = clamp(strength * 0.22 + pencil.shade.x * 0.55 * dark, 0.0, 0.9);
+    return vec4f(pencil.paper.rgb * gap, (1.0 - gap) * (1.0 - depth * core));
 }
 `;
 
@@ -112,6 +164,14 @@ export interface PencilFrame {
     strength: number;
     /** The size of the strokes, as a multiple of the pattern's own. */
     strokeSize: number;
+    /** How far the strokes follow the light: 0 the same everywhere, 1 all the way. */
+    shading: number;
+    /**
+     * This frame's g-buffer normals and its texels a pixel (EffectPasses.gbuffer), for the shading:
+     * frame.effectsArea in the frame's bind group says where the target's pixels are in it. Null
+     * without one: no shading.
+     */
+    gbuffer: { normal: GPUTextureView; scale: number } | null;
     /** Where the target's first pixel is in the whole image: a snapshot tile's corner. */
     origin: [number, number];
     /** Image pixels a pixel of the canvas: 1 on the canvas, more in a bigger snapshot. */
