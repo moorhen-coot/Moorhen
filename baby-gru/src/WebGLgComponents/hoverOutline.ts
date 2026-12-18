@@ -23,6 +23,8 @@ import { ownerMaskForLevel, visibleHeight } from "../utils/pickLevel";
 import { SELECTED_MASK, SELECTED_POINT, type SelectionTextures, selectionBox, selectionTextures } from "./meshSelection";
 import { whatShows } from "./outlineVisibility";
 import { drawCapsIntoMask } from "./clipCaps";
+import * as mat4 from "gl-matrix/mat4";
+import { hoveredCopyOf, symmetryCopies } from "./symmetryHover";
 
 /** What the outline looks like. Live: a change shows at the next redraw (window.moorhenHoverOutline). */
 export const hoverOutlineSettings = {
@@ -533,7 +535,7 @@ export type HoverOutlineSource = {
     hoverSuppressed?: boolean;
     pickLevel: number;
     zoom: number;
-    state: { hoveridx?: number; hover_point?: number };
+    state: { hoveridx?: number; hover_point?: number; hover_symmetry?: ArrayLike<number> | null };
     store: { getState(): { glRef: { displayBuffers: unknown[] }; hoveringStates: { hoveredSection?: { bufferId: string; section: number } | null } } };
     mvMatrix: Float32Array | number[];
     pMatrix: Float32Array | number[];
@@ -571,16 +573,32 @@ type OutlinedBuffer = {
     triangleInstanceOrientationBuffer: GLBuffer[];
 };
 
-type Run = { buffer: OutlinedBuffer; j: number; from: number; to: number };
+/** `modelView`: where it is drawn - the view's, or a symmetry copy's the hover is on (symmetryHover.ts) */
+type Run = { buffer: OutlinedBuffer; j: number; from: number; to: number; modelView?: ArrayLike<number> };
 /**
  * A mesh lit through its owners' weights: the code of the point it lights by, and the bits of codes that count;
  * `textures`: the lists to sum over, where not its own (the selection's: meshSelection.ts)
  */
-type MeshPart = { buffer: OutlinedBuffer; point: number; mask: number; textures?: SelectionTextures };
+type MeshPart = { buffer: OutlinedBuffer; point: number; mask: number; textures?: SelectionTextures; modelView?: ArrayLike<number> };
 
 /** An outline: the runs of instances it goes round, and its colour */
 /** `box`: round what it goes round, for the area its passes need (null: not known, the whole view) */
-type OutlineGroup = { kind: "hover" | "selection"; runs: Run[]; meshes: MeshPart[]; colour: [number, number, number, number]; box: WorldBox | null };
+/** `boxModelView`: what places `box` (a symmetry copy's, for a hover on one) */
+type OutlineGroup = { kind: "hover" | "selection"; runs: Run[]; meshes: MeshPart[]; colour: [number, number, number, number]; box: WorldBox | null;
+                      boxModelView?: ArrayLike<number> };
+
+/**
+ * Where the hover's part of `buffer` is drawn: the view's model-view, or that times the symmetry copy the hover is on;
+ * null where the hover is on a copy this buffer does not have, when none of it is lit (symmetryHover.ts)
+ */
+const hoverModelView = (self: HoverOutlineSource, buffer: OutlinedBuffer): ArrayLike<number> | null => {
+    const copies = symmetryCopies(buffer as never);
+    const copy = hoveredCopyOf(copies, self.state.hover_symmetry ?? null);
+    if (copy === null) return null;
+    if (copy < 0) return self.mvMatrix;
+    return mat4.multiply(mat4.create(), Array.from(self.mvMatrix).slice(0, 16) as unknown as mat4.mat4,
+                         Array.from(copies[copy]!).slice(0, 16) as unknown as mat4.mat4);
+};
 
 /** Grow a box that may not be known (null) by one that may not be */
 const addBox = (box: WorldBox | undefined | null, more: WorldBox | undefined | null): WorldBox | undefined | null =>
@@ -621,7 +639,12 @@ const hoveredMeshes = (self: HoverOutlineSource, displayBuffers: OutlinedBuffer[
         .map(idx => displayBuffers[idx])
         .filter(buffer => buffer?.visible && hasInfluenceTextures(buffer) && buffer.bufferTypes?.[0] === "TRIANGLES");
     const box = meshPartBox(hovered.pick_info as { pick_points?: number[][] }, overlayPoint, self.pickLevel, siblings.length > 0);
-    return { parts: [hovered, ...siblings].map(buffer => ({ buffer, point, mask })), box };
+    // Each on the symmetry copy the hover is on, where it has it
+    const parts = [hovered, ...siblings].flatMap(buffer => {
+        const modelView = hoverModelView(self, buffer);
+        return modelView ? [{ buffer, point, mask, modelView }] : [];
+    });
+    return { parts, box };
 };
 
 /**
@@ -651,19 +674,23 @@ const outlineGroups = (self: HoverOutlineSource): OutlineGroup[] => {
     let selectedBox: WorldBox | undefined | null = undefined;
     let hoveredBox: WorldBox | undefined | null = undefined;
     const residueLevel = Math.round(self.pickLevel) === 0;
+    let hoveredModelView: ArrayLike<number> | undefined = undefined;
     displayBuffers.forEach((buffer, idx) => {
         if (!buffer?.visible || !buffer.pick_info?.instance_level_ranges) return;
         const point = idx === hoveridx ? hoverPoint : -1;
+        // The hover's part on the symmetry copy it is on, if this buffer has it
+        const modelView = hoverModelView(self, buffer);
         const sections = buffer.pick_info.selected_sections;
         if (sections?.length) selectedBox = addBox(selectedBox, sectionsBox(buffer as never, sections));
         let lit = false;
         buffer.triangleInstanceOriginBuffer?.forEach((origins, j) => {
             if (!origins) return;
             for (const [from, to] of selectedInstanceRuns(buffer, j)) selected.push({ buffer, j, from, to });
-            if (point < 0 && !hoveredSection) return;
+            if ((point < 0 && !hoveredSection) || !modelView) return;
             const [from, to] = instanceRunToLight(buffer, j, self.pickLevel, point, hoveredSection);
             if (from >= 0) {
-                hovered.push({ buffer, j, from, to });
+                hovered.push({ buffer, j, from, to, modelView });
+                hoveredModelView ??= modelView;
                 lit = true;
             }
         });
@@ -673,7 +700,10 @@ const outlineGroups = (self: HoverOutlineSource): OutlineGroup[] => {
         }
     });
     const meshes = hoverOutlineSettings.meshes ? hoveredMeshes(self, displayBuffers, hoveredSection) : { parts: [], box: undefined };
-    if (meshes.parts.length) hoveredBox = addBox(hoveredBox, meshes.box);
+    if (meshes.parts.length) {
+        hoveredBox = addBox(hoveredBox, meshes.box);
+        hoveredModelView ??= meshes.parts[0].modelView;
+    }
     // The selection on ribbons and surfaces (meshSelection.ts), by the lists it is lit by
     const selectedMeshes: MeshPart[] = [];
     if (self.WEBGL2) {
@@ -692,7 +722,7 @@ const outlineGroups = (self: HoverOutlineSource): OutlineGroup[] => {
         { kind: "selection" as const, runs: selected.filter(run => selectedShows.runs(run.buffer)), meshes: selectedMeshes.filter(part => selectedShows.mesh(part.buffer)),
           colour: selectionOutlineColour(self.background_colour), box: selectedBox ?? null },
         { kind: "hover" as const, runs: hovered.filter(run => hoveredShows.runs(run.buffer)), meshes: meshes.parts.filter(part => hoveredShows.mesh(part.buffer)),
-          colour: outlineColour(self.background_colour), box: hoveredBox ?? null },
+          colour: outlineColour(self.background_colour), box: hoveredBox ?? null, boxModelView: hoveredModelView },
     ].filter(group => group.runs.length > 0 || group.meshes.length > 0);
 };
 
@@ -717,6 +747,7 @@ const drawMeshes = (gl: WebGL2RenderingContext, o: OutlineGL, meshes: MeshPart[]
     gl.bindVertexArray(o.vao);
     for (const part of meshes) {
         const { buffer, point, mask } = part;
+        gl.uniformMatrix4fv(U.uMVMatrix, false, (part.modelView ?? self.mvMatrix) as Float32Array);
         const vertices = buffer.triangleVertexPositionBuffer?.[0];
         const indices = buffer.triangleVertexIndexBuffer?.[0];
         if (!vertices || !indices) continue;
@@ -752,11 +783,12 @@ const drawMeshes = (gl: WebGL2RenderingContext, o: OutlineGL, meshes: MeshPart[]
 };
 
 /** Draw the runs' instances: into whatever is bound, with whatever depth test is set */
-const drawRuns = (gl: WebGL2RenderingContext, o: OutlineGL, runs: Run[]) => {
+const drawRuns = (gl: WebGL2RenderingContext, o: OutlineGL, runs: Run[], modelView: ArrayLike<number>) => {
     const A = o.attributes;
     gl.bindVertexArray(o.vao);
     for (let a = 0; a < 16; a++) gl.disableVertexAttribArray(a);
-    for (const { buffer, j, from, to } of runs) {
+    for (const { buffer, j, from, to, modelView: own } of runs) {
+        gl.uniformMatrix4fv(o.uniforms.mask.uMVMatrix, false, (own ?? modelView) as Float32Array);
         const origins = buffer.triangleInstanceOriginBuffer[j];
         const sizes = buffer.triangleInstanceSizeBuffer?.[j];
         const orientations = buffer.triangleInstanceOrientationBuffer?.[j];
@@ -855,7 +887,7 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
             // Round a mesh's part alone, specks dropped (speckSize): bonds are thin enough zoomed out to be dropped too
             const erosion = meshesAlone ? Math.round(Math.max(0, hoverOutlineSettings.speckSize) * scale / 2) : 0;
             const reach = Math.min(Math.ceil(lineWidth + softness + 0.5 + erosion), MAX_REACH);
-            const area = group.box ? screenRect(group.box, self.pMatrix, self.mvMatrix, width, height, reach + 2, 1) ?? whole : whole;
+            const area = group.box ? screenRect(group.box, self.pMatrix, group.boxModelView ?? self.mvMatrix, width, height, reach + 2, 1) ?? whole : whole;
             return { group, lineWidth, softness, rim, erosion, reach, area };
         }).filter(({ area }) => area.width > 0 && area.height > 0);
         if (sized.length === 0) return;
@@ -906,7 +938,7 @@ export const drawHoverOutline = (self: HoverOutlineSource): void => {
             gl.uniform4fv(U.mask.clipPlane0, self.gl_clipPlane0 ?? [0, 0, 0, 1]);
             gl.uniform4fv(U.mask.clipPlane1, self.gl_clipPlane1 ?? [0, 0, 0, 1]);
             if (group.runs.length) {
-                drawRuns(gl, o, group.runs);
+                drawRuns(gl, o, group.runs, self.mvMatrix);
                 drawCapsIntoMask(gl, group.runs as never, self as never);
             }
             if (group.meshes.length) drawMeshes(gl, o, group.meshes, self);

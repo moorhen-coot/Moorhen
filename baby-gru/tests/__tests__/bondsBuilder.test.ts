@@ -100,6 +100,32 @@ describe("Moorhen's bonds", () => {
         expect(sticks.map((c) => c.colour[0])).toEqual([1, 0])
     })
 
+    test("A line Coot left without atoms (a base's ring half-bond from a nitrogen) is its end atom's; a missing loop's dash is no atom's", () => {
+        const t = topology(twoResidues, [
+            // From atom 1 to the bond's middle, and from the middle back to atom 0: Coot's -1 for both atoms
+            { s: [1.5, 0, 0], e: [0.75, 0, 0], atoms: [-1, -1] },
+            { s: [0.75, 0, 0], e: [0, 0, 0], atoms: [-1, -1] },
+            // Ends on no atom
+            { s: [0.2, 0.5, 0], e: [0.9, 0.5, 0], atoms: [-1, -1] },
+            // A missing loop's dash, starting on an atom: still no atom's
+            { s: [0, 0, 0], e: [0, 0.6, 0], atoms: [-1111, -1111] },
+        ])
+        const { atomOwners } = residueOwners(t)
+        const built = colours([[1, 0, 0, 1], [0, 0, 1, 1]])
+        const sticks = cylindersOf(buildBonds(t, { ...built, noAtom: [0.6, 0.6, 0.6, 1] }, atomOwners, options))
+        // (In residue order, not Coot's)
+        expect(sticks.map((c) => c.atom).sort()).toEqual([-1, -1, 0, 1])
+        const of = (atom: number) => sticks.filter((c) => c.atom === atom)
+        expect(of(1)[0].owner).toBe(atomOwners[1])
+        expect(of(1)[0].colour).toEqual([0, 0, 1, 1])
+        expect(of(0)[0].owner).toBe(atomOwners[0])
+        expect(of(0)[0].colour).toEqual([1, 0, 0, 1])
+        for (const none of of(-1)) {
+            expect(none.owner).toBe(-1)
+            expect(none.colour.map((v) => +v.toFixed(3))).toEqual([0.6, 0.6, 0.6, 1])
+        }
+    })
+
     test("Coot's sizes: thin and Kekule inner bonds, balls by scale, waters capped, long bonds left out", () => {
         const atoms = [...twoResidues, { x: 5, y: 5, z: 5, resNo: 3, resName: "HOH" }, { x: 9, y: 9, z: 9, resNo: 4 }]
         const t = topology(atoms, [

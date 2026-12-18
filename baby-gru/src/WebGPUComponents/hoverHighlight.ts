@@ -31,7 +31,7 @@ import { instanceRunToLight } from '../WebGLgComponents/instanceRuns';
 
 /** What a renderer's camera source carries of the hover: MGWebGL has all of it. */
 export interface HoverSource {
-    state?: { hoveridx?: number; hover_point?: number };
+    state?: { hoveridx?: number; hover_point?: number; hover_symmetry?: ArrayLike<number> | null };
     pickLevel?: number;
     store?: { getState(): { hoveringStates?: { hoveredSection?: { bufferId: string; section: number } | null } } };
     /** True while a picture is being taken: the hover is a pointer artefact and is not in it. */

@@ -61,7 +61,7 @@ struct Draw {
     colour: vec4f,       // used when the colour comes from a uniform (customColour)
     params: vec4f,       // alpha multiplier (an object fade), thick lines' half width (Å) or
                          // every sphere's radius (a hover highlight; 0 for their own),
-                         // 1 to colour everything copyColour (a grey symmetry copy),
+                         // 1 to colour everything copyColour (a grey symmetry copy; its own alpha kept),
                          // segments' colour: 0 their first vertex's, 1 each end's own, 2 draw.colour
     copyColour: vec4f,
     model: mat4x4f,      // where this copy goes: a symmetry operator, or identity for the original
@@ -282,7 +282,8 @@ fn finish(world: vec4f, normal: vec3f, colour: vec4f) -> VOut {
     // by turning the light and eye into the copy's frame.
     let eye = frame.view * (draw.model * world);
     out.position = frame.projection * eye;
-    out.colour = select(colour, draw.copyColour, draw.params.z > 0.5);
+    // A grey symmetry copy keeps its own alpha: see-through where the original is
+    out.colour = select(colour, vec4f(draw.copyColour.rgb, colour.a), draw.params.z > 0.5);
     out.normal = (draw.model * vec4f(normal, 0.0)).xyz;
     out.eyeDistance = abs(eye.z / eye.w);
     // Looked up in the shadow map a texel and a half out along the normal, as
@@ -660,6 +661,22 @@ fn fs_clip_cap_mask(in: CapOut) -> CapFragment {
     var out: CapFragment;
     out.colour = vec4f(1.0);
     out.depth = max(depth - 1e-5, 0.0);
+    return out;
+}
+
+// A run of instances as the outline's mask (hoverOutline.ts, with its fs_mask), placed by its Draw block's model: where the
+// run is drawn - the original, a drag, or the symmetry copy the hover is on (symmetryHover.ts)
+struct OutlineRunOut {
+    @builtin(position) position: vec4f,
+    @location(0) eye: vec4f,
+};
+
+@vertex
+fn vs_outline_run_mask(@location(0) position: vec3f, @location(1) origin: vec3f, @location(2) size: vec3f,
+                       @location(3) o0: vec4f, @location(4) o1: vec4f, @location(5) o2: vec4f, @location(6) o3: vec4f) -> OutlineRunOut {
+    var out: OutlineRunOut;
+    out.eye = frame.view * draw.model * instanceWorld(position, origin, size, o0, o1, o2, o3);
+    out.position = frame.projection * out.eye;
     return out;
 }
 
@@ -1170,7 +1187,8 @@ fn vs_sphere(@builtin(vertex_index) vertex: u32, @location(0) origin: vec3f, @lo
     var out: SphereOut;
     out.eye = frame.view * world;
     out.position = frame.projection * out.eye;
-    out.colour = select(colour, draw.copyColour, draw.params.z > 0.5);
+    // A grey symmetry copy keeps its own alpha: see-through where the original is
+    out.colour = select(colour, vec4f(draw.copyColour.rgb, colour.a), draw.params.z > 0.5);
     out.quad = corner;
     out.radius = r;
     out.centre = centre;

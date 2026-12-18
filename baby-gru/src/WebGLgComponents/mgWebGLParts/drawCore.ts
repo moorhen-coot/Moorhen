@@ -24,6 +24,8 @@ import { type HoverOutlineSource, drawHoverOutline, hoverOutlineSettings, select
 import { SELECTED_MASK, SELECTED_POINT, selectionTextures } from '../meshSelection';
 import { type ClipCapSource, drawClipCaps } from '../clipCaps';
 import { hoverRunBuffers, selectionRunBuffers, whatShows } from '../outlineVisibility';
+import { gateHoverLit, hoveredCopyOf, symmetryCopies } from '../symmetryHover';
+import { symmetryCopyAlpha } from './bufferDraw';
 
 /** A mesh's influence lists as WebGL textures, and each texture's width */
 type InfluenceTextures = { point: unknown; pointWidth: number; weight: unknown; weightWidth: number; offset: unknown; offsetWidth: number };
@@ -639,6 +641,8 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
         const hoveridx = hoverSuppressed ? -1 : self.state.hoveridx
         const hoverPoint = hoverSuppressed ? -1 : self.state.hover_point
         const hoverIndices = hoverSuppressed ? [] : self.state.hoverIndices
+        // The symmetry copy the hover is on (symmetryHover.ts): null for the original
+        const hoverSymmetry = hoverSuppressed ? null : self.state.hover_symmetry ?? null
 
         // How much of a sectioned mesh counts as one thing at this zoom. Settled once per draw
         // and kept on the renderer, so that the highlight below and the pick in doMouseUp agree
@@ -865,6 +869,8 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                 // not an instance, so the one-instance highlight below must not read it as one.
                 const instanceLevelRanges = displayBuffers[idx].pick_info?.instance_level_ranges
 
+                // What the hover lights in this sub-buffer, kept for drawBuffer to light it on the copy the hover is on alone
+                const lit = { hoveredInstance: -1, highlightFrom: -1, highlightTo: -1, instanceFrom: -1, instanceTo: -1 }
                 if(theShader.uHoveredInstance){
                     let hoveredInstance = -1
                     if(!sectionRanges && !instanceLevelRanges && isHovered && displayBuffers[idx].triangleInstanceOriginBuffer[j]){
@@ -872,6 +878,7 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                         hoveredInstance = pickPointInstances ? pickPointInstances[hoverPoint] ?? -1 : hoverPoint
                     }
                     self.gl.uniform1i(theShader.uHoveredInstance, hoveredInstance);
+                    lit.hoveredInstance = hoveredInstance
                 }
 
                 // The section's vertices are a contiguous range because each section owns its own
@@ -900,6 +907,8 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                     }
                     self.gl.uniform1i(theShader.uHighlightFrom, from);
                     self.gl.uniform1i(theShader.uHighlightTo, to);
+                    lit.highlightFrom = from
+                    lit.highlightTo = to
                 }
 
                 // The run of this sub-buffer's instances that lights with the hovered residue, at the
@@ -911,7 +920,13 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                     self.gl.uniform1i(theShader.uHighlightInstanceFrom, from);
                     self.gl.uniform1i(theShader.uHighlightInstanceTo, to);
                     if(theShader.uHighlightInstanceBoost) self.gl.uniform1f(theShader.uHighlightInstanceBoost, hoverOutlineSettings.lighten);
+                    lit.instanceFrom = from
+                    lit.instanceTo = to
                 }
+                // Lit on the symmetry copy the hover is on, and no other (symmetryHover.ts): set for the original's draw
+                // here, and for each copy's by drawBuffer
+                theShader.hoverLit = { buffer: displayBuffers[idx], j, copy: hoveredCopyOf(symmetryCopies(displayBuffers[idx]), hoverSymmetry), ...lit }
+                gateHoverLit(self.gl, theShader, displayBuffers[idx], j, -1)
 
                 if(theShader.uPointTex !== null){
                     self.gl.uniform1i(theShader.uPointTex, 7);
@@ -1279,10 +1294,12 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                         if(displayBuffers[idx].symmetryMatrices.length>0){
                             if(program.vertexColourAttribute>-1&&displayBuffers[idx].changeColourWithSymmetry){
                                 self.gl.disableVertexAttribArray(program.vertexColourAttribute);
+                                // Grey, but as see-through as the original
+                                const alpha = symmetryCopyAlpha(displayBuffers[idx], j)
                                 if(bright_y>0.5)
-                                    self.gl.vertexAttrib4f(program.vertexColourAttribute, 0.3, 0.3, 0.3, 1.0);
+                                    self.gl.vertexAttrib4f(program.vertexColourAttribute, 0.3, 0.3, 0.3, alpha);
                                 else
-                                    self.gl.vertexAttrib4f(program.vertexColourAttribute, 0.5, 0.5, 0.5, 1.0);
+                                    self.gl.vertexAttrib4f(program.vertexColourAttribute, 0.5, 0.5, 0.5, alpha);
                             }
 
                             const tempMVMatrix = mat4.create();
@@ -1739,12 +1756,15 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
          * over the points whose code matches under the mask), in `colour`: the hover's orange, or the selection's fill.
          * `textures`: the influence lists to sum over; null for a whole mesh, every vertex fully.
          */
-        const drawInfluenceOverlay = (target: number, textures: InfluenceTextures | null, code: number, mask: number, colour: number[]) => {
+        const drawInfluenceOverlay = (target: number, textures: InfluenceTextures | null, code: number, mask: number, colour: number[],
+                                      copy: ArrayLike<number> | null = null) => {
                  const triangleVertexNormalBuffer = displayBuffers[target].triangleVertexNormalBuffer
                  const triangleVertexPositionBuffer = displayBuffers[target].triangleVertexPositionBuffer
                  const triangleVertexIndexBuffer = displayBuffers[target].triangleVertexIndexBuffer
                  const theShader = self.shaderProgram
                  self.gl.useProgram(theShader)
+                 // Over a symmetry copy, where the hover is on one (symmetryHover.ts)
+                 if(copy) self.applySymmetryMatrix(theShader, copy, mat4.create(), mat4.create())
                  // Only for the smooth-mesh case; the whole-mesh one has no such textures and
                  // must not be handed undefined ones.
                  if(textures){
@@ -1801,6 +1821,11 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                  self.gl.depthFunc(self.gl.LESS);
                  self.gl.depthMask(true);
                  if(!blendWasEnabled) self.gl.disable(self.gl.BLEND);
+                 if(copy){
+                     self.setLightUniforms(theShader);
+                     self.gl.uniformMatrix4fv(theShader.mvMatrixUniform, false, self.mvMatrix);
+                     self.gl.uniformMatrix4fv(theShader.mvInvMatrixUniform, false, self.mvInvMatrix);
+                 }
         }
 
         // The residue selection on ribbons and surfaces (meshSelection.ts): a pale fill in its colour, under the hover's,
@@ -1854,6 +1879,10 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                 hoverRunBuffers(displayBuffers, self.pickLevel, hoveridx, hoverPoint, hoveredSection))
             for(const target of targets){
                 if(!shows.mesh(displayBuffers[target])) continue
+                // On the symmetry copy the hover is on, if this mesh has it (symmetryHover.ts)
+                const copies = symmetryCopies(displayBuffers[target])
+                const litCopy = hoveredCopyOf(copies, hoverSymmetry)
+                if(litCopy === null) continue
                 const targetHasInfluenceTextures = target === overlayIdx ? hoveredHasInfluenceTextures : true
                 const info = displayBuffers[target].pick_info
                 drawInfluenceOverlay(target,
@@ -1862,13 +1891,16 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                         weight: info.influence_weights_texture, weightWidth: info.influence_weights_width,
                         offset: info.influence_index_offsets_texture, offsetWidth: info.influence_index_offsets_width,
                     } : null,
-                    hoveredWholeMesh ? 0xFFFFFFFF : hoveredCode, hoveredWholeMesh ? 0xFFFFFFFF : hoverMask, [0.9, 0.5, 0.0, fill])
+                    hoveredWholeMesh ? 0xFFFFFFFF : hoveredCode, hoveredWholeMesh ? 0xFFFFFFFF : hoverMask, [0.9, 0.5, 0.0, fill],
+                    litCopy > -1 ? copies[litCopy] : null)
             }
         }
 
         // Same restriction and the same stale-index guard. This overlay needs no blend state of
         // its own: it draws fully opaque, so it lands the same way whether blending is on or off.
-        if(drawingVisibleImage && hoveredBuffer && hoverIndices.length>0){
+        const indicesCopies = hoveredBuffer && hoverIndices.length > 0 ? symmetryCopies(displayBuffers[hoveridx]) : []
+        const indicesCopy = hoveredBuffer && hoverIndices.length > 0 ? hoveredCopyOf(indicesCopies, hoverSymmetry) : null
+        if(drawingVisibleImage && hoveredBuffer && hoverIndices.length>0 && indicesCopy !== null){
 
             const bufferTypes = displayBuffers[hoveridx].bufferTypes
             if(bufferTypes[0]==="TRIANGLES"){
@@ -1894,7 +1926,14 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
 
                  self.gl.bindBuffer(self.gl.ELEMENT_ARRAY_BUFFER, self.hoverBuffer)
                  self.gl.bufferData(self.gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(hoverIndices), self.gl.DYNAMIC_DRAW)
+                 // Over the symmetry copy the hover is on (symmetryHover.ts)
+                 if(indicesCopy > -1) self.applySymmetryMatrix(theShader, indicesCopies[indicesCopy], mat4.create(), mat4.create())
                  self.drawMaxElementsUInt(self.gl.TRIANGLES, hoverIndices.length)
+                 if(indicesCopy > -1){
+                     self.setLightUniforms(theShader);
+                     self.gl.uniformMatrix4fv(theShader.mvMatrixUniform, false, self.mvMatrix);
+                     self.gl.uniformMatrix4fv(theShader.mvInvMatrixUniform, false, self.mvInvMatrix);
+                 }
 
                  // Put the depth state back. This overlay deliberately draws in front of
                  // everything, but leaving DEPTH_TEST off and depthFunc at ALWAYS would carry
