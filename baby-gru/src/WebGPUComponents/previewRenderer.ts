@@ -18,7 +18,7 @@
 import type { DisplayBuffer } from '../WebGLgComponents/displayBuffer';
 import * as mat4 from 'gl-matrix/mat4';
 import { viewProjection } from '../WebGLgComponents/mgWebGLParts/projection';
-import { instanceBall, planeMayCut } from '../WebGLgComponents/clipCaps';
+import { type CapShape, capShapeOf, instanceBall, planeMayCut } from '../WebGLgComponents/clipCaps';
 import { hoveredCopyOf } from '../WebGLgComponents/symmetryHover';
 import * as quat from 'gl-matrix/quat';
 import { BufferUsage, GpuSpanTimer, MapMode, ShaderStage, TextureUsage, getGpuContext, withGpuOwner } from './gpu';
@@ -1709,11 +1709,10 @@ export class WebGPUPreviewRenderer {
             // it) what the clip caps are drawn with (drawClipCaps). The selection on the original; the hover on the copy it is on.
             const copies = 1 + item.copies.length;
             const blocks = (k: number) => sub.chunks.map((_, c) => sub.bindGroups[c * copies + k]);
-            const sphere = !!item.buffer.pick_info?.sphere_geometries?.includes(item.index);
-            const cylinder = !!item.buffer.pick_info?.cylinder_geometries?.includes(item.index);
+            const shape = capShapeOf(item.buffer as never, item.index);
             const drawnFrom = (k: number) => ({
                 chunks: sub.chunks, origin: sub.instanceOrigin!, size: sub.instanceSize!, orientation: sub.instanceOrientation!, drawGroups: blocks(k),
-                cap: sub.instanceColour && (sphere || cylinder) ? { colour: sub.instanceColour, drawGroups: blocks(k), cylinder } : undefined,
+                cap: sub.instanceColour && shape ? { colour: sub.instanceColour, drawGroups: blocks(k), shape } : undefined,
             });
             if (this.selectionShows.runs(item.buffer)) {
                 for (const [from, to] of selectedInstanceRuns(item.buffer, item.index)) selected.push({ ...drawnFrom(0), from, to });
@@ -1758,8 +1757,8 @@ export class WebGPUPreviewRenderer {
         ].filter(group => group.runs.length > 0 || group.meshes.length > 0);
     }
 
-    /** Balls' caps and sticks' (the pipeline constant capCylinder) */
-    private clipCapPipelines: { sphere: GPURenderPipeline; cylinder: GPURenderPipeline } | null = null;
+    /** Balls' caps, sticks' and ORTEP balls' (the pipeline constants capCylinder, capOctant) */
+    private clipCapPipelines: Record<CapShape, GPURenderPipeline> | null = null;
 
     /**
      * Clip caps for the balls and sticks of Moorhen's own bonds, as WebGL's clipCaps.ts: their instances drawn again by vs_clip_cap and
@@ -1771,18 +1770,19 @@ export class WebGPUPreviewRenderer {
      */
     private drawClipCaps(pass: GPURenderPassEncoder, items: readonly PreviewDraw[], camera: PreviewCameraSource): void {
         if (!camera.clipCapPerfectSpheres) return;
-        const capped = (item: PreviewDraw, kind: "sphere_geometries" | "cylinder_geometries") => item.instanced
+        const capped = (item: PreviewDraw, shape: CapShape) => item.instanced
             && item.primitive === "triangles" && !item.transparent && item.colourSource === "instance"
-            && !!item.buffer.pick_info?.[kind]?.includes(item.index);
+            && capShapeOf(item.buffer as never, item.index) === shape;
         // Sticks first, so that where a stick's cap and its ball's meet at the plane, the ball's colour is the one seen
-        const sticks = items.filter(item => capped(item, "cylinder_geometries"));
-        const balls = items.filter(item => capped(item, "sphere_geometries"));
-        if (!sticks.length && !balls.length) return;
-        const pipeline = (cylinder: boolean) => this.device.createRenderPipeline({
-            label: cylinder ? "clip caps (sticks)" : "clip caps (balls)",
+        const sticks = items.filter(item => capped(item, "cylinder"));
+        const balls = items.filter(item => capped(item, "sphere"));
+        const orteps = items.filter(item => capped(item, "ortep"));
+        if (!sticks.length && !balls.length && !orteps.length) return;
+        const pipeline = (shape: CapShape) => this.device.createRenderPipeline({
+            label: `clip caps (${shape})`,
             layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, this.drawLayout] }),
             vertex: {
-                module: this.module, entryPoint: "vs_clip_cap", constants: { capCylinder: cylinder ? 1 : 0 },
+                module: this.module, entryPoint: "vs_clip_cap", constants: { capCylinder: shape === "cylinder" ? 1 : 0 },
                 buffers: [
                     { arrayStride: 12, stepMode: "vertex", attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] },
                     { arrayStride: 16, stepMode: "instance", attributes: [{ shaderLocation: 2, offset: 0, format: "float32x4" }] },
@@ -1792,17 +1792,18 @@ export class WebGPUPreviewRenderer {
                       attributes: [0, 1, 2, 3].map(i => ({ shaderLocation: 5 + i, offset: 16 * i, format: "float32x4" as GPUVertexFormat })) },
                 ],
             },
-            fragment: { module: this.module, entryPoint: "fs_clip_cap", targets: [this.colourTargetState(false)], constants: { capCylinder: cylinder ? 1 : 0 } },
+            fragment: { module: this.module, entryPoint: "fs_clip_cap", targets: [this.colourTargetState(false)],
+                        constants: { capCylinder: shape === "cylinder" ? 1 : 0, capOctant: shape === "ortep" ? 1 : 0 } },
             primitive: { topology: "triangle-list", cullMode: "none" },
             // Always: inside its region a cap is nearest (vs_clip_cap). Depth is still written, for what is drawn after.
             depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: "always" },
             multisample: { count: SAMPLE_COUNT },
         });
-        this.clipCapPipelines ??= { sphere: pipeline(false), cylinder: pipeline(true) };
+        this.clipCapPipelines ??= { sphere: pipeline("sphere"), cylinder: pipeline("cylinder"), ortep: pipeline("ortep") };
         // The view (its aspect does not matter to it), to find which copies the plane may cut
         const { view } = viewProjection(previewCameraFrame(camera, 1, 1), "zeroToOne");
         const placed = new Float32Array(16) as unknown as mat4.mat4;
-        for (const [kind, drawn] of [["cylinder", sticks], ["sphere", balls]] as const) {
+        for (const [kind, drawn] of [["cylinder", sticks], ["sphere", balls], ["ortep", orteps]] as const) {
             if (!drawn.length) continue;
             pass.setPipeline(this.clipCapPipelines[kind]);
             for (const item of drawn) {

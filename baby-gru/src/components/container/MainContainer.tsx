@@ -21,10 +21,11 @@ import { addAvailableFontList, emptyAvailableFonts } from "../../store/labelSett
 import { setGlViewportHeight, setGlViewportWidth, setHeight, setIsDark, setWidth } from "../../store/sceneSettingsSlice";
 import { webGL } from "../../types/mgWebGL";
 import { moorhen } from "../../types/moorhen";
-import { allFontsSet } from "../../utils/enums";
+import { MOORHEN_MESH_RESIDUE_TAG_KIND, allFontsSet } from "../../utils/enums";
 import { loadMathjax } from "../../utils/mathJaxLoader";
 import { sectionOutranksAtom, sectionResidue } from "../../utils/sectionResidue";
 import { getTooltipShortcutLabel, parseAtomInfoLabel } from "../../utils/utils";
+import { hoveredMeshAtom } from "../../utils/hoveredMeshAtom";
 import { versionedStyleUrl } from "../../utils/versionedUrl";
 import { windowGemmiLoader } from "../../utils/windowCootCCP4Loader";
 import { MoorhenSpinner } from "../icons";
@@ -260,7 +261,13 @@ export const MoorhenContainer = (props: ContainerProps) => {
             // reported, by the rule the right-click wheel uses too (utils/sectionResidue.ts).
             const pointed = sectionResidue(identifier, molecules);
             if (pointed && sectionOutranksAtom(pointed.molecule, atomHoverMoleculeRef.current)) {
-                dispatch(setHoveredAtom({ molecule: pointed.molecule, cid: pointed.cid, atomInfo: null, bufferId: identifier.buffer.id }));
+                // A tag that names an atom (Moorhen's own bonds) brings the atom's details, as an atom hover does: its B
+                // factor and occupancy for the label (hoveredMeshAtom.ts). A residue's (a surface's, a ribbon's) has none.
+                const atomInfo =
+                    identifier.kind === MOORHEN_MESH_RESIDUE_TAG_KIND
+                        ? hoveredMeshAtom(identifier.buffer as { atoms?: moorhen.AtomInfo[] }, identifier.tag)
+                        : null;
+                dispatch(setHoveredAtom({ molecule: pointed.molecule, cid: pointed.cid, atomInfo, bufferId: identifier.buffer.id }));
             }
         },
         [molecules, dispatch]
