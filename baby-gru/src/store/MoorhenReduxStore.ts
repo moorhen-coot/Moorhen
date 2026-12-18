@@ -26,7 +26,7 @@ import sceneSettingsReducer from "./sceneSettingsSlice";
 import sharedSessionReducer from "./sharedSessionSlice";
 import shortcutSettingsReducer from "./shortCutsSlice";
 import sliceNDiceReducer from "./sliceNDiceSlice";
-import snackBarsReducer from "./snackbarSlice";
+import snackBarsReducer, { snackbarOnceMiddleware, snackbarsShownOnceReducer } from "./snackbarSlice";
 import userScenesReducer from "./userScenesSlice";
 import vectorsReducer from "./vectorsSlice";
 import annotationsReducer from "./annotationsSlice";
@@ -62,6 +62,7 @@ export const reducers = {
     vectors: vectorsReducer,
     annotations: annotationsReducer,
     snackBars: snackBarsReducer,
+    snackbarsShownOnce: snackbarsShownOnceReducer,
     userScenes: userScenesReducer,
     movie: movieReducer,
 };
@@ -82,7 +83,7 @@ export const createMoorhenStore = () =>
         middleware: getDefaultMiddleware =>
             getDefaultMiddleware({
                 serializableCheck: false,
-            }),
+            }).concat(snackbarOnceMiddleware),
     });
 
 // Create singleton instance for internal use (used by tests and default export)

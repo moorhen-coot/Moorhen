@@ -54,7 +54,7 @@ describe("a map representation's switch, in its record", () => {
     it("starts off for a new map", async () => {
         const { createDefaultMapRepresentationData } = await import("../../src/utils/Representation/mapRepresentationData");
         const map = { uniqueId: "map-1", showOnLoad: true, isEM: false, isDifference: false, mapRmsd: 0.2, suggestedRadius: 10 } as never;
-        expect(createDefaultMapRepresentationData(map, { defaultMapLitLines: false, defaultMapSurface: false }).viewDependentTransparency).toBe(false);
+        expect(createDefaultMapRepresentationData(map, "lines").viewDependentTransparency).toBe(false);
     });
 
     it("turns on and off again for one representation without disturbing another", () => {
