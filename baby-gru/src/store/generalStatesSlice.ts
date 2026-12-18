@@ -20,6 +20,12 @@ const initialState: {
      */
     useSmoothSurface: boolean;
     /**
+     * Draw them instead as Moorhen's analytic molecular surface (utils/analyticSurface): the
+     * solvent-excluded surface itself, triangulated patch by patch. A user preference; takes
+     * precedence over useSmoothSurface.
+     */
+    useAnalyticSurface: boolean;
+    /**
      * Draw glycoblocks with privateer's symbol table (the symbols of its 2D glycan diagrams; sugars it
      * has none for are white hexagons with a letter) rather than glycoblocks' own SNFG tables, which
      * draw modified sugars as their parent sugar. A user preference; on by default.
@@ -72,6 +78,7 @@ const initialState: {
     useGemmi: true,
     useSmoothSurface: true,
     glycoBlocksPrivateerSymbols: true,
+    useAnalyticSurface: false,
     userPreferencesMounted: false,
     appTitle: "Moorhen",
     cootInitialized: false,
@@ -193,6 +200,9 @@ const generalStatesSlice = createSlice({
         setGlycoBlocksPrivateerSymbols: (state, action: PayloadAction<boolean>) => {
             state.glycoBlocksPrivateerSymbols = action.payload;
         },
+        setUseAnalyticSurface: (state, action: PayloadAction<boolean>) => {
+            state.useAnalyticSurface = action.payload;
+        },
         clearResidueSelection: state => {
             state.residueSelection = {
                 molecule: null,
@@ -310,6 +320,7 @@ export const {
     setUseGemmi,
     setUseSmoothSurface,
     setGlycoBlocksPrivateerSymbols,
+    setUseAnalyticSurface,
     setShowHoverInfo,
     setAllowScripting,
     setAllowAddNewFittedLigand,

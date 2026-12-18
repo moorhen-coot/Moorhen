@@ -41,6 +41,7 @@ import {
     setDefaultExpandDisplayCards,
     setDevMode,
     setTransparentModalsOnMouseOut,
+    setUseAnalyticSurface,
     setUseGemmi,
     setUseSmoothSurface,
     setGlycoBlocksPrivateerSymbols,
@@ -318,6 +319,12 @@ export const PREFERENCES_MAP: { [key: number]: PreferenceEntry } = {
         defaultValue: true,
     },
     60: {
+        label: "useAnalyticSurface",
+        valueSetter: setUseAnalyticSurface,
+        selector: (state: RootState) => state.generalStates.useAnalyticSurface,
+        defaultValue: false,
+    },
+    61: {
         label: "glycoBlocksPrivateerSymbols",
         valueSetter: setGlycoBlocksPrivateerSymbols,
         selector: (state: RootState) => state.generalStates.glycoBlocksPrivateerSymbols,

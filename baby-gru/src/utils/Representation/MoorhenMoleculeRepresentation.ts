@@ -26,6 +26,7 @@ import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwner
 import { addGlycoBlockLabelTextures } from "../glycoBlockLabels";
 import { RibbonBuildOptions, RibbonBuildResult, atomKey, buildRibbonMesh, recolourRibbonVertices, ribbonOwnerColours } from "../ribbons/ribbonBuilder";
 import { RibbonWorkerSuperseded, buildRibbonMeshInBackground } from "../ribbons/ribbonWorkerClient";
+import { AnalyticSurfaceSuperseded, buildAnalyticSurfaceInBackground } from "../analyticSurface/analyticSurfaceClient";
 import { RibbonShape, RibbonStyle, defaultRibbonStyle } from "../ribbons/ribbonGeometry";
 import { exportRibbonMesh } from "../ribbons/ribbonExport";
 import { NUCLEOTIDE_BASE_STYLES, type NucleotideBaseStyle } from "../ribbons/ribbonBases";
@@ -388,6 +389,11 @@ export class MoleculeRepresentation {
         indices: Uint32Array;
         neighbours?: { indices: ArrayLike<number>; count: Int32Array };
     } | null = null;
+    /**
+     * What made the surface last drawn: Moorhen's analytic surface, its smooth surface, or M2T. Null
+     * for anything but a surface.
+     */
+    surfaceKind: "analytic" | "smooth" | "m2t" | null = null;
     /** How many times buffers have been built: changes whenever what is drawn may have. */
     buildCount: number = 0;
 
@@ -2132,11 +2138,13 @@ export class MoleculeRepresentation {
         const ssUsageScheme = this.getM2tSsUsageScheme();
 
 
-        // Moorhen's smooth surface unless the user prefers M2T's (Preferences, useSmoothSurface): made
-        // from the atoms in the Coot worker (the C++), coloured and owned here from each vertex's
-        // atoms. Not for a residue environment's restricted surface, which it does not cut down.
-        const useSmoothSurface = this.parentMolecule.store.getState().generalStates.useSmoothSurface;
-        const smoothInput = useSmoothSurface && M2T_SURFACE_REPRESENTATIONS.includes(m2tStyle) && !restrictSelection
+        // Moorhen's own surface unless the user prefers M2T's (Preferences): the analytic one
+        // (useAnalyticSurface: utils/analyticSurface, made in its own worker) or else the smooth one
+        // (useSmoothSurface: made in the Coot worker, the C++). Either is made from the atoms, and
+        // coloured and owned here from each vertex's atoms. Not for a residue environment's
+        // restricted surface, which neither cuts down.
+        const { useSmoothSurface, useAnalyticSurface } = this.parentMolecule.store.getState().generalStates;
+        const smoothInput = (useSmoothSurface || useAnalyticSurface) && M2T_SURFACE_REPRESENTATIONS.includes(m2tStyle) && !restrictSelection
             ? await this.smoothSurfaceInput(m2tStyle, cidSelection, this.excludedFor(options)).catch(err => {
                 console.warn("Smooth surface: no atoms; drawing the M2T surface.", err);
                 return null;
@@ -2160,6 +2168,7 @@ export class MoleculeRepresentation {
 
         let m2tMesh: libcootApi.SimpleMeshJS | null = null;
         this.smoothColouring = null;
+        this.surfaceKind = null;
         if (smoothInput) {
             // Electrostatics: M2T works out the potential on its own surface; each smooth vertex takes
             // the colour of the nearest M2T vertex.
@@ -2172,10 +2181,13 @@ export class MoleculeRepresentation {
                 refine: splitSurface(false),
             };
             // "Surface each chain separately" (this representation's): each chain's from its own atoms.
-            m2tMesh = await this.smoothSurfaceFromAtoms(smoothInput, surfaceOptions, this.surfaceChainsSeparate, potential);
-            if (!m2tMesh) console.warn("Smooth surface failed; drawing the M2T surface.");
+            m2tMesh = await this.smoothSurfaceFromAtoms(smoothInput, surfaceOptions, this.surfaceChainsSeparate, potential, options);
+            if (!m2tMesh) console.warn("Moorhen's own surface failed; drawing the M2T surface.");
         }
-        if (!m2tMesh) m2tMesh = await m2tSurfaceMesh(m2tSelection);
+        if (!m2tMesh) {
+            m2tMesh = await m2tSurfaceMesh(m2tSelection);
+            if (M2T_SURFACE_REPRESENTATIONS.includes(m2tStyle)) this.surfaceKind = "m2t";
+        }
 
         // A mesh that knows which residue made each of its vertices is hoverable per residue.
         //
@@ -2271,7 +2283,7 @@ export class MoleculeRepresentation {
      */
     async smoothSurfaceFromAtoms(input: { atoms: SurfaceAtom[]; probe: number; records: moorhen.AtomInfo[] },
                                  options: Record<string, number | boolean>, separateChains = false,
-                                 potential: libcootApi.SimpleMeshJS | null = null): Promise<libcootApi.SimpleMeshJS | null> {
+                                 potential: libcootApi.SimpleMeshJS | null = null, draw?: DrawOptions): Promise<libcootApi.SimpleMeshJS | null> {
         const { atoms, probe, records } = input;
         // The owner table, one entry per residue, named as M2T names them.
         const residueIndex = new Map<string, number>();
@@ -2293,7 +2305,7 @@ export class MoleculeRepresentation {
             for (const chain of chains) {
                 const atomIndex = records.map((_, i) => i).filter(i => chainOf[i] === chain);
                 // Per-vertex normals: one surface from parts has no one field to shade it from.
-                const part = await this.atomSurfaceFor(atomIndex.map(i => atoms[i]), Int32Array.from(atomIndex, i => residueOf[i]), probe, options);
+                const part = await this.atomSurfaceFor(atomIndex.map(i => atoms[i]), Int32Array.from(atomIndex, i => residueOf[i]), probe, options, false, draw);
                 if (part) parts.push({ surface: part, atomIndex });
             }
             surface = parts.length > 0 ? mergeAtomSurfaces(parts) : null;
@@ -2301,7 +2313,7 @@ export class MoleculeRepresentation {
             // Its field kept, to shade it per pixel from, where WebGPU draws the view - whether it is shaded
             // so now or not (smoothSurfaceSetting.fieldShading), which the renderer reads each frame.
             const keepField = !!this.parentMolecule.store.getState().sceneSettings.useWebGPU;
-            surface = await this.atomSurfaceFor(atoms, residueOf, probe, options, keepField);
+            surface = await this.atomSurfaceFor(atoms, residueOf, probe, options, keepField, draw);
         }
         if (!surface) return null;
         // Kept for recolour: only what colours and hover shares are made from.
@@ -2361,8 +2373,36 @@ export class MoleculeRepresentation {
      * Null if nothing could be made.
      */
     async atomSurfaceFor(atoms: SurfaceAtom[], residueOf: Int32Array, probe: number,
-                         options: Record<string, number | boolean>, keepField = false): Promise<AtomSurface | null> {
+                         options: Record<string, number | boolean>, keepField = false, draw?: DrawOptions): Promise<AtomSurface | null> {
         const packed = packAtoms(atoms);
+        // The analytic surface, if that is the user's preference: the solvent-excluded surface itself, in
+        // its own worker. No field: its normals are the surface's own.
+        const { useAnalyticSurface, useSmoothSurface } = this.parentMolecule.store.getState().generalStates;
+        if (useAnalyticSurface) {
+            try {
+                // In a draw that a newer one may replace (a squash key), latest wins in the worker too: what an
+                // older draw of this representation asks for, or is still waiting for, is dropped there.
+                const latestWins = draw?.squashKey && draw.drawGeneration !== undefined;
+                const surface = await buildAnalyticSurfaceInBackground(packed, residueOf, probe, { band: ownershipBand(probe) }, {
+                    urlPrefix: this.parentMolecule.moorhenInstance?.paths?.urlPrefix,
+                    key: latestWins ? this.uniqueId : undefined,
+                    generation: draw?.drawGeneration,
+                });
+                if (surface.indices.length > 0) {
+                    this.surfaceKind = "analytic";
+                    return surface;
+                }
+            } catch (err) {
+                if (err instanceof AnalyticSurfaceSuperseded) {
+                    // A newer draw of this representation has started: this one stops, and settles as that does
+                    this.throwIfStale(draw);
+                    throw err;
+                }
+                console.warn("The analytic surface failed.", err);
+            }
+            if (!useSmoothSurface) return null;
+        }
+        this.surfaceKind = "smooth";
         const gpu = smoothSurfaceSetting.gpu ? await gpuSmoothSurfaceIfFast(smoothSurfaceSetting.gpuOnSoftware) : null;
         if (gpu) {
             const surface = await oneGpuSurfaceAtATime(() => this.gpuAtomSurface(gpu, packed, atoms.length, residueOf, probe, options, keepField));
