@@ -7,20 +7,20 @@ import { createMoorhenStore } from "@/store/MoorhenReduxStore";
 import {
     PER_SCENE_PREFERENCE_KEYS,
     autoClipFogByZoom,
-    setBackgroundColor,
     initialState as sceneSettingsInitialState,
     setAutoClip,
     setAutoFog,
+    setBackgroundColor,
     setClipStart,
     setDoClip,
-    setFogStart,
     setDoFog,
     setDoSSAO,
     setDrawMissingLoops,
+    setFogStart,
     setZoom,
 } from "@/store/sceneSettingsSlice";
 import { builtInSceneDefaults } from "@/store/userScenesSlice";
-import { createCloudInstance, flush, loadCootModules, type CloudInstance } from "./cloudHost/cloudHostHarness";
+import { type CloudInstance, createCloudInstance, flush, loadCootModules } from "./cloudHost/cloudHostHarness";
 
 jest.setTimeout(60000);
 
@@ -308,10 +308,45 @@ describe("the background colour on a built-in scene's first visit", () => {
         expect(background()).toEqual(builtInSceneDefaults("Model Building").backgroundColor);
     });
 
+    test("not for the scene Moorhen started in: it has been shown", async () => {
+        const { instance } = await start();
+        await instance.userScene.select("Model Building");
+        cloud.store.dispatch(setBackgroundColor(dark));
+        await instance.userScene.select("General");
+        expect(background()).toEqual(builtInSceneDefaults("General").backgroundColor);
+        expect(instance.userScene.hasUnsavedChanges("General")).toBe(false);
+        await instance.userScene.select("Model Building");
+        expect(background()).toEqual(dark);
+    });
+
+    test("not for the scene left for the start-up scene", async () => {
+        const { instance } = await start();
+        await instance.userScene.showStartupScene("Model Building");
+        cloud.store.dispatch(setBackgroundColor(dark));
+        await instance.userScene.select("General");
+        expect(background()).toEqual(builtInSceneDefaults("General").backgroundColor);
+    });
+
+    test("not for the scene shown when preferences are imported", async () => {
+        const { instance } = await start();
+        await instance.userScene.select("Model Building");
+        await instance.preferences.import({ format: "moorhen-1.0", entries: {} });
+        cloud.store.dispatch(setBackgroundColor(dark));
+        await instance.userScene.select("General");
+        expect(background()).toEqual(dark);
+        await instance.userScene.select("Model Building");
+        cloud.store.dispatch(setBackgroundColor([1, 0, 0, 1]));
+        await instance.userScene.select("General");
+        expect(background()).toEqual(dark);
+    });
+
     test("not when the user saved a background for that scene", async () => {
         const { instance } = await start();
         const red: [number, number, number, number] = [1, 0, 0, 1];
-        await instance.preferences.import({ format: "moorhen-1.0", entries: { "Model Building.backgroundColor": { version: 1, value: red } } });
+        await instance.preferences.import({
+            format: "moorhen-1.0",
+            entries: { "Model Building.backgroundColor": { version: 1, value: red } },
+        });
         cloud.store.dispatch(setBackgroundColor(dark));
         await instance.userScene.select("Model Building");
         expect(background()).toEqual(red);
