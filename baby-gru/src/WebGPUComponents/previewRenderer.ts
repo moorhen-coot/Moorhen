@@ -37,6 +37,7 @@ const shadowSoftness = (shadow: { softness: number }, texels: number, target: { 
 import { PREVIEW_WGSL } from './previewShaders';
 import { TextLayer, textBatchesOf } from './textLayer';
 import { OverlayLines, overlayLineBatchesOf } from './overlayLines';
+import { setPencilFrame } from './pencilStrokes';
 import { TexturedShapeLayer } from './texturedShapes';
 import { FieldShading } from './fieldShading';
 import type { SurfaceField } from './smoothSurface/surfaceField';
@@ -263,6 +264,9 @@ type PassKind = "main" | "gbuffer" | "shadow" | "peel";
  * and a search of the atoms for the colour, each fragment): "depth" draws its depth alone, colour
  * writes off; "after-depth" then shades it where its depth is the nearest, so each pixel is shaded
  * once however many layers of the surface lie behind it. "none": as everything else is drawn.
+ *
+ * And for every opaque mesh while the pencil look lays its strokes on the model (pencilStrokes.ts,
+ * prepassMeshes): the strokes are worked out by each fragment, at up to six places in the pattern.
  */
 type Prepass = "none" | "depth" | "after-depth";
 
@@ -276,8 +280,8 @@ function withPrepass(out: { targets: GPUColorTargetState[]; depthStencil: GPUDep
         };
     }
     if (prepass === "after-depth") {
-        // The same positions (FieldOut's is invariant), so the same depths: less-equal lets exactly
-        // the nearest through.
+        // The same positions (VOut's and FieldOut's are invariant), so the same depths: less-equal
+        // lets exactly the nearest through.
         return { ...out, depthStencil: { ...out.depthStencil, depthWriteEnabled: false, depthCompare: "less-equal" as GPUCompareFunction } };
     }
     return out;
@@ -717,6 +721,8 @@ export class WebGPUPreviewRenderer {
 
         const uniforms = frameUniforms(camera, target.width, target.height, this.frameData);
         const whole = uniforms.slice();
+        // Before `whole` is narrowed to a tile
+        const perAngstrom = pixelsPerAngstrom(whole, camera, target.width);
         // The projection is the frame's first 16 floats (Frame in previewShaders.ts).
         if (target.tile) narrowToTile(uniforms, target.tile, target.width, target.height);
 
@@ -770,7 +776,7 @@ export class WebGPUPreviewRenderer {
         let area = tile;
         if (EffectPasses.wanted(settings)) {
             if (target.tile) {
-                area = expandTile(target.tile, effectMargin(settings, pixelsPerAngstrom(whole, camera, target.width)), target.width, target.height);
+                area = expandTile(target.tile, effectMargin(settings, perAngstrom), target.width, target.height);
                 narrowToTile(whole, area, target.width, target.height);
             }
             this.device.queue.writeBuffer(this.gbufferFrameBuffer, 0, whole);
@@ -790,6 +796,16 @@ export class WebGPUPreviewRenderer {
         // A transparent snapshot fades with distance rather than fogging into the background's
         // colour (fogged in previewShaders.ts): over that colour, the same picture.
         uniforms.set([target.transparentBackground ? 1 : 0, shadingDebug.stripes ? 1 : 0, 0, 0], 104);
+        // The pencil look's strokes, which every surface draws on itself (pencilStrokes.ts). On the
+        // model they cost enough a fragment that the opaque meshes take the depth pre-pass, so that
+        // each pixel is shaded once (Prepass)
+        this.prepassMeshes = !!settings.pencil?.onModel && settings.pencil.strength > 0;
+        setPencilFrame(uniforms, settings.pencil, {
+            viewport: { x: 0, y: 0, width: target.colour.width, height: target.colour.height },
+            pixelsPerAngstrom: perAngstrom,
+            origin: [tile.x, tile.y],
+            imageScale: target.width / (camera.canvas?.width || target.width),
+        });
         this.device.queue.writeBuffer(this.frameBuffer, 0, uniforms);
 
         let shapes = 0;
@@ -1038,6 +1054,7 @@ export class WebGPUPreviewRenderer {
 
             const uniforms = frameUniforms(viewCamera, view.width, view.height);
             const whole = uniforms.slice();
+            const perAngstrom = pixelsPerAngstrom(whole, viewCamera, view.width);
             narrowToTile(uniforms, part, view.width, view.height);
             const encoder = this.device.createCommandEncoder({ label: "preview view" });
 
@@ -1063,7 +1080,7 @@ export class WebGPUPreviewRenderer {
             let maps: EffectMaps | null = null;
             let area = part;
             if (EffectPasses.wanted(settings)) {
-                area = expandTile(part, effectMargin(settings, pixelsPerAngstrom(whole, viewCamera, view.width)), view.width, view.height);
+                area = expandTile(part, effectMargin(settings, perAngstrom), view.width, view.height);
                 narrowToTile(whole, area, view.width, view.height);
                 this.device.queue.writeBuffer(this.gbufferFrameBuffer, 0, whole);
                 const gbuffer = encoder.beginRenderPass({
@@ -1081,6 +1098,12 @@ export class WebGPUPreviewRenderer {
             // (it - rect + part), and so the map's (that - area).
             uniforms.set([part.x - area.x - rect.x, part.y - area.y - rect.y, 1 / area.width, 1 / area.height], 80);
             uniforms.set([target.transparentBackground ? 1 : 0, shadingDebug.stripes ? 1 : 0, 0, 0], 104);
+            setPencilFrame(uniforms, settings.pencil, {
+                viewport: rect,
+                pixelsPerAngstrom: perAngstrom,
+                origin: [target.tile?.x ?? 0, target.tile?.y ?? 0],
+                imageScale: target.width / (camera.canvas?.width || target.width),
+            });
             this.device.queue.writeBuffer(this.frameBuffer, 0, uniforms);
             const frameGroup = maps || shadowMap ? this.effectsBindGroup(maps, shadowMap) : this.frameBindGroup;
             const loadOp: GPULoadOp = first ? "clear" : "load";
@@ -1369,6 +1392,13 @@ export class WebGPUPreviewRenderer {
         this.device.queue.writeBuffer(sub.drawUniforms, 0, data);
     }
 
+    /**
+     * Set for a frame whose opaque meshes all take the depth pre-pass in its scene passes: the
+     * pencil look with its strokes on the model. Not the textured ones, whose positions are not
+     * invariant (TexturedOut).
+     */
+    private prepassMeshes = false;
+
     /** The depth pre-pass (Prepass) of `items` into `pass`, before they are drawn "after-depth". */
     private depthPrepass(pass: GPURenderPassEncoder, items: readonly PreviewDraw[], camera: PreviewCameraSource, mode: "main" | "gbuffer"): void {
         for (const item of items) if (!item.transparent) this.drawOne(pass, item, camera, mode, "depth");
@@ -1383,8 +1413,10 @@ export class WebGPUPreviewRenderer {
     private drawOne(pass: GPURenderPassEncoder, item: PreviewDraw, camera: PreviewCameraSource, mode: PassKind = "main", prepass: Prepass = "none"): void {
         const sub = this.resources.get(item.buffer)?.[item.index];
         if (!sub) return;
-        // Only what is shaded per pixel from a field takes the depth pre-pass: the rest, not even its uniforms.
-        if (prepass === "depth" && (item.transparent || item.primitive !== "triangles" || sub.segments || !this.fieldOf(item))) return;
+        // Only what is shaded per pixel from a field takes the depth pre-pass, or with prepassMeshes
+        // every mesh in a scene pass: the rest, not even its uniforms.
+        const prepassMesh = this.prepassMeshes && mode === "main";
+        if (prepass === "depth" && (item.transparent || item.primitive !== "triangles" || sub.segments || !(prepassMesh || this.fieldOf(item)))) return;
         if ((mode === "gbuffer" || mode === "shadow") && item.primitive === "lines") return;
         if (mode === "shadow" && item.transparent) return;
 
@@ -1427,9 +1459,10 @@ export class WebGPUPreviewRenderer {
         // Shaded per pixel from its field, in every pass that shades (the shadow map only wants depth).
         const fieldOf = !material && mode !== "shadow" ? this.fieldOf(item) : null;
         const field = fieldOf ? this.fieldShading.bindGroupFor(fieldOf, item.colourSource === "vertex" && this.perPixel.colours) : null;
-        // The depth pre-pass draws only what is shaded per pixel from a field, and only opaque; what
-        // it drew is then shaded where its depth equals the nearest.
-        const prepassed = !!field && !item.transparent;
+        // The depth pre-pass draws only what is shaded per pixel from a field (or with prepassMeshes
+        // every untextured mesh), and only opaque; what it drew is then shaded where its depth equals
+        // the nearest.
+        const prepassed = (!!field || (prepassMesh && !material)) && !item.transparent;
         if (prepass === "depth" && !prepassed) return;
         const stage = prepassed ? prepass : "none";
         const kind = pipelineKind(item.instanced, item.colourSource);
