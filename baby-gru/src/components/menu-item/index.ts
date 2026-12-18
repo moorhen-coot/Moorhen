@@ -38,6 +38,8 @@ export { MapSettings } from "./MapSettings";
 export { MatchLigands } from "./MatchLigands";
 export { MergeMolecules } from "./MergeMolecules";
 export { MinimizeEnergy } from "./MinimizeEnergy";
+export { MinimizeEnergyMenu } from "./MinimizeEnergy";
+
 export { MouseSensitivitySettings } from "./MouseSensitivitySettings";
 export { MoveMoleculeHere } from "./MoveMoleculeHere";
 export { MultiplyBfactor } from "./MultiplyBfactor";

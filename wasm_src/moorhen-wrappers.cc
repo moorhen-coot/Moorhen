@@ -24,6 +24,7 @@ EMSCRIPTEN_BINDINGS(moorhen_container) {
     .function("get_xmap",&molecules_container_t::get_xmap)
     .function("dedust_map",&molecules_container_t::dedust_map)
     .function("get_overlap_dots",&molecules_container_t::get_overlap_dots)
+    .function("get_atom_overlaps", &molecules_container_t::get_atom_overlaps)
     .function("set_max_number_of_simple_mesh_vertices",&molecules_container_t::set_max_number_of_simple_mesh_vertices)
     .function("get_max_number_of_simple_mesh_vertices",&molecules_container_t::get_max_number_of_simple_mesh_vertices)
     .function("set_colour_map_for_map_coloured_by_other_map",&molecules_container_t::set_colour_map_for_map_coloured_by_other_map)
