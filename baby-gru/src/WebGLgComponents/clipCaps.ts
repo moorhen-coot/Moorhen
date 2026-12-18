@@ -52,7 +52,7 @@ type CappedBuffer = {
     changeColourWithSymmetry?: boolean;
     triangleInstanceOrigins?: ArrayLike<number>[];
     triangleInstanceSizes?: ArrayLike<number>[];
-    pick_info?: { sphere_geometries?: number[]; cylinder_geometries?: number[]; instance_level_ranges?: ArrayLike<number>[][] } | null;
+    pick_info?: { sphere_geometries?: number[]; cylinder_geometries?: number[]; ortep_geometries?: number[]; instance_level_ranges?: ArrayLike<number>[][] } | null;
     triangleVertexPositionBuffer?: GLBuffer[];
     triangleVertexIndexBuffer?: GLBuffer[];
     triangleColourBuffer?: GLBuffer[];
@@ -83,6 +83,8 @@ out vec3 vEye;
 flat out vec3 vA;
 flat out vec3 vB;
 flat out float vRadius;
+// A ball's eye space to its own, where it is the unit sphere: a thermal ellipsoid's too (bonds/ellipsoids.ts)
+flat out mat3 vToUnit;
 vec4 placed(vec3 p) {
     vec4 world = vec4(instancePosition, 1.0) + instanceOrientation * vec4(instanceSize * p, 1.0);
     world.w = 1.0;
@@ -107,13 +109,18 @@ void main(void) {
         vA = a.xyz;
         vB = b.xyz;
         vRadius = radius;
+        vToUnit = mat3(1.0);
     } else {
+        // The unit sphere, through the instance's frame and size, into eye space: a ball, or an ellipsoid
         vec4 centre = uMVMatrix * vec4(instancePosition, 1.0);
-        float radius = length((uMVMatrix * vec4(instanceSize.x, 0.0, 0.0, 0.0)).xyz);
-        cut = abs(dot(centre, clipPlane0) / planeLength) < radius;
+        mat3 toEye = mat3(uMVMatrix) * mat3(instanceOrientation) * mat3(instanceSize.x, 0.0, 0.0, 0.0, instanceSize.y, 0.0, 0.0, 0.0, instanceSize.z);
+        // How far it reaches along the plane's normal (its support), either side of its centre
+        float reach = length(transpose(toEye) * (clipPlane0.xyz / planeLength));
+        cut = abs(dot(centre, clipPlane0) / planeLength) < reach;
         vA = centre.xyz;
         vB = centre.xyz;
-        vRadius = radius;
+        vRadius = reach;
+        vToUnit = inverse(toEye);
     }
     // One the plane does not cut has no cap: put wholly outside the view, it is never rasterised
     if (!cut) {
@@ -136,7 +143,9 @@ in vec3 vEye;
 flat in vec3 vA;
 flat in vec3 vB;
 flat in float vRadius;
+flat in mat3 vToUnit;
 uniform mat4 uPMatrix;
+uniform bool uOctant;
 uniform vec4 clipPlane0;
 uniform bool uPerspective;
 uniform bool uCylinder;
@@ -146,12 +155,15 @@ out vec4 fragColor;
 // Where along the line (o + t d, d a unit vector; t either side of o) it is inside the solid, [x, y]; x >= y for nowhere
 vec2 span(vec3 o, vec3 d) {
     if (!uCylinder) {
-        vec3 oc = o - vA;
-        float b = dot(oc, d);
-        float disc = b * b - (dot(oc, oc) - vRadius * vRadius);
+        // In the ball's own space, the unit sphere: |o' + t d'| = 1
+        vec3 oc = vToUnit * (o - vA);
+        vec3 dc = vToUnit * d;
+        float a = dot(dc, dc);
+        float b = dot(oc, dc);
+        float disc = b * b - a * (dot(oc, oc) - 1.0);
         if (disc < 0.0) return vec2(1.0, -1.0);
         float s = sqrt(disc);
-        return vec2(-b - s, -b + s);
+        return vec2((-b - s) / a, (-b + s) / a);
     }
     // The capped cylinder from vA to vB
     vec3 ba = vB - vA;
@@ -199,6 +211,11 @@ void main(void) {
     if (dot(vec4(front, 1.0), clipPlane0) >= 0.0 || dot(vec4(back, 1.0), clipPlane0) < 0.0) discard;
     // At the plane, along the ray
     float t = -(dot(o, clipPlane0.xyz) + clipPlane0.w) / dot(d, clipPlane0.xyz);
+    // An ORTEP ball has an octant cut away (x > 0, y > 0, z < 0 in its own space): no cap where the plane crosses that
+    if (uOctant) {
+        vec3 p = vToUnit * (o + t * d - vA);
+        if (p.x > 0.0 && p.y > 0.0 && p.z < 0.0) discard;
+    }
     vec4 clip = uPMatrix * vec4(o + t * d, 1.0);
     float depth = clamp(clip.z / clip.w * 0.5 + 0.5, 0.0, 1.0);
     gl_FragDepth = uMask ? max(depth - 1e-5, 0.0) : depth;
@@ -239,7 +256,7 @@ const capGL = (gl: WebGL2RenderingContext): CapGL => {
             size: gl.getAttribLocation(program, "instanceSize"),
             orientation: gl.getAttribLocation(program, "instanceOrientation"),
         },
-        uniforms: Object.fromEntries(["uMVMatrix", "uPMatrix", "clipPlane0", "uLitFrom", "uLitTo", "uLighten", "uPerspective", "uMask", "uCylinder", "uCopy", "uCopyColour"]
+        uniforms: Object.fromEntries(["uMVMatrix", "uPMatrix", "clipPlane0", "uLitFrom", "uLitTo", "uLighten", "uPerspective", "uMask", "uCylinder", "uOctant", "uCopy", "uCopyColour"]
             .map(name => [name, gl.getUniformLocation(program, name)])),
     };
     capGLs.set(gl, made);
@@ -331,14 +348,23 @@ export const capPlacements = (buffer: CappedBuffer, mv: ArrayLike<number>, origi
  * The sub-buffers to cap, of visible, opaque buffers of Moorhen's own bonds: the sticks first, so that where a stick's
  * cap and its ball's meet at the plane, the ball's colour is the one seen
  */
-const cappedGeometries = (displayBuffers: readonly CappedBuffer[]): { buffer: CappedBuffer; idx: number; j: number; cylinder: boolean }[] => {
-    const of = (cylinder: boolean) => displayBuffers.flatMap((buffer, idx) => {
-        const geometries = cylinder ? buffer?.pick_info?.cylinder_geometries : buffer?.pick_info?.sphere_geometries;
+const cappedGeometries = (displayBuffers: readonly CappedBuffer[]): { buffer: CappedBuffer; idx: number; j: number; cylinder: boolean; octant: boolean }[] => {
+    const of = (shape: CapShape) => displayBuffers.flatMap((buffer, idx) => {
+        const geometries = shapeGeometries(buffer, shape);
         if (!geometries?.length || !buffer.visible || buffer.transparent || buffer.transformMatrix) return [];
-        return geometries.filter(j => buffer.triangleInstanceOriginBuffer?.[j]).map(j => ({ buffer, idx, j, cylinder }));
+        return geometries.filter(j => buffer.triangleInstanceOriginBuffer?.[j])
+            .map(j => ({ buffer, idx, j, cylinder: shape === "cylinder", octant: shape === "ortep" }));
     });
-    return [...of(true), ...of(false)];
+    return [...of("cylinder"), ...of("sphere"), ...of("ortep")];
 };
+
+/** What a cap is cut from: a ball (or a thermal ellipsoid), a stick, or an ORTEP ball, an octant cut away */
+export type CapShape = "sphere" | "cylinder" | "ortep";
+const shapeGeometries = (buffer: CappedBuffer | undefined, shape: CapShape): number[] | undefined =>
+    shape === "cylinder" ? buffer?.pick_info?.cylinder_geometries : shape === "ortep" ? buffer?.pick_info?.ortep_geometries : buffer?.pick_info?.sphere_geometries;
+/** The shape of a buffer's sub-buffer `j`, or null for one not capped */
+export const capShapeOf = (buffer: CappedBuffer | undefined, j: number): CapShape | null =>
+    (["cylinder", "sphere", "ortep"] as const).find(shape => shapeGeometries(buffer, shape)?.includes(j)) ?? null;
 
 /** Draw the caps into the framebuffer, viewport and depth bound now, once the scene's opaque meshes are drawn */
 export const drawClipCaps = (self: ClipCapSource): void => {
@@ -381,12 +407,13 @@ export const drawClipCaps = (self: ClipCapSource): void => {
         gl.uniform1f(U.uLighten, hoverOutlineSettings.lighten);
         gl.uniform1i(U.uMask, 0);
         for (let a = 0; a < 16; a++) gl.disableVertexAttribArray(a);
-        for (const { buffer, idx, j, cylinder } of balls) {
+        for (const { buffer, idx, j, cylinder, octant } of balls) {
             const ball = instanceBall(buffer, j);
             const placements = capPlacements(buffer, self.mvMatrix, self.origin, self.background_colour)
                 .filter(({ modelView }) => planeMayCut(modelView, ball, self.gl_clipPlane0!));
             if (!placements.length) continue;
             gl.uniform1i(U.uCylinder, cylinder ? 1 : 0);
+            gl.uniform1i(U.uOctant, octant ? 1 : 0);
             const vertices = buffer.triangleVertexPositionBuffer?.[j];
             const indices = buffer.triangleVertexIndexBuffer?.[j];
             const colours = buffer.triangleColourBuffer?.[j];
@@ -445,8 +472,7 @@ export type MaskRun = { buffer: CappedBuffer; j: number; from: number; to: numbe
 export const drawCapsIntoMask = (gl: WebGL2RenderingContext, runs: readonly MaskRun[],
                                  source: Pick<ClipCapSource, "clipCapPerfectSpheres" | "doPerspectiveProjection" | "mvMatrix" | "pMatrix" | "gl_clipPlane0">): void => {
     if (!source.clipCapPerfectSpheres || !source.gl_clipPlane0) return;
-    const isCylinder = (run: MaskRun) => !!run.buffer.pick_info?.cylinder_geometries?.includes(run.j);
-    const balls = runs.filter(run => isCylinder(run) || run.buffer.pick_info?.sphere_geometries?.includes(run.j));
+    const balls = runs.filter(run => capShapeOf(run.buffer, run.j) !== null);
     if (!balls.length) return;
     const o = capGL(gl);
     const U = o.uniforms;
@@ -466,7 +492,9 @@ export const drawCapsIntoMask = (gl: WebGL2RenderingContext, runs: readonly Mask
         const { buffer, j, from, to } = run;
         // Where the run is drawn: a symmetry copy the hover is on, if it is (symmetryHover.ts)
         gl.uniformMatrix4fv(U.uMVMatrix, false, (run.modelView ?? source.mvMatrix) as Float32Array);
-        gl.uniform1i(U.uCylinder, isCylinder(run) ? 1 : 0);
+        const shape = capShapeOf(buffer, j);
+        gl.uniform1i(U.uCylinder, shape === "cylinder" ? 1 : 0);
+        gl.uniform1i(U.uOctant, shape === "ortep" ? 1 : 0);
         const vertices = buffer.triangleVertexPositionBuffer?.[j];
         const indices = buffer.triangleVertexIndexBuffer?.[j];
         const colours = buffer.triangleColourBuffer?.[j];

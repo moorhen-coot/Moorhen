@@ -316,13 +316,16 @@ fn instanceWorld(position: vec3f, origin: vec3f, size: vec3f, o0: vec4f, o1: vec
     return world;
 }
 
-fn instanceNormal(normal: vec3f, o0: vec4f, o1: vec4f, o2: vec4f, o3: vec4f) -> vec3f {
-    return (mat4x4f(o0, o1, o2, o3) * vec4f(normal, 1.0)).xyz;
+// A normal through the instance's frame and size: by their inverse transpose, right for a frame that stretches unevenly
+// (a thermal ellipsoid's, utils/bonds/ellipsoids.ts) and the frame's turn alone for any other
+fn instanceNormal(normal: vec3f, size: vec3f, o0: vec4f, o1: vec4f, o2: vec4f) -> vec3f {
+    let s = select(size, vec3f(1.0), abs(size) < vec3f(1e-9));
+    return normalize(transpose(inverse3(mat3x3f(o0.xyz, o1.xyz, o2.xyz))) * (normal / s));
 }
 
 fn placeInstance(position: vec3f, normal: vec3f, origin: vec3f, size: vec3f,
                  o0: vec4f, o1: vec4f, o2: vec4f, o3: vec4f, colour: vec4f) -> VOut {
-    return finish(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, o0, o1, o2, o3), colour);
+    return finish(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, size, o0, o1, o2), colour);
 }
 
 // The hover highlight of an instanced mesh, as triangle-instanced-vertex-shader.js has it: 2 (lit:
@@ -505,6 +508,8 @@ fn vs_hover_overlay(@location(0) position: vec3f, @location(1) normal: vec3f,
 // region a cap simply wins, where a test against the mesh a hair behind it at the cap's edge made noise. Sticks are
 // unit cylinders along z from 0 to 1, scaled by (radius, radius, length): capCylinder, a pipeline constant, says which.
 override capCylinder: bool = false;
+// An ORTEP ball (an octant cut away: x > 0, y > 0, z < 0 in its own space), capped but not across the gap: fragment only
+override capOctant: bool = false;
 
 struct CapOut {
     @builtin(position) position: vec4f,
@@ -514,7 +519,24 @@ struct CapOut {
     @location(2) @interpolate(flat) a: vec3f,
     @location(3) @interpolate(flat) b: vec3f,
     @location(4) @interpolate(flat) radius: f32,
+    // A ball's eye space to its own, where it is the unit sphere (a thermal ellipsoid's too): its rows
+    @location(5) @interpolate(flat) toUnit0: vec3f,
+    @location(6) @interpolate(flat) toUnit1: vec3f,
+    @location(7) @interpolate(flat) toUnit2: vec3f,
 };
+
+// The inverse of m, by its adjugate
+fn inverse3(m: mat3x3f) -> mat3x3f {
+    let a = m[0];
+    let b = m[1];
+    let c = m[2];
+    let r0 = cross(b, c);
+    let r1 = cross(c, a);
+    let r2 = cross(a, b);
+    let det = dot(a, r0);
+    // Rows r0, r1, r2 over the determinant: as columns, the transpose
+    return transpose(mat3x3f(r0, r1, r2)) * (1.0 / det);
+}
 
 @vertex
 fn vs_clip_cap(@location(0) position: vec3f, @location(2) colour: vec4f,
@@ -543,11 +565,20 @@ fn vs_clip_cap(@location(0) position: vec3f, @location(2) colour: vec4f,
         out.b = b.xyz;
         out.radius = radius;
     } else {
+        // The unit sphere, through the instance's frame and size, into eye space: a ball, or an ellipsoid
         let centre = modelView * vec4f(origin, 1.0);
-        let radius = length((modelView * vec4f(size.x, 0.0, 0.0, 0.0)).xyz);
-        cut = abs(dot(centre, frame.clipPlane0) / planeLength) < radius;
+        let mv3 = mat3x3f(modelView[0].xyz, modelView[1].xyz, modelView[2].xyz);
+        let o3 = mat3x3f(o0.xyz, o1.xyz, o2.xyz);
+        let toEye = mv3 * o3 * mat3x3f(vec3f(size.x, 0.0, 0.0), vec3f(0.0, size.y, 0.0), vec3f(0.0, 0.0, size.z));
+        // How far it reaches along the plane's normal (its support), either side of its centre
+        let reach = length(transpose(toEye) * (frame.clipPlane0.xyz / planeLength));
+        cut = abs(dot(centre, frame.clipPlane0) / planeLength) < reach;
         out.a = centre.xyz;
-        out.radius = radius;
+        out.radius = reach;
+        let toUnit = transpose(inverse3(toEye));
+        out.toUnit0 = toUnit[0];
+        out.toUnit1 = toUnit[1];
+        out.toUnit2 = toUnit[2];
     }
     if (!cut || frame.params.w < 0.5) {
         out.position = vec4f(2.0, 2.0, 2.0, 1.0);
@@ -573,12 +604,16 @@ struct CapFragment {
 // Where along the line (o + t d, d a unit vector; t either side of o) it is inside the solid, [x, y]; x >= y for nowhere
 fn capSpan(in: CapOut, o: vec3f, d: vec3f) -> vec2f {
     if (!capCylinder) {
-        let oc = o - in.a;
-        let b = dot(oc, d);
-        let disc = b * b - (dot(oc, oc) - in.radius * in.radius);
+        // In the ball's own space, the unit sphere: |o' + t d'| = 1
+        let rel = o - in.a;
+        let oc = vec3f(dot(in.toUnit0, rel), dot(in.toUnit1, rel), dot(in.toUnit2, rel));
+        let dc = vec3f(dot(in.toUnit0, d), dot(in.toUnit1, d), dot(in.toUnit2, d));
+        let a = dot(dc, dc);
+        let b = dot(oc, dc);
+        let disc = b * b - a * (dot(oc, oc) - 1.0);
         if (disc < 0.0) { return vec2f(1.0, -1.0); }
         let s = sqrt(disc);
-        return vec2f(-b - s, -b + s);
+        return vec2f((-b - s) / a, (-b + s) / a);
     }
     // The capped cylinder from a to b
     let ba = in.b - in.a;
@@ -628,6 +663,11 @@ fn capDepth(in: CapOut) -> f32 {
     // Cap only where the front is cut away and the back is not
     if (dot(vec4f(front, 1.0), frame.clipPlane0) >= 0.0 || dot(vec4f(back, 1.0), frame.clipPlane0) < 0.0) { return -1.0; }
     let t = -(dot(o, frame.clipPlane0.xyz) + frame.clipPlane0.w) / dot(d, frame.clipPlane0.xyz);
+    if (capOctant) {
+        let rel = o + t * d - in.a;
+        let p = vec3f(dot(in.toUnit0, rel), dot(in.toUnit1, rel), dot(in.toUnit2, rel));
+        if (p.x > 0.0 && p.y > 0.0 && p.z < 0.0) { return -1.0; }
+    }
     let clip = frame.projection * vec4f(o + t * d, 1.0);
     return clamp(clip.z / clip.w, 0.0, 1.0);
 }
@@ -752,7 +792,7 @@ fn vs_instanced_attribute_colour_textured(@location(0) position: vec3f, @locatio
                                           @location(7) o2: vec4f, @location(8) o3: vec4f,
                                           @location(9) uv: vec2f,
                                           @builtin(instance_index) instance: u32, @builtin(vertex_index) vertex: u32) -> TexturedOut {
-    var out = textured(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, o0, o1, o2, o3), colour, uv);
+    var out = textured(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, size, o0, o1, o2), colour, uv);
     out.highlight = instanceHighlight(instance, vertex);
     return out;
 }
@@ -764,7 +804,7 @@ fn vs_instanced_uniform_colour_textured(@location(0) position: vec3f, @location(
                                         @location(7) o2: vec4f, @location(8) o3: vec4f,
                                         @location(9) uv: vec2f,
                                         @builtin(instance_index) instance: u32, @builtin(vertex_index) vertex: u32) -> TexturedOut {
-    var out = textured(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, o0, o1, o2, o3), draw.colour, uv);
+    var out = textured(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, size, o0, o1, o2), draw.colour, uv);
     out.highlight = instanceHighlight(instance, vertex);
     return out;
 }

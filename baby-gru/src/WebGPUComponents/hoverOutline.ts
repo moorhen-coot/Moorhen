@@ -12,6 +12,7 @@
  */
 import { BufferUsage, TextureUsage } from './gpu';
 import { FRAME_WGSL } from './previewShaders';
+import type { CapShape } from '../WebGLgComponents/clipCaps';
 import { hoverOutlineSettings, outlineWidths } from '../WebGLgComponents/hoverOutline';
 import { type WorldBox, screenRect } from '../WebGLgComponents/instanceRuns';
 
@@ -66,7 +67,7 @@ export interface OutlineRun {
      * For balls: their colours and each chunk's Draw block, to draw the caps the front clip plane cuts into the mask too
      * (fs_clip_cap_mask): a cut ball is solid in the outline as it is in the picture
      */
-    cap?: { colour: GPUBuffer; drawGroups: readonly GPUBindGroup[]; cylinder: boolean };
+    cap?: { colour: GPUBuffer; drawGroups: readonly GPUBindGroup[]; shape: CapShape };
 }
 
 const MASK_WGSL = FRAME_WGSL + /* wgsl */ `
@@ -207,9 +208,8 @@ export const outlineColour = (background: ArrayLike<number> | undefined): [numbe
 export class HoverOutlineLayer {
     private readonly maskPipelines: { depth: GPURenderPipeline; through: GPURenderPipeline };
     private readonly meshMaskPipelines: { depth: GPURenderPipeline; through: GPURenderPipeline } | null;
-    /** By honouring depth or not, and by shape (the pipeline constant capCylinder) */
-    private readonly capMaskPipelines: { depth: { sphere: GPURenderPipeline; cylinder: GPURenderPipeline };
-                                         through: { sphere: GPURenderPipeline; cylinder: GPURenderPipeline } } | null;
+    /** By honouring depth or not, and by shape (the pipeline constants capCylinder, capOctant) */
+    private readonly capMaskPipelines: { depth: Record<CapShape, GPURenderPipeline>; through: Record<CapShape, GPURenderPipeline> } | null;
     private readonly rowsPipeline: GPURenderPipeline;
     private readonly erodePipeline: GPURenderPipeline;
     /** One an outline */
@@ -265,11 +265,11 @@ export class HoverOutlineLayer {
         });
         this.meshMaskPipelines = meshes ? { depth: meshMask(true), through: meshMask(false) } : null;
         // A ball's cap, by the clip caps' own vertex stage (vs_clip_cap)
-        const capMask = (honourDepth: boolean, cylinder: boolean) => device.createRenderPipeline({
-            label: `hover outline cap mask${cylinder ? " (sticks)" : ""}${honourDepth ? "" : " (through)"}`,
+        const capMask = (honourDepth: boolean, shape: CapShape) => device.createRenderPipeline({
+            label: `hover outline cap mask (${shape})${honourDepth ? "" : " (through)"}`,
             layout: device.createPipelineLayout({ bindGroupLayouts: [frameLayout, meshes!.drawLayout] }),
             vertex: {
-                module: meshes!.module, entryPoint: "vs_clip_cap", constants: { capCylinder: cylinder ? 1 : 0 },
+                module: meshes!.module, entryPoint: "vs_clip_cap", constants: { capCylinder: shape === "cylinder" ? 1 : 0 },
                 buffers: [
                     float3(0, "vertex"),
                     { arrayStride: 16, stepMode: "instance", attributes: [{ shaderLocation: 2, offset: 0, format: "float32x4" }] },
@@ -278,14 +278,15 @@ export class HoverOutlineLayer {
                       attributes: [0, 1, 2, 3].map(i => ({ shaderLocation: 5 + i, offset: 16 * i, format: "float32x4" as GPUVertexFormat })) },
                 ],
             },
-            fragment: { module: meshes!.module, entryPoint: "fs_clip_cap_mask", targets: [{ format: "r8unorm" }], constants: { capCylinder: cylinder ? 1 : 0 } },
+            fragment: { module: meshes!.module, entryPoint: "fs_clip_cap_mask", targets: [{ format: "r8unorm" }],
+                        constants: { capCylinder: shape === "cylinder" ? 1 : 0, capOctant: shape === "ortep" ? 1 : 0 } },
             primitive: { topology: "triangle-list", cullMode: "none" },
             depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: honourDepth ? "less-equal" : "always" },
             multisample: { count: sampleCount },
         });
         this.capMaskPipelines = meshes ? {
-            depth: { sphere: capMask(true, false), cylinder: capMask(true, true) },
-            through: { sphere: capMask(false, false), cylinder: capMask(false, true) },
+            depth: { sphere: capMask(true, "sphere"), cylinder: capMask(true, "cylinder"), ortep: capMask(true, "ortep") },
+            through: { sphere: capMask(false, "sphere"), cylinder: capMask(false, "cylinder"), ortep: capMask(false, "ortep") },
         } : null;
 
         const rowsModule = device.createShaderModule({ label: "hover outline rows", code: HORIZONTAL_WGSL });
@@ -432,7 +433,7 @@ export class HoverOutlineLayer {
             const capPipelines = hoverOutlineSettings.honourDepth ? this.capMaskPipelines?.depth : this.capMaskPipelines?.through;
             for (const run of capPipelines ? group.runs : []) {
                 if (!run.cap) continue;
-                mask.setPipeline(run.cap.cylinder ? capPipelines!.cylinder : capPipelines!.sphere);
+                mask.setPipeline(capPipelines![run.cap.shape]);
                 mask.setVertexBuffer(1, run.cap.colour);
                 mask.setVertexBuffer(2, run.origin);
                 mask.setVertexBuffer(3, run.size);

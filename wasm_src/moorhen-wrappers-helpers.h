@@ -818,7 +818,11 @@ class molecules_container_js : public molecules_container_t {
                     uint8_t flags = 0;
                     if (info.is_water) flags |= 1;
                     if (info.is_hydrogen_atom) flags |= 2;
-                    const bool aniso = at && (at->WhatIsSet & mmdb::ASET_Anis_tFac);
+                    // gemmi's copy_to_mmdb (how Coot reads a file here) sets the U it copies with ASET_Anis_tFSigma, not
+                    // ASET_Anis_tFac (checkout/gemmi/include/gemmi/mmdb.hpp): taken as set by either, where it has a U
+                    const bool aniso = at && ((at->WhatIsSet & mmdb::ASET_Anis_tFac) ||
+                                              ((at->WhatIsSet & mmdb::ASET_Anis_tFSigma) &&
+                                               (at->u11 != 0.0 || at->u22 != 0.0 || at->u33 != 0.0)));
                     if (aniso) flags |= 4;
                     ball_flags.push_back(flags);
                     if (aniso) ball_aniso.insert(ball_aniso.end(), {float(at->u11), float(at->u22), float(at->u33),

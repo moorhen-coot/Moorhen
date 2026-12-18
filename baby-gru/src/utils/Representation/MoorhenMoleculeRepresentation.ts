@@ -2806,7 +2806,7 @@ export class MoleculeRepresentation {
 
     /**
      * Whether this representation's bonds are Moorhen's own (utils/bonds) rather than Coot's: bonds, ligands and
-     * CAs when they are switched on (bondsSettings), but not thermal ellipsoids.
+     * CAs when they are switched on (bondsSettings), thermal ellipsoids and ORTEP included.
      */
     drawsOwnBonds(style: string = this.style): boolean {
         return ownBondsDraw(style, this.getBondArgs(style) as BondArgs);

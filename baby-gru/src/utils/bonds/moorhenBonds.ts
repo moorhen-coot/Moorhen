@@ -27,11 +27,11 @@ export const OWN_BONDS_STYLES = ["CBs", "ligands", "CAs"]
 /** Coot's bond arguments, as MoorhenMoleculeRepresentation.getBondArgs gives them */
 export type BondArgs = [string, boolean, number, number, boolean, boolean, boolean, boolean, number]
 
-/** Whether these bond arguments can be drawn as Moorhen's own bonds: not as thermal ellipsoids */
-export const ownBondsDraw = (style: string, bondArgs: BondArgs): boolean => {
-    const [, , , , showAniso, showOrtep] = bondArgs
-    return bondsSettings.enabled && OWN_BONDS_STYLES.includes(style) && !showAniso && !showOrtep
-}
+/** Whether these bond arguments are drawn as Moorhen's own bonds: thermal ellipsoids too (ellipsoids.ts) */
+export const ownBondsDraw = (style: string, _bondArgs: BondArgs): boolean => bondsSettings.enabled && OWN_BONDS_STYLES.includes(style)
+
+/** The probability surface Coot draws thermal ellipsoids at (molecules_container_t: "pass this in the api") */
+export const ANISO_PROBABILITY = 0.5
 
 export type OwnBondsRequest = {
     imol: number
@@ -76,6 +76,8 @@ export type OwnBondsPickInfo = {
     /** The geometries (sub-buffers) whose instances are balls, and sticks: capped where the front clip plane cuts them (clipCaps.ts) */
     sphere_geometries: number[]
     cylinder_geometries: number[]
+    /** The geometries whose instances are ORTEP balls (an octant cut away): capped too, but not across the gap */
+    ortep_geometries: number[]
 }
 
 export type OwnBonds = InstancedBondsMesh & {
@@ -92,7 +94,7 @@ export type OwnBonds = InstancedBondsMesh & {
 
 /** A representation's bonds, drawn by Moorhen */
 export const drawOwnBonds = async (request: OwnBondsRequest): Promise<OwnBonds> => {
-    const [mode, isDark, bondWidth, atomRadiusBondRatio, , , , drawHydrogens, smoothness] = request.bondArgs
+    const [mode, isDark, bondWidth, atomRadiusBondRatio, showAniso, showOrtep, showAnisoAsEmpty, drawHydrogens, smoothness] = request.bondArgs
     const raw = await request.getTopology(request.imol, request.cid, mode, drawHydrogens, request.drawMissingLoops)
     const topology = withLinkBonds(readBondsTopology(raw), request.links, request.linkOptions)
     // As Coot is told (set_bond_colours): the first rule says whether rules colour atoms other than carbon
@@ -107,6 +109,8 @@ export const drawOwnBonds = async (request: OwnBondsRequest): Promise<OwnBonds> 
         smoothness,
         // Coot draws CAs and ligands as sticks alone
         noBalls: mode === "CA+LIGANDS",
+        // ORTEP and "empty" only for atoms drawn as ellipsoids at all, as Coot's
+        aniso: showAniso ? { probability: ANISO_PROBABILITY, ortep: !!showOrtep, empty: !!showAnisoAsEmpty } : undefined,
     }, ownerChains)
     const drawn = new Uint8Array(topology.atomCount)
     for (const atoms of mesh.instance_atoms[0]) for (const atom of atoms) if (atom >= 0) drawn[atom] = 1
@@ -142,6 +146,7 @@ export const drawOwnBonds = async (request: OwnBondsRequest): Promise<OwnBonds> 
             instance_level_ranges: mesh.instance_level_ranges,
             sphere_geometries: mesh.geometry_names.flatMap((name, j) => (name === "atoms" ? [j] : [])),
             cylinder_geometries: mesh.geometry_names.flatMap((name, j) => (name.startsWith("cylinder") ? [j] : [])),
+            ortep_geometries: mesh.geometry_names.flatMap((name, j) => (name === "anisotropic-ortep-atoms" ? [j] : [])),
         },
     }
 }

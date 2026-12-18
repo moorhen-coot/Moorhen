@@ -7,8 +7,10 @@
  * drawn as Coot's is, with two more fields: instance_owners and instance_atoms, one per instance of each geometry.
  */
 import type { libcootApi } from "../../types/libcoot"
+import { QUARTER_X, QUARTER_Y, aboutZ, anisoFrame, bandTemplate, frameZ, multiply, ortepTemplate, probabilityRadius } from "./ellipsoids"
 import {
     type BondsTopology,
+    BALL_ANISO,
     BALL_WATER,
     LINE_BEGIN_CAP,
     LINE_CLASS_MASK,
@@ -28,6 +30,11 @@ export type BondsBuildOptions = {
     maxBondLength?: number
     /** Leave out the balls (sticks only) */
     noBalls?: boolean
+    /**
+     * Anisotropic atoms as thermal ellipsoids (ellipsoids.ts): at `probability` (Coot's 0.5), in ORTEP style (an octant
+     * cut away), or "empty" (bands alone, round a small ball). Plain balls where not given, as before.
+     */
+    aniso?: { probability: number; ortep: boolean; empty: boolean }
 }
 
 export type BondsColours = {
@@ -142,7 +149,30 @@ const cylinder = (slices: number, startCap: boolean, endCap: boolean): Template 
     return { positions: Float32Array.from(positions), normals: Float32Array.from(normals), indices: Uint32Array.from(indices) }
 }
 
-const templates = new Map<number, { ball: Template; cylinders: Template[] }>()
+const templates = new Map<number, { ball: Template; cylinders: Template[]; ortep?: Template }>()
+
+/** The ORTEP ball for a smoothness: the octasphere less an octant, closed flat (ellipsoids.ts) */
+const ortepBall = (smoothness: number): Template => {
+    const t = bondsTemplates(smoothness)
+    t.ortep ??= ortepTemplate(t.ball)
+    return t.ortep
+}
+
+/** Coot's ellipsoid bands: half as deep again where they are all there is ("empty") */
+const BAND_HALF_THICKNESS = 0.02
+const EMPTY_BAND_HALF_THICKNESS = 0.04
+const bandTemplates = new Map<string, Template>()
+const band = (halfThickness: number, zNormals: boolean): Template => {
+    const key = `${halfThickness}/${zNormals}`
+    let t = bandTemplates.get(key)
+    if (!t) {
+        t = bandTemplate(halfThickness, zNormals)
+        bandTemplates.set(key, t)
+    }
+    return t
+}
+/** Coot's dark bands round an ellipsoid drawn solid */
+const BAND_COLOUR = [0.1, 0.1, 0.1, 1]
 
 /** The ball and cylinder templates for a smoothness; cylinders by caps: none, start, end, both */
 export const bondsTemplates = (smoothness: number) => {
@@ -278,6 +308,12 @@ export const buildBonds = (
     const balls = new Instances()
     const sticks = [new Instances(), new Instances(), new Instances(), new Instances()]
     const atomAt = atomAtEnds(P, atomCount)
+    // Thermal ellipsoids (ellipsoids.ts): the ORTEP balls, and the bands, through its poles and round it
+    const orteps = new Instances()
+    const longitudes = new Instances()
+    const latitudes = new Instances()
+    const aniso = options.aniso
+    const anisoRadius = aniso ? probabilityRadius(aniso.probability) : 0
 
     if (!options.noBalls) {
         for (let i = 0; i < topology.ballCount; i++) {
@@ -288,7 +324,36 @@ export const buildBonds = (
             if (r > 2.2) r = 2.2
             if (topology.ballFlags[i] & BALL_WATER && r > 0.65) r = 0.65
             const colour = valid(atom) ? colours.ball.subarray(4 * atom, 4 * atom + 4) : colours.noAtom ?? GREY
-            balls.add(topology.ballPositions.subarray(3 * i, 3 * i + 3), [r, r, r], IDENTITY, colour, valid(atom) ? atomOwners[atom] : -1, valid(atom) ? atom : -1)
+            const at = topology.ballPositions.subarray(3 * i, 3 * i + 3)
+            const owner = valid(atom) ? atomOwners[atom] : -1
+            const id = valid(atom) ? atom : -1
+            // As Coot: an anisotropic atom with a U it can make an ellipsoid of (a plain ball where it cannot - Coot draws
+            // nothing there)
+            const frame = aniso && topology.ballFlags[i] & BALL_ANISO ? anisoFrame(topology.ballAniso.subarray(6 * i, 6 * i + 6)) : null
+            if (!aniso || !frame) {
+                balls.add(at, [r, r, r], IDENTITY, colour, owner, id)
+                continue
+            }
+            const size: [number, number, number] = [anisoRadius, anisoRadius, anisoRadius]
+            if (aniso.ortep) orteps.add(at, size, frame, colour, owner, id)
+            else if (!aniso.empty) balls.add(at, size, frame, colour, owner, id)
+            if (aniso.empty) {
+                // Ten bands through its poles, eleven round it at the equator and five latitudes each side, in its colour,
+                // round a ball of the ordinary atom radius
+                for (let k = 0; k < 10; k++) longitudes.add(at, size, multiply(frame, multiply(aboutZ((Math.PI * k) / 10), QUARTER_X)), colour, owner, id)
+                latitudes.add(at, size, frame, colour, owner, id)
+                for (let k = 1; k <= 5; k++) {
+                    const lat = (0.5 * Math.PI * k) / 6
+                    const ring: [number, number, number] = [anisoRadius * Math.cos(lat), anisoRadius * Math.cos(lat), anisoRadius]
+                    const up = frameZ(frame, anisoRadius * Math.sin(lat))
+                    latitudes.add([at[0] + up[0], at[1] + up[1], at[2] + up[2]], ring, frame, colour, owner, id)
+                    latitudes.add([at[0] - up[0], at[1] - up[1], at[2] - up[2]], ring, frame, colour, owner, id)
+                }
+                balls.add(at, [atomRadius, atomRadius, atomRadius], IDENTITY, colour, owner, id)
+            } else {
+                // Three dark bands in its principal planes
+                for (const turn of [null, QUARTER_X, QUARTER_Y]) longitudes.add(at, size, turn ? multiply(frame, turn) : frame, BAND_COLOUR, owner, id)
+            }
         }
     }
 
@@ -352,6 +417,10 @@ export const buildBonds = (
 
     const geometries: { name: string; template: Template; instances: Instances }[] = []
     if (balls.count) geometries.push({ name: "atoms", template: ball, instances: balls })
+    if (orteps.count) geometries.push({ name: "anisotropic-ortep-atoms", template: ortepBall(options.smoothness), instances: orteps })
+    const bandHalf = aniso?.empty ? EMPTY_BAND_HALF_THICKNESS : BAND_HALF_THICKNESS
+    if (longitudes.count) geometries.push({ name: "ellipsoid band longitude", template: band(bandHalf, false), instances: longitudes })
+    if (latitudes.count) geometries.push({ name: "ellipsoid band latitude", template: band(bandHalf, true), instances: latitudes })
     ;["cylinder-00", "cylinder-01", "cylinder-10", "cylinder-11"].forEach((name, caps) => {
         if (sticks[caps].count) geometries.push({ name, template: cylinders[caps], instances: sticks[caps] })
     })

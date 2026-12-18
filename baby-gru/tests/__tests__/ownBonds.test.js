@@ -7,6 +7,7 @@ import { MockMoorhenCommandCentre } from "../__mocks__/mockMoorhenCommandCentre"
 import { WorkerWrapper } from "../../src/InstanceManager/CommandCentre/WorkerWrapper"
 import { _MoorhenReduxStore as MoorhenReduxStore } from "../../src/store/MoorhenReduxStore"
 import { drawOwnBonds } from "../../src/utils/bonds/moorhenBonds"
+import { anisoFrame } from "../../src/utils/bonds/ellipsoids"
 import moorhen_test_use_gemmi from "../MoorhenTestsSettings"
 
 const fs = require("fs")
@@ -176,6 +177,62 @@ describe("Moorhen's own bonds against Coot's", () => {
         // Those Coot draws itself (NAG O4 - NAG C1) are not drawn twice
         const sticks = (mesh) => mesh.instance_origins[0].reduce((n, origins, g) => n + (mesh.geometry_names[g].startsWith("cylinder") ? origins.length / 3 : 0), 0)
         expect(sticks(await draw(true)) - sticks(await draw(false))).toBe(38 * 10)
+        await molecule.delete?.()
+    })
+
+    test.each([
+        ["ellipsoids", [true, false, false]],
+        ["ORTEP", [true, true, false]],
+        ["empty", [true, false, true]],
+    ])("Thermal ellipsoids (3L1P): %s - each anisotropic atom's, its U at Coot's 50% surface", async (style, [showAniso, showOrtep, empty]) => {
+        const molecule = new MoorhenMolecule(instance)
+        await molecule.loadToCootFromURL(path.join(__dirname, "..", "test_data", "3L1P.pdb"), "3L1P")
+        const raw = await instance.workerCommand.get_bonds_topology(molecule.molNo, "/*/*/*/*", "COLOUR-BY-CHAIN-AND-DICTIONARY", false, true)
+        const anisoBalls = []
+        for (let i = 0; i < raw.ballCount; i++) if (raw.ballFlags[i] & 4) anisoBalls.push(i)
+        // Coot reads files here through gemmi, whose copy to mmdb marks the U it copies as a sigma: a wasm built before
+        // the topology took that as set has none to show
+        if (anisoBalls.length === 0) {
+            console.log("3L1P: no anisotropic atoms in the topology (a wasm built before get_bonds_topology read gemmi's U)")
+            await molecule.delete?.()
+            return
+        }
+        const bondArgs = ["COLOUR-BY-CHAIN-AND-DICTIONARY", true, 0.1, 1.5, showAniso, showOrtep, empty, false, 1]
+        const own = await drawOwnBonds({
+            imol: molecule.molNo, cid: "/*/*/*/*", bondArgs, drawMissingLoops: true, rules: [],
+            getTopology: async () => raw, resolveCid: (selection) => molecule.gemmiAtomsForCid(selection),
+        })
+        const r = 1.5382
+        const geometry = (name) => own.geometry_names.indexOf(name)
+        const solid = geometry(showOrtep ? "anisotropic-ortep-atoms" : "atoms")
+        // Each ellipsoid's shape, M M^T (M its frame times its size), is r^2 U
+        const shapes = new Map()
+        if (!empty) {
+            const origins = own.instance_origins[0][solid], sizes = own.instance_sizes[0][solid], frames = own.instance_orientations[0][solid]
+            for (let i = 0; i < origins.length / 3; i++) {
+                const m = [0, 1, 2].map((c) => [0, 1, 2].map((row) => frames[16 * i + 4 * c + row] * sizes[3 * i + c]))
+                if (Math.abs(frames[16 * i] - 1) < 1e-9 && Math.abs(frames[16 * i + 5] - 1) < 1e-9) continue // a plain ball
+                const q = (a, b) => [0, 1, 2].reduce((sum, c) => sum + m[c][a] * m[c][b], 0)
+                shapes.set(`${[0, 1, 2].map((k) => origins[3 * i + k].toFixed(2))}`, [q(0, 0), q(1, 1), q(2, 2), q(0, 1), q(0, 2), q(1, 2)])
+            }
+            let checked = 0
+            for (const i of anisoBalls) {
+                const at = `${[0, 1, 2].map((k) => raw.ballPositions[3 * i + k].toFixed(2))}`
+                const u = raw.ballAniso.slice(6 * i, 6 * i + 6)
+                const q = shapes.get(at)
+                if (!q) continue // not positive definite: a plain ball
+                q.forEach((v, k) => expect(v).toBeCloseTo(r * r * u[k], 3))
+                checked++
+            }
+            expect(checked).toBeGreaterThan(0.9 * anisoBalls.length)
+        }
+        const bands = (name) => (geometry(name) < 0 ? 0 : own.instance_origins[0][geometry(name)].length / 3)
+        // Those Coot can make an ellipsoid of: three dark bands each, or (empty) ten through its poles and eleven round it
+        const valid = anisoBalls.filter((i) => anisoFrame(raw.ballAniso.slice(6 * i, 6 * i + 6))).length
+        console.log(`3L1P ${style}: ${anisoBalls.length} anisotropic atoms, ${valid} with an ellipsoid; bands ${bands("ellipsoid band longitude")} + ${bands("ellipsoid band latitude")}`)
+        expect(bands("ellipsoid band longitude")).toBe((empty ? 10 : 3) * valid)
+        expect(bands("ellipsoid band latitude")).toBe(empty ? 11 * valid : 0)
+        if (showOrtep) expect(own.instance_origins[0][solid].length / 3).toBe(valid)
         await molecule.delete?.()
     })
 })
