@@ -500,7 +500,7 @@ describe("a map reaching the store", () => {
         load(fakeMap(3, { isDifference: true }));
         load(fakeMap(6));
         expect(messages()).toEqual([
-            'Crystal maps are hidden by default in the "General" scene. Show a map with its eye, or change this in the scene settings.',
+            'Crystal maps are hidden by default in the "General" scene. Toggle visibility in the maps panel, or change this in the scene settings.',
         ]);
         expect(store.getState().snackBars[0]).toMatchObject({ variant: "warning" });
 

@@ -82,7 +82,7 @@ export const hiddenBySceneSnackbar = (
     const { scenes, snapshots } = state.userScenes;
     const sceneName = [...scenes, ...snapshots].find(scene => scene.id === sceneId)?.name ?? sceneId;
     return {
-        message: `${map.isEM ? "EM" : "Crystal"} maps are hidden by default in the "${sceneName}" scene. Show a map with its eye, or change this in the scene settings.`,
+        message: `${map.isEM ? "EM" : "Crystal"} maps are hidden by default in the "${sceneName}" scene. Toggle visibility in the maps panel, or change this in the scene settings.`,
         variant: "warning",
         autoHideDuration: 12000,
         tag: `maps-hidden-by-scene-${sceneId}-${map.isEM ? "em" : "crystal"}`,

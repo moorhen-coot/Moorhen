@@ -602,7 +602,7 @@ const DefaultMapRepresentationSelects = () => {
             </MoorhenSelect>
             <MoorhenToggle
                 type="switch"
-                label="Hide new crystal maps (shown with their eye)"
+                label="Hide new crystal maps (toggle visibility in the maps panel)"
                 checked={!crystalVisible}
                 onChange={() => dispatch(setDefaultCrystalMapVisible(!crystalVisible))}
             />
@@ -622,7 +622,7 @@ const DefaultMapRepresentationSelects = () => {
             />
             <MoorhenToggle
                 type="switch"
-                label="Hide new EM maps (shown with their eye)"
+                label="Hide new EM maps (toggle visibility in the maps panel)"
                 checked={!emVisible}
                 onChange={() => dispatch(setDefaultEMMapVisible(!emVisible))}
             />
