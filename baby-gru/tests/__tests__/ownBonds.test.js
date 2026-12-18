@@ -140,4 +140,42 @@ describe("Moorhen's own bonds against Coot's", () => {
             expect(differ.size).toBe(0)
         }
     })
+
+    test("Links Coot leaves out (ASN ND2 - NAG C1: a three-letter atom name) drawn as Coot draws links, dashed", async () => {
+        const molecule = new MoorhenMolecule(instance)
+        await molecule.loadToCootFromURL(path.join(__dirname, "..", "test_data", "5fjj.pdb"), "5fjj")
+        const links = molecule.connectionLinks()
+        const glycosylations = links.filter((link) => link.end1.atomName === "ND2" && link.end2.atomName === "C1")
+        // 5fjj's file has 38 of them
+        expect(glycosylations.length).toBe(38)
+        const raw = await instance.workerCommand.get_bonds_topology(molecule.molNo, "/*/*/*/*", "COLOUR-BY-CHAIN-AND-DICTIONARY", false, true)
+        const ids = raw.atomIds.split("\n").map((id) => id.split("\t"))
+        const atomOf = (end) => ids.findIndex((f) => f[1] === end.chain && f[2] === String(end.seqNum) && f[5] === end.atomName)
+        const bondArgs = ["COLOUR-BY-CHAIN-AND-DICTIONARY", true, 0.1, 1.5, false, false, false, false, 1]
+        const draw = (withLinks) => drawOwnBonds({
+            imol: molecule.molNo, cid: "/*/*/*/*", bondArgs, drawMissingLoops: true, rules: [],
+            getTopology: async () => raw, resolveCid: (selection) => molecule.gemmiAtomsForCid(selection),
+            links: withLinks ? links : undefined,
+        })
+        // Each link's second dash from the asparagine (Coot's: the second of five in each half), and whose it is
+        const dashesOn = (mesh) => glycosylations.filter((link) => {
+            const a = atomOf(link.end1), b = atomOf(link.end2)
+            const P = raw.atomPositions
+            const at = [0, 1, 2].map((k) => P[3 * a + k] + (2 / 9.5) * ((P[3 * a + k] + P[3 * b + k]) / 2 - P[3 * a + k]))
+            return mesh.instance_origins[0].some((origins, g) => {
+                for (let i = 0; i < origins.length / 3; i++) {
+                    if (Math.hypot(origins[3 * i] - at[0], origins[3 * i + 1] - at[1], origins[3 * i + 2] - at[2]) < 1e-3) {
+                        return mesh.instance_atoms[0][g][i] === a
+                    }
+                }
+                return false
+            })
+        }).length
+        expect(dashesOn(await draw(false))).toBe(0)
+        expect(dashesOn(await draw(true))).toBe(38)
+        // Those Coot draws itself (NAG O4 - NAG C1) are not drawn twice
+        const sticks = (mesh) => mesh.instance_origins[0].reduce((n, origins, g) => n + (mesh.geometry_names[g].startsWith("cylinder") ? origins.length / 3 : 0), 0)
+        expect(sticks(await draw(true)) - sticks(await draw(false))).toBe(38 * 10)
+        await molecule.delete?.()
+    })
 })
