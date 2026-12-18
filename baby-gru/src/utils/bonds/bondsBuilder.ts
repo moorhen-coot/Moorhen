@@ -35,6 +35,8 @@ export type BondsColours = {
     bond: Float32Array
     /** RGBA, 4 an atom: its ball */
     ball: Float32Array
+    /** RGBA: a line that stands for no atom (a missing loop's dashes), as Coot colours them; grey if not given */
+    noAtom?: ArrayLike<number>
 }
 
 export type InstancedBondsMesh = libcootApi.InstancedMeshJS & {
@@ -211,6 +213,46 @@ const sameColour = (colours: Float32Array, a: number, b: number) =>
     colours[4 * a] === colours[4 * b] && colours[4 * a + 1] === colours[4 * b + 1] && colours[4 * a + 2] === colours[4 * b + 2] && colours[4 * a + 3] === colours[4 * b + 3]
 
 /**
+ * The atom a line Coot left without one starts or ends on (exactly: within a thousandth of an Å), or -1.
+ *
+ * Coot leaves the atoms off some lines (atom index -1): the halves of a nucleic acid base's ring bonds that start at its
+ * nitrogens, which it draws in the nitrogen's colour from its colour lists, not from an atom. Found by where the line
+ * starts or ends, such a half is coloured and owned as any other: drawn grey and belonging to no residue, it neither
+ * looked like Coot's nor lit with its residue. Lines Coot marks as standing for no atom at all (a missing loop's dashes,
+ * -1111) are left as they are.
+ */
+const UNNAMED_ATOM = -1
+const atomAtEnds = (P: Float32Array, atomCount: number) => {
+    const CELL = 1
+    const key = (x: number, y: number, z: number) => `${Math.floor(x / CELL)},${Math.floor(y / CELL)},${Math.floor(z / CELL)}`
+    let cells: Map<string, number[]> | null = null
+    return (x: number, y: number, z: number): number => {
+        if (!cells) {
+            cells = new Map()
+            for (let a = 0; a < atomCount; a++) {
+                const k = key(P[3 * a], P[3 * a + 1], P[3 * a + 2])
+                const cell = cells.get(k)
+                if (cell) cell.push(a)
+                else cells.set(k, [a])
+            }
+        }
+        // An atom within the tolerance of a point lies in the point's cell, or one beside it
+        let best = -1
+        let nearest = 1e-3
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+            for (const a of cells.get(key(x + dx * CELL, y + dy * CELL, z + dz * CELL)) ?? []) {
+                const d = Math.hypot(P[3 * a] - x, P[3 * a + 1] - y, P[3 * a + 2] - z)
+                if (d < nearest) {
+                    nearest = d
+                    best = a
+                }
+            }
+        }
+        return best
+    }
+}
+
+/**
  * The bonds of a topology as instanced balls and cylinders.
  *
  * Each of Coot's lines is drawn in its atom's colour and belongs to its atom's residue: for a half-bond, the
@@ -235,6 +277,7 @@ export const buildBonds = (
 
     const balls = new Instances()
     const sticks = [new Instances(), new Instances(), new Instances(), new Instances()]
+    const atomAt = atomAtEnds(P, atomCount)
 
     if (!options.noBalls) {
         for (let i = 0; i < topology.ballCount; i++) {
@@ -244,7 +287,7 @@ export const buildBonds = (
             let r = scale * (scale > 1 ? bondRadius : atomRadius)
             if (r > 2.2) r = 2.2
             if (topology.ballFlags[i] & BALL_WATER && r > 0.65) r = 0.65
-            const colour = valid(atom) ? colours.ball.subarray(4 * atom, 4 * atom + 4) : GREY
+            const colour = valid(atom) ? colours.ball.subarray(4 * atom, 4 * atom + 4) : colours.noAtom ?? GREY
             balls.add(topology.ballPositions.subarray(3 * i, 3 * i + 3), [r, r, r], IDENTITY, colour, valid(atom) ? atomOwners[atom] : -1, valid(atom) ? atom : -1)
         }
     }
@@ -255,7 +298,7 @@ export const buildBonds = (
         const dz = ez - sz
         const length = Math.hypot(dx, dy, dz)
         if (length < 1e-6) return
-        const colour = valid(atom) ? colours.bond.subarray(4 * atom, 4 * atom + 4) : GREY
+        const colour = valid(atom) ? colours.bond.subarray(4 * atom, 4 * atom + 4) : colours.noAtom ?? GREY
         sticks[caps].add([sx, sy, sz], [r, r, length], frameAlong(dx / length, dy / length, dz / length), colour, valid(atom) ? atomOwners[atom] : -1, valid(atom) ? atom : -1)
     }
 
@@ -270,8 +313,13 @@ export const buildBonds = (
         if (flags & LINE_THIN) r *= 0.5
         if ((flags & LINE_CLASS_MASK) === LineClass.KEK_DOUBLE_BOND_INNER_BOND) r *= 0.7
         const caps = (flags & LINE_BEGIN_CAP ? 1 : 0) + (flags & LINE_END_CAP ? 2 : 0)
-        const a1 = lineAtoms[2 * j]
-        const a2 = lineAtoms[2 * j + 1]
+        let a1 = lineAtoms[2 * j]
+        let a2 = lineAtoms[2 * j + 1]
+        // A line Coot left without its atoms: the atom it starts or ends on (atomAtEnds)
+        if (a1 === UNNAMED_ATOM && a2 === UNNAMED_ATOM) {
+            a1 = atomAt(sx, sy, sz)
+            a2 = atomAt(ex, ey, ez)
+        }
         if (!valid(a1) && !valid(a2)) {
             add(sx, sy, sz, ex, ey, ez, r, caps, -1)
             continue

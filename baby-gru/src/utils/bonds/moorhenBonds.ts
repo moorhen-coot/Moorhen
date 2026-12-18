@@ -7,7 +7,7 @@
  */
 import type { moorhen } from "../../types/moorhen"
 import type { AtomColourRule } from "../colourRuleAtoms"
-import { bondsAtomColours } from "./bondColours"
+import { BondColour, bondIndexColour, bondsAtomColours } from "./bondColours"
 import { type InstancedBondsMesh, buildBonds } from "./bondsBuilder"
 import { readBondsTopology, residueOwners } from "./bondsTopology"
 import type { libcootApi } from "../../types/libcoot"
@@ -87,7 +87,9 @@ export const drawOwnBonds = async (request: OwnBondsRequest): Promise<OwnBonds> 
     const topology = readBondsTopology(raw)
     // As Coot is told (set_bond_colours): the first rule says whether rules colour atoms other than carbon
     const applyColourToNonCarbonAtoms = !!request.rules[0]?.applyColourToNonCarbonAtoms
-    const colours = await bondsAtomColours(topology, request.rules, applyColourToNonCarbonAtoms, request.imol, isDark, request.resolveCid)
+    const atomColours = await bondsAtomColours(topology, request.rules, applyColourToNonCarbonAtoms, request.imol, isDark, request.resolveCid)
+    // A missing loop's dashes stand for no atom: Coot draws them in its grey
+    const colours = { ...atomColours, noAtom: [...bondIndexColour(BondColour.GREY, request.imol, isDark), 1] }
     const { owners, atomOwners, ownerChains } = residueOwners(topology)
     const mesh = buildBonds(topology, colours, atomOwners, {
         bondWidth,
