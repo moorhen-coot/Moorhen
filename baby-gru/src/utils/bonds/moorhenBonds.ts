@@ -10,7 +10,8 @@ import type { AtomColourRule } from "../colourRuleAtoms"
 import { BondColour, bondIndexColour, bondsAtomColours } from "./bondColours"
 import { type InstancedBondsMesh, buildBonds } from "./bondsBuilder"
 import { readBondsTopology, residueOwners } from "./bondsTopology"
-import { type LinkDashLink, withLinkDashes } from "./linkDashes"
+import { type LinkBond, type LinkBondOptions, withLinkBonds } from "./linkBonds"
+import { type CisPeptideMesh, cisPeptideMesh } from "./cisPeptides"
 import type { libcootApi } from "../../types/libcoot"
 import { MOORHEN_MESH_RESIDUE_TAG_KIND } from "../enums"
 import { type MatchAtom, cidMatchesResidue, parseMultiCid } from "../ribbons/cidMatcher"
@@ -42,8 +43,12 @@ export type OwnBondsRequest = {
     rules: readonly (AtomColourRule & { applyColourToNonCarbonAtoms?: boolean })[]
     getTopology: (imol: number, cid: string, mode: string, drawHydrogens: boolean, drawMissingLoops: boolean) => Promise<libcootApi.BondsTopologyJS>
     resolveCid: (cid: string) => Promise<readonly moorhen.AtomInfo[]>
-    /** The molecule's links (its gemmi structure's connections): those Coot leaves out are drawn here (linkDashes.ts) */
-    links?: readonly LinkDashLink[]
+    /** The molecule's links (its gemmi structure's connections), drawn as `linkOptions` say (linkBonds.ts) */
+    links?: readonly LinkBond[]
+    /** How the links are drawn: as Coot draws them where not given */
+    linkOptions?: LinkBondOptions
+    /** Mark the cis peptides, as Coot does (cisPeptides.ts): yes where not given */
+    cisPeptides?: boolean
 }
 
 export type OwnBondsPickInfo = {
@@ -76,6 +81,8 @@ export type OwnBondsPickInfo = {
 export type OwnBonds = InstancedBondsMesh & {
     /** One per residue drawn, in the ribbons' CID form: what instance_owners index */
     owners: string[]
+    /** The cis peptides' marks, a mesh of their own (Coot's bonds mesh's "markup"), or null for none or not asked for */
+    cis_peptides: CisPeptideMesh | null
     /**
      * What the renderer picks and lights by: a point at each atom drawn, belonging to its residue, whose
      * instances light together (drawCore.ts, uHighlightInstanceFrom)
@@ -87,7 +94,7 @@ export type OwnBonds = InstancedBondsMesh & {
 export const drawOwnBonds = async (request: OwnBondsRequest): Promise<OwnBonds> => {
     const [mode, isDark, bondWidth, atomRadiusBondRatio, , , , drawHydrogens, smoothness] = request.bondArgs
     const raw = await request.getTopology(request.imol, request.cid, mode, drawHydrogens, request.drawMissingLoops)
-    const topology = withLinkDashes(readBondsTopology(raw), request.links)
+    const topology = withLinkBonds(readBondsTopology(raw), request.links, request.linkOptions)
     // As Coot is told (set_bond_colours): the first rule says whether rules colour atoms other than carbon
     const applyColourToNonCarbonAtoms = !!request.rules[0]?.applyColourToNonCarbonAtoms
     const atomColours = await bondsAtomColours(topology, request.rules, applyColourToNonCarbonAtoms, request.imol, isDark, request.resolveCid)
@@ -123,6 +130,7 @@ export const drawOwnBonds = async (request: OwnBondsRequest): Promise<OwnBonds> 
     return {
         ...mesh,
         owners,
+        cis_peptides: request.cisPeptides === false ? null : cisPeptideMesh(topology),
         pick_info: {
             pick_points,
             pick_point_sections,

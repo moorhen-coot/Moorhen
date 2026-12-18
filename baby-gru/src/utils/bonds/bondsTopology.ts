@@ -38,7 +38,19 @@ export type BondsTopology = {
     ballFlags: Uint8Array
     /** 6 a ball: u11 u22 u33 u12 u13 u23 (zeros when not anisotropic) */
     ballAniso: Float32Array
+    /** The cis peptides Coot marks (none from a wasm built before they were added) */
+    cisPeptideCount: number
+    /** 12 a cis peptide: CA, C, N and the next residue's CA */
+    cisPeptideQuads: Float32Array
+    /** 1 a cis peptide: CIS_PEPTIDE, PRE_PRO_CIS_PEPTIDE, TWISTED_TRANS_PEPTIDE */
+    cisPeptideTypes: Uint8Array
+    /** 4 a cis peptide: its atoms' indices, -1 where unknown */
+    cisPeptideAtoms: Int32Array
 }
+
+export const CIS_PEPTIDE = 1
+export const PRE_PRO_CIS_PEPTIDE = 2
+export const TWISTED_TRANS_PEPTIDE = 3
 
 export const ATOM_NO_DICTIONARY = 1
 export const ATOM_HETATM = 2
@@ -102,6 +114,10 @@ export const readBondsTopology = (raw: libcootApi.BondsTopologyJS): BondsTopolog
         ballRadiusScale: raw.ballRadiusScale ?? empty.f,
         ballFlags: raw.ballFlags ?? empty.u,
         ballAniso: raw.ballAniso ?? empty.f,
+        cisPeptideCount: raw.cisPeptideCount ?? 0,
+        cisPeptideQuads: raw.cisPeptideQuads ?? empty.f,
+        cisPeptideTypes: raw.cisPeptideTypes ?? empty.u,
+        cisPeptideAtoms: raw.cisPeptideAtoms ?? empty.i,
     }
 }
 

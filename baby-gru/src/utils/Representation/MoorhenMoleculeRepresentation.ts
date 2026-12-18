@@ -337,6 +337,20 @@ const withoutOwnershipArrays = (mesh: libcootApi.SimpleMeshJS) => {
  */
 const WATER_RESIDUE_NAMES = ["WAT", "HOH", "OH2", "H2O"];
 
+/**
+ * Coot's bonds mesh without its markup (its cis peptides): the second part of every per-part array, after the bonds'
+ * (CootWorker's instancedMeshToMeshData puts it there). A mesh with one part is returned as it is.
+ */
+const withoutCootMarkup = <T extends { prim_types?: unknown[] }>(mesh: T): T => {
+    const parts = mesh?.prim_types?.length ?? 0;
+    if (parts < 2) return mesh;
+    const out = { ...mesh } as Record<string, unknown>;
+    for (const [key, value] of Object.entries(mesh)) {
+        if (Array.isArray(value) && value.length === parts) out[key] = value.slice(0, 1);
+    }
+    return out as T;
+};
+
 export class MoleculeRepresentation {
     uniqueId: string;
     style: RepresentationStyles;
@@ -500,6 +514,9 @@ export class MoleculeRepresentation {
             showAniso: false,
             showOrtep: false,
             showHs: true,
+            showBasePairHBonds: true,
+            dashedCovalentLinks: true,
+            showCisPeptides: true,
         };
         this.useDefaultGaussianSurfaceSettings = true;
         this.gaussianSurfaceSettings = {
@@ -2736,7 +2753,11 @@ export class MoleculeRepresentation {
             typeof cid !== "string" || cid === "/*/*/*/*"
                 ? await this.workerCommand.get_bonds_mesh_instanced(this.parentMolecule.molNo, bondArgs, meshType, options)
                 : await this.workerCommand.get_bonds_mesh_for_selection_instanced(this.parentMolecule.molNo, cid, bondArgs, meshType, options);
-        const objects = [{ ...bondsMesh, pick_info: {} }];
+        // Coot always marks cis peptides (its mesh's "markup", a second part after the bonds): left off if the settings say
+        const marked = ["CBs", "CAs", "ligands"].includes(name) && this.effectiveBondOptions().showCisPeptides === false
+            ? withoutCootMarkup(bondsMesh)
+            : bondsMesh;
+        const objects = [{ ...marked, pick_info: {} }];
         return objects
     }
 
@@ -2778,6 +2799,11 @@ export class MoleculeRepresentation {
         });
     }
 
+    /** The bond options this representation draws with: the molecule's, or its own */
+    effectiveBondOptions(): moorhen.cootBondOptions {
+        return (this.useDefaultBondOptions ? this.parentMolecule.defaultBondOptions : this.bondOptions) ?? this.bondOptions;
+    }
+
     /**
      * Whether this representation's bonds are Moorhen's own (utils/bonds) rather than Coot's: bonds, ligands and
      * CAs when they are switched on (bondsSettings), but not thermal ellipsoids.
@@ -2792,6 +2818,7 @@ export class MoleculeRepresentation {
      */
     private async getOwnBondBuffers(cid: string, bondArgs: BondArgs, drawMissingLoops: boolean, options?: WorkerCommandOptions): Promise<PickableMesh[] | null> {
         const rules = (this.colourRules ?? []).flatMap(rule => rule.getUserDefinedColours());
+        const bondOptions = this.effectiveBondOptions();
         try {
             const own = await drawOwnBonds({
                 imol: this.parentMolecule.molNo,
@@ -2803,10 +2830,17 @@ export class MoleculeRepresentation {
                     this.workerCommand.get_bonds_topology(imol, selection, mode, drawHydrogens, loops, options),
                 resolveCid: selection => this.parentMolecule.gemmiAtomsForCid(selection),
                 links: this.parentMolecule.connectionLinks?.(),
+                linkOptions: {
+                    basePairHBonds: bondOptions.showBasePairHBonds !== false,
+                    dashedCovalentLinks: bondOptions.dashedCovalentLinks !== false,
+                },
+                cisPeptides: bondOptions.showCisPeptides !== false,
             });
             this.throwIfStale(options);
             own.pick_info.selected_sections = selectedSections(own.owners, this.parentMolecule.residueSelectionCid);
-            return [own];
+            // The cis peptides' marks, a buffer of their own after the bonds' (as Coot's markup comes)
+            const { cis_peptides: cisPeptides, ...bonds } = own;
+            return cisPeptides ? [bonds, { ...cisPeptides, pick_info: {} } as unknown as PickableMesh] : [bonds];
         } catch (err) {
             if (!isMissingCootFunction(err)) throw err;
             console.warn("This Coot has no get_bonds_topology: Coot draws the bonds");

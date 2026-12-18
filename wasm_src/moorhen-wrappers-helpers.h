@@ -827,6 +827,20 @@ class molecules_container_js : public molecules_container_t {
                 }
             }
 
+            // The cis peptides Coot marks (make_graphical_bonds_cis_peptides): CA, C, N and the next CA of each, 12 floats;
+            // its kind, 1 cis, 2 cis before a proline, 3 twisted trans (twisted wins, as Coot's); its four atoms' indices
+            std::vector<float> cis_peptide_quads;
+            std::vector<uint8_t> cis_peptide_types;
+            std::vector<int> cis_peptide_atoms;
+            for (int i = 0; i < gbc.n_cis_peptide_markups; i++) {
+                const graphical_bonds_cis_peptide_markup &m = gbc.cis_peptide_markups[i];
+                for (const coot::Cartesian *c : {&m.pt_ca_1, &m.pt_c_1, &m.pt_n_2, &m.pt_ca_2})
+                    cis_peptide_quads.insert(cis_peptide_quads.end(), {c->x(), c->y(), c->z()});
+                cis_peptide_types.push_back(m.is_twisted ? 3 : m.is_pre_pro_cis_peptide ? 2 : 1);
+                cis_peptide_atoms.insert(cis_peptide_atoms.end(), {m.atom_index_quad.index1, m.atom_index_quad.index2,
+                                                                   m.atom_index_quad.index3, m.atom_index_quad.index4});
+            }
+
             result.set("atomCount", n_atoms);
             result.set("atomPositions", typed("Float32Array", atom_positions));
             result.set("atomIds", atom_ids);
@@ -842,6 +856,10 @@ class molecules_container_js : public molecules_container_t {
             result.set("ballRadiusScale", typed("Float32Array", ball_scales));
             result.set("ballFlags", typed("Uint8Array", ball_flags));
             result.set("ballAniso", typed("Float32Array", ball_aniso));
+            result.set("cisPeptideCount", int(cis_peptide_types.size()));
+            result.set("cisPeptideQuads", typed("Float32Array", cis_peptide_quads));
+            result.set("cisPeptideTypes", typed("Uint8Array", cis_peptide_types));
+            result.set("cisPeptideAtoms", typed("Int32Array", cis_peptide_atoms));
 
             gbc.clear_up();
             if (!whole) selection_asc.clear_up();  // deletes the selection's molecule

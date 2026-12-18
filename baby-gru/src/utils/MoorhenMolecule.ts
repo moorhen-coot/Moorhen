@@ -346,6 +346,9 @@ export class MoorhenMolecule {
             showAniso: false,
             showOrtep: false,
             showHs: true,
+            showBasePairHBonds: true,
+            dashedCovalentLinks: true,
+            showCisPeptides: true,
         };
         this.defaultM2tParams = {
             ribbonStyleCoilThickness: 0.3,

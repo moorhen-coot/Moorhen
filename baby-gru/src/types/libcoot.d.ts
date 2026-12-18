@@ -592,6 +592,14 @@ export namespace libcootApi {
         ballFlags: Uint8Array;
         /** 6 a ball: u11 u22 u33 u12 u13 u23, or 0 */
         ballAniso: Float32Array;
+        /** The cis peptides Coot marks; missing from a wasm built before they were added */
+        cisPeptideCount?: number;
+        /** 12 a cis peptide: CA, C, N and the next residue's CA */
+        cisPeptideQuads?: Float32Array;
+        /** 1 a cis peptide: 1 cis, 2 cis before a proline, 3 twisted trans */
+        cisPeptideTypes?: Uint8Array;
+        /** 4 a cis peptide: its atoms' indices, -1 where unknown */
+        cisPeptideAtoms?: Int32Array;
     };
 
     type InstancedMeshJS = {
