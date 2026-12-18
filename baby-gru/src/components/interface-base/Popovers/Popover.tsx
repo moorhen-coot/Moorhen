@@ -3,6 +3,7 @@ import { useSelector } from "react-redux";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MoorhenButton } from "@/components/inputs/MoorhenButton/MoorhenButton";
 import { MoorhenClickAwayListener } from "@/components/interface-base/utils/ClickAwayListener";
+import { isElementDrawn } from "@/utils/shadowDom";
 import { useMoorhenInstance } from "../../../InstanceManager/useMoorhenInstance";
 import { RootState } from "../../../store/MoorhenReduxStore";
 import "./popover.css";
@@ -183,8 +184,10 @@ export const MoorhenPopover = (props: MoorhenPopoverType) => {
     // side already in use - which React ignores - and returned without placing the popover, so a popover that grew
     // past the window (the representation editor, as its options open up) was never moved back into it.
     const calculatePositionRef = useRef(calculatePosition);
+    const setIsShownRef = useRef(props.setIsShown);
     useLayoutEffect(() => {
         calculatePositionRef.current = calculatePosition;
+        setIsShownRef.current = props.setIsShown;
     });
 
     useLayoutEffect(() => {
@@ -202,11 +205,27 @@ export const MoorhenPopover = (props: MoorhenPopoverType) => {
     useEffect(() => {
         if (!isShown) return;
 
+        // A popover goes when its link does. It is drawn away from its link (a portal at the app's root), so what
+        // hides the link does not hide it: a side or bottom panel left for another is kept mounted and hidden
+        // (<Activity>), and React hides the portals of a hidden Activity from 19.3 only - a host on 19.2 or older
+        // kept the popover on screen with nothing under it. So the popover is closed, and stays closed when the
+        // link is shown again, when its link is no longer drawn (`display: none` above it, or out of the document):
+        // looked for while it is shown, and when these effects are taken down (a hidden Activity takes them down
+        // and keeps the state; so does the link's removal). The link is read here: its ref is emptied before the
+        // clean-up runs. StrictMode's extra clean-up, in development, finds the link drawn and closes nothing.
+        const link = props.linkRef.current;
+        const closeIfLinkGone = (): boolean => {
+            if (!link || isElementDrawn(link)) return false;
+            setIsShownRef.current(false);
+            return true;
+        };
+
         // At most one placement every 25 ms, and always one after the last call of a burst: a popover that grows
         // just after a pointer move must not keep the position it had before.
         let lastTime = 0;
         let trailing: ReturnType<typeof setTimeout> | null = null;
         const update = () => {
+            if (closeIfLinkGone()) return;
             const now = Date.now();
             if (now - lastTime > 25) {
                 lastTime = now;
@@ -253,6 +272,7 @@ export const MoorhenPopover = (props: MoorhenPopoverType) => {
             window.visualViewport?.removeEventListener("scroll", update);
             resizeObserver.disconnect();
             if (trailing !== null) clearTimeout(trailing);
+            closeIfLinkGone();
         };
     }, [isShown, props.linkRef]);
 
