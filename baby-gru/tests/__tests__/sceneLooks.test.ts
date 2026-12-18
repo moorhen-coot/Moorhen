@@ -4,7 +4,7 @@
  */
 import { createMoorhenStore } from "@/store/MoorhenReduxStore";
 import { SCENE_LOOKS, currentLook, withLook } from "@/store/sceneLooks";
-import { applySceneSettingsSnapshot, setBackgroundColor, setClipStart, setAutoClip, setDoSSAO } from "@/store/sceneSettingsSlice";
+import { applySceneSettingsSnapshot, setBackgroundColor, setClipStart, setAutoClip, setDoSSAO, setPencilStrength } from "@/store/sceneSettingsSlice";
 
 const look = (id: string) => SCENE_LOOKS.find(item => item.id === id);
 
@@ -39,6 +39,17 @@ describe("scene looks", () => {
         expect(store.getState().sceneSettings.doSSAO).toBe(false);
         expect(store.getState().sceneSettings.doShadow).toBe(false);
         expect(store.getState().sceneSettings.doEdgeDetect).toBe(true);
+    });
+
+    test("pencil: the Goodsell look with the pencil on, its strokes left as the scene has them", () => {
+        const store = createMoorhenStore();
+        store.dispatch(setPencilStrength(0.8));
+        store.dispatch(applySceneSettingsSnapshot(withLook(store.getState().sceneSettings, look("pencil"))));
+        const settings = store.getState().sceneSettings;
+        expect(settings).toMatchObject({ ...look("goodsell").settings, doPencil: true, pencilStrength: 0.8 });
+        // And any other look takes the pencil away
+        store.dispatch(applySceneSettingsSnapshot(withLook(store.getState().sceneSettings, look("goodsell"))));
+        expect(store.getState().sceneSettings.doPencil).toBe(false);
     });
 
     test("a setting changed by hand afterwards means no look is shown as current", () => {

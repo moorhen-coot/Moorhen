@@ -27,6 +27,7 @@ const LOOK_KEYS = [
     "edgeDetectNormalThreshold",
     "edgeDetectDepthScale",
     "edgeDetectNormalScale",
+    "doPencil",
     "doShadow",
     "useOffScreenBuffers",
     "depthBlurRadius",
@@ -40,6 +41,19 @@ const grey = (value: number): [number, number, number, number] => [value, value,
 /** Moorhen's own look: every look starts from it and changes what it is about */
 const CLASSIC = Object.fromEntries(LOOK_KEYS.map(key => [key, initialState[key]])) as SceneLook["settings"];
 
+/** Flat colours with dark outlines: the Goodsell look, and what the Pencil look draws over */
+const GOODSELL: SceneLook["settings"] = {
+    ...CLASSIC,
+    ambient: grey(0.9),
+    diffuse: grey(0.15),
+    specular: grey(0),
+    // Thick silhouette lines only: a depth step of 1 A, sampled 4 pixels apart
+    doEdgeDetect: true,
+    edgeDetectDepthThreshold: 1.0,
+    edgeDetectDepthScale: 4,
+    edgeDetectNormalScale: 0,
+};
+
 export const SCENE_LOOKS: SceneLook[] = [
     {
         id: "classic",
@@ -51,17 +65,14 @@ export const SCENE_LOOKS: SceneLook[] = [
         id: "goodsell",
         label: "Goodsell",
         description: "Flat colours with dark outlines, in the style of David Goodsell's illustrations",
-        settings: {
-            ...CLASSIC,
-            ambient: grey(0.9),
-            diffuse: grey(0.15),
-            specular: grey(0),
-            // Thick silhouette lines only: a depth step of 1 A, sampled 4 pixels apart
-            doEdgeDetect: true,
-            edgeDetectDepthThreshold: 1.0,
-            edgeDetectDepthScale: 4,
-            edgeDetectNormalScale: 0,
-        },
+        settings: GOODSELL,
+    },
+    {
+        id: "pencil",
+        label: "Pencil",
+        description: "The Goodsell look drawn in coloured pencil: hatching strokes on paper (WebGPU only)",
+        // The strokes' strength and size are left as the scene has them
+        settings: { ...GOODSELL, doPencil: true },
     },
     {
         id: "cartoon",
