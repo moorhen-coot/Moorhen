@@ -754,6 +754,8 @@ export class WebGPUPreviewRenderer {
 
         const uniforms = frameUniforms(camera, target.width, target.height, this.frameData);
         const whole = uniforms.slice();
+        // Before `whole` is narrowed to a tile
+        const perAngstrom = pixelsPerAngstrom(whole, camera, target.width);
         // The projection is the frame's first 16 floats (Frame in previewShaders.ts).
         if (target.tile) narrowToTile(uniforms, target.tile, target.width, target.height);
 
@@ -807,7 +809,7 @@ export class WebGPUPreviewRenderer {
         let area = tile;
         if (EffectPasses.wanted(settings)) {
             if (target.tile) {
-                area = expandTile(target.tile, effectMargin(settings, pixelsPerAngstrom(whole, camera, target.width)), target.width, target.height);
+                area = expandTile(target.tile, effectMargin(settings, perAngstrom), target.width, target.height);
                 narrowToTile(whole, area, target.width, target.height);
             }
             this.device.queue.writeBuffer(this.gbufferFrameBuffer, 0, whole);
@@ -983,6 +985,10 @@ export class WebGPUPreviewRenderer {
         if (settings.pencil) {
             this.pencil.draw(pass, {
                 ...settings.pencil,
+                gbuffer: EffectPasses.wanted(settings) ? this.effects.gbuffer : null,
+                camera: uniforms.subarray(0, 32),
+                viewport: { x: 0, y: 0, width: target.colour.width, height: target.colour.height },
+                pixelsPerAngstrom: perAngstrom,
                 origin: [tile.x, tile.y],
                 imageScale: target.width / (camera.canvas?.width || target.width),
                 paper: background,
@@ -1109,6 +1115,7 @@ export class WebGPUPreviewRenderer {
 
             const uniforms = frameUniforms(viewCamera, view.width, view.height);
             const whole = uniforms.slice();
+            const perAngstrom = pixelsPerAngstrom(whole, viewCamera, view.width);
             narrowToTile(uniforms, part, view.width, view.height);
             const encoder = this.device.createCommandEncoder({ label: "preview view" });
 
@@ -1134,7 +1141,7 @@ export class WebGPUPreviewRenderer {
             let maps: EffectMaps | null = null;
             let area = part;
             if (EffectPasses.wanted(settings)) {
-                area = expandTile(part, effectMargin(settings, pixelsPerAngstrom(whole, viewCamera, view.width)), view.width, view.height);
+                area = expandTile(part, effectMargin(settings, perAngstrom), view.width, view.height);
                 narrowToTile(whole, area, view.width, view.height);
                 this.device.queue.writeBuffer(this.gbufferFrameBuffer, 0, whole);
                 const gbuffer = encoder.beginRenderPass({
@@ -1231,6 +1238,29 @@ export class WebGPUPreviewRenderer {
                 this.hoverOutline.composite(outlined, rect);
                 outlined.end();
             }
+            // The pencil look over this view, with the view's own g-buffer for its shading: so before
+            // the depth blur and over the labels drawn with the scene, unlike in the ordinary view
+            if (settings.pencil) {
+                const pencilled = encoder.beginRenderPass({
+                    label: "pencil (view)",
+                    colorAttachments: [{ view: target.colour.createView(), loadOp: "load", storeOp: "store" }],
+                    depthStencilAttachment: { view: depthView, depthLoadOp: "load", depthStoreOp: "store" },
+                });
+                inView(pencilled);
+                pencilled.setBindGroup(0, frameGroup);
+                this.pencil.draw(pencilled, {
+                    ...settings.pencil,
+                    gbuffer: EffectPasses.wanted(settings) ? this.effects.gbuffer : null,
+                    camera: uniforms.subarray(0, 32),
+                    viewport: rect,
+                    pixelsPerAngstrom: perAngstrom,
+                    origin: [target.tile?.x ?? 0, target.tile?.y ?? 0],
+                    imageScale: target.width / (camera.canvas?.width || target.width),
+                    paper: background,
+                    transparentBackground: !!target.transparentBackground,
+                });
+                pencilled.end();
+            }
             this.submit([encoder.finish()]);
             drawn.push({ uniforms, rect, view, part, camera: viewCamera });
             first = false;
@@ -1275,17 +1305,6 @@ export class WebGPUPreviewRenderer {
                 }],
                 depthStencilAttachment: { view: depthView, depthLoadOp: "load", depthStoreOp: last ? "discard" : "store" },
             });
-            // The pencil look over all the views at once, before anything of the first pass
-            if (k === 0 && settings.pencil) {
-                pass.setBindGroup(0, this.frameBindGroup);
-                this.pencil.draw(pass, {
-                    ...settings.pencil,
-                    origin: [target.tile?.x ?? 0, target.tile?.y ?? 0],
-                    imageScale: target.width / (camera.canvas?.width || target.width),
-                    paper: camera.background_colour,
-                    transparentBackground: !!target.transparentBackground,
-                });
-            }
             if (v) {
                 pass.setViewport(v.rect.x, v.rect.y, v.rect.width, v.rect.height, 0, 1);
                 pass.setBindGroup(0, this.frameBindGroup);

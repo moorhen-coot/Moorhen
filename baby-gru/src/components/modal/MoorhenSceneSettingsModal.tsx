@@ -27,6 +27,8 @@ import {
     setDoPencil,
     setPencilStrength,
     setPencilStrokeSize,
+    setPencilShading,
+    setPencilOnModel,
     setAutoFog,
     setAutoClip,
     setFogClipOffset,
@@ -154,6 +156,8 @@ const PencilPanel = () => {
     const doPencil = useSelector((state: RootState) => state.sceneSettings.doPencil);
     const pencilStrength = useSelector((state: RootState) => state.sceneSettings.pencilStrength);
     const pencilStrokeSize = useSelector((state: RootState) => state.sceneSettings.pencilStrokeSize);
+    const pencilShading = useSelector((state: RootState) => state.sceneSettings.pencilShading);
+    const pencilOnModel = useSelector((state: RootState) => state.sceneSettings.pencilOnModel);
     const useWebGPU = useSelector((state: RootState) => state.sceneSettings.useWebGPU);
     const isDrawn = useWebGPU && webGPUUnavailableReason() === null;
 
@@ -167,7 +171,7 @@ const PencilPanel = () => {
                     dispatch(setDoPencil(!doPencil));
                 }}
                 label="Active"
-                tooltip="Pencil strokes over the scene, fixed to the screen, with the background as the paper. Best over flat colours with outlines: the Goodsell look."
+                tooltip="Pencil strokes over the scene, with the background as the paper between them. Best with outlines: the Pencil look."
                 disabledTooltip="Only the WebGPU renderer draws the pencil look."
             />
             <MoorhenSlider
@@ -183,14 +187,35 @@ const PencilPanel = () => {
             />
             <MoorhenSlider
                 isDisabled={!doPencil || !isDrawn}
-                minVal={0.25}
-                maxVal={4}
+                minVal={0.1}
+                maxVal={2}
                 scale="linear"
                 sliderTitle="Stroke size"
                 value={pencilStrokeSize}
                 setValue={val => dispatch(setPencilStrokeSize(val))}
-                stepButtons={0.25}
+                stepButtons={0.05}
                 decimalPlaces={2}
+            />
+            <MoorhenSlider
+                isDisabled={!doPencil || !isDrawn}
+                minVal={0}
+                maxVal={1}
+                scale="linear"
+                sliderTitle="Shading"
+                value={pencilShading}
+                setValue={val => dispatch(setPencilShading(val))}
+                stepButtons={0.1}
+                decimalPlaces={1}
+            />
+            <MoorhenToggle
+                type="switch"
+                checked={pencilOnModel}
+                disabled={!doPencil || !isDrawn}
+                onChange={() => {
+                    dispatch(setPencilOnModel(!pencilOnModel));
+                }}
+                label="Strokes on the model"
+                tooltip="The strokes turn, move and zoom with the model. Off, they are fixed to the screen and the model slides under them."
             />
         </MoorhenStack>
     );

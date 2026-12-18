@@ -330,6 +330,7 @@ export const MoorhenWebGPUMainView = (props: { glRef: React.RefObject<MGWebGL> }
                         const watched = (state: RootState) => [
                             state.glRef.displayBuffers, state.mapRepresentations, state.mapContourSettings, state.maps,
                             state.sceneSettings.doPencil, state.sceneSettings.pencilStrength, state.sceneSettings.pencilStrokeSize,
+                            state.sceneSettings.pencilShading, state.sceneSettings.pencilOnModel,
                         ];
                         let last = watched(store.getState());
                         unsubscribe = store.subscribe(() => {

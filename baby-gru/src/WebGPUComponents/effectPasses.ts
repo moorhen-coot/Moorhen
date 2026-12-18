@@ -364,9 +364,21 @@ export class EffectPasses {
         return this.linear;
     }
 
-    /** Whether the settings ask for anything, and so for a g-buffer pass. */
+    /**
+     * Whether the settings ask for anything, and so for a g-buffer pass: the maps, or the pencil
+     * look's shading or its strokes on the model, which read the g-buffer themselves (pencilOverlay.ts).
+     */
     static wanted(settings: EffectSettings): boolean {
-        return !!settings.ssao || !!settings.edges;
+        return !!settings.ssao || !!settings.edges || (settings.pencil?.shading ?? 0) > 0 || !!settings.pencil?.onModel;
+    }
+
+    /**
+     * The g-buffer as last drawn - normals, depth - and its texels a pixel: for what reads it in the
+     * frame that drew it (the pencil look). Null before any was drawn.
+     */
+    get gbuffer(): { normal: GPUTextureView; depth: GPUTextureView; scale: number } | null {
+        const t = this.targets;
+        return t ? { normal: t.views.normal, depth: t.views.depth, scale: t.scale } : null;
     }
 
     /**

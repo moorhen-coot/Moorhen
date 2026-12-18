@@ -158,7 +158,7 @@ export const initialState: {
     edgeDetectDepthScale: number;
     edgeDetectNormalScale: number;
     /**
-     * The pencil look: hatching strokes over the scene, fixed to the screen, with the background
+     * The pencil look: hatching strokes over the scene, with the background
      * as the paper (WebGPUComponents/pencilOverlay.ts). Drawn by the WebGPU renderer only.
      */
     doPencil: boolean;
@@ -166,6 +166,16 @@ export const initialState: {
     pencilStrength: number;
     /** The size of the pencil's strokes, as a multiple of the pattern's own (strokes about 2 pixels wide). */
     pencilStrokeSize: number;
+    /**
+     * How far the pencil's strokes follow the light: 0 the same everywhere, 1 all the way - few
+     * strokes where the surface is lit, more and darker ones where it is not.
+     */
+    pencilShading: number;
+    /**
+     * The pencil's strokes laid on the model, so that they turn, move and zoom with it. Off, they
+     * are fixed to the screen and the model slides under them.
+     */
+    pencilOnModel: boolean;
     doSpin: boolean;
     doThreeWayView: boolean;
     multiViewRows: number;
@@ -235,8 +245,10 @@ export const initialState: {
     edgeDetectNormalScale: 0.0,
     doPencil: false,
     // Judged by eye on the Goodsell look: light, fine strokes that leave the colours their strength
-    pencilStrength: 0.3,
-    pencilStrokeSize: 0.5,
+    pencilStrength: 0.6,
+    pencilStrokeSize: 0.25,
+    pencilShading: 0.6,
+    pencilOnModel: true,
     // Judged by eye on a molecular surface, then checked against a ribosome gaussian surface.
     // The radius is in angstroms now that the occlusion test works in eye space, so it means
     // something physical: how far away a neighbouring surface still shades this one. At 2.0 it
@@ -340,6 +352,8 @@ export const PER_SCENE_PREFERENCE_KEYS = [
     "doPencil",
     "pencilStrength",
     "pencilStrokeSize",
+    "pencilShading",
+    "pencilOnModel",
     "fogClipOffset",
     "lightPosition",
     "ambient",
@@ -528,6 +542,14 @@ const sceneSettingsSlice = createSlice({
         // API
         setPencilStrokeSize: (state, action: PayloadAction<number>) => {
             state.pencilStrokeSize = action.payload;
+        },
+        // API
+        setPencilShading: (state, action: PayloadAction<number>) => {
+            state.pencilShading = action.payload;
+        },
+        // API
+        setPencilOnModel: (state, action: PayloadAction<boolean>) => {
+            state.pencilOnModel = action.payload;
         },
         // API
         setSsaoRadius: (state, action: PayloadAction<number>) => {
@@ -847,6 +869,8 @@ export const {
     setDoPencil,
     setPencilStrength,
     setPencilStrokeSize,
+    setPencilShading,
+    setPencilOnModel,
     setUseOffScreenBuffers,
     setDoShadowDepthDebug,
     setDoShadow,
