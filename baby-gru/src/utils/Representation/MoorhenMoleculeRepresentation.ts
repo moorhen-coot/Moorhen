@@ -2966,6 +2966,7 @@ export class MoleculeRepresentation implements DisplayBufferOwner {
                 getTopology: (imol, selection, mode, drawHydrogens, loops) =>
                     this.workerCommand.get_bonds_topology(imol, selection, mode, drawHydrogens, loops, options),
                 resolveCid: selection => this.parentMolecule.gemmiAtomsForCid(selection),
+                links: this.parentMolecule.connectionLinks?.(),
             });
             this.throwIfStale(options);
             own.pick_info.selected_sections = selectedSections(own.owners, this.parentMolecule.residueSelectionCid);

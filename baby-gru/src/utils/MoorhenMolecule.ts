@@ -36,7 +36,7 @@ import {
 } from "./Representation/MoorhenMoleculeRepresentation";
 import { cidBuildParams } from "./Representation/RepresentationBuilder";
 import { groupLinksForCoot, planCrossRepresentationLinks, readConnections } from "./Representation/crossRepresentationLinks";
-import type { PlannedLink } from "./Representation/crossRepresentationLinks";
+import type { ConnectionLink, PlannedLink } from "./Representation/crossRepresentationLinks";
 import type { wormOptions } from "./Representation/wormRadii";
 import { SS_USAGE_MOORHEN } from "./ribbons/moorhenRibbons";
 import {
@@ -2449,6 +2449,21 @@ export class MoorhenMolecule {
      * of them, each in the style of the representation that owns it (see crossRepresentationLinks.ts),
      * and take away those that no longer qualify.
      */
+    /**
+     * The molecule's links, as its gemmi structure holds them (struct_conn / LINK records): what Coot builds its own from
+     * when it reads a file. Empty while there is no structure. Read afresh each time: a few hundred at most.
+     */
+    connectionLinks(): ConnectionLink[] {
+        try {
+            const structure = this.gemmiStructure;
+            if (!structure || structure.isDeleted()) return [];
+            return readConnections(structure);
+        } catch (err) {
+            console.warn("Reading the molecule's links failed", err);
+            return [];
+        }
+    }
+
     async updateCrossRepresentationLinks(): Promise<void> {
         if (this.crossLinksDisposed) return;
         if (this.gemmiStructureStale) await this.updateAtoms();

@@ -10,6 +10,7 @@ import type { AtomColourRule } from "../colourRuleAtoms"
 import { BondColour, bondIndexColour, bondsAtomColours } from "./bondColours"
 import { type InstancedBondsMesh, buildBonds } from "./bondsBuilder"
 import { readBondsTopology, residueOwners } from "./bondsTopology"
+import { type LinkDashLink, withLinkDashes } from "./linkDashes"
 import type { libcootApi } from "../../types/libcoot"
 import { MOORHEN_MESH_RESIDUE_TAG_KIND } from "../enums"
 import { type MatchAtom, cidMatchesResidue, parseMultiCid } from "../ribbons/cidMatcher"
@@ -41,6 +42,8 @@ export type OwnBondsRequest = {
     rules: readonly (AtomColourRule & { applyColourToNonCarbonAtoms?: boolean })[]
     getTopology: (imol: number, cid: string, mode: string, drawHydrogens: boolean, drawMissingLoops: boolean) => Promise<libcootApi.BondsTopologyJS>
     resolveCid: (cid: string) => Promise<readonly moorhen.AtomInfo[]>
+    /** The molecule's links (its gemmi structure's connections): those Coot leaves out are drawn here (linkDashes.ts) */
+    links?: readonly LinkDashLink[]
 }
 
 export type OwnBondsPickInfo = {
@@ -84,7 +87,7 @@ export type OwnBonds = InstancedBondsMesh & {
 export const drawOwnBonds = async (request: OwnBondsRequest): Promise<OwnBonds> => {
     const [mode, isDark, bondWidth, atomRadiusBondRatio, , , , drawHydrogens, smoothness] = request.bondArgs
     const raw = await request.getTopology(request.imol, request.cid, mode, drawHydrogens, request.drawMissingLoops)
-    const topology = readBondsTopology(raw)
+    const topology = withLinkDashes(readBondsTopology(raw), request.links)
     // As Coot is told (set_bond_colours): the first rule says whether rules colour atoms other than carbon
     const applyColourToNonCarbonAtoms = !!request.rules[0]?.applyColourToNonCarbonAtoms
     const atomColours = await bondsAtomColours(topology, request.rules, applyColourToNonCarbonAtoms, request.imol, isDark, request.resolveCid)
