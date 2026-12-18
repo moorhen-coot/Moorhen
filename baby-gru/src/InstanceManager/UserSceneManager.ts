@@ -67,6 +67,7 @@ import type { MoorhenMolecule } from "../utils/MoorhenMolecule";
 import type { MoleculeRepresentation } from "../utils/Representation/MoorhenMoleculeRepresentation";
 import type { RepresentationBackup } from "../utils/Representation/RepresentationBuilder";
 import { drawSameMaps, sceneDefaultMapRecords, sceneDefaultMapVisible } from "../utils/Representation/defaultMapRepresentation";
+import { dropStrayDisplayBuffers } from "../utils/Representation/displayBufferOwners";
 import { drawDefaultRepresentation } from "../utils/Representation/defaultRepresentation";
 import { type MapRepresentationData, mapDrawnKey } from "../utils/Representation/mapRepresentationData";
 import { isTransient } from "../utils/tags";
@@ -156,6 +157,8 @@ export class MoorhenUserSceneManager {
     private notShownYet = new Set<string>(BUILT_IN_SCENE_IDS);
     // Not read from the store: two calls in the same tick must already see each other
     private isChanging: boolean = false;
+    /** Representations already reported as drawn but in no card (reportUnlistedRepresentations) */
+    private reportedUnlisted = new WeakSet<MoleculeRepresentation>();
     // hasUnsavedChanges runs in selectors, so on every dispatch: recompute only when its inputs change
     private unsavedChangesCache = new Map<string, { inputs: unknown[]; result: boolean }>();
 
@@ -866,8 +869,68 @@ export class MoorhenUserSceneManager {
                 })
             );
         } finally {
-            this.setChanging(false);
+            try {
+                this.dropStrayDisplayBuffers();
+                this.reportUnlistedRepresentations();
+            } finally {
+                this.setChanging(false);
+            }
         }
+    }
+
+    /**
+     * After a change of what is shown, whether or not it went well: display buffers still in the renderer's list
+     * that their owner has let go of (displayBufferOwners.ts) are taken off the screen, and reported. Each is the
+     * trace of a bug somewhere else, and nothing else can remove one: a scene switch works from the listed
+     * representations, so a mesh none of them holds stays through every scene.
+     */
+    private dropStrayDisplayBuffers() {
+        const strays = dropStrayDisplayBuffers(this.instance.store);
+        if (strays.length === 0) return;
+        this.instance.dispatch(setRequestDrawScene(true));
+        const count = strays.reduce((sum, stray) => sum + stray.buffers.length, 0);
+        console.error(
+            `Moorhen: ${count} display buffer${count === 1 ? " was" : "s were"} still drawn with nothing holding ` +
+                `${count === 1 ? "it" : "them"} after showing "${this.nameOf(this.selected)}", and ${count === 1 ? "was" : "were"} removed. ` +
+                "Please report it at https://github.com/moorhen-coot/Moorhen/issues",
+            strays.map(({ owner, why, buffers }) => ({
+                owner,
+                why,
+                buffers: buffers.length,
+                shown: buffers.filter(buffer => buffer.visible).length,
+                triangles: buffers.reduce((sum, buffer) => sum + Math.round((buffer.triangleIndexs?.[0]?.length ?? 0) / 3), 0),
+            }))
+        );
+    }
+
+    /**
+     * After a change of what is shown: custom representations a molecule draws that the store does not list are
+     * reported, once each. No card leads to one, and a scene neither records nor removes it: it stays through
+     * every scene. Only reported: a host can create one on purpose (representation.create with
+     * hideFromInterface), and for anything else it is the trace of a bug, to be found from the report.
+     * Not the non-custom ones: they are listed only once their molecule's card has been shown.
+     */
+    private reportUnlistedRepresentations() {
+        const listed = new Set<unknown>(this.instance.store.getState().molecules.customRepresentations);
+        const unlisted = this.instance
+            .getMoleculeList()
+            .flatMap(molecule => molecule.representations)
+            .filter(
+                representation =>
+                    representation.isCustom &&
+                    representation.visible &&
+                    representation.buffers?.length > 0 &&
+                    !listed.has(representation) &&
+                    !this.reportedUnlisted.has(representation)
+            );
+        if (unlisted.length === 0) return;
+        unlisted.forEach(representation => this.reportedUnlisted.add(representation));
+        console.warn(
+            `Moorhen: ${unlisted.length} representation${unlisted.length === 1 ? " is" : "s are"} drawn but in no card after showing ` +
+                `"${this.nameOf(this.selected)}": scenes neither record nor remove ${unlisted.length === 1 ? "it" : "them"}. ` +
+                "Unless a host created them hidden from the interface, please report it at https://github.com/moorhen-coot/Moorhen/issues",
+            unlisted.map(representation => representation.describeAsBufferOwner())
+        );
     }
 
     /** Count a scene change towards the next time capsule backup, like other modifications */
