@@ -18,6 +18,9 @@ import { type MatchAtom, cidMatchesResidue, parseMultiCid } from "../ribbons/cid
 
 export const bondsSettings = { enabled: true }
 
+/** An atom's CID from its residue's (as the owners name them) */
+export const atomCid = (residue: string, atomName: string, altLoc: string): string => `${residue}/${atomName}${altLoc ? `:${altLoc}` : ""}`
+
 /** Å: about half a bond's length, so that a pointer on a stick is on one of its atoms (OwnBondsPickInfo.pick_radius) */
 const BOND_PICK_RADIUS = 0.8
 
@@ -56,7 +59,7 @@ export type OwnBondsPickInfo = {
     pick_points: number[][]
     /** Each pick point's residue: the section of instance_level_ranges that lights with it */
     pick_point_sections: number[]
-    /** Each pick point's residue CID */
+    /** Each pick point's atom CID, "/1/A/23(ALA)/CA" (":B" for an alt conf): its residue's (section_tags), and its atom */
     pick_point_tags: string[]
     pick_tag_kind: string
     /**
@@ -125,7 +128,9 @@ export const drawOwnBonds = async (request: OwnBondsRequest): Promise<OwnBonds> 
         pick_points.push([P[3 * atom], P[3 * atom + 1], P[3 * atom + 2]])
         const section = atomOwners[atom]
         pick_point_sections.push(section)
-        pick_point_tags.push(owners[section])
+        // The atom, in its residue: what the hover's label names (ActivityIndicator); its residue (section_tags) is what
+        // lights, and anything that wants the residue reads it from this CID's residue part (cidToSpec)
+        pick_point_tags.push(atomCid(owners[section], topology.atomName[atom], topology.altLoc[atom]))
         for (let k = 0; k < 3; k++) {
             section_bounds[6 * section + k] = Math.min(section_bounds[6 * section + k], P[3 * atom + k])
             section_bounds[6 * section + 3 + k] = Math.max(section_bounds[6 * section + 3 + k], P[3 * atom + k])

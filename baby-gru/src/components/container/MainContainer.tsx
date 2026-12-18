@@ -26,6 +26,7 @@ import { MOORHEN_ATOM_TAG_KIND, MOORHEN_MESH_RESIDUE_TAG_KIND } from "../../util
 import { allFontsSet } from "../../utils/enums";
 import { loadMathjax } from "../../utils/mathJaxLoader";
 import { getTooltipShortcutLabel, parseAtomInfoLabel } from "../../utils/utils";
+import { hoveredMeshAtom } from "../../utils/hoveredMeshAtom";
 import { versionedStyleUrl } from "../../utils/versionedUrl";
 import { windowGemmiLoader } from "../../utils/windowCootCCP4Loader";
 import { MoorhenSpinner } from "../icons";
@@ -298,7 +299,10 @@ export const MoorhenContainer = (props: ContainerProps) => {
                 // too.
                 const molecule = molecules.find(item => item.buffersInclude(identifier.buffer));
                 if (molecule && identifier.tag && outranksAtom(molecule)) {
-                    dispatch(setHoveredAtom({ molecule: molecule, cid: identifier.tag, atomInfo: null }));
+                    // A tag that names an atom (Moorhen's own bonds) brings the atom's details, as an atom hover does: its B
+                    // factor and occupancy for the label (hoveredMeshAtom.ts). A residue's (a surface's, a ribbon's) has none.
+                    const atomInfo = hoveredMeshAtom(identifier.buffer as { atoms?: moorhen.AtomInfo[] }, identifier.tag);
+                    dispatch(setHoveredAtom({ molecule: molecule, cid: identifier.tag, atomInfo }));
                 }
             }
         },
