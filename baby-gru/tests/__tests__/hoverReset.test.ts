@@ -37,13 +37,15 @@ describe("clearing the renderer's hover", () => {
     it.each([
         ["a lit section or instance", { hoveridx: 2, hover_point: 7, hoverIndices: [] }],
         ["a lit surface overlay", { hoveridx: 2, hover_point: -1, hoverIndices: [0, 1, 2] }],
+        // The copy the hover was on, which would otherwise keep a residue lit from elsewhere (the sequence viewer) on it
+        ["the symmetry copy it was on", { hoveridx: -1, hover_point: -1, hoverIndices: [], hover_symmetry: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 20, 0, 0, 1] }],
     ])("clears %s, and redraws from the cleared state", (_what, lit) => {
         const { gl, drawnWith, settle } = renderer(lit);
         expect(clearRendererHover(gl)).toBe(true);
         settle();
-        expect(gl.state).toEqual({ hoveridx: -1, hover_point: -1, hoverIndices: [] });
+        expect(gl.state).toEqual({ hoveridx: -1, hover_point: -1, hoverIndices: [], hover_symmetry: null });
         // One frame, and drawn after the state landed rather than from the old one.
-        expect(drawnWith).toEqual([{ hoveridx: -1, hover_point: -1, hoverIndices: [] }]);
+        expect(drawnWith).toEqual([{ hoveridx: -1, hover_point: -1, hoverIndices: [], hover_symmetry: null }]);
     });
 
     it("does not redraw when nothing was lit", () => {

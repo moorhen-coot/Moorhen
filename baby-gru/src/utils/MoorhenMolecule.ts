@@ -35,7 +35,7 @@ import {
 } from "./Representation/MoorhenMoleculeRepresentation";
 import { cidBuildParams } from "./Representation/RepresentationBuilder";
 import { groupLinksForCoot, planCrossRepresentationLinks, readConnections } from "./Representation/crossRepresentationLinks";
-import type { PlannedLink } from "./Representation/crossRepresentationLinks";
+import type { ConnectionLink, PlannedLink } from "./Representation/crossRepresentationLinks";
 import type { wormOptions } from "./Representation/wormRadii";
 import {
     ALL_MOLECULES,
@@ -259,6 +259,8 @@ export class MoorhenMolecule {
     unitCellRepresentation: moorhen.MoleculeRepresentation;
     environmentRepresentation: moorhen.MoleculeRepresentation;
     selectionRepresentation: moorhen.MoleculeRepresentation;
+    /** The residue selection drawn (drawResidueSelection), or null: Moorhen's own bonds outline it (hoverOutline.ts) */
+    residueSelectionCid: string | null = null;
     hasGlycans: boolean;
     hasDNA: boolean;
     restraints: { maxRadius: number; cid: string }[];
@@ -344,6 +346,9 @@ export class MoorhenMolecule {
             showAniso: false,
             showOrtep: false,
             showHs: true,
+            showBasePairHBonds: true,
+            dashedCovalentLinks: true,
+            showCisPeptides: true,
         };
         this.defaultM2tParams = {
             ribbonStyleCoilThickness: 0.3,
@@ -2290,6 +2295,7 @@ export class MoorhenMolecule {
             this.environmentRepresentation?.deleteBuffers();
         } else if (style === "residueSelection") {
             this.selectionRepresentation?.deleteBuffers();
+            this.markResidueSelection(null);
         } else if (style === "adaptativeBonds") {
             this.adaptativeBondsRepresentation?.deleteBuffers();
         } else if (style === "NEFRestraints") {
@@ -2345,6 +2351,21 @@ export class MoorhenMolecule {
      * of them, each in the style of the representation that owns it (see crossRepresentationLinks.ts),
      * and take away those that no longer qualify.
      */
+    /**
+     * The molecule's links, as its gemmi structure holds them (struct_conn / LINK records): what Coot builds its own from
+     * when it reads a file. Empty while there is no structure. Read afresh each time: a few hundred at most.
+     */
+    connectionLinks(): ConnectionLink[] {
+        try {
+            const structure = this.gemmiStructure;
+            if (!structure || structure.isDeleted()) return [];
+            return readConnections(structure);
+        } catch (err) {
+            console.warn("Reading the molecule's links failed", err);
+            return [];
+        }
+    }
+
     async updateCrossRepresentationLinks(): Promise<void> {
         if (this.crossLinksDisposed) return;
         if (this.gemmiStructureStale) await this.updateAtoms();
@@ -2507,9 +2528,28 @@ export class MoorhenMolecule {
      */
     async drawResidueSelection(selectionString: string): Promise<void> {
         if (typeof selectionString === "string") {
+            this.markResidueSelection(selectionString);
             this.selectionRepresentation.cid = selectionString;
             await this.selectionRepresentation.redraw();
         }
+    }
+
+    /**
+     * Record the residue selection (null: none) and mark it on the representations that outline it themselves
+     * (Moorhen's own bonds), asking for the scene to be drawn again if any did.
+     */
+    markResidueSelection(cid: string | null): void {
+        this.residueSelectionCid = cid;
+        const marked = (this.representations ?? []).map(representation => representation.markSelectedResidues?.(cid) ?? false);
+        if (marked.some(Boolean)) this.store.dispatch(setRequestDrawScene(true));
+    }
+
+    /**
+     * The residues (residueKeyOf) the residue selection is shown on by the representations themselves rather than drawn
+     * with balls: own bonds' (outlined), ribbons' and surfaces' (filled and outlined)
+     */
+    residuesOutlinedBySelection(): Set<string> {
+        return new Set((this.representations ?? []).flatMap(representation => representation.residuesShowingSelection?.() ?? []));
     }
 
     /**

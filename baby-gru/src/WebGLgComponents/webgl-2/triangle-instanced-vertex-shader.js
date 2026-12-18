@@ -49,20 +49,35 @@ var triangle_instanced_vertex_shader_source = `#version 300 es\n
     uniform int uHighlightFrom;
     uniform int uHighlightTo;
 
+    // Whole instances by number, [from, to): Moorhen's own bonds, whose instances are in order of residue, so
+    // that a residue (or its chain) is one run of them (pick_info.instance_level_ranges). -1 disables.
+    uniform int uHighlightInstanceFrom;
+    uniform int uHighlightInstanceTo;
+    // How much those are lightened, 0-1: less than the rest, as an outline marks them too (hoverOutline.ts)
+    uniform float uHighlightInstanceBoost;
+
     const float HIGHLIGHT_BOOST = 1.0;
+
+
+    // A normal through the instance's frame and size: by their inverse transpose, right for a frame that stretches
+    // unevenly (a thermal ellipsoid's, utils/bonds/ellipsoids.ts) and the frame's turn alone for any other
+    vec3 instanceNormal(vec3 n, vec3 size) {
+      vec3 s = vec3(abs(size.x) > 1e-9 ? size.x : 1.0, abs(size.y) > 1e-9 ? size.y : 1.0, abs(size.z) > 1e-9 ? size.z : 1.0);
+      return normalize(transpose(inverse(mat3(instanceOrientation))) * (n / s));
+    }
 
     void main(void) {
 
       vec4 theVert = vec4(instancePosition,1.0)+instanceOrientation*vec4((outlineSize+instanceSize)*aVertexPosition,1.0);
       theVert.a = 1.0;
 
-      highp vec3 shadowNormal = (instanceOrientation*vec4(aVertexNormal,0.0)).xyz;
+      highp vec3 shadowNormal = instanceNormal(aVertexNormal, outlineSize+instanceSize);
       highp float normalLength = length(shadowNormal);
       ShadowCoord = TextureMatrix * (theVert + vec4(normalLength > 0.0 ? shadowNormal / normalLength * shadowNormalOffset : vec3(0.0), 0.0));
 
       gl_Position = uPMatrix * uMVMatrix * theVert;
       vColor = aVertexColour;
-      vNormal = (instanceOrientation*vec4(aVertexNormal,1.0)).xyz;
+      vNormal = instanceNormal(aVertexNormal, outlineSize+instanceSize);
       eyePos = uMVMatrix * theVert;
       mvInvMatrix = uMVINVMatrix;
 
@@ -77,7 +92,8 @@ var triangle_instanced_vertex_shader_source = `#version 300 es\n
       // siblings makes hovering one shape visibly disturb an arbitrary subset of the others.
       bool wholeInstanceLit = uHoveredInstance >= 0 && gl_InstanceID == uHoveredInstance;
       bool sectionLit = uHighlightFrom >= 0 && gl_VertexID >= uHighlightFrom && gl_VertexID < uHighlightTo;
-      vHighlight = (wholeInstanceLit || sectionLit) ? 1.0 + HIGHLIGHT_BOOST : 1.0;
+      bool instancesLit = uHighlightInstanceFrom >= 0 && gl_InstanceID >= uHighlightInstanceFrom && gl_InstanceID < uHighlightInstanceTo;
+      vHighlight = (wholeInstanceLit || sectionLit) ? 1.0 + HIGHLIGHT_BOOST : instancesLit ? 1.0 + uHighlightInstanceBoost : 1.0;
     }
 `;
 

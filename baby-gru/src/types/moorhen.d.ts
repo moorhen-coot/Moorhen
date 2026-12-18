@@ -115,6 +115,14 @@ export namespace moorhen {
         showAniso: boolean;
         showOrtep: boolean;
         showHs: boolean;
+        /**
+         * Moorhen's own bonds only (utils/bonds/linkBonds.ts), each true where missing (older sessions): the file's
+         * hydrogen-bond links (a nucleic acid's base pairs) drawn dashed; covalent links (glycosidic, ASN-NAG,
+         * disulphides) drawn dashed rather than solid; cis peptides marked.
+         */
+        showBasePairHBonds?: boolean;
+        dashedCovalentLinks?: boolean;
+        showCisPeptides?: boolean;
     };
 
     type ColourRuleObject = {
@@ -200,6 +208,8 @@ export namespace moorhen {
         atom: AtomInfo;
         isResidueSelection: boolean;
         label: string;
+        /** The residue the hover shows, when that is a drawn mesh's residue rather than the atom's (eventHandlers doClick) */
+        residue?: { cid: string; buffer: { id: string } } | null;
     }>;
 
     type NewMapContourEvent = CustomEvent<{

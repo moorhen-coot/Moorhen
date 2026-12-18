@@ -561,6 +561,47 @@ export namespace libcootApi {
         geom: emscriptem.vector<InstancedGeomT>;
         markup: SimpleMeshT;
     }
+    /**
+     * The bonds Coot works out for a bonds drawing, without the drawing (molecules_container_js.get_bonds_topology in
+     * wasm_src; read in utils/bonds/bondsTopology.ts). Atoms are numbered by Coot's atom index, which lineAtoms and
+     * ballAtoms give.
+     */
+    type BondsTopologyJS = {
+        atomCount: number;
+        /** 3 an atom */
+        atomPositions: Float32Array;
+        /** One line an atom: model, chain, residue number, insertion code, residue name, atom name, altloc, element, tab-separated */
+        atomIds: string;
+        /** 1 an atom: 1 = its residue type has no dictionary (Coot draws those magenta and fat), 2 = HETATM */
+        atomFlags: Uint8Array;
+        lineCount: number;
+        /** 3 a line */
+        lineStarts: Float32Array;
+        lineEnds: Float32Array;
+        /** 2 a line: the bond's two atoms, -1 for none */
+        lineAtoms: Int32Array;
+        /** bits 0-2 the cylinder class (0 unknown, 1 single, 2 double, 3 triple, 4 the inner bond of a Kekule double bond), 8 a start cap, 16 an end cap, 32 thin */
+        lineFlags: Uint8Array;
+        ballCount: number;
+        ballAtoms: Int32Array;
+        /** 3 a ball */
+        ballPositions: Float32Array;
+        /** Over 1 for waters, metals and atoms with no dictionary (sized from the bond radius) */
+        ballRadiusScale: Float32Array;
+        /** 1 water, 2 hydrogen, 4 anisotropic U set */
+        ballFlags: Uint8Array;
+        /** 6 a ball: u11 u22 u33 u12 u13 u23, or 0 */
+        ballAniso: Float32Array;
+        /** The cis peptides Coot marks; missing from a wasm built before they were added */
+        cisPeptideCount?: number;
+        /** 12 a cis peptide: CA, C, N and the next residue's CA */
+        cisPeptideQuads?: Float32Array;
+        /** 1 a cis peptide: 1 cis, 2 cis before a proline, 3 twisted trans */
+        cisPeptideTypes?: Uint8Array;
+        /** 4 a cis peptide: its atoms' indices, -1 where unknown */
+        cisPeptideAtoms?: Int32Array;
+    };
+
     type InstancedMeshJS = {
         prim_types: any;
         idx_tri: any;
@@ -816,6 +857,8 @@ export namespace libcootApi {
         restore_residue_secondary_structure(imol: number): void;
         /** Moorhen's (molecules_container_js): every residue's MMDB SSE code in int_user_data, all models, for flag 0 (header), 1 (none) or 2 (calculated) */
         get_ribbon_secondary_structure(imol: number, flag: number): emscriptem.vector<ResidueSpecT>;
+        /** Moorhen's (molecules_container_js): the bonds Coot works out, without the drawing (utils/bonds/bondsTopology.ts) */
+        get_bonds_topology(imol: number, cid: string, mode: string, drawHydrogens: boolean, drawMissingLoops: boolean): BondsTopologyJS;
         export_molecular_representation_as_gltf(
             imol: number,
             cid: string,

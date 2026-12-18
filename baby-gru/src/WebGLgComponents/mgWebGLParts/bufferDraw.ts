@@ -2,6 +2,7 @@ import * as vec3 from 'gl-matrix/vec3';
 import * as mat4 from 'gl-matrix/mat4';
 import { webGL } from '../../types/mgWebGL';
 import type { MGWebGL } from '../mgWebGL';
+import { gateHoverLit } from '../symmetryHover';
 
 /**
  * The low-level buffer-draw helpers - bind instance/vertex attribute arrays
@@ -11,6 +12,16 @@ import type { MGWebGL } from '../mgWebGL';
  * applySymmetryMatrix and setLightUniforms stay on the instance, reached
  * through the explicit `self` parameter.
  */
+
+/**
+ * The alpha a grey symmetry copy is drawn with: the original's, so that a see-through representation is see-through in its
+ * copies too. Its custom colour's, where it has one (drawn as a constant, as the copy's grey is); else its colours', which
+ * a representation's opacity sets alike throughout (setNonCustomOpacity).
+ */
+export function symmetryCopyAlpha(buffer: { customColour?: ArrayLike<number> | null; triangleColours?: ArrayLike<ArrayLike<number> | null | undefined> }, j: number): number {
+    const alpha = buffer.customColour && buffer.customColour.length === 4 ? buffer.customColour[3] : buffer.triangleColours?.[j]?.[3];
+    return typeof alpha === "number" && Number.isFinite(alpha) ? alpha : 1.0;
+}
 
 export function drawBuffer(self: MGWebGL, theBuffer:any,theShaderIn:webGL.MGWebGLShader|webGL.ShaderTrianglesInstanced,j:number,vertexType:number,specialDrawBuffer?:any) : void {
 
@@ -88,10 +99,12 @@ export function drawBuffer(self: MGWebGL, theBuffer:any,theShaderIn:webGL.MGWebG
             if(theBuffer.symmetryMatrices.length>0){
                 if(theShader.vertexColourAttribute>-1&&theBuffer.changeColourWithSymmetry){
                     self.gl.disableVertexAttribArray(theShader.vertexColourAttribute);
+                    // Grey, but as see-through as the original
+                    const alpha = symmetryCopyAlpha(theBuffer, j);
                     if(bright_y>0.5)
-                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.3, 0.3, 0.3, 1.0);
+                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.3, 0.3, 0.3, alpha);
                     else
-                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.5, 0.5, 0.5, 1.0);
+                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.5, 0.5, 0.5, alpha);
                 }
 
                 const tempMVMatrix = mat4.create();
@@ -99,6 +112,8 @@ export function drawBuffer(self: MGWebGL, theBuffer:any,theShaderIn:webGL.MGWebG
                 for (let isym = 0; isym < theBuffer.symmetryMatrices.length; isym++) {
 
                     self.applySymmetryMatrix(theShader,theBuffer.symmetryMatrices[isym],tempMVMatrix,tempMVInvMatrix)
+                    // The hover lights on the copy it is on alone (symmetryHover.ts)
+                    gateHoverLit(self.gl, theShader, theBuffer, j, isym)
                     if (self.WEBGL2) {
                         self.gl.drawElementsInstanced(vertexType, drawBuffer.numItems, self.gl.UNSIGNED_INT, 0, theBuffer.triangleInstanceOriginBuffer[j].numItems);
                     } else {
@@ -167,16 +182,20 @@ export function drawBuffer(self: MGWebGL, theBuffer:any,theShaderIn:webGL.MGWebG
             if(theBuffer.symmetryMatrices.length>0){
                 if(theShader.vertexColourAttribute>-1&&theBuffer.changeColourWithSymmetry){
                     self.gl.disableVertexAttribArray(theShader.vertexColourAttribute);
+                    // Grey, but as see-through as the original
+                    const alpha = symmetryCopyAlpha(theBuffer, j);
                     if(bright_y>0.5)
-                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.3, 0.3, 0.3, 1.0);
+                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.3, 0.3, 0.3, alpha);
                     else
-                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.5, 0.5, 0.5, 1.0);
+                        self.gl.vertexAttrib4f(theShader.vertexColourAttribute, 0.5, 0.5, 0.5, alpha);
                 }
                 const tempMVMatrix = mat4.create();
                 const tempMVInvMatrix = mat4.create();
                 for (let isym = 0; isym < theBuffer.symmetryMatrices.length; isym++) {
 
                     self.applySymmetryMatrix(theShader,theBuffer.symmetryMatrices[isym],tempMVMatrix,tempMVInvMatrix)
+                    // The hover lights on the copy it is on alone (symmetryHover.ts)
+                    gateHoverLit(self.gl, theShader, theBuffer, j, isym)
                     if (self.WEBGL2) {
                         drawMaxElementsUInt(self, vertexType, drawBuffer.numItems);
                     } else {

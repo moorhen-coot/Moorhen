@@ -61,7 +61,7 @@ struct Draw {
     colour: vec4f,       // used when the colour comes from a uniform (customColour)
     params: vec4f,       // alpha multiplier (an object fade), thick lines' half width (Å) or
                          // every sphere's radius (a hover highlight; 0 for their own),
-                         // 1 to colour everything copyColour (a grey symmetry copy),
+                         // 1 to colour everything copyColour (a grey symmetry copy; its own alpha kept),
                          // segments' colour: 0 their first vertex's, 1 each end's own, 2 draw.colour
     copyColour: vec4f,
     model: mat4x4f,      // where this copy goes: a symmetry operator, or identity for the original
@@ -73,6 +73,9 @@ struct Draw {
     highlight: vec4i,    // the hover (hoverHighlight.ts), for instanced meshes: x the instance lit
                          // whole, y and z the mesh vertices [y, z) lit (a section), -1 for none;
                          // w the mesh vertex this chunk's vertex 0 is (see MeshChunk)
+    instances: vec4i,    // x, y: the instances [x, y) lit, a residue of Moorhen's own bonds
+                         // (instanceRuns.ts), -1 for none; z: how much they are lightened, in
+                         // thousandths (hoverOutlineSettings.lighten: an outline marks them too)
 };
 
 fn ambientLight() -> vec4f {
@@ -279,7 +282,8 @@ fn finish(world: vec4f, normal: vec3f, colour: vec4f) -> VOut {
     // by turning the light and eye into the copy's frame.
     let eye = frame.view * (draw.model * world);
     out.position = frame.projection * eye;
-    out.colour = select(colour, draw.copyColour, draw.params.z > 0.5);
+    // A grey symmetry copy keeps its own alpha: see-through where the original is
+    out.colour = select(colour, vec4f(draw.copyColour.rgb, colour.a), draw.params.z > 0.5);
     out.normal = (draw.model * vec4f(normal, 0.0)).xyz;
     out.eyeDistance = abs(eye.z / eye.w);
     // Looked up in the shadow map a texel and a half out along the normal, as
@@ -312,13 +316,16 @@ fn instanceWorld(position: vec3f, origin: vec3f, size: vec3f, o0: vec4f, o1: vec
     return world;
 }
 
-fn instanceNormal(normal: vec3f, o0: vec4f, o1: vec4f, o2: vec4f, o3: vec4f) -> vec3f {
-    return (mat4x4f(o0, o1, o2, o3) * vec4f(normal, 1.0)).xyz;
+// A normal through the instance's frame and size: by their inverse transpose, right for a frame that stretches unevenly
+// (a thermal ellipsoid's, utils/bonds/ellipsoids.ts) and the frame's turn alone for any other
+fn instanceNormal(normal: vec3f, size: vec3f, o0: vec4f, o1: vec4f, o2: vec4f) -> vec3f {
+    let s = select(size, vec3f(1.0), abs(size) < vec3f(1e-9));
+    return normalize(transpose(inverse3(mat3x3f(o0.xyz, o1.xyz, o2.xyz))) * (normal / s));
 }
 
 fn placeInstance(position: vec3f, normal: vec3f, origin: vec3f, size: vec3f,
                  o0: vec4f, o1: vec4f, o2: vec4f, o3: vec4f, colour: vec4f) -> VOut {
-    return finish(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, o0, o1, o2, o3), colour);
+    return finish(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, size, o0, o1, o2), colour);
 }
 
 // The hover highlight of an instanced mesh, as triangle-instanced-vertex-shader.js has it: 2 (lit:
@@ -330,7 +337,9 @@ fn instanceHighlight(instance: u32, vertex: u32) -> f32 {
     let id = i32(vertex) + h.w;
     let wholeInstance = h.x >= 0 && i32(instance) == h.x;
     let section = h.y >= 0 && id >= h.y && id < h.z;
-    return select(1.0, 2.0, wholeInstance || section);
+    let run = draw.instances.x >= 0 && i32(instance) >= draw.instances.x && i32(instance) < draw.instances.y;
+    let runLit = select(1.0, 1.0 + f32(draw.instances.z) / 1000.0, run);
+    return select(runLit, 2.0, wholeInstance || section);
 }
 
 // Used for both per-vertex and per-instance colours: the pipeline's step mode is the difference.
@@ -462,6 +471,8 @@ struct Hover {
     mask: u32,
     whole: u32,
     pixelShare: u32,
+    // The hover's orange, or the residue selection's pale fill (meshSelection.ts); alpha as opaque as it is at most
+    colour: vec4f,
 };
 
 @group(2) @binding(12) var<uniform> hover: Hover;
@@ -484,9 +495,231 @@ fn hoverWeight(v: u32) -> f32 {
 @vertex
 fn vs_hover_overlay(@location(0) position: vec3f, @location(1) normal: vec3f,
                     @builtin(vertex_index) vertex: u32) -> VOut {
-    var out = finish(vec4f(position, 1.0), normal, vec4f(0.9, 0.5, 0.0, 1.0));
+    var out = finish(vec4f(position, 1.0), normal, hover.colour);
     out.highlight = hoverWeight(u32(i32(vertex) + draw.highlight.w));
     return out;
+}
+
+// Clip caps (clipCaps.ts in WebGL, previewRenderer's drawClipCaps here): where the front clip plane cuts a ball or a stick
+// of Moorhen's own bonds, the pixels where, along the pixel's ray, the true solid's front is cut away and its back is not,
+// drawn flat in its colour at the plane's depth, so that what is inside is hidden. A ball or stick the plane does not cut
+// (or every one, with frame.params.w, the clip cap setting, off) is put outside the view and never rasterised. Nothing can
+// be in front of the front clip plane, so the caps are drawn with no depth test (depthCompare "always"): inside its own
+// region a cap simply wins, where a test against the mesh a hair behind it at the cap's edge made noise. Sticks are
+// unit cylinders along z from 0 to 1, scaled by (radius, radius, length): capCylinder, a pipeline constant, says which.
+override capCylinder: bool = false;
+// An ORTEP ball (an octant cut away: x > 0, y > 0, z < 0 in its own space), capped but not across the gap: fragment only
+override capOctant: bool = false;
+
+struct CapOut {
+    @builtin(position) position: vec4f,
+    @location(0) colour: vec4f,
+    @location(1) eye: vec3f,
+    // A ball's centre, or a stick's two ends; and its radius
+    @location(2) @interpolate(flat) a: vec3f,
+    @location(3) @interpolate(flat) b: vec3f,
+    @location(4) @interpolate(flat) radius: f32,
+    // A ball's eye space to its own, where it is the unit sphere (a thermal ellipsoid's too): its rows
+    @location(5) @interpolate(flat) toUnit0: vec3f,
+    @location(6) @interpolate(flat) toUnit1: vec3f,
+    @location(7) @interpolate(flat) toUnit2: vec3f,
+};
+
+// The inverse of m, by its adjugate
+fn inverse3(m: mat3x3f) -> mat3x3f {
+    let a = m[0];
+    let b = m[1];
+    let c = m[2];
+    let r0 = cross(b, c);
+    let r1 = cross(c, a);
+    let r2 = cross(a, b);
+    let det = dot(a, r0);
+    // Rows r0, r1, r2 over the determinant: as columns, the transpose
+    return transpose(mat3x3f(r0, r1, r2)) * (1.0 / det);
+}
+
+@vertex
+fn vs_clip_cap(@location(0) position: vec3f, @location(2) colour: vec4f,
+               @location(3) origin: vec3f, @location(4) size: vec3f,
+               @location(5) o0: vec4f, @location(6) o1: vec4f,
+               @location(7) o2: vec4f, @location(8) o3: vec4f,
+               @builtin(instance_index) instance: u32) -> CapOut {
+    var out: CapOut;
+    let modelView = frame.view * draw.model;
+    let planeLength = length(frame.clipPlane0.xyz);
+    var cut: bool;
+    if (capCylinder) {
+        let a = modelView * instanceWorld(vec3f(0.0), origin, size, o0, o1, o2, o3);
+        let b = modelView * instanceWorld(vec3f(0.0, 0.0, 1.0), origin, size, o0, o1, o2, o3);
+        let side = modelView * instanceWorld(vec3f(1.0, 0.0, 0.0), origin, size, o0, o1, o2, o3);
+        let radius = length(side.xyz - a.xyz);
+        let da = dot(a, frame.clipPlane0) / planeLength;
+        let db = dot(b, frame.clipPlane0) / planeLength;
+        let axis = b.xyz - a.xyz;
+        let along = length(axis);
+        let cosine = select(1.0, dot(axis / along, frame.clipPlane0.xyz / planeLength), along > 0.0);
+        // How far the stick's side reaches either way of its axis, towards the plane's normal
+        let reach = radius * sqrt(max(0.0, 1.0 - cosine * cosine));
+        cut = min(da, db) - reach < 0.0 && max(da, db) + reach > 0.0;
+        out.a = a.xyz;
+        out.b = b.xyz;
+        out.radius = radius;
+    } else {
+        // The unit sphere, through the instance's frame and size, into eye space: a ball, or an ellipsoid
+        let centre = modelView * vec4f(origin, 1.0);
+        let mv3 = mat3x3f(modelView[0].xyz, modelView[1].xyz, modelView[2].xyz);
+        let o3 = mat3x3f(o0.xyz, o1.xyz, o2.xyz);
+        let toEye = mv3 * o3 * mat3x3f(vec3f(size.x, 0.0, 0.0), vec3f(0.0, size.y, 0.0), vec3f(0.0, 0.0, size.z));
+        // How far it reaches along the plane's normal (its support), either side of its centre
+        let reach = length(transpose(toEye) * (frame.clipPlane0.xyz / planeLength));
+        cut = abs(dot(centre, frame.clipPlane0) / planeLength) < reach;
+        out.a = centre.xyz;
+        out.radius = reach;
+        let toUnit = transpose(inverse3(toEye));
+        out.toUnit0 = toUnit[0];
+        out.toUnit1 = toUnit[1];
+        out.toUnit2 = toUnit[2];
+    }
+    if (!cut || frame.params.w < 0.5) {
+        out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
+    let eye = modelView * instanceWorld(position, origin, size, o0, o1, o2, o3);
+    out.position = frame.projection * eye;
+    out.eye = eye.xyz;
+    // Lit with its residue, as the scene's shader lights it
+    let run = draw.instances.x >= 0 && i32(instance) >= draw.instances.x && i32(instance) < draw.instances.y;
+    // A symmetry copy in its grey, as the scene's shader draws it
+    let base = select(colour.rgb, draw.copyColour.rgb, draw.params.z > 0.5);
+    let lit = select(base, mix(base, vec3f(1.0), 0.5 * f32(draw.instances.z) / 1000.0), run);
+    out.colour = vec4f(lit, 1.0);
+    return out;
+}
+
+struct CapFragment {
+    @location(0) colour: vec4f,
+    @builtin(frag_depth) depth: f32,
+};
+
+// Where along the line (o + t d, d a unit vector; t either side of o) it is inside the solid, [x, y]; x >= y for nowhere
+fn capSpan(in: CapOut, o: vec3f, d: vec3f) -> vec2f {
+    if (!capCylinder) {
+        // In the ball's own space, the unit sphere: |o' + t d'| = 1
+        let rel = o - in.a;
+        let oc = vec3f(dot(in.toUnit0, rel), dot(in.toUnit1, rel), dot(in.toUnit2, rel));
+        let dc = vec3f(dot(in.toUnit0, d), dot(in.toUnit1, d), dot(in.toUnit2, d));
+        let a = dot(dc, dc);
+        let b = dot(oc, dc);
+        let disc = b * b - a * (dot(oc, oc) - 1.0);
+        if (disc < 0.0) { return vec2f(1.0, -1.0); }
+        let s = sqrt(disc);
+        return vec2f((-b - s) / a, (-b + s) / a);
+    }
+    // The capped cylinder from a to b
+    let ba = in.b - in.a;
+    let oc = o - in.a;
+    let baba = dot(ba, ba);
+    let bard = dot(ba, d);
+    let baoc = dot(ba, oc);
+    let k2 = baba - bard * bard;
+    let k1 = baba * dot(oc, d) - baoc * bard;
+    let k0 = baba * dot(oc, oc) - baoc * baoc - in.radius * in.radius * baba;
+    var t1 = -1e30;
+    var t2 = 1e30;
+    if (abs(k2) < 1e-6 * baba) {
+        // Along the axis: inside the round, or not at all
+        if (k0 > 0.0) { return vec2f(1.0, -1.0); }
+    } else {
+        let h = k1 * k1 - k2 * k0;
+        if (h < 0.0) { return vec2f(1.0, -1.0); }
+        let s = sqrt(h);
+        t1 = (-k1 - s) / k2;
+        t2 = (-k1 + s) / k2;
+    }
+    // Between its two ends
+    if (abs(bard) < 1e-9) {
+        if (baoc < 0.0 || baoc > baba) { return vec2f(1.0, -1.0); }
+    } else {
+        let s0 = -baoc / bard;
+        let s1 = (baba - baoc) / bard;
+        t1 = max(t1, min(s0, s1));
+        t2 = min(t2, max(s0, s1));
+    }
+    return vec2f(t1, t2);
+}
+
+// The cap's depth at this pixel, or -1 where there is no cap
+fn capDepth(in: CapOut) -> f32 {
+    // The pixel's ray: from the eye, or straight in, for an orthographic view (its projection's w row is 0 0 0 1). Taken
+    // from this fragment's own point on it, beside the solid, not from the eye: from the eye, hundreds of Å away, the
+    // solid's equation lost a stick's or a ball's radius to rounding, and caps came and went pixel by pixel as noise.
+    let perspective = frame.projection[3].w < 0.5;
+    let o = in.eye;
+    let d = select(vec3f(0.0, 0.0, -1.0), normalize(in.eye), perspective);
+    let span = capSpan(in, o, d);
+    if (span.x >= span.y) { return -1.0; }
+    let front = o + span.x * d;
+    let back = o + span.y * d;
+    // Cap only where the front is cut away and the back is not
+    if (dot(vec4f(front, 1.0), frame.clipPlane0) >= 0.0 || dot(vec4f(back, 1.0), frame.clipPlane0) < 0.0) { return -1.0; }
+    let t = -(dot(o, frame.clipPlane0.xyz) + frame.clipPlane0.w) / dot(d, frame.clipPlane0.xyz);
+    if (capOctant) {
+        let rel = o + t * d - in.a;
+        let p = vec3f(dot(in.toUnit0, rel), dot(in.toUnit1, rel), dot(in.toUnit2, rel));
+        if (p.x > 0.0 && p.y > 0.0 && p.z < 0.0) { return -1.0; }
+    }
+    let clip = frame.projection * vec4f(o + t * d, 1.0);
+    return clamp(clip.z / clip.w, 0.0, 1.0);
+}
+
+@fragment
+fn fs_clip_cap(in: CapOut) -> CapFragment {
+    let depth = capDepth(in);
+    if (depth < 0.0) { discard; }
+    var out: CapFragment;
+    out.colour = in.colour;
+    out.depth = depth;
+    return out;
+}
+
+// The cap as part of the hover's (or the selection's) outline mask (hoverOutline.ts): a cut ball or stick counts as solid
+// there, so the outline neither rings a hole where the cap is nor what is inside. A touch nearer than the cap the scene
+// drew, so as not to lose to it by rounding.
+@fragment
+fn fs_clip_cap_mask(in: CapOut) -> CapFragment {
+    let depth = capDepth(in);
+    if (depth < 0.0) { discard; }
+    var out: CapFragment;
+    out.colour = vec4f(1.0);
+    out.depth = max(depth - 1e-5, 0.0);
+    return out;
+}
+
+// A run of instances as the outline's mask (hoverOutline.ts, with its fs_mask), placed by its Draw block's model: where the
+// run is drawn - the original, a drag, or the symmetry copy the hover is on (symmetryHover.ts)
+struct OutlineRunOut {
+    @builtin(position) position: vec4f,
+    @location(0) eye: vec4f,
+};
+
+@vertex
+fn vs_outline_run_mask(@location(0) position: vec3f, @location(1) origin: vec3f, @location(2) size: vec3f,
+                       @location(3) o0: vec4f, @location(4) o1: vec4f, @location(5) o2: vec4f, @location(6) o3: vec4f) -> OutlineRunOut {
+    var out: OutlineRunOut;
+    out.eye = frame.view * draw.model * instanceWorld(position, origin, size, o0, o1, o2, o3);
+    out.position = frame.projection * out.eye;
+    return out;
+}
+
+// The hover's (or the selection's) part of a mesh as the outline's mask (hoverOutline.ts): where its share passes a
+// half, the edge there antialiased over a pixel by the share's slope, as WebGL's MESH_MASK_FS
+@fragment
+fn fs_outline_mesh_mask(in: VOut) -> @location(0) vec4f {
+    let w = in.highlight;
+    let slope = fwidth(w);
+    let a = select(step(0.5, w), clamp((w - 0.5) / slope + 0.5, 0.0, 1.0), slope > 0.0);
+    if (a <= 0.0) { discard; }
+    return vec4f(a);
 }
 
 // The g-buffer (effectPasses.ts): the surface's normal in eye space, w = 1 where anything is drawn.
@@ -559,7 +792,7 @@ fn vs_instanced_attribute_colour_textured(@location(0) position: vec3f, @locatio
                                           @location(7) o2: vec4f, @location(8) o3: vec4f,
                                           @location(9) uv: vec2f,
                                           @builtin(instance_index) instance: u32, @builtin(vertex_index) vertex: u32) -> TexturedOut {
-    var out = textured(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, o0, o1, o2, o3), colour, uv);
+    var out = textured(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, size, o0, o1, o2), colour, uv);
     out.highlight = instanceHighlight(instance, vertex);
     return out;
 }
@@ -571,7 +804,7 @@ fn vs_instanced_uniform_colour_textured(@location(0) position: vec3f, @location(
                                         @location(7) o2: vec4f, @location(8) o3: vec4f,
                                         @location(9) uv: vec2f,
                                         @builtin(instance_index) instance: u32, @builtin(vertex_index) vertex: u32) -> TexturedOut {
-    var out = textured(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, o0, o1, o2, o3), draw.colour, uv);
+    var out = textured(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, size, o0, o1, o2), draw.colour, uv);
     out.highlight = instanceHighlight(instance, vertex);
     return out;
 }
@@ -797,7 +1030,7 @@ ${ATOM_SHARE_WGSL}
 @vertex
 fn vs_hover_overlay_field(@location(0) position: vec3f, @location(1) normal: vec3f,
                           @builtin(vertex_index) vertex: u32) -> FieldOut {
-    var out = fielded(position, normal, vec4f(0.9, 0.5, 0.0, 1.0));
+    var out = fielded(position, normal, hover.colour);
     out.highlight = hoverWeight(u32(i32(vertex) + draw.highlight.w));
     return out;
 }
@@ -985,7 +1218,8 @@ fn vs_sphere(@builtin(vertex_index) vertex: u32, @location(0) origin: vec3f, @lo
     var out: SphereOut;
     out.eye = frame.view * world;
     out.position = frame.projection * out.eye;
-    out.colour = select(colour, draw.copyColour, draw.params.z > 0.5);
+    // A grey symmetry copy keeps its own alpha: see-through where the original is
+    out.colour = select(colour, vec4f(draw.copyColour.rgb, colour.a), draw.params.z > 0.5);
     out.quad = corner;
     out.radius = r;
     out.centre = centre;

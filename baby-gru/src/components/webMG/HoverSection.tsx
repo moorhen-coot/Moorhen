@@ -57,9 +57,12 @@ export const HighlightHoveredSection = () => {
             for (const buffer of displayBuffers ?? []) {
                 const pickInfo = buffer.pick_info;
                 if (pickInfo?.pick_tag_kind !== MOORHEN_MESH_RESIDUE_TAG_KIND) continue;
-                if (!pickInfo.pick_point_tags || !pickInfo.owner_codes) continue;
+                // A mesh lit by owner code (a surface: a tag per owner, the owner its section), or by runs of
+                // instances (Moorhen's own bonds: a tag per section, section_tags, as its pick points are atoms)
+                const sectionTags = pickInfo.instance_level_ranges ? pickInfo.section_tags : pickInfo.owner_codes ? pickInfo.pick_point_tags : null;
+                if (!sectionTags) continue;
                 if (!hoveredAtom.molecule.buffersInclude(buffer)) continue;
-                const index = pickInfo.pick_point_tags.findIndex(tag => {
+                const index = sectionTags.findIndex(tag => {
                     const spec = cidToSpec(tag);
                     return spec?.chain_id === hoveredChain && spec?.res_no === hoveredResidueNumber;
                 });

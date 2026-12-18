@@ -147,7 +147,7 @@ export function realiseGLResources(gl: GLForResources, buffer: SlotHolder): numb
 /**
  * Pack one array into a square-ish single-channel texture, or return null if it will not fit.
  */
-function influenceTexture(
+export function influenceTexture(
     gl: GLForResources, data: ArrayLike<number>, maxTexSize: number, isFloat: boolean
 ): { texture: unknown, width: number } | null {
     const width = Math.ceil(Math.sqrt(data.length));

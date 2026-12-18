@@ -7,10 +7,11 @@ import { parseAtomInfoLabel } from '../../utils/utils';
 import { MOORHEN_ATOM_TAG_KIND, MOORHEN_MESH_RESIDUE_TAG_KIND } from '../../utils/enums';
 import { getDeviceScale } from '../webGLUtils';
 import { influenceOf } from '../glResources';
-import { centreOnMesh, coarseSectionPosition, meshCentringSetting, pickedMeshPosition } from '../meshCentre';
+import { centreOnMesh, coarseSectionPosition, meshCentringSetting, meshResidueCid, pickedMeshPosition } from '../meshCentre';
 import { getOffsetRect, MGWebGL } from '../mgWebGL';
 import type { moorhen } from '../../types/moorhen';
 import { webGL } from '../../types/mgWebGL';
+import { samePlacement, symmetryCopies } from '../symmetryHover';
 
 /**
  * Pointer / keyboard event handlers for the MGWebGL canvas. These were methods
@@ -72,12 +73,23 @@ export function doClick(self: MGWebGL, event) {
                label: symop ? `${atomLabel} ${symop}` : atomLabel,
                displayBuffer: displayBuffers[minidx]
             };
+            // The residue the hover shows, when it settled on a drawn mesh's residue rather than
+            // on the atom (centreOnMesh, as centring asks). The atom is the one nearest the ray at
+            // any depth, within a tolerance that grows with the zoom, so in anything dense it is
+            // often somewhere behind - another chain, even - while the residue in front is the one
+            // lit and labelled. Whoever cares about residues (the range selection) takes this.
+            const hoveredCid = self.store.getState().hoveringStates?.hoveredAtom?.cid
+            const residue = minidx_pi > -1 && !displayBuffers[minidx_pi]?.pick_info?.claims_pointer
+                && centreOnMesh(displayBuffers, minidx_pi, minj_pi, hoveredCid)
+                ? { cid: meshResidueCid(displayBuffers, minidx_pi, minj_pi), buffer: displayBuffers[minidx_pi] }
+                : null
             const atomClicked: moorhen.AtomClickedEvent = new CustomEvent("atomClicked", {
                 "detail": {
                     atom: displayBuffers[minidx].atoms[minj],
                     buffer: displayBuffers[minidx],
-                    isResidueSelection: !!self.keysDown['residue_selection'],
-                    label: atomLabel
+                    isResidueSelection: shortcutHeld(self, 'residue_selection', event),
+                    label: atomLabel,
+                    residue
                 }
             });
             document.dispatchEvent(atomClicked);
@@ -160,23 +172,29 @@ export function doHover(self: MGWebGL, event) {
          * object reports the same thing many times a second, and redrawing the scene for each
          * of those would cost far more than the highlight is worth.
          */
-        const setHover = (hoveridx: number, hover_point: number, hoverIndices: number[]) => {
+        const setHover = (hoveridx: number, hover_point: number, hoverIndices: number[], hover_symmetry: ArrayLike<number> | null = null) => {
             const held = self.state.hoverIndices ?? []
             if (self.state.hoveridx === hoveridx
                 && self.state.hover_point === hover_point
+                && samePlacement(self.state.hover_symmetry ?? null, hover_symmetry)
                 && held.length === hoverIndices.length
                 && hoverIndices.every((v, i) => held[i] === v)) {
                 return
             }
-            self.setState({ hoveridx, hover_point, hoverIndices }, () => self.drawScene())
+            self.setState({ hoveridx, hover_point, hoverIndices, hover_symmetry }, () => self.drawScene())
         }
 
             const [minidx, minj, mindist, minsym, minx, miny, minz, minidx_pi,minj_pi,mindist_pi,minsym_pi,minx_pi,miny_pi,minz_pi] = self.getAtomFomMouseXY(event, self);
+            // The symmetry copy the hover is on, by its placement (symmetryHover.ts): the mesh's or pick point's, else the
+            // atom's. Everything the hover lights - here, and anything lit for the residue it names - lights on that copy.
+            const hoverSymmetry = minidx_pi > -1
+                ? (minsym_pi > -1 ? symmetryCopies(displayBuffers[minidx_pi])[minsym_pi] ?? null : null)
+                : (minidx > -1 && minsym > -1 ? symmetryCopies(displayBuffers[minidx])[minsym] ?? null : null)
             // A smooth mesh with influence lists (MetaBalls, surfaces). Asked of the lists, not of
             // WebGL's textures made from them: those exist only once WebGL has drawn the buffer,
             // and with WebGPU drawing the view they may never.
             if(minidx_pi > -1 && displayBuffers[minidx_pi].pick_info && influenceOf(displayBuffers[minidx_pi].pick_info) && displayBuffers[minidx_pi].pick_info.pick_points){
-                setHover(minidx_pi, minj_pi, [])
+                setHover(minidx_pi, minj_pi, [], hoverSymmetry)
             } else if (minidx_pi > -1 && displayBuffers[minidx_pi].pick_info && displayBuffers[minidx_pi].pick_info.point_triangles && displayBuffers[minidx_pi].pick_info.point_triangles.length>0 && displayBuffers[minidx_pi].pick_info.point_triangles[minj_pi].length>0) {
                 //Hmm, I am worried, could triangleIndexs.length > 1 ?
                 const completeHoverIndices = []
@@ -185,15 +203,15 @@ export function doHover(self: MGWebGL, event) {
                     completeHoverIndices.push(displayBuffers[minidx_pi].triangleIndexs[0][3*idx+1])
                     completeHoverIndices.push(displayBuffers[minidx_pi].triangleIndexs[0][3*idx+2])
                 })
-                setHover(minidx_pi, -1, completeHoverIndices)
+                setHover(minidx_pi, -1, completeHoverIndices, hoverSymmetry)
             } else if (minidx_pi > -1 && displayBuffers[minidx_pi].pick_info && displayBuffers[minidx_pi].pick_info.pick_points) {
                 // A buffer offering only pick_points, with no per-vertex influence data and no
                 // triangle lists: the instanced shapes, where one pick point stands for one whole
                 // instance. hover_point is then the instance index, which the instanced vertex
                 // shader compares against gl_InstanceID.
-                setHover(minidx_pi, minj_pi, [])
+                setHover(minidx_pi, minj_pi, [], hoverSymmetry)
             } else {
-                setHover(-1, -1, [])
+                setHover(-1, -1, [], hoverSymmetry)
             }
             if (minidx > -1) {
                 self.props.onAtomHovered({ atom: displayBuffers[minidx].atoms[minj], buffer: displayBuffers[minidx] });
@@ -369,16 +387,23 @@ export function doMouseUp(self: MGWebGL, event) {
                 // there is nearly always one near the ray). At the residue grain the atom keeps
                 // its precedence either way.
                 const grain = meshCentringSetting.followHighlight ? self.pickLevel : 0
-                const coarse = minidx_pi > -1 && !displayBuffers[minidx_pi]?.pick_info?.claims_pointer
+                // A mesh's position, on the symmetry copy it was picked on (symmetryHover.ts): its pick points are the original's
+                const copy = minidx_pi > -1 && minsym_pi > -1 ? symmetryCopies(displayBuffers[minidx_pi])[minsym_pi] ?? null : null
+                const onCopy = <T extends ArrayLike<number> | null | undefined>(at: T): T => {
+                    if (!at || !copy) return at
+                    const placed = vec3.transformMat4(vec3.create(), [at[0], at[1], at[2]], Array.from(copy).slice(0, 16) as unknown as mat4.mat4)
+                    return [placed[0], placed[1], placed[2]] as unknown as T
+                }
+                const coarse = onCopy(minidx_pi > -1 && !displayBuffers[minidx_pi]?.pick_info?.claims_pointer
                     ? coarseSectionPosition(displayBuffers, minidx_pi, minj_pi, grain)
-                    : null
+                    : null)
                 // At the residue grain, the mesh's residue when the hover has settled on it rather
                 // than on the atom (centreOnMesh): what is lit and labelled is where centring goes.
                 const hoveredCid = self.store.getState().hoveringStates?.hoveredAtom?.cid
-                const meshResidue = !coarse && minidx_pi > -1 && !displayBuffers[minidx_pi]?.pick_info?.claims_pointer
+                const meshResidue = onCopy(!coarse && minidx_pi > -1 && !displayBuffers[minidx_pi]?.pick_info?.claims_pointer
                     && centreOnMesh(displayBuffers, minidx_pi, minj_pi, hoveredCid)
                     ? pickedMeshPosition(displayBuffers, minidx_pi, minj_pi, 0)
-                    : null
+                    : null)
                 if(coarse) {
                     self.props.onOriginChanged([-coarse[0], -coarse[1], -coarse[2]])
                 } else if(meshResidue) {
@@ -405,7 +430,7 @@ export function doMouseUp(self: MGWebGL, event) {
                         && !!displayBuffers[minidx_pi]?.pick_info?.claims_pointer
                     const meshPosition = claimsPointer
                         ? null
-                        : pickedMeshPosition(displayBuffers, minidx_pi, minj_pi, grain)
+                        : onCopy(pickedMeshPosition(displayBuffers, minidx_pi, minj_pi, grain))
                     if(meshPosition){
                         self.props.onOriginChanged([-meshPosition[0], -meshPosition[1], -meshPosition[2]])
                     }
@@ -416,7 +441,7 @@ export function doMouseUp(self: MGWebGL, event) {
         }
     } else if (event.altKey && event.shiftKey && self.reContourMapOnlyOnMouseUp) {
         self.handleOriginUpdated(true)
-    } else if (event.button === 0 && clickWasFree(self)) {
+    } else if (event.button === 0 && clickWasFree(self, event)) {
         // Report what was clicked, for anyone who can make sense of the label.
         //
         // Here rather than in doClick because doClick runs on mousedown, and a press is not yet
@@ -459,10 +484,32 @@ export function doMouseUp(self: MGWebGL, event) {
  * Each of these shortcuts already gives a click a meaning - label an atom, measure to it, take
  * it as one end of a residue range - and a click cannot mean two things at once.
  */
-function clickWasFree(self: MGWebGL): boolean {
+function clickWasFree(self: MGWebGL, event): boolean {
     return !self.keysDown['label_atom']
         && !self.keysDown['measure_distances']
-        && !self.keysDown['residue_selection']
+        && !shortcutHeld(self, 'residue_selection', event)
+}
+
+/** The keys that are modifiers, as KeyboardEvent.key names them (lower case), and the mouse event's flag for each */
+const MODIFIER_FLAGS: Record<string, string> = { shift: 'shiftKey', control: 'ctrlKey', alt: 'altKey', meta: 'metaKey' }
+
+/**
+ * Whether a shortcut is held for this pointer event.
+ *
+ * keysDown follows key events, and those are only listened to while the pointer is over the
+ * canvas (lifecycle.ts, mouseenter), so a modifier pressed before the pointer came in - from the
+ * sequence viewer, say - was never seen, and one released elsewhere could be thought still down.
+ * A shortcut that is a modifier alone (residue selection's Shift) is answered by the pointer event
+ * itself, which carries the modifiers held at that moment, with the same exact match as
+ * handleKeyDown: its own modifiers and no others. A synthetic event (touch) carries none, and
+ * anything else is a real key, which only key events can tell: keysDown for both.
+ */
+function shortcutHeld(self: MGWebGL, name: string, event): boolean {
+    const keysDown = self.keysDown as unknown as Record<string, boolean>
+    const accelerator = (self.props.keyboardAccelerators as unknown as Record<string, KeyboardAccelerator>)?.[name]
+    const own = accelerator ? MODIFIER_FLAGS[accelerator.keyPress?.toLowerCase()] : undefined
+    if (!own || !event?.isTrusted) return !!keysDown[name]
+    return Object.values(MODIFIER_FLAGS).every(flag => !!event[flag] === (flag === own || accelerator.modifiers.includes(flag)))
 }
 
 export function doMiddleClick(self: MGWebGL, evt) {
@@ -583,9 +630,16 @@ export function doMouseMove(self: MGWebGL, event) {
     // the pointer no longer is - and a lit smooth mesh (a surface) is drawn again over itself every
     // frame, which slows the whole drag. Dropped until the button is released, when doMouseUp hovers
     // again. A hover still waiting on its debounce would bring it back mid-drag: cancelled too.
-    if (self.state.hoveridx > -1 || self.state.hoverIndices?.length) {
+    if (self.state.hoveridx > -1 || self.state.hoverIndices?.length || self.state.hover_symmetry) {
         clearTimeout(self.hoverDebounceTimeout);
-        self.setState({ hoveridx: -1, hover_point: -1, hoverIndices: [] });
+        self.setState({ hoveridx: -1, hover_point: -1, hoverIndices: [], hover_symmetry: null });
+    }
+    // So is the residue it named, kept in the store (hoveredAtom, and from it hoveredSection), from which the other
+    // representations light it: else they went on lighting it all through the drag - the bonds inside an opaque
+    // MetaBalls among them, their outline finding only the odd tip poking through, as specks wherever the view turned.
+    if (self.store.getState().hoveringStates?.hoveredAtom?.cid) {
+        clearTimeout(self.hoverDebounceTimeout);
+        self.props.onAtomHovered?.(null);
     }
     self.dx = (event.pageX - self.init_x) * self.props.mouseSensitivityFactor;
     self.dy = (event.pageY - self.init_y) * self.props.mouseSensitivityFactor;
@@ -821,7 +875,7 @@ export function doMouseDown(self: MGWebGL, event) {
     // Before the camera gets any of this: has something claimed the pointer? If so the drag
     // belongs to it, and the view must not turn underneath it.
     self.pointerClaim = null
-    if (event.button === 0 && !self.keysDown['residue_selection']) {
+    if (event.button === 0 && !shortcutHeld(self, 'residue_selection', event)) {
         const claim = pointerClaimAt(self, event)
         if (claim) {
             self.pointerClaim = claim

@@ -10,7 +10,7 @@ import { moorhen } from "../../types/moorhen";
 import { ColourRule, ColourRuleType } from "../MoorhenColourRule";
 import { createRepresentation, extractRepresentationParams, neighbourResidues, withCidModel } from "./RepresentationBuilder";
 import type { BuildRepresentationParams, CreateRepresentationParams, RepresentationBackup } from "./RepresentationBuilder";
-import { COOT_BOND_REPRESENTATIONS, M2T_REPRESENTATIONS, M2T_SURFACE_REPRESENTATIONS } from "../enums";
+import { COOT_BOND_REPRESENTATIONS, M2T_REPRESENTATIONS, M2T_SURFACE_REPRESENTATIONS, MOORHEN_MESH_RESIDUE_TAG_KIND } from "../enums";
 import { LINK_BOND_STYLES } from "./crossRepresentationLinks";
 import { defaultWormOptions, wormM2tIntParameters, wormOptions, wormResidueProperties, wormResidueRadii } from "./wormRadii";
 import { centreOnGemmiAtoms, cidToSpec, copyStructureSelection, countResiduesInSelection, gemmiAtomPairsToCylindersInfo, gemmiAtomsToCirclesSpheresInfo, getCubeLines, guid, hexToRGB } from "../utils";
@@ -54,6 +54,41 @@ import {
 import { type GpuContext, getGpuContext, gpuMemoryOf, isGpuOutOfMemory } from "../../WebGPUComponents/gpu";
 import { surfaceChainGroups } from "../surfaceChainGroups";
 import { type AtomColourRule, colourAtomsByRules } from "../colourRuleAtoms";
+import { type BondArgs, drawOwnBonds, ownBondsDraw, selectedSections } from "../bonds/moorhenBonds";
+import { residueKeyOf } from "../drawnResidues";
+import { influencePick } from "../../WebGLgComponents/influencePick";
+
+/**
+ * A MetaBalls mesh picked exactly, by its triangles (influencePick.ts), rather than by its atoms alone: so that its face,
+ * in front, beats the bonds inside it.
+ */
+const withInfluencePick = (object: PickableMesh): PickableMesh => {
+    const mesh = object as unknown as { vert_tri?: ArrayLike<number>[][]; pick_info?: Record<string, unknown> };
+    const info = mesh.pick_info;
+    const positions = mesh.vert_tri?.[0]?.[0];
+    const ends = info?.influence_index_offsets as ArrayLike<number> | undefined;
+    const points = info?.influence_point_indexes as ArrayLike<number> | undefined;
+    const weights = info?.influence_weights as ArrayLike<number> | undefined;
+    if (!info || !positions || !ends || !points || !weights || info.pick_exact) return object;
+    const exact = influencePick(positions, ends, points, weights);
+    return exact ? ({ ...object, pick_info: { ...info, ...exact } } as PickableMesh) : object;
+};
+
+/** What a buffer's pick_info carries of the residue selection: own bonds' sections, or a mesh's owners */
+type SelectionMarks = {
+    section_tags?: string[];
+    selected_sections?: Int32Array | null;
+    pick_point_tags?: string[];
+    pick_tag_kind?: string;
+    influence?: unknown;
+    pending_influence?: unknown;
+    selected_owners?: Int32Array | null;
+};
+
+/** A ribbon's or surface's owners (its pick points' residue CIDs), when it is lit through their weights; else null */
+const meshSelectionOwners = (pickInfo: SelectionMarks | undefined): string[] | null =>
+    pickInfo?.pick_point_tags && pickInfo.pick_tag_kind === MOORHEN_MESH_RESIDUE_TAG_KIND && !pickInfo.section_tags
+    && (pickInfo.influence || pickInfo.pending_influence) ? pickInfo.pick_point_tags : null;
 
 /**
  * For the catches that turn a failed mesh into an empty one: a mesh read squashed by a newer draw of the same
@@ -302,6 +337,20 @@ const withoutOwnershipArrays = (mesh: libcootApi.SimpleMeshJS) => {
  */
 const WATER_RESIDUE_NAMES = ["WAT", "HOH", "OH2", "H2O"];
 
+/**
+ * Coot's bonds mesh without its markup (its cis peptides): the second part of every per-part array, after the bonds'
+ * (CootWorker's instancedMeshToMeshData puts it there). A mesh with one part is returned as it is.
+ */
+const withoutCootMarkup = <T extends { prim_types?: unknown[] }>(mesh: T): T => {
+    const parts = mesh?.prim_types?.length ?? 0;
+    if (parts < 2) return mesh;
+    const out = { ...mesh } as Record<string, unknown>;
+    for (const [key, value] of Object.entries(mesh)) {
+        if (Array.isArray(value) && value.length === parts) out[key] = value.slice(0, 1);
+    }
+    return out as T;
+};
+
 export class MoleculeRepresentation {
     uniqueId: string;
     style: RepresentationStyles;
@@ -465,6 +514,9 @@ export class MoleculeRepresentation {
             showAniso: false,
             showOrtep: false,
             showHs: true,
+            showBasePairHBonds: true,
+            dashedCovalentLinks: true,
+            showCisPeptides: true,
         };
         this.useDefaultGaussianSurfaceSettings = true;
         this.gaussianSurfaceSettings = {
@@ -952,6 +1004,10 @@ export class MoleculeRepresentation {
                 buf.multiViewGroup = this.parentMolecule.molNo;
                 buf.statsLabel = this.style;
             });
+            // The residue selection, on ribbons and surfaces drawn again while there is one
+            if (this.style !== "hover" && this.style !== "residueSelection" && this.parentMolecule.residueSelectionCid) {
+                this.markSelectedResidues(this.parentMolecule.residueSelectionCid);
+            }
             this.parentMolecule.store.dispatch(setDisplayBuffers([...displayBuffers, ...newBuffers]));
         } else {
             this.buffers = [];
@@ -1313,9 +1369,13 @@ export class MoleculeRepresentation {
             case "hover":
                 objects = await this.getResidueHighlightBuffers(_cid, this.hoverColor);
                 break;
-            case "residueSelection":
-                objects = await this.getResidueHighlightBuffers(_cid, this.residueSelectionColor, true);
+            case "residueSelection": {
+                // Residues Moorhen's own bonds draw are outlined instead (markSelectedResidues, hoverOutline.ts)
+                const outlined = this.parentMolecule.residuesOutlinedBySelection?.() ?? new Set<string>();
+                objects = await this.getResidueHighlightBuffers(_cid, this.residueSelectionColor, true,
+                    outlined.size ? atom => outlined.has(residueKeyOf(atom.chain_id, String(atom.res_no))) : undefined);
                 break;
+            }
             case "environment":
             case "ligand_environment":
                 objects = await this.getEnvironmentBuffers(_cid, options);
@@ -2682,12 +2742,110 @@ export class MoleculeRepresentation {
                 this.parentMolecule.ligands.length > 0 ? this.parentMolecule.ligands.map(ligand => ligand.cid).join("||") : this.ligandsCid;
         }
 
+        if (this.drawsOwnBonds(name)) {
+            const own = await this.getOwnBondBuffers(typeof cid === "string" ? cid : "/*/*/*/*", bondArgs, drawMissingLoops, options);
+            if (own) return own;
+            // Coot draws them after all, so it needs the colour rules that were kept from it
+            await this.applyColourRules(options, true);
+        }
+
         const bondsMesh =
             typeof cid !== "string" || cid === "/*/*/*/*"
                 ? await this.workerCommand.get_bonds_mesh_instanced(this.parentMolecule.molNo, bondArgs, meshType, options)
                 : await this.workerCommand.get_bonds_mesh_for_selection_instanced(this.parentMolecule.molNo, cid, bondArgs, meshType, options);
-        const objects = [{ ...bondsMesh, pick_info: {} }];
+        // Coot always marks cis peptides (its mesh's "markup", a second part after the bonds): left off if the settings say
+        const marked = ["CBs", "CAs", "ligands"].includes(name) && this.effectiveBondOptions().showCisPeptides === false
+            ? withoutCootMarkup(bondsMesh)
+            : bondsMesh;
+        const objects = [{ ...marked, pick_info: {} }];
         return objects
+    }
+
+    /**
+     * Mark which residues of `cid` (the molecule's residue selection, or null for none) this representation's own
+     * bonds draw, for the renderer to outline (hoverOutline.ts). Nothing for other representations.
+     */
+    markSelectedResidues(cid: string | null): boolean {
+        let marked = false;
+        for (const buffer of this.buffers ?? []) {
+            const pickInfo = (buffer as { pick_info?: SelectionMarks })?.pick_info;
+            if (pickInfo?.section_tags) {
+                pickInfo.selected_sections = selectedSections(pickInfo.section_tags, cid);
+                marked = true;
+            }
+            // A ribbon or surface: its owners, lit through their weights (meshSelection.ts)
+            const owners = meshSelectionOwners(pickInfo);
+            if (owners) {
+                pickInfo.selected_owners = selectedSections(owners, cid);
+                marked = true;
+            }
+        }
+        return marked;
+    }
+
+    /**
+     * The residues (residueKeyOf: chain and number) this representation shows the residue selection on itself, if it
+     * is visible: those its own bonds draw (outlined), and those of its ribbons and surfaces (filled and outlined).
+     */
+    residuesShowingSelection(): string[] {
+        if (!this.visible) return [];
+        return (this.buffers ?? []).flatMap(buffer => {
+            const pickInfo = (buffer as { pick_info?: SelectionMarks })?.pick_info;
+            const tags = pickInfo?.section_tags ?? meshSelectionOwners(pickInfo) ?? [];
+            return tags.map(tag => {
+                const parts = tag.split("/");
+                return residueKeyOf(parts[2] ?? "", parts[3] ?? "");
+            });
+        });
+    }
+
+    /** The bond options this representation draws with: the molecule's, or its own */
+    effectiveBondOptions(): moorhen.cootBondOptions {
+        return (this.useDefaultBondOptions ? this.parentMolecule.defaultBondOptions : this.bondOptions) ?? this.bondOptions;
+    }
+
+    /**
+     * Whether this representation's bonds are Moorhen's own (utils/bonds) rather than Coot's: bonds, ligands and
+     * CAs when they are switched on (bondsSettings), thermal ellipsoids and ORTEP included.
+     */
+    drawsOwnBonds(style: string = this.style): boolean {
+        return ownBondsDraw(style, this.getBondArgs(style) as BondArgs);
+    }
+
+    /**
+     * Moorhen's own bonds for a selection: Coot's topology, coloured by the colour rules here. Null if this Coot
+     * has no get_bonds_topology, when Coot draws them as before.
+     */
+    private async getOwnBondBuffers(cid: string, bondArgs: BondArgs, drawMissingLoops: boolean, options?: WorkerCommandOptions): Promise<PickableMesh[] | null> {
+        const rules = (this.colourRules ?? []).flatMap(rule => rule.getUserDefinedColours());
+        const bondOptions = this.effectiveBondOptions();
+        try {
+            const own = await drawOwnBonds({
+                imol: this.parentMolecule.molNo,
+                cid,
+                bondArgs,
+                drawMissingLoops,
+                rules,
+                getTopology: (imol, selection, mode, drawHydrogens, loops) =>
+                    this.workerCommand.get_bonds_topology(imol, selection, mode, drawHydrogens, loops, options),
+                resolveCid: selection => this.parentMolecule.gemmiAtomsForCid(selection),
+                links: this.parentMolecule.connectionLinks?.(),
+                linkOptions: {
+                    basePairHBonds: bondOptions.showBasePairHBonds !== false,
+                    dashedCovalentLinks: bondOptions.dashedCovalentLinks !== false,
+                },
+                cisPeptides: bondOptions.showCisPeptides !== false,
+            });
+            this.throwIfStale(options);
+            own.pick_info.selected_sections = selectedSections(own.owners, this.parentMolecule.residueSelectionCid);
+            // The cis peptides' marks, a buffer of their own after the bonds' (as Coot's markup comes)
+            const { cis_peptides: cisPeptides, ...bonds } = own;
+            return cisPeptides ? [bonds, { ...cisPeptides, pick_info: {} } as unknown as PickableMesh] : [bonds];
+        } catch (err) {
+            if (!isMissingCootFunction(err)) throw err;
+            console.warn("This Coot has no get_bonds_topology: Coot draws the bonds");
+            return null;
+        }
     }
 
     /**
@@ -2737,7 +2895,8 @@ export class MoleculeRepresentation {
      * @param {boolean} [isResidueRange=false] - Indicates whether the CID selection consists of a residue range (e.g. //A/1-10)
      * @returns {object[]} Representation buffers for the residue highlight
      */
-    async getResidueHighlightBuffers(selectionString: string, colour: number[], isResidueRange: boolean = false) : Promise<PickableMesh[]> {
+    async getResidueHighlightBuffers(selectionString: string, colour: number[], isResidueRange: boolean = false,
+                                     leaveOut?: (atom: moorhen.AtomInfo) => boolean) : Promise<PickableMesh[]> {
         if (typeof selectionString !== "string") {
             return [];
         }
@@ -2756,7 +2915,7 @@ export class MoleculeRepresentation {
                 .join("||");
         }
 
-        const selectedGemmiAtoms = await this.parentMolecule.gemmiAtomsForCid(modifiedSelection);
+        const selectedGemmiAtoms = (await this.parentMolecule.gemmiAtomsForCid(modifiedSelection)).filter(atom => !leaveOut?.(atom));
         const atomColours = {};
         selectedGemmiAtoms.forEach(atom => {
             atomColours[`${atom.serial}`] = colour;
@@ -2933,7 +3092,7 @@ export class MoleculeRepresentation {
         if (gpuMetaBallsSetting.enabled) {
             try {
                 const objects = await this.getMetaBallBuffersOnGpu(cid, options);
-                if (objects) return objects;
+                if (objects) return objects.map(withInfluencePick);
             } catch (err) {
                 rethrowIfSquashed(err);
                 console.warn("GPU MetaBalls failed; making them with Coot instead.", err);
@@ -2943,7 +3102,7 @@ export class MoleculeRepresentation {
             this.parentMolecule.molNo, cid, METABALLS_GRID_SIZE, METABALLS_RADIUS, METABALLS_ISO_LEVEL, 4, options
         );
         const objects = [{ ...metaBalls.mesh, pick_info: metaBalls.pick_info }];
-        return objects;
+        return objects.map(withInfluencePick);
     }
 
     /**
@@ -3126,6 +3285,10 @@ export class MoleculeRepresentation {
         if (!forCoot && this.drawsOwnRibbons()) {
             return;
         }
+        // Moorhen's own bonds colour themselves too (getOwnBondBuffers); if they fall back to Coot, it asks with forCoot.
+        if (!forCoot && this.drawsOwnBonds()) {
+            return;
+        }
 
         this.throwIfStale(options);
         await this.workerCommand.delete_colour_rules(this.parentMolecule.molNo);
@@ -3156,7 +3319,8 @@ export class MoleculeRepresentation {
      * @returns {ArrayBuffer} - The contents of the obj file
      */
     async exportAsObj(): Promise<ArrayBuffer> {
-        await this.applyColourRules();
+        // Coot makes the file, so it needs the colour rules even where Moorhen draws (its own bonds)
+        await this.applyColourRules(undefined, true);
         if (OWN_RIBBON_STYLES.includes(this.style) && ribbonSettings.enabled) {
             const built = await this.buildRibbons(this.style, this.cid);
             if (built) return exportRibbonMesh(built.mesh, "obj");
@@ -3184,7 +3348,8 @@ export class MoleculeRepresentation {
      * @returns {ArrayBuffer} - The contents of the gltf binary file
      */
     async exportAsMeshFile(fileType: string): Promise<ArrayBuffer> {
-        await this.applyColourRules();
+        // Coot makes the file, so it needs the colour rules even where Moorhen draws (its own bonds)
+        await this.applyColourRules(undefined, true);
 
         let gltfData: ArrayBuffer;
         /**
