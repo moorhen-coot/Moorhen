@@ -166,7 +166,7 @@ describe("a scene's default map representations", () => {
         await userScene.select("Model Building");
         expect(records(mapUid)).toMatchObject([{ visible: false }]);
         expect(hiddenMessages()).toEqual([
-            'Crystal maps are hidden by default in the "Model Building" scene. Show a map with its eye, or change this in the scene settings.',
+            'Crystal maps are hidden by default in the "Model Building" scene. Toggle visibility in the maps panel, or change this in the scene settings.',
         ]);
         // Shown again with the maps it has: nothing more to say
         cloud.store.dispatch(clearSnackbar());
@@ -188,7 +188,7 @@ describe("a scene's default map representations", () => {
         expect(records(diffUid)).toMatchObject([{ style: "lines", visible: false }]);
         // Said, once for the two maps
         expect(hiddenMessages()).toEqual([
-            'Crystal maps are hidden by default in the "General" scene. Show a map with its eye, or change this in the scene settings.',
+            'Crystal maps are hidden by default in the "General" scene. Toggle visibility in the maps panel, or change this in the scene settings.',
         ]);
         cloud.store.dispatch(clearSnackbar());
 

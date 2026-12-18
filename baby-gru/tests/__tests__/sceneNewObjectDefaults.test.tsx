@@ -56,10 +56,10 @@ describe("how a scene shows new molecules and maps, in the scene panel", () => {
             defaultEMMapDrawMode: "local",
         });
         expect(line()).toBe("New molecules: Ribbons · crystal maps: Filled mesh · EM maps: Surface, local");
-        fireEvent.click(screen.getByLabelText("Hide new crystal maps (shown with their eye)"));
+        fireEvent.click(screen.getByLabelText("Hide new crystal maps (toggle visibility in the maps panel)"));
         expect(store.getState().sceneSettings).toMatchObject({ defaultCrystalMapVisible: false, defaultEMMapVisible: true });
         expect(line()).toBe("New molecules: Ribbons · crystal maps: Filled mesh (hidden) · EM maps: Surface, local");
-        fireEvent.click(screen.getByLabelText("Hide new EM maps (shown with their eye)"));
+        fireEvent.click(screen.getByLabelText("Hide new EM maps (toggle visibility in the maps panel)"));
         expect(line()).toBe("New molecules: Ribbons · crystal maps: Filled mesh (hidden) · EM maps: Surface, local (hidden)");
         // Still open after a choice; closed by the button
         expect(screen.getByLabelText("New EM maps shown as")).toBeInTheDocument();
