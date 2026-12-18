@@ -150,7 +150,8 @@ export class MoorhenUserSceneManager {
     /**
      * Built-in scenes not shown since they were set from their saved settings (start-up, a
      * preferences import, a session without them): their first visit takes the background colour
-     * of the scene shown, unless the user saved one for them (see firstVisitContent)
+     * of the scene shown, unless the user saved one for them (see firstVisitContent). The scene
+     * shown is never one of them: it leaves the set when it is left (see changeScene)
      */
     private notShownYet = new Set<string>(BUILT_IN_SCENE_IDS);
     // Not read from the store: two calls in the same tick must already see each other
@@ -1250,6 +1251,9 @@ export class MoorhenUserSceneManager {
     }
 
     private async changeScene(sceneId: string, saveCurrentScene: boolean) {
+        // The scene being left has been shown (the one Moorhen started in too): coming back to it is
+        // not a first visit
+        this.notShownYet.delete(this.selected);
         if (saveCurrentScene) this.recordScene(this.selected);
         const content = this.firstVisitContent(sceneId, this.contentOf(sceneId));
         if (content) {
