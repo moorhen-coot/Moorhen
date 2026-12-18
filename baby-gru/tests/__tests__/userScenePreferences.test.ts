@@ -7,19 +7,20 @@ import { createMoorhenStore } from "@/store/MoorhenReduxStore";
 import {
     PER_SCENE_PREFERENCE_KEYS,
     autoClipFogByZoom,
-    setBackgroundColor,
     initialState as sceneSettingsInitialState,
     setAutoClip,
     setAutoFog,
+    setBackgroundColor,
     setClipStart,
     setDoClip,
-    setFogStart,
     setDoFog,
     setDoSSAO,
+    setDrawMissingLoops,
+    setFogStart,
     setZoom,
 } from "@/store/sceneSettingsSlice";
 import { builtInSceneDefaults } from "@/store/userScenesSlice";
-import { createCloudInstance, flush, loadCootModules, type CloudInstance } from "./cloudHost/cloudHostHarness";
+import { type CloudInstance, createCloudInstance, flush, loadCootModules } from "./cloudHost/cloudHostHarness";
 
 jest.setTimeout(60000);
 
@@ -209,6 +210,38 @@ describe("the preference registry", () => {
     });
 });
 
+// "Show missing loops" is a switch of the Preferences menu: it was a per-scene setting, so it came
+// back on with the other scene and the next time Moorhen was opened, unless the scene was saved
+describe("a setting that is not a scene's (show missing loops)", () => {
+    test("is stored when it is changed, and is the same in every scene", async () => {
+        const { instance } = await start();
+        expect(sceneSettings().drawMissingLoops).toBe(true);
+        cloud.store.dispatch(setDrawMissingLoops(false));
+        await flush(100);
+        expect(await storedKeys()).toEqual(["drawMissingLoops"]);
+        // Not something a scene has to be saved for
+        expect(instance.userScene.hasUnsavedChanges("General")).toBe(false);
+
+        await instance.userScene.select("Model Building");
+        expect(sceneSettings().drawMissingLoops).toBe(false);
+        await instance.userScene.select("General");
+        expect(sceneSettings().drawMissingLoops).toBe(false);
+    });
+
+    test("is left alone when a scene is reset", async () => {
+        const { instance } = await start();
+        cloud.store.dispatch(setDrawMissingLoops(false));
+        await instance.userScene.reset("General", "default", false);
+        expect(sceneSettings().drawMissingLoops).toBe(false);
+    });
+
+    test("comes back with the preferences", async () => {
+        const { instance } = await start();
+        await instance.preferences.import({ format: "moorhen-1.0", entries: { drawMissingLoops: { version: 1, value: false } } });
+        expect(sceneSettings().drawMissingLoops).toBe(false);
+    });
+});
+
 describe("the start-up scene", () => {
     test("opens on General unless told otherwise", async () => {
         const { instance } = await start();
@@ -275,10 +308,45 @@ describe("the background colour on a built-in scene's first visit", () => {
         expect(background()).toEqual(builtInSceneDefaults("Model Building").backgroundColor);
     });
 
+    test("not for the scene Moorhen started in: it has been shown", async () => {
+        const { instance } = await start();
+        await instance.userScene.select("Model Building");
+        cloud.store.dispatch(setBackgroundColor(dark));
+        await instance.userScene.select("General");
+        expect(background()).toEqual(builtInSceneDefaults("General").backgroundColor);
+        expect(instance.userScene.hasUnsavedChanges("General")).toBe(false);
+        await instance.userScene.select("Model Building");
+        expect(background()).toEqual(dark);
+    });
+
+    test("not for the scene left for the start-up scene", async () => {
+        const { instance } = await start();
+        await instance.userScene.showStartupScene("Model Building");
+        cloud.store.dispatch(setBackgroundColor(dark));
+        await instance.userScene.select("General");
+        expect(background()).toEqual(builtInSceneDefaults("General").backgroundColor);
+    });
+
+    test("not for the scene shown when preferences are imported", async () => {
+        const { instance } = await start();
+        await instance.userScene.select("Model Building");
+        await instance.preferences.import({ format: "moorhen-1.0", entries: {} });
+        cloud.store.dispatch(setBackgroundColor(dark));
+        await instance.userScene.select("General");
+        expect(background()).toEqual(dark);
+        await instance.userScene.select("Model Building");
+        cloud.store.dispatch(setBackgroundColor([1, 0, 0, 1]));
+        await instance.userScene.select("General");
+        expect(background()).toEqual(dark);
+    });
+
     test("not when the user saved a background for that scene", async () => {
         const { instance } = await start();
         const red: [number, number, number, number] = [1, 0, 0, 1];
-        await instance.preferences.import({ format: "moorhen-1.0", entries: { "Model Building.backgroundColor": { version: 1, value: red } } });
+        await instance.preferences.import({
+            format: "moorhen-1.0",
+            entries: { "Model Building.backgroundColor": { version: 1, value: red } },
+        });
         cloud.store.dispatch(setBackgroundColor(dark));
         await instance.userScene.select("Model Building");
         expect(background()).toEqual(red);

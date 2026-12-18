@@ -1,6 +1,7 @@
 import { batch } from "react-redux";
 import { correctExportedGltf } from "../gltfWinding";
 import { appendOtherData, buildBuffers } from "../../WebGLgComponents/buildBuffers";
+import type { DisplayBuffer } from "../../WebGLgComponents/displayBuffer";
 import { setDisplayBuffers, setLabelBuffers, setRequestDrawScene } from "../../store/glRefSlice";
 import { enqueueSnackbar } from "../../store/snackbarSlice";
 import { gemmi } from "../../types/gemmi";
@@ -12,6 +13,7 @@ import { createRepresentation, extractRepresentationParams, neighbourResidues, w
 import type { BuildRepresentationParams, CreateRepresentationParams, RepresentationBackup } from "./RepresentationBuilder";
 import { COOT_BOND_REPRESENTATIONS, M2T_REPRESENTATIONS, M2T_SURFACE_REPRESENTATIONS } from "../enums";
 import { LINK_BOND_STYLES } from "./crossRepresentationLinks";
+import { type DisplayBufferOwner, claimDisplayBuffers } from "./displayBufferOwners";
 import { defaultWormOptions, wormM2tIntParameters, wormOptions, wormResidueProperties, wormResidueRadii } from "./wormRadii";
 import { centreOnGemmiAtoms, cidToSpec, copyStructureSelection, countResiduesInSelection, gemmiAtomPairsToCylindersInfo, gemmiAtomsToCirclesSpheresInfo, getCubeLines, guid, hexToRGB } from "../utils";
 import { ResidueSelectionRuleType } from "@/components/card/MoleculeCard/addRepresentation/components/ResidueSelectionSection";
@@ -25,7 +27,7 @@ import { type OwnedMeshPickInfo, type OwnerNumbering, newOwnerNumbering, ownedMe
 import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwners";
 import { RibbonBuildOptions, RibbonBuildResult, atomKey, buildRibbonMesh, recolourRibbonVertices, ribbonOwnerColours } from "../ribbons/ribbonBuilder";
 import { RibbonWorkerSuperseded, buildRibbonMeshInBackground } from "../ribbons/ribbonWorkerClient";
-import { AnalyticSurfaceSuperseded, buildAnalyticSurfaceInBackground } from "../analyticSurface/analyticSurfaceClient";
+import { AnalyticSurfaceSuperseded, buildAnalyticSurfaceInBackground, dropAnalyticSurfaceBuilds } from "../analyticSurface/analyticSurfaceClient";
 import { RibbonShape, RibbonStyle, defaultRibbonStyle } from "../ribbons/ribbonGeometry";
 import { exportRibbonMesh } from "../ribbons/ribbonExport";
 import { NUCLEOTIDE_BASE_STYLES, type NucleotideBaseStyle } from "../ribbons/ribbonBases";
@@ -302,7 +304,7 @@ const withoutOwnershipArrays = (mesh: libcootApi.SimpleMeshJS) => {
  */
 const WATER_RESIDUE_NAMES = ["WAT", "HOH", "OH2", "H2O"];
 
-export class MoleculeRepresentation {
+export class MoleculeRepresentation implements DisplayBufferOwner {
     uniqueId: string;
     style: RepresentationStyles;
     cid: string;
@@ -407,6 +409,25 @@ export class MoleculeRepresentation {
     private drawGeneration = 0;
 
     /**
+     * Taken out of its molecule (discard), for good: it is never drawn again, and a draw that was running has nothing
+     * to report. Whoever still holds it from before - a loop that redraws or shows a molecule's representations one
+     * after another, across an await; an edit card left open - asks for nothing by drawing it. Before, such a draw
+     * brought it back: its mesh was on screen for a representation neither its molecule nor the store listed, so no
+     * card led to it and no scene switch took it away.
+     */
+    private discarded = false;
+
+    /** Draws numbered below this were started before the representation was discarded: they build nothing. */
+    private discardedBefore = 0;
+
+    /**
+     * Names this representation's draws to the surface worker. Its own, which uniqueId is not: a scene gives a
+     * representation it rebuilds the id of the one it replaces, and swaps ids between the ones it keeps, and the
+     * worker would then take the newcomer's first draw for an old one of the other's.
+     */
+    private readonly surfaceBuildKey = guid();
+
+    /**
      * Stop a draw a newer draw of this representation has made pointless, before it asks the worker for anything
      * more: its LatestRun then settles it as the newer draw settles. Without this, a slider dragged across a big
      * molecule queued every value's colour rules, parameters and meshes, and the worker worked through all of them
@@ -417,6 +438,49 @@ export class MoleculeRepresentation {
         if (options?.squashKey && options.drawGeneration !== undefined && options.drawGeneration !== this.drawGeneration) {
             throw new CommandSquashedError("draw", options.squashKey);
         }
+    }
+
+    /**
+     * A draw that stops because its representation was discarded meanwhile has drawn nothing, as asked: it settles
+     * quietly, rather than failing whoever asked for it.
+     */
+    private async unlessDiscarded(drawn: Promise<void>): Promise<void> {
+        try {
+            await drawn;
+        } catch (err) {
+            if (!this.discarded) throw err;
+        }
+    }
+
+    /**
+     * This representation is leaving its molecule: its buffers are deleted, and a draw still running builds none.
+     * deleteBuffers alone leaves such a draw to finish, and its mesh - a surface takes seconds - was then put on
+     * screen for a representation that was gone, where nothing could take it away again.
+     */
+    discard() {
+        this.discarded = true;
+        // A draw still running is now an old one: it stops at its next step (throwIfStale), or when its mesh
+        // arrives (dropMeshIfDiscarded)
+        this.discardedBefore = ++this.drawGeneration;
+        dropAnalyticSurfaceBuilds(this.surfaceBuildKey);
+        this.deleteBuffers();
+    }
+
+    /**
+     * Stop a draw whose representation was discarded while its mesh was being made, before it builds anything. The
+     * mesh is dropped, and what it holds on the GPU (a smooth surface's field) given back, as deleteBuffers does
+     * for one that was built.
+     *
+     * Only that: the mesh of a draw a newer draw has overtaken is still built, on purpose - a slider dragged over
+     * Moorhen's ribbons shows the meshes as they come (sliderDrag.test.js), and the newer draw replaces it.
+     */
+    private dropMeshIfDiscarded(objects: PickableMesh[], options: DrawOptions): void {
+        if (options.drawGeneration === undefined || options.drawGeneration >= this.discardedBefore) return;
+        for (const object of objects ?? []) {
+            const fields = (object as { field_shading?: Parameters<typeof releaseSurfaceField>[0][][] } | null)?.field_shading;
+            fields?.flat().forEach(field => releaseSurfaceField(field));
+        }
+        throw new CommandSquashedError("draw", options.squashKey);
     }
 
     /** Begin a draw: wait for anything already waiting to run (a newer draw), and stop if it was one */
@@ -940,6 +1004,7 @@ export class MoleculeRepresentation {
                     const a = appendOtherData(object, this.parentMolecule.store, true);
                     newBuffers = [...newBuffers, ...a];
                     buildBuffers(a, this.parentMolecule.store);
+                    claimDisplayBuffers(this, a);
                     if (this.buffers) {
                         this.buffers = this.buffers.concat(a);
                     } else {
@@ -958,11 +1023,23 @@ export class MoleculeRepresentation {
         }
     }
 
+    /** Why a buffer this representation built should not be on screen any more (displayBufferOwners.ts) */
+    strayReason(buffer: DisplayBuffer): string | null {
+        if (this.discarded) return "its representation was removed from its molecule";
+        if (!(this.buffers as unknown[] | null)?.includes(buffer)) return "its representation has let go of it";
+        return null;
+    }
+
+    describeAsBufferOwner(): string {
+        return `${this.style} representation of ${this.cid} in molecule "${this.parentMolecule?.name ?? "?"}" (id ${this.uniqueId})`;
+    }
+
     /**
      * Draw this molecule representation (typically for the first time)
      */
     draw(): Promise<void> {
-        return this.drawRun.run(options => this.drawOnce(options));
+        if (this.discarded) return Promise.resolve();
+        return this.unlessDiscarded(this.drawRun.run(options => this.drawOnce(options)));
     }
 
     private async drawOnce(drawOptions: WorkerCommandOptions) {
@@ -979,7 +1056,9 @@ export class MoleculeRepresentation {
                   this.throwIfStale(options);
                   return this.getBufferObjects(undefined, undefined, options);
               });
+        this.dropMeshIfDiscarded(objects, options);
         this.buildBuffers(objects);
+        this.hideIfHiddenMeanwhile();
         const atomBuffers = await this.parentMolecule.gemmiAtomsForCid(this.styleIsCombinedRepresentation ? "/*/*/*/*" : this.cid, true);
         if (this.styleHasAtomBuffers) {
             // Narrowed, not the raw selection: see atomsThisStyleDraws. The unnarrowed list is
@@ -1013,7 +1092,8 @@ export class MoleculeRepresentation {
      * Redraw this molecule representation (typically not the first time)
      */
     redraw(): Promise<void> {
-        return this.drawRun.run(options => this.redrawOnce(options));
+        if (this.discarded) return Promise.resolve();
+        return this.unlessDiscarded(this.drawRun.run(options => this.redrawOnce(options)));
     }
 
     private async redrawOnce(drawOptions: WorkerCommandOptions) {
@@ -1030,8 +1110,10 @@ export class MoleculeRepresentation {
                   this.throwIfStale(options);
                   return this.getBufferObjects(undefined, undefined, options);
               });
+        this.dropMeshIfDiscarded(objects, options);
         this.deleteBuffers();
         this.buildBuffers(objects);
+        this.hideIfHiddenMeanwhile();
         const atomBuffers = await this.parentMolecule.gemmiAtomsForCid(this.styleIsCombinedRepresentation ? "/*/*/*/*" : this.cid, true);
         if (this.styleHasAtomBuffers) {
             // Narrowed, not the raw selection: see atomsThisStyleDraws. The unnarrowed list is
@@ -1057,6 +1139,15 @@ export class MoleculeRepresentation {
             this.setBufferColour(rgb[0]/255,rgb[1]/255,rgb[2]/255)
         }
         notifyCrossRepresentationLinks(this);
+    }
+
+    /**
+     * A draw shows the representation (it sets `visible` as it starts), and builds its buffers shown. Hidden
+     * since - its own button, its molecule's eye, a scene - while the mesh was being made, the new buffers are
+     * hidden too: before, a surface hidden while it was rebuilt came back on screen with its button still off.
+     */
+    private hideIfHiddenMeanwhile() {
+        if (!this.visible) this.hide();
     }
 
     /**
@@ -2384,7 +2475,7 @@ export class MoleculeRepresentation {
                 const latestWins = draw?.squashKey && draw.drawGeneration !== undefined;
                 const surface = await buildAnalyticSurfaceInBackground(packed, residueOf, probe, { band: ownershipBand(probe) }, {
                     urlPrefix: this.parentMolecule.moorhenInstance?.paths?.urlPrefix,
-                    key: latestWins ? this.uniqueId : undefined,
+                    key: latestWins ? this.surfaceBuildKey : undefined,
                     generation: draw?.drawGeneration,
                 });
                 if (surface.indices.length > 0) {

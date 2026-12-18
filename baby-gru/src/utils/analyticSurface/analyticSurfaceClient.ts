@@ -113,6 +113,24 @@ class AnalyticSurfaceWorkerClient {
         });
     }
 
+    /**
+     * Nothing more is wanted for `key` (what it names is gone): what it has waiting or being built is rejected
+     * (AnalyticSurfaceSuperseded), and the key forgotten.
+     */
+    drop(key: string): void {
+        this.newest.delete(key);
+        const its = (other: Job) => other.key === key;
+        for (const other of this.waiting.filter(its)) other.reject(new AnalyticSurfaceSuperseded());
+        this.waiting = this.waiting.filter(other => !its(other));
+        if (this.running && its(this.running)) {
+            this.running.reject(new AnalyticSurfaceSuperseded());
+            this.running = null;
+            this.worker?.terminate();
+            this.worker = null;
+            this.next();
+        }
+    }
+
     dispose(): void {
         this.worker?.terminate();
         this.worker = null;
@@ -230,6 +248,12 @@ export const analyticSurfaceWorkerBuilt = (): number | null => (client ? client.
 
 /** How many requests a newer one has replaced (null if no worker has been made). */
 export const analyticSurfaceWorkerSuperseded = (): number | null => (client ? client.superseded : null);
+
+/**
+ * Nothing more is wanted for `key` (the representation it names is gone): its surfaces waiting or being built are
+ * dropped, their requests rejected with AnalyticSurfaceSuperseded.
+ */
+export const dropAnalyticSurfaceBuilds = (key: string): void => client?.drop(key);
 
 /** Where the worker is served from: beside Coot's and the ribbon worker, under the asset prefix. */
 const workerUrl = (urlPrefix?: string): string => {

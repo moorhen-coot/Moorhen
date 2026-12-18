@@ -57,17 +57,36 @@ export const FIELD_DEPTH_FRONT = 8;
 export const FIELD_DEPTH_BACK = 21;
 
 /**
- * The slab auto-clip would choose at this zoom, as offsets from the view centre.
+ * Where Auto fog starts: this fraction of the slab's depth behind the front clip plane.
+ *
+ * It used to start at the front plane itself. The view centre is 8/29 of the way into the slab, so
+ * whatever was being looked at had already lost more than a quarter of its colour to the fog, and
+ * everything in front of it some. From a third of the way in, the front of the slab and the view
+ * centre are clear and the fog only takes what is behind.
+ */
+export const AUTO_FOG_START = 1 / 3;
+
+/**
+ * The slab Auto clip and Auto fog choose at this zoom, as offsets from the view centre. The one
+ * place that says so: the camera's slab policy, the store's reducer and a movie's "auto" keyframes
+ * all ask here.
+ *
+ * `fogFront` is negative when the fog starts behind the view centre, which it does with the
+ * depths above.
  *
  * A movie needs this because its slab policy is manual for its duration: whoever authors a
  * keyframe has to say what the slab is, and a keyframe captured from a live scene gets whatever
  * the user was looking at. A keyframe computed rather than captured - a generated tour - has no
  * such scene to read, so it asks for the slab that zoom implies.
  */
-export function slabForZoom(zoom: number): Pick<CameraState, "clipFront" | "clipBack" | "fogFront" | "fogBack"> {
-    const front = zoom * FIELD_DEPTH_FRONT;
-    const back = zoom * FIELD_DEPTH_BACK;
-    return { clipFront: front, clipBack: back, fogFront: front, fogBack: back };
+export function slabForZoom(
+    zoom: number,
+    fieldDepthFront: number = FIELD_DEPTH_FRONT,
+    fieldDepthBack: number = FIELD_DEPTH_BACK
+): Pick<CameraState, "clipFront" | "clipBack" | "fogFront" | "fogBack"> {
+    const front = zoom * fieldDepthFront;
+    const back = zoom * fieldDepthBack;
+    return { clipFront: front, clipBack: back, fogFront: front - (front + back) * AUTO_FOG_START, fogBack: back };
 }
 
 /** What the renderer should be holding, given where the camera is. */

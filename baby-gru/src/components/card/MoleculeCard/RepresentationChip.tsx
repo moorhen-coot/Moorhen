@@ -28,7 +28,12 @@ export const CustomRepresentationChip = (props: {
         representation.interfaceOption.visible = representation.visible;
     }
     const moorhenInstance = useMoorhenInstance();
-    const [representationIsVisible, setRepresentationIsVisible] = useState<boolean>(representation.interfaceOption.visible);
+    // What the representation says, read at each render: not a copy taken when the chip was made. A scene or
+    // snapshot that keeps the representation (same id, same chip) shows or hides it without the chip being told,
+    // and the copy then showed the eye of the scene left behind.
+    const representationIsVisible = representation.interfaceOption.visible;
+    // Drawn again when a scene has been shown
+    useSelector((state: RootState) => state.userScenes.shownRevision);
     const [reload, setReload] = useState<boolean>(false);
     const [monomersWarning, setMonomersWarning] = useState<string>("");
     const modelSelector = representation.cid.split("/")[1] !== "*" ? parseInt(representation.cid.split("/")[1]) : 0;
@@ -46,9 +51,9 @@ export const CustomRepresentationChip = (props: {
         if (isMoleculeVisible) {
             !representationIsVisible ? representation.show() : representation.hide();
             representation.interfaceOption.visible = !representationIsVisible;
-            setRepresentationIsVisible(!representationIsVisible);
+            setReload(reload => !reload);
         }
-    }, [isMoleculeVisible, representationIsVisible]);
+    }, [isMoleculeVisible, representationIsVisible, representation]);
 
     useEffect(() => {
         const checkMonomerStatus = async() => {

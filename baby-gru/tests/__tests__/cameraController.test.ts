@@ -545,7 +545,9 @@ describe("auto fog and auto clip separately", () => {
     test("auto fog only: zooming moves the fog and leaves the clip planes", () => {
         const controller = new CameraController({ ...start }, { kind: "auto", fieldDepthFront: 8, fieldDepthBack: 21, fog: true, clip: false });
         controller.writeLive({ zoom: 2 });
-        expect([controller.state.fogFront, controller.state.fogBack]).toEqual([16, 42]);
+        // The fog starts a third of the way through the 16 + 42 the zoom gives, and ends at the back
+        expect(controller.state.fogFront).toBeCloseTo(16 - 58 / 3, 9);
+        expect(controller.state.fogBack).toBe(42);
         expect([controller.state.clipFront, controller.state.clipBack]).toEqual([5, 6]);
     });
 });

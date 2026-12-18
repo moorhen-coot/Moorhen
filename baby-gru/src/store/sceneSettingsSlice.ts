@@ -1,20 +1,20 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
 import type { ShadowMapQuality } from "../WebGLgComponents/mgWebGLParts/framebuffers";
 import { type AnaglyphColours, DEFAULT_ANAGLYPH_COLOURS } from "../WebGLgComponents/anaglyph";
+import { slabForZoom } from "../WebGLgComponents/slab";
 
-/** Set the fog and / or clip planes from the zoom, as Auto fog and Auto clip do */
+/** Set the fog and / or clip planes from the zoom, as Auto fog and Auto clip do (slabForZoom) */
 const execAutoClipFogByZoom = (state: typeof initialState, fog: boolean = true, clip: boolean = true) => {
-    const fieldDepthFront: number = 8;
-    const fieldDepthBack: number = 21;
+    const slab = slabForZoom(state.zoom);
     if (fog) {
-        state.fogStart = state.fogClipOffset - (state.zoom * fieldDepthFront);
-        state.fogEnd = state.fogClipOffset + (state.zoom * fieldDepthBack);
+        state.fogStart = state.fogClipOffset - slab.fogFront;
+        state.fogEnd = state.fogClipOffset + slab.fogBack;
     }
     if (clip) {
-        state.clipStart = state.zoom * fieldDepthFront;
-        state.clipEnd = state.zoom * fieldDepthBack;
+        state.clipStart = slab.clipFront;
+        state.clipEnd = slab.clipBack;
     }
-}
+};
 
 /** How a scene draws a molecule it has not seen (loaded while it is shown, or since it was last shown) */
 export const DEFAULT_REPRESENTATION_STYLES = [
@@ -201,8 +201,10 @@ export const initialState: {
     useOffScreenBuffers: false,
     doShadowDepthDebug: false,
     doShadow: false,
-    shadowMapQuality: "coarse",
-    shadowSoftness: 0,
+    // Shadows as they are switched on: "nice" costs little over "coarse" (SHADOW_MAP_TEXELS), and a
+    // slightly soft edge hides what is left of the map's steps
+    shadowMapQuality: "nice",
+    shadowSoftness: 0.2,
     doSpin: false,
     doThreeWayView: false,
     doSideBySideStereo: false,
@@ -239,13 +241,13 @@ export type SceneSettingsState = typeof initialState;
  * "Model Building.doSSAO"), saved explicitly with the scene's save button. Every other field is
  * not part of scenes, and switching scene leaves it alone: the viewport, camera and app theme, the
  * machine or debug settings kept as global preferences (depthPeelLayers, shadowMapQuality, drawFPS,
- * defaultBondSmoothness...), and the view modes and interaction aids (spin, stereo, multi-view,
+ * defaultBondSmoothness...), how the model is drawn everywhere (drawMissingLoops, a global
+ * preference too), and the view modes and interaction aids (spin, stereo, multi-view,
  * drawEnvBOcc). Add or remove a setting here to make it part of scenes or not.
  * See src/.roadmaps/scene-preferences.md.
  */
 export const PER_SCENE_PREFERENCE_KEYS = [
     "drawCrosshairs",
-    "drawMissingLoops",
     "autoFog",
     "autoClip",
     "doFog",

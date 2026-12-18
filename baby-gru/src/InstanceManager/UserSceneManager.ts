@@ -24,6 +24,7 @@ import {
     setZoom,
 } from "../store";
 import type { RootState } from "../store";
+import { setRequestDrawScene } from "../store/glRefSlice";
 import { replaceMapRepresentationsOfMaps } from "../store/mapRepresentationsSlice";
 import { setMoleculesVisible } from "../store/moleculesSlice";
 import {
@@ -59,6 +60,7 @@ import { ColourRule, type ColourRuleData } from "../utils/MoorhenColourRule";
 import type { MoorhenMolecule } from "../utils/MoorhenMolecule";
 import type { MoleculeRepresentation } from "../utils/Representation/MoorhenMoleculeRepresentation";
 import type { RepresentationBackup } from "../utils/Representation/RepresentationBuilder";
+import { dropStrayDisplayBuffers } from "../utils/Representation/displayBufferOwners";
 import { drawDefaultRepresentation } from "../utils/Representation/defaultRepresentation";
 // Type only: MoorhenInstance imports this module, a value import would be undefined while it loads
 import type { MoorhenInstance } from "./MoorhenInstance";
@@ -153,11 +155,14 @@ export class MoorhenUserSceneManager {
     /**
      * Built-in scenes not shown since they were set from their saved settings (start-up, a
      * preferences import, a session without them): their first visit takes the background colour
-     * of the scene shown, unless the user saved one for them (see firstVisitContent)
+     * of the scene shown, unless the user saved one for them (see firstVisitContent). The scene
+     * shown is never one of them: it leaves the set when it is left (see changeScene)
      */
     private notShownYet = new Set<string>(BUILT_IN_SCENE_IDS);
     // Not read from the store: two calls in the same tick must already see each other
     private isChanging: boolean = false;
+    /** Representations already reported as drawn but in no card (reportUnlistedRepresentations) */
+    private reportedUnlisted = new WeakSet<MoleculeRepresentation>();
     // hasUnsavedChanges runs in selectors, so on every dispatch: recompute only when its inputs change
     private unsavedChangesCache = new Map<string, { inputs: unknown[]; result: boolean }>();
 
@@ -695,8 +700,68 @@ export class MoorhenUserSceneManager {
                 })
             );
         } finally {
-            this.setChanging(false);
+            try {
+                this.dropStrayDisplayBuffers();
+                this.reportUnlistedRepresentations();
+            } finally {
+                this.setChanging(false);
+            }
         }
+    }
+
+    /**
+     * After a change of what is shown, whether or not it went well: display buffers still in the renderer's list
+     * that their owner has let go of (displayBufferOwners.ts) are taken off the screen, and reported. Each is the
+     * trace of a bug somewhere else, and nothing else can remove one: a scene switch works from the listed
+     * representations, so a mesh none of them holds stays through every scene.
+     */
+    private dropStrayDisplayBuffers() {
+        const strays = dropStrayDisplayBuffers(this.instance.store);
+        if (strays.length === 0) return;
+        this.instance.dispatch(setRequestDrawScene(true));
+        const count = strays.reduce((sum, stray) => sum + stray.buffers.length, 0);
+        console.error(
+            `Moorhen: ${count} display buffer${count === 1 ? " was" : "s were"} still drawn with nothing holding ` +
+                `${count === 1 ? "it" : "them"} after showing "${this.nameOf(this.selected)}", and ${count === 1 ? "was" : "were"} removed. ` +
+                "Please report it at https://github.com/moorhen-coot/Moorhen/issues",
+            strays.map(({ owner, why, buffers }) => ({
+                owner,
+                why,
+                buffers: buffers.length,
+                shown: buffers.filter(buffer => buffer.visible).length,
+                triangles: buffers.reduce((sum, buffer) => sum + Math.round((buffer.triangleIndexs?.[0]?.length ?? 0) / 3), 0),
+            }))
+        );
+    }
+
+    /**
+     * After a change of what is shown: custom representations a molecule draws that the store does not list are
+     * reported, once each. No card leads to one, and a scene neither records nor removes it: it stays through
+     * every scene. Only reported: a host can create one on purpose (representation.create with
+     * hideFromInterface), and for anything else it is the trace of a bug, to be found from the report.
+     * Not the non-custom ones: they are listed only once their molecule's card has been shown.
+     */
+    private reportUnlistedRepresentations() {
+        const listed = new Set<unknown>(this.instance.store.getState().molecules.customRepresentations);
+        const unlisted = this.instance
+            .getMoleculeList()
+            .flatMap(molecule => molecule.representations)
+            .filter(
+                representation =>
+                    representation.isCustom &&
+                    representation.visible &&
+                    representation.buffers?.length > 0 &&
+                    !listed.has(representation) &&
+                    !this.reportedUnlisted.has(representation)
+            );
+        if (unlisted.length === 0) return;
+        unlisted.forEach(representation => this.reportedUnlisted.add(representation));
+        console.warn(
+            `Moorhen: ${unlisted.length} representation${unlisted.length === 1 ? " is" : "s are"} drawn but in no card after showing ` +
+                `"${this.nameOf(this.selected)}": scenes neither record nor remove ${unlisted.length === 1 ? "it" : "them"}. ` +
+                "Unless a host created them hidden from the interface, please report it at https://github.com/moorhen-coot/Moorhen/issues",
+            unlisted.map(representation => representation.describeAsBufferOwner())
+        );
     }
 
     /** Count a scene change towards the next time capsule backup, like other modifications */
@@ -1008,6 +1073,9 @@ export class MoorhenUserSceneManager {
     }
 
     private async changeScene(sceneId: string, saveCurrentScene: boolean) {
+        // The scene being left has been shown (the one Moorhen started in too): coming back to it is
+        // not a first visit
+        this.notShownYet.delete(this.selected);
         if (saveCurrentScene) this.recordScene(this.selected);
         const content = this.firstVisitContent(sceneId, this.contentOf(sceneId));
         if (content) {
