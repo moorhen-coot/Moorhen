@@ -41,15 +41,24 @@ describe("scene looks", () => {
         expect(store.getState().sceneSettings.doEdgeDetect).toBe(true);
     });
 
-    test("pencil: the Goodsell look with the pencil on, its strokes left as the scene has them", () => {
+    test("pencil: the Cartoon look with ambient occlusion and the pencil on, with its own strokes on the model", () => {
         const store = createMoorhenStore();
-        store.dispatch(setPencilStrength(0.8));
+        store.dispatch(setPencilStrength(1.5));
         store.dispatch(applySceneSettingsSnapshot(withLook(store.getState().sceneSettings, look("pencil"))));
         const settings = store.getState().sceneSettings;
-        expect(settings).toMatchObject({ ...look("goodsell").settings, doPencil: true, pencilStrength: 0.8 });
+        expect(settings).toMatchObject({
+            ...look("cartoon").settings,
+            doSSAO: true,
+            doPencil: true,
+            pencilStrength: 0.6,
+            pencilStrokeSize: 0.25,
+            pencilShading: 0.6,
+            pencilOnModel: true,
+        });
         // And any other look takes the pencil away
-        store.dispatch(applySceneSettingsSnapshot(withLook(store.getState().sceneSettings, look("goodsell"))));
+        store.dispatch(applySceneSettingsSnapshot(withLook(store.getState().sceneSettings, look("cartoon"))));
         expect(store.getState().sceneSettings.doPencil).toBe(false);
+        expect(store.getState().sceneSettings.doSSAO).toBe(false);
     });
 
     test("a setting changed by hand afterwards means no look is shown as current", () => {

@@ -114,6 +114,8 @@ export {
     setDoPencil,
     setPencilStrength,
     setPencilStrokeSize,
+    setPencilShading,
+    setPencilOnModel,
     setUseOffScreenBuffers,
     setDoShadowDepthDebug,
     setDoShadow,

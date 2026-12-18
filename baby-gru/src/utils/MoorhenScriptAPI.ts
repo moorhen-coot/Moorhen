@@ -11,7 +11,7 @@ import { setDrawCrosshairs, setDrawScaleBar, setDrawMissingLoops, setDefaultBond
     setDepthBlurDepth, setDrawAxes, setEdgeDetectDepthScale,
     setDoEdgeDetect, setEdgeDetectDepthThreshold, setEdgeDetectNormalThreshold, setDrawEnvBOcc, setDoAnaglyphStereo,
     setDoCrossEyedStereo, setDoSideBySideStereo, setDoThreeWayView, setDoMultiView, setMultiViewRows, setMultiViewColumns,
-    setSpecifyMultiViewRowsColumns, setThreeWayViewOrder, setDoPencil, setPencilStrength, setPencilStrokeSize} from "../store/sceneSettingsSlice"
+    setSpecifyMultiViewRowsColumns, setThreeWayViewOrder, setDoPencil, setPencilStrength, setPencilStrokeSize, setPencilShading, setPencilOnModel} from "../store/sceneSettingsSlice"
 import {setAnimateRefine, setEnableRefineAfterMod, setUseRamaRefinementRestraints, 
   setuseTorsionRefinementRestraints, setRefinementSelection, resetRefinementSettings } from "../store/refinementSettingsSlice"
 import { MoleculeRepresentation } from "./Representation/MoorhenMoleculeRepresentation";
@@ -166,6 +166,8 @@ export class MoorhenScriptApi  {
             setDoPencil: setDoPencil,
             setPencilStrength: setPencilStrength,
             setPencilStrokeSize: setPencilStrokeSize,
+            setPencilShading: setPencilShading,
+            setPencilOnModel: setPencilOnModel,
             setDrawEnvBOcc: setDrawEnvBOcc,
             setDoAnaglyphStereo: setDoAnaglyphStereo,
             setDoCrossEyedStereo: setDoCrossEyedStereo,
