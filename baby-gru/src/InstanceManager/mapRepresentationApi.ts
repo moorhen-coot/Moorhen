@@ -24,6 +24,7 @@ import {
     withChanges,
 } from "../utils/Representation/mapRepresentationData";
 import { MAP_REPRESENTATION_PRESETS, presetRecords } from "../utils/Representation/mapRepresentationPresets";
+import { defaultMapStyle, sceneDefaultMapDrawMode, sceneDefaultMapRepresentation } from "../utils/Representation/defaultMapRepresentation";
 import { guid } from "../utils/utils";
 import type { MoorhenInstance } from "./MoorhenInstance";
 
@@ -263,9 +264,13 @@ export const makeMapRepresentationApi = (instance: MoorhenInstance): MapRepresen
 
             // A copy of the map's first representation, as the card's "+" makes one of its last; a copy of a 2D slice
             // is a mesh. The defaults for a map that has none yet (before the display driver has seen it).
-            const { defaultMapLitLines, defaultMapSurface } = state.mapContourSettings;
             const { hiddenWithMap: _hiddenWithMap, ...first } =
-                selectMapRepresentationsOfMap(state, mapUid)[0] ?? createDefaultMapRepresentationData(map, { defaultMapLitLines, defaultMapSurface });
+                selectMapRepresentationsOfMap(state, mapUid)[0] ??
+                createDefaultMapRepresentationData(
+                    map,
+                    defaultMapStyle(sceneDefaultMapRepresentation(map, state.sceneSettings)),
+                    sceneDefaultMapDrawMode(map, state.sceneSettings)
+                );
             const base: MapRepresentationData = { ...first, id: guid(), visible: true, style: first.style === "slice" ? "lines" : first.style };
             const record = withChanges(base, toChanges(given, base));
             instance.dispatch(addMapRepresentation(record));
