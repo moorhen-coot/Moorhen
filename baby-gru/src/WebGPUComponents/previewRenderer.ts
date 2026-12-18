@@ -40,6 +40,7 @@ const shadowSoftness = (shadow: { softness: number }, texels: number, target: { 
 import { PREVIEW_WGSL } from './previewShaders';
 import { TextLayer, textBatchesOf } from './textLayer';
 import { OverlayLines, overlayLineBatchesOf } from './overlayLines';
+import { PencilOverlay } from './pencilOverlay';
 import { TexturedShapeLayer } from './texturedShapes';
 import { FieldShading } from './fieldShading';
 import type { SurfaceField } from './smoothSurface/surfaceField';
@@ -385,6 +386,8 @@ export class WebGPUPreviewRenderer {
     private readonly textLayer: TextLayer;
     /** The FPS meter and the measuring lines; drawn over the scene, before the text. */
     private readonly overlayLines: OverlayLines;
+    /** The pencil look (pencilOverlay.ts): over the scene, before the overlays. */
+    private readonly pencil: PencilOverlay;
     /** Planes of values coloured through a ramp (glRef.texturedShapes); after the meshes. */
     private readonly texturedShapes: TexturedShapeLayer;
     /** Meshes' textures (DisplayBuffer.materials), uploaded from the texture registry. */
@@ -522,6 +525,7 @@ export class WebGPUPreviewRenderer {
         this.frameTimer = GpuSpanTimer.create(device, "preview frame");
         this.textLayer = new TextLayer(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
         this.overlayLines = new OverlayLines(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
+        this.pencil = new PencilOverlay(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
         this.texturedShapes = new TexturedShapeLayer(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
         this.surfaceTextures = new SurfaceTextures(device);
         this.texturedPipelineLayout = device.createPipelineLayout({
@@ -975,6 +979,16 @@ export class WebGPUPreviewRenderer {
         // Peeled, the hover overlay goes over the composite, against the opaque depth: drawn with
         // the peel layers it would be composited under the transparent ones, or out of them.
         if (peel) this.drawHoverOverlay(pass, plan.draws);
+        // The pencil look over the scene, under the outline, the overlays and the text
+        if (settings.pencil) {
+            this.pencil.draw(pass, {
+                ...settings.pencil,
+                origin: [tile.x, tile.y],
+                imageScale: target.width / (camera.canvas?.width || target.width),
+                paper: background,
+                transparentBackground: !!target.transparentBackground,
+            });
+        }
         // The outline round the hovered residue, over it all but the overlays and text
         if (outline) this.hoverOutline.composite(pass, undefined, frameGroup);
         // Then the overlays, as drawCore ends its frame: the FPS meter and measuring lines, over
@@ -1261,6 +1275,17 @@ export class WebGPUPreviewRenderer {
                 }],
                 depthStencilAttachment: { view: depthView, depthLoadOp: "load", depthStoreOp: last ? "discard" : "store" },
             });
+            // The pencil look over all the views at once, before anything of the first pass
+            if (k === 0 && settings.pencil) {
+                pass.setBindGroup(0, this.frameBindGroup);
+                this.pencil.draw(pass, {
+                    ...settings.pencil,
+                    origin: [target.tile?.x ?? 0, target.tile?.y ?? 0],
+                    imageScale: target.width / (camera.canvas?.width || target.width),
+                    paper: camera.background_colour,
+                    transparentBackground: !!target.transparentBackground,
+                });
+            }
             if (v) {
                 pass.setViewport(v.rect.x, v.rect.y, v.rect.width, v.rect.height, 0, 1);
                 pass.setBindGroup(0, this.frameBindGroup);
@@ -1309,6 +1334,7 @@ export class WebGPUPreviewRenderer {
         this.frameTimer?.destroy();
         this.textLayer.destroy();
         this.overlayLines.destroy();
+        this.pencil.destroy();
         this.texturedShapes.destroy();
         this.surfaceTextures.destroy();
         this.fieldShading.destroy();

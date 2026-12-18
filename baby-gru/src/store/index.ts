@@ -266,6 +266,7 @@ export {
     setVectorVisible,
     updateVector,
 }  from "./vectorsSlice";
+export { enqueueSnackbar, closeSnackbar, closeSnackbarByTag, clearSnackbar }  from "./snackbarSlice";
 export {
     setOrigin,
     setDrawCrosshairs,
@@ -289,6 +290,9 @@ export {
     setClipCap,
     resetSceneSettings,
     setEdgeDetectNormalScale,
+    setDoPencil,
+    setPencilStrength,
+    setPencilStrokeSize,
     setUseOffScreenBuffers,
     setDoShadowDepthDebug,
     setDoShadow,
@@ -339,7 +343,6 @@ export {
     autoClipFogByZoom,
     applySceneSettingsSnapshot,
 }  from "./sceneSettingsSlice";
-export { enqueueSnackbar, closeSnackbar, closeSnackbarByTag, clearSnackbar }  from "./snackbarSlice";
 
 // Export store configuration and types
 export { reducers, type MoorhenReduxStoreType, type RootState, type AppDispatch } from "./MoorhenReduxStore";
