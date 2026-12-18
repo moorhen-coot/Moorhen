@@ -27,6 +27,7 @@ import type { WorkerCommandOptions } from "../../InstanceManager/CommandCentre/W
 import { gpuMapContourSetting, mapContourTiming } from "../../WebGPUComponents/mapContour/setting";
 import type { MoorhenMap } from "../MoorhenMap";
 import { drawnColours } from "./colourShift";
+import { type DisplayBufferOwner, claimDisplayBuffers } from "./displayBufferOwners";
 import { type MapColour, type MapRepresentationData, type MapStyle, type Vec3, currentAlpha, currentRadius } from "./mapRepresentationData";
 
 /** Below this, buffers are drawn as transparent with per-vertex colours; above, opaque with a custom colour */
@@ -65,7 +66,7 @@ export const drawnByCoot = (data: MapRepresentationData): boolean => !gpuMapCont
 
 type ContourBuffer = { buffer: DisplayBuffer; sign: "single" | "positive" | "negative" };
 
-export class MapRepresentation {
+export class MapRepresentation implements DisplayBufferOwner {
     readonly id: string;
     readonly map: MoorhenMap;
     private readonly instance: MoorhenInstance;
@@ -100,6 +101,15 @@ export class MapRepresentation {
     /** The GL buffers this representation drew (Coot contours; a slice's are the map's) */
     get displayBuffers(): DisplayBuffer[] {
         return this.buffers.map(({ buffer }) => buffer);
+    }
+
+    /** Why a buffer this representation built should not be on screen any more (displayBufferOwners.ts) */
+    strayReason(buffer: DisplayBuffer): string | null {
+        return this.buffers.some(held => held.buffer === buffer) ? null : "its map representation has let go of it";
+    }
+
+    describeAsBufferOwner(): string {
+        return `${this.data?.style ?? "removed"} representation of map "${this.map.name}" (id ${this.id})`;
     }
 
     /** The record, read from the store each time: the class never keeps a copy of settings */
@@ -408,6 +418,10 @@ export class MapRepresentation {
         this.buffers.forEach(({ buffer }) => buffer.clearBuffers(this.instance.store.getState().glRef.glCtx));
         const others = (this.instance.store.getState().glRef.displayBuffers ?? []).filter(buffer => !oldIds.has(buffer.id));
         this.buffers = newBuffers;
+        claimDisplayBuffers(
+            this,
+            newBuffers.map(({ buffer }) => buffer)
+        );
         this.instance.dispatch(setDisplayBuffers([...others, ...newBuffers.map(({ buffer }) => buffer)]));
     }
 }

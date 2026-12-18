@@ -1,6 +1,7 @@
 import { batch } from "react-redux";
 import { correctExportedGltf } from "../gltfWinding";
 import { appendOtherData, buildBuffers } from "../../WebGLgComponents/buildBuffers";
+import type { DisplayBuffer } from "../../WebGLgComponents/displayBuffer";
 import { setDisplayBuffers, setLabelBuffers, setRequestDrawScene } from "../../store/glRefSlice";
 import { enqueueSnackbar } from "../../store/snackbarSlice";
 import { gemmi } from "../../types/gemmi";
@@ -12,6 +13,7 @@ import { createRepresentation, extractRepresentationParams, neighbourResidues, w
 import type { BuildRepresentationParams, CreateRepresentationParams, RepresentationBackup } from "./RepresentationBuilder";
 import { COOT_BOND_REPRESENTATIONS, M2T_REPRESENTATIONS, M2T_SURFACE_REPRESENTATIONS } from "../enums";
 import { LINK_BOND_STYLES } from "./crossRepresentationLinks";
+import { type DisplayBufferOwner, claimDisplayBuffers } from "./displayBufferOwners";
 import { defaultWormOptions, wormM2tIntParameters, wormOptions, wormResidueProperties, wormResidueRadii } from "./wormRadii";
 import { centreOnGemmiAtoms, cidToSpec, copyStructureSelection, countResiduesInSelection, gemmiAtomPairsToCylindersInfo, gemmiAtomsToCirclesSpheresInfo, getCubeLines, guid, hexToRGB } from "../utils";
 import { ResidueSelectionRuleType } from "@/components/card/MoleculeCard/addRepresentation/components/ResidueSelectionSection";
@@ -302,7 +304,7 @@ const withoutOwnershipArrays = (mesh: libcootApi.SimpleMeshJS) => {
  */
 const WATER_RESIDUE_NAMES = ["WAT", "HOH", "OH2", "H2O"];
 
-export class MoleculeRepresentation {
+export class MoleculeRepresentation implements DisplayBufferOwner {
     uniqueId: string;
     style: RepresentationStyles;
     cid: string;
@@ -406,10 +408,16 @@ export class MoleculeRepresentation {
     /** Counts the draws started (draw and redraw), so that a draw can tell whether a newer one has started since */
     private drawGeneration = 0;
 
-    /** Taken out of its molecule (discard) and not drawn again since: a draw that was running has nothing to report. */
+    /**
+     * Taken out of its molecule (discard), for good: it is never drawn again, and a draw that was running has nothing
+     * to report. Whoever still holds it from before - a loop that redraws or shows a molecule's representations one
+     * after another, across an await; an edit card left open - asks for nothing by drawing it. Before, such a draw
+     * brought it back: its mesh was on screen for a representation neither its molecule nor the store listed, so no
+     * card led to it and no scene switch took it away.
+     */
     private discarded = false;
 
-    /** Draws numbered below this were started before the representation was last discarded: they build nothing. */
+    /** Draws numbered below this were started before the representation was discarded: they build nothing. */
     private discardedBefore = 0;
 
     /**
@@ -477,8 +485,6 @@ export class MoleculeRepresentation {
 
     /** Begin a draw: wait for anything already waiting to run (a newer draw), and stop if it was one */
     private async startDraw(options: WorkerCommandOptions): Promise<DrawOptions> {
-        // Asked to draw: wanted (again)
-        this.discarded = false;
         const run: DrawOptions = { ...options, drawGeneration: ++this.drawGeneration };
         // Let the rest of what is waiting run first (e.g. a slider's next value, or the other draws of a burst, which
         // start newer draws). yieldToBrowser, not a timer: a hidden tab holds timers back to about one a second.
@@ -998,6 +1004,7 @@ export class MoleculeRepresentation {
                     const a = appendOtherData(object, this.parentMolecule.store, true);
                     newBuffers = [...newBuffers, ...a];
                     buildBuffers(a, this.parentMolecule.store);
+                    claimDisplayBuffers(this, a);
                     if (this.buffers) {
                         this.buffers = this.buffers.concat(a);
                     } else {
@@ -1016,10 +1023,22 @@ export class MoleculeRepresentation {
         }
     }
 
+    /** Why a buffer this representation built should not be on screen any more (displayBufferOwners.ts) */
+    strayReason(buffer: DisplayBuffer): string | null {
+        if (this.discarded) return "its representation was removed from its molecule";
+        if (!(this.buffers as unknown[] | null)?.includes(buffer)) return "its representation has let go of it";
+        return null;
+    }
+
+    describeAsBufferOwner(): string {
+        return `${this.style} representation of ${this.cid} in molecule "${this.parentMolecule?.name ?? "?"}" (id ${this.uniqueId})`;
+    }
+
     /**
      * Draw this molecule representation (typically for the first time)
      */
     draw(): Promise<void> {
+        if (this.discarded) return Promise.resolve();
         return this.unlessDiscarded(this.drawRun.run(options => this.drawOnce(options)));
     }
 
@@ -1073,6 +1092,7 @@ export class MoleculeRepresentation {
      * Redraw this molecule representation (typically not the first time)
      */
     redraw(): Promise<void> {
+        if (this.discarded) return Promise.resolve();
         return this.unlessDiscarded(this.drawRun.run(options => this.redrawOnce(options)));
     }
 

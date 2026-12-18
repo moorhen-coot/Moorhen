@@ -5,6 +5,7 @@
  *  - hidden meanwhile (its button, its molecule's eye, a scene): its new buffers are hidden;
  *  - taken out of its molecule meanwhile (deleted, a scene without it, its molecule deleted): nothing is built,
  *    and what the mesh held on the GPU is given back. Before, the mesh went on screen with nothing owning it;
+ *  - taken out of its molecule, it is never drawn again, whoever still holds it and asks;
  *  - and the draw settles quietly either way.
  *
  * And the analytic surface's worker, which drops what an older draw of a representation asked for, does not take a
@@ -115,15 +116,17 @@ describe.each(["draw", "redraw"] as const)("a representation told to go away dur
         expect(built).toEqual([[{ mesh: "older" }], [{ mesh: "newer" }]]);
     });
 
-    test("discarded, then drawn again: the old mesh is dropped and the new one built", async () => {
+    test("discarded, then drawn again by something that still holds it: nothing is asked for, nothing is built", async () => {
         const { representation, meshes, built } = setUp();
         const { drawn: first } = await startDrawing(representation, meshes, how);
         representation.discard();
-        const { drawn: second } = await startDrawing(representation, meshes, how);
+        // Before, this drew it again: a mesh on screen for a representation its molecule no longer listed
+        await expect(representation[how]()).resolves.toBeUndefined();
+        expect(meshes).toHaveLength(1);
         meshes[0].resolve([{ mesh: "old" }]);
-        meshes[1].resolve([{ mesh: "new" }]);
-        await Promise.all([first, second]);
-        expect(built).toEqual([[{ mesh: "new" }]]);
+        await first;
+        expect(built).toEqual([]);
+        expect(representation.buffers).toEqual([]);
     });
 });
 
