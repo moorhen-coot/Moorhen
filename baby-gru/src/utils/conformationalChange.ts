@@ -5,7 +5,10 @@ import {
     type TorsionAtom,
     type TorsionResiduePair,
     type ChainRamaData,
+    type GemmiOmegaData,
 } from "@/utils/torsionAnalysis";
+import { fetchRamachandranDataForModel } from "@/components/validation/MoorhenRamachandran";
+
 /**
  * Utilities for calculating conformational changes between
  * two models in a Moorhen molecule.
@@ -193,6 +196,8 @@ export interface ConformationalChangeOptions {
 
     ramaDataA: ChainRamaData[];
     ramaDataB: ChainRamaData[];
+    omegaDataA: GemmiOmegaData[];
+    omegaDataB: GemmiOmegaData[];
     // Atom keys from the reference structure (A).
     alignmentAtomKeys?: string[];
 
@@ -1249,15 +1254,17 @@ export function createConformationalChange(
             z: atom.position[2],
         }));
 
-        const referenceTorsions = calculateResidueTorsions(
-            toTorsionAtoms(referenceAtoms),
-            options.ramaDataA
-        );
+    const referenceTorsions = calculateResidueTorsions(
+        toTorsionAtoms(referenceAtoms),
+        options.ramaDataA,
+        options.omegaDataA
+    );
 
-        const comparisonTorsions = calculateResidueTorsions(
-            toTorsionAtoms(alignedAtoms),
-            options.ramaDataB
-        );
+    const comparisonTorsions = calculateResidueTorsions(
+        toTorsionAtoms(alignedAtoms),
+        options.ramaDataB,
+        options.omegaDataB
+    );
 
         const torsionResiduePairs: TorsionResiduePair[] =
             transformationCorrespondence.residueCorrespondences.map(

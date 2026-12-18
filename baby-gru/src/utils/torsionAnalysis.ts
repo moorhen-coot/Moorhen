@@ -7,12 +7,31 @@
  *
  * This module is independent of Coot and Moorhen's command centre.
  */
-import { DihedralAngle } from "@/WebGLgComponents/mgMaths";
 import { libcootApi } from "@/types/libcoot";
+
+
 export type ChainRamaData = {
+    modelNumber: number;
     chainId: string;
     data: libcootApi.RamaDataJS[];
 };
+
+export interface GemmiOmegaData {
+    chainId: string;
+    residueId: number;
+    residueName: string;
+    nextResidueId: number;
+    omega: number | null;
+}
+
+export type RamachandranStatus =
+    | "new-outlier"
+    | "resolved-outlier"
+    | "persistent-outlier"
+    | "allowed"
+    | "unavailable";
+
+
 export interface TorsionAtom {
     modelNumber: number;
     chainId: string;
@@ -34,7 +53,8 @@ export interface ResidueTorsions {
     psi: number | null;
     omega: number | null;
     tau: number | null;
-    chi: Array<number | null>;
+    chi: Array<number | null>
+    isOutlier: boolean | null;
 }
 export interface TorsionDifference {
     reference: ResidueTorsions;
@@ -44,7 +64,8 @@ export interface TorsionDifference {
     psi: number | null;
     omega: number | null;
     tau: number | null;
-    chi: Array<number | null>;
+    chi: Array<number | null>
+    ramachandranStatus: RamachandranStatus;
 }
 
 type Vec3 = [number, number, number];
@@ -249,7 +270,6 @@ function getAtom(
 ): Vec3 | undefined {
     return residue.atoms.get(atomName);
 }
-
 function getResidueKey(residue: TorsionAtom): string {
     return [
         residue.modelNumber,
@@ -328,8 +348,7 @@ function groupResidues(atoms: TorsionAtom[]): Residue[] {
     return residues.sort((a, b) =>
         a.modelNumber - b.modelNumber ||
         a.chainId.localeCompare(b.chainId) ||
-        a.residueId.localeCompare(b.residueId, undefined, { numeric: true })
-        
+        Number(a.residueId) - Number(b.residueId)
     );
 }
 
@@ -350,25 +369,33 @@ function hasPeptideBond(
 /**
  * Calculate torsions for a set of atoms.
  *
- * Phi and psi are taken from Coot's Ramachandran validation results.
+ * Phi, psi and Ramachandran outlier status are taken from
+ * Moorhen's existing Ramachandran validation results.
  * Omega, tau and chi are calculated from the supplied coordinates.
  *
- * Ramachandran data is matched using chain, residue number and
- * insertion code.
+ * Ramachandran data is matched using model, chain, residue number
+ * 
  */
 export const calculateResidueTorsions = (
     atoms: TorsionAtom[],
-    ramaData: ChainRamaData[]
+    ramaData: ChainRamaData[],
+    omegaData: GemmiOmegaData[]
 ): ResidueTorsions[] => {
     const residues = groupResidues(atoms);
 
     const ramaByKey = new Map(
-        ramaData.flatMap(({ chainId, data }) =>
+        ramaData.flatMap(({ modelNumber, chainId, data }) =>
             data.map(residue => [
-                `${chainId}:${residue.seqNum}`,
+                `${modelNumber}:${chainId}:${Number(residue.seqNum)}`,
                 residue,
             ] as const)
         )
+    );
+    const omegaByKey = new Map(
+        omegaData.map(residue => [
+            `${residue.chainId}:${residue.residueId}`,
+            residue.omega,
+        ])
     );
 
     const results: ResidueTorsions[] = [];
@@ -388,27 +415,23 @@ export const calculateResidueTorsions = (
         const ca = getAtom(current, "CA");
         const c = getAtom(current, "C");
 
-        let omega: number | null = null;
-        let tau: number | null = null;
+        const tau = n && ca && c
+            ? calculateBondAngle(n, ca, c)
+            : null;
 
-        if (n && ca && c) {
-            tau = calculateBondAngle(n, ca, c);
-        }
+        const omegaKey =
+            `${current.chainId}:${Number(current.residueId)}`;
 
-        if (connectedToNext && n && ca && c) {
-            const nextN = getAtom(next, "N");
-            const nextCA = getAtom(next, "CA");
+        const omega = omegaByKey.get(omegaKey) ?? null;
 
-            if (nextN && nextCA) {
-                omega = calculateDihedral(ca, c, nextN, nextCA);
-            }
-        }
-        const ramaResidue = ramaByKey.get(
-            `${current.chainId}:${Number(current.residueId)}`
-        );
+        const ramaKey =
+            `${current.modelNumber}:${current.chainId}:${Number(current.residueId)}`;
+
+        const ramaResidue = ramaByKey.get(ramaKey);
 
         const phi = ramaResidue?.phi ?? null;
         const psi = ramaResidue?.psi ?? null;
+        const isOutlier = ramaResidue?.isOutlier ?? null;
 
         const chiDefinitions = CHI_ATOMS[current.residueName] ?? [];
 
@@ -439,11 +462,12 @@ export const calculateResidueTorsions = (
             omega,
             tau,
             chi,
+            isOutlier,
         });
     }
 
     return results;
-}
+};
 /**
  * Return the smallest signed angular difference:
  *
@@ -469,6 +493,29 @@ function compareNullableAngles(
     return calculateAngularDifference(reference, comparison);
 }
 
+function compareRamachandranStatus(
+    reference: boolean | null,
+    comparison: boolean | null
+): RamachandranStatus {
+    if (reference === null || comparison === null) {
+        return "unavailable";
+    }
+
+    if (!reference && !comparison) {
+        return "allowed";
+    }
+
+    if (!reference && comparison) {
+        return "new-outlier";
+    }
+
+    if (reference && !comparison) {
+        return "resolved-outlier";
+    }
+
+    return "persistent-outlier";
+}
+
 /**
  * Match residues between two torsion datasets and calculate
  * their angular differences.
@@ -486,7 +533,10 @@ export function compareResidueTorsions(
     const getKey = (residue: {
         chainId: string;
         residueId: string;
-    }) => `${residue.chainId}:${residue.residueId}`;
+    }) => [
+        residue.chainId,
+        residue.residueId,
+    ].join(":");
 
     const referenceByKey = new Map(
         reference.map(residue => [getKey(residue), residue])
@@ -544,6 +594,10 @@ export function compareResidueTorsions(
                 comparisonResidue.tau
             ),
             chi,
+            ramachandranStatus: compareRamachandranStatus(
+                referenceResidue.isOutlier,
+                comparisonResidue.isOutlier
+),
         });
     }
 

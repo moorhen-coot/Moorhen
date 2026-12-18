@@ -636,7 +636,7 @@ GlobWalk
     function("get_nef_restraints",&get_nef_restraints);
 
     function("get_chem_shift_info",&get_chem_shift_info);
-
+    function("calculate_omega_for_model", &calculate_omega_for_model);
     function("cidToNeighboursCid",&cidToNeighboursCid);
     function("cidToNeighboursCidAcross",&cidToNeighboursCidAcross);
 

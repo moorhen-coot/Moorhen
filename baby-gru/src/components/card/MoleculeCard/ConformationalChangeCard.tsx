@@ -33,7 +33,7 @@ import { addMolecule } from "@/store/moleculesSlice";
 import { libcootApi } from "../../../types/libcoot";
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import type { RootState } from "@/store/MoorhenReduxStore";
-import type { ChainRamaData } from "@/utils/torsionAnalysis";
+import type { ChainRamaData, GemmiOmegaData } from "@/utils/torsionAnalysis";
 import { WorkerResponse } from "@/InstanceManager/CommandCentre";
 
 interface ConformationalChangeCardProps {
@@ -603,7 +603,19 @@ export function ConformationalChangeCard(
             const atomsB = atomInfoB.map(atom =>
                 convertAtomInfo(atom, modelB.modelNumber)
             );
+            const omegaDataA: GemmiOmegaData[] = JSON.parse(
+                window.gemmiModule.calculate_omega_for_model(
+                    moleculeA.gemmiStructure,
+                    modelA.modelNumber
+                )
+            );
 
+            const omegaDataB: GemmiOmegaData[] = JSON.parse(
+                window.gemmiModule.calculate_omega_for_model(
+                    moleculeB.gemmiStructure,
+                    modelB.modelNumber
+                )
+            );
             const getRamaData = async (
                 molecule: typeof moleculeA,
                 atoms: typeof atomsA
@@ -625,6 +637,7 @@ export function ConformationalChangeCard(
                     ) as WorkerResponse<libcootApi.RamaDataJS[]>;
 
                     return {
+                        modelNumber: atoms[0]?.modelNumber ?? 1,
                         chainId,
                         data: response.data.result.result,
                     };
@@ -754,21 +767,23 @@ export function ConformationalChangeCard(
                 atomsB,
                 moleculeA.name,
                 moleculeB.name,
-            {
-                alignmentMode,
-                referenceAtoms: atomsA,
-                comparisonAtoms: atomsB,
-                ramaDataA,
-                ramaDataB,
-                alignmentCorrespondenceAtomsA,
-                alignmentCorrespondenceAtomsB,
-                alignmentChainPairs: manualAlignmentPair,
-                ...(alignmentMode === "region" ? {
-                    alignmentAtomKeys: alignmentAtomsA.map(getAtomKey),
-                    alignmentAtomKeysB: alignmentAtomsB.map(getAtomKey)
-                } : {})
-            }
-        );
+                {
+                    alignmentMode,
+                    referenceAtoms: atomsA,
+                    comparisonAtoms: atomsB,
+                    ramaDataA,
+                    ramaDataB,
+                    omegaDataA,
+                    omegaDataB,
+                    alignmentCorrespondenceAtomsA,
+                    alignmentCorrespondenceAtomsB,
+                    alignmentChainPairs: manualAlignmentPair,
+                    ...(alignmentMode === "region" ? {
+                        alignmentAtomKeys: alignmentAtomsA.map(getAtomKey),
+                        alignmentAtomKeysB: alignmentAtomsB.map(getAtomKey)
+                    } : {})
+                }
+            );
 
             dispatch(addTransformation({
                 transformation: result,

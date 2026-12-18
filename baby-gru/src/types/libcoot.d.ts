@@ -62,6 +62,7 @@ export namespace libcootApi {
         get_nef_info(nef_input:string): string;
         get_nef_restraints(nef_input:string): string;
         get_chem_shift_info(nef_input:string): string;
+        calculate_omega_for_model(nef_input:string): string;
 
         cidToNeighboursCid: (arg0: gemmi.Structure, arg1: string, arg2: string, arg3: number, arg4: boolean) => string;
         /** The residues of the first selection near those of the second, in another structure */
@@ -93,6 +94,7 @@ export namespace libcootApi {
         get_nef_info(nef_input:string): string;
         get_nef_restraints(nef_input:string): string;
         get_chem_shift_info(nef_input:string): string;
+        calculate_omega_for_model(nef_input:string): string;
 
     };
     type headerInfoGemmi = {
@@ -741,6 +743,7 @@ export namespace libcootApi {
         get_nef_info(nef_input:string): string;
         get_nef_restraints(nef_input:string): string;
         get_chem_shift_info(nef_input:string): string;
+        calculate_omega_for_model(nef_input:string): string;
 
         // Gemmi free functions
         read_structure_file(filePath: string, format: number): gemmi.Structure;
@@ -780,6 +783,7 @@ export namespace libcootApi {
         get_nef_info(nef_input:string): string;
         get_chem_shift_info(nef_input:string): string;
         get_nef_restraints(nef_input:string): string;
+        calculate_omega_for_model(nef_input:string): string;
 
     };
     interface DoublePairDoubleJS {

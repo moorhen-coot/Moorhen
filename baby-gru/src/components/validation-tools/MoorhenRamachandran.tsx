@@ -9,6 +9,49 @@ import { convertRemToPx } from "../../utils/utils";
 import { MoorhenMoleculeSelect, MoorhenNumberInput } from "../inputs";
 import { MoorhenChainSelect } from "../inputs/Selector/MoorhenChainSelect";
 import { MoorhenStack } from "../interface-base";
+export type RamachandranValidationFunction = (
+    molNo: number,
+    chainId: string
+) => Promise<libcootApi.RamaDataJS[]>;
+
+/**
+ * Fetch Ramachandran data for a specific structural model and chain.
+ *
+ * For multi-model molecules, extracts the requested model into a temporary
+ * molecule, runs validation on it, and closes the temporary molecule.
+ *
+ * For single-model molecules, validates the original molecule directly.
+ */
+export const fetchRamachandranDataForModel = async (
+    molecule: moorhen.Molecule,
+    modelNumber: number,
+    chainId: string,
+    validate: RamachandranValidationFunction
+): Promise<libcootApi.RamaDataJS[]> => {
+    let fragment: moorhen.Molecule | null = null;
+    let validationMolNo = molecule.molNo;
+
+    if (molecule.numberOfModels > 1) {
+        fragment = await molecule.copyFragmentUsingCid(
+            `/${modelNumber}/*/*/*`,
+            false
+        );
+        validationMolNo = fragment.molNo;
+    }
+
+    try {
+        return await validate(validationMolNo, chainId);
+    } finally {
+        if (fragment) {
+            await molecule.commandCentre.cootCommand({
+                message: "coot_command",
+                command: "close_molecule",
+                returnType: "status",
+                commandArgs: [fragment.molNo]
+            }, false);
+        }
+    }
+};
 
 export interface MoorhenRamachandranProps {
     resizeTrigger?: boolean;
@@ -462,7 +505,7 @@ export const MoorhenRamachandran = (props: MoorhenRamachandranProps) => {
     }, [width, height, props.resizeTrigger, props.size]);
 
     const fetchRamaData = useCallback(async () => {
-        if (!moleculeSelectRef.current.value || !chainSelectRef.current.value) {
+        if (!moleculeSelectRef.current?.value || !chainSelectRef.current?.value) {
             setRamaPlotData(null);
             return;
         }
@@ -471,36 +514,25 @@ export const MoorhenRamachandran = (props: MoorhenRamachandranProps) => {
         const chainId = chainSelectRef.current.value;
         const molecule = molecules.find(mol => mol.molNo === molNo);
 
+        if (!molecule) {
+            setRamaPlotData(null);
+            return;
+        }
+
         await ramaRun.run(async options => {
-            let validationMolNo = molNo;
-            let fragment: moorhen.Molecule | null = null;
+            const ramaData = await fetchRamachandranDataForModel(
+                molecule,
+                selectedModelNumber,
+                chainId,
+                (validationMolNo, validationChainId) =>
+                    moorhenInstance.workerCommand.ramachandran_validation(
+                        validationMolNo,
+                        validationChainId,
+                        options
+                    )
+            );
 
-            if (molecule && molecule.numberOfModels > 1) {
-                fragment = await molecule.copyFragmentUsingCid(
-                    `/${selectedModelNumber}/*/*/*`,
-                    false
-                );
-                validationMolNo = fragment.molNo;
-            }
-
-            try {
-                const ramaData = await moorhenInstance.workerCommand.ramachandran_validation(
-                    validationMolNo,
-                    chainId,
-                    options
-                );
-
-                setRamaPlotData(ramaData);
-            } finally {
-                if (fragment) {
-                    await molecule.commandCentre.cootCommand({
-                        message: "coot_command",
-                        command: "close_molecule",
-                        returnType: "status",
-                        commandArgs: [fragment.molNo]
-                    }, false);
-                }
-            }
+            setRamaPlotData(ramaData);
         });
     }, [molecules, moorhenInstance, ramaRun, selectedModelNumber]);
 
@@ -579,17 +611,19 @@ export const MoorhenRamachandran = (props: MoorhenRamachandranProps) => {
             return;
         }
 
-    useEffect(() => {
-        setSelectedModelNumber(1);
-        }, [selectedModel]);
+
 
         doAnimation(hitRef.current, newHit);
         hitRef.current = newHit;
     }, [hoveredAtom]);
 
+    useEffect(() => {
+        setSelectedModelNumber(1);
+        }, [selectedModel]);
+
     return (
         <div>
-            <MoorhenStack inputGrid>
+            <MoorhenStack inputGrid gridWidth={3}>
                 <MoorhenMoleculeSelect
                     onSelect={sel => setSelectedModel(sel)}
                     ref={moleculeSelectRef}

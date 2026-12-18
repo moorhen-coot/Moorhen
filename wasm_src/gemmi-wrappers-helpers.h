@@ -61,59 +61,99 @@ using namespace emscripten;
 using GemmiSMat33double = gemmi::SMat33<double>;
 using GemmiSMat33float = gemmi::SMat33<float>;
 
-inline std::string get_nef_info(const std::string &data, const std::string &sf_category){
+    inline std::string get_nef_info(const std::string &data, const std::string &sf_category){
 
-    auto doc = gemmi::cif::read_string(data);
+        auto doc = gemmi::cif::read_string(data);
 
-    Json::Value root;
+        Json::Value root;
 
-    for (const auto& block: doc.blocks){
-        for (const auto& item: block.items){
-           if (item.type == gemmi::cif::ItemType::Frame){
-                const gemmi::cif::Block& frame = item.frame;
-                bool isNefRestrains = false;
-                for(const auto& item2 : frame.items){
-                    if(item2.type == gemmi::cif::ItemType::Pair) {
+        for (const auto& block: doc.blocks){
+            for (const auto& item: block.items){
+            if (item.type == gemmi::cif::ItemType::Frame){
+                    const gemmi::cif::Block& frame = item.frame;
+                    bool isNefRestrains = false;
+                    for(const auto& item2 : frame.items){
+                        if(item2.type == gemmi::cif::ItemType::Pair) {
 
-                        const std::string full_category = "_" + sf_category + ".sf_category";
-                        std::cout << full_category; 
-                        if(item2.pair[0]==full_category&&item2.pair[1]==sf_category){
+                            const std::string full_category = "_" + sf_category + ".sf_category";
+                            std::cout << full_category; 
+                            if(item2.pair[0]==full_category&&item2.pair[1]==sf_category){
 
-                        isNefRestrains = true;
+                            isNefRestrains = true;
+                            }
                         }
-                    }
-                    if(isNefRestrains){
-                        if(item2.type == gemmi::cif::ItemType::Loop) {
-                            for(auto i=0;i<item2.loop.values.size();i+=item2.loop.tags.size()){
-                                Json::Value row;
-                                for(auto j=0;j<item2.loop.tags.size();j++){
-                                    row[item2.loop.tags[j]] = item2.loop.values[i+j];
+                        if(isNefRestrains){
+                            if(item2.type == gemmi::cif::ItemType::Loop) {
+                                for(auto i=0;i<item2.loop.values.size();i+=item2.loop.tags.size()){
+                                    Json::Value row;
+                                    for(auto j=0;j<item2.loop.tags.size();j++){
+                                        row[item2.loop.tags[j]] = item2.loop.values[i+j];
+                                    }
+                                    root.append(row);
                                 }
-                                root.append(row);
                             }
                         }
                     }
                 }
             }
         }
+
+        Json::StreamWriterBuilder builder;
+        const std::string json_string = Json::writeString(builder, root);
+
+        return json_string;
+
     }
 
-    Json::StreamWriterBuilder builder;
-    const std::string json_string = Json::writeString(builder, root);
 
-    return json_string;
-
-}
-
-
-inline std::string get_nef_restraints(const std::string &data) {
-    return get_nef_info(data, "nef_distance_restraint_list");
-}
+    inline std::string get_nef_restraints(const std::string &data) {
+        return get_nef_info(data, "nef_distance_restraint_list");
+    }
 
 
 inline std::string get_chem_shift_info(const std::string &data) {
     return get_nef_info(data, "nef_chemical_shift_list");
 }
+
+inline std::string calculate_omega_for_model(
+    const gemmi::Structure& structure,
+    int model_number
+) {
+    Json::Value root;
+
+    for (const auto& model : structure.models) {
+        if (model.num != model_number)
+            continue;
+
+        for (const auto& chain : model.chains) {
+            for (size_t i = 0; i + 1 < chain.residues.size(); ++i) {
+                const auto& residue = chain.residues[i];
+                const auto& next = chain.residues[i + 1];
+
+                const double omega = gemmi::calculate_omega(residue, next);
+
+                Json::Value row;
+                if (!residue.seqid.num.has_value() || !next.seqid.num.has_value())
+                    continue;
+
+                row["residueId"] = residue.seqid.num.value;
+                row["nextResidueId"] = next.seqid.num.value;
+                row["chainId"] = chain.name;
+                row["insertionCode"] = residue.seqid.icode;
+                row["residueName"] = residue.name;
+                row["omega"] = std::isfinite(omega)
+                    ? gemmi::deg(omega)
+                    : NAN;
+
+                root.append(row);
+            }
+        }
+    }
+
+    Json::StreamWriterBuilder builder;
+    return Json::writeString(builder, root);
+}
+
 
 // --- Free functions ---
 
