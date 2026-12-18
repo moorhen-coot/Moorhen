@@ -21,6 +21,7 @@ import {
     withChanges,
 } from "./Representation/mapRepresentationData";
 import { drawnColours } from "./Representation/colourShift";
+import { defaultMapStyle, sceneDefaultMapDrawMode, sceneDefaultMapRepresentation } from "./Representation/defaultMapRepresentation";
 import type { MapStyle } from "../store/mapContourSettingsSlice";
 import { withEmRange, type MapUnitCellGrid } from "../WebGPUComponents/mapContour/mapContourBox";
 import { makeMapGridSampler, type MapGridSampler } from "./mapSlice/mapGridSampler";
@@ -715,11 +716,19 @@ export class MoorhenMap {
         };
     }
 
-    /** The record the map display driver will make for this map when it reaches the store (mapDisplayRecords.ts) */
+    /**
+     * The first record the map display driver will make for this map when it reaches the store (mapDisplayRecords.ts),
+     * in the style and draw mode the scene shown gives a new map (without a store: a mesh, an EM map a surface drawn
+     * whole)
+     */
     private prospectiveRepresentation(): MapRepresentationData {
-        const settings = this.store?.getState?.()?.mapContourSettings;
-        const preferences = { defaultMapLitLines: !!settings?.defaultMapLitLines, defaultMapSurface: !!settings?.defaultMapSurface };
-        return withChanges(createDefaultMapRepresentationData(this, preferences), this.initialDisplay ?? {});
+        const sceneSettings = this.store?.getState?.()?.sceneSettings;
+        const style: MapStyle = sceneSettings ? defaultMapStyle(sceneDefaultMapRepresentation(this, sceneSettings)) : this.isEM ? "solid" : "lines";
+        const given = this.initialDisplay ?? {};
+        // As mapDisplayRecords.ts: a map given a style or a level is drawn as given, an EM one whole
+        const asGiven = given.style !== undefined || given.contourLevel !== undefined;
+        const drawMode = sceneSettings && !asGiven ? sceneDefaultMapDrawMode(this, sceneSettings) : "full";
+        return withChanges(createDefaultMapRepresentationData(this, style, drawMode), given);
     }
 
     /**

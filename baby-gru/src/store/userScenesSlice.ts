@@ -60,6 +60,10 @@ const BUILT_IN_SCENE_PRESETS: Record<BuiltInSceneId, SceneSettingsSnapshot> = {
         autoFog: true,
         autoClip: true,
         defaultRepresentationStyle: "CBs",
+        // An EM map as a crystallographic one is built into: around the view, a mesh with a surface at 3 times
+        // its level
+        defaultEMMapRepresentation: "mesh-and-surface",
+        defaultEMMapDrawMode: "local",
     },
 };
 

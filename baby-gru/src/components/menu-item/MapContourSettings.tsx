@@ -1,13 +1,7 @@
 import { useDispatch, useSelector, useStore } from "react-redux";
 import { useEffect, useState } from "react";
 import { useMoorhenInstance } from "../../InstanceManager";
-import {
-    setDefaultMapLitLines,
-    setDefaultMapSamplingRate,
-    setDefaultMapSurface,
-    setMapLineWidth,
-    setReContourMapOnlyOnMouseUp,
-} from "../../store/mapContourSettingsSlice";
+import { setDefaultMapSamplingRate, setMapLineWidth, setReContourMapOnlyOnMouseUp } from "../../store/mapContourSettingsSlice";
 import { selectIsMapVisible } from "../../store/mapRepresentationsSlice";
 import { moorhen } from "../../types/moorhen";
 import { MoorhenSlider, MoorhenToggle } from "../inputs";
@@ -19,8 +13,6 @@ export const MapContourSettings = () => {
     const maps = useSelector((state: moorhen.State) => state.maps);
     const defaultMapSamplingRate = useSelector((state: moorhen.State) => state.mapContourSettings.defaultMapSamplingRate);
     const mapLineWidth = useSelector((state: moorhen.State) => state.mapContourSettings.mapLineWidth);
-    const defaultMapLitLines = useSelector((state: moorhen.State) => state.mapContourSettings.defaultMapLitLines);
-    const defaultMapSurface = useSelector((state: moorhen.State) => state.mapContourSettings.defaultMapSurface);
     const reContourMapOnlyOnMouseUp = useSelector((state: moorhen.State) => state.mapContourSettings.reContourMapOnlyOnMouseUp);
     const moorhenInstance = useMoorhenInstance();
     const store = useStore<moorhen.State>();
@@ -64,28 +56,7 @@ export const MapContourSettings = () => {
 
     return (
         <MoorhenStack>
-            <MoorhenToggle
-                type="switch"
-                checked={defaultMapLitLines}
-                onChange={() => {
-                    if (!defaultMapLitLines) {
-                        dispatch(setDefaultMapSurface(false));
-                    }
-                    dispatch(setDefaultMapLitLines(!defaultMapLitLines));
-                }}
-                label="Show maps as lit lines by default"
-            />
-            <MoorhenToggle
-                type="switch"
-                checked={defaultMapSurface}
-                onChange={() => {
-                    if (!defaultMapSurface) {
-                        dispatch(setDefaultMapLitLines(false));
-                    }
-                    dispatch(setDefaultMapSurface(!defaultMapSurface));
-                }}
-                label="Show maps as surface by default"
-            />
+            {/* How a new map is drawn is each scene's (Scene settings: "New crystal maps shown as", "New EM maps shown as") */}
             <MoorhenToggle
                 type="switch"
                 checked={reContourMapOnlyOnMouseUp}

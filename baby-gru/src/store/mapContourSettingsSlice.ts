@@ -48,6 +48,9 @@ const mapContourSettingsSlice = createSlice({
             state.defaultMapSamplingRate = action.payload;
         },
         // API
+        /* Superseded by each scene's default for new maps (setDefaultCrystalMapRepresentation,
+        setDefaultEMMapRepresentation): sets the shown scene's default for crystallographic maps to lit lines,
+        or back to a mesh */
         setDefaultMapLitLines: (state, action: PayloadAction<boolean>) => {
             state.defaultMapLitLines = action.payload;
         },
@@ -56,6 +59,9 @@ const mapContourSettingsSlice = createSlice({
             state.mapLineWidth = action.payload;
         },
         // API
+        /* Superseded by each scene's default for new maps (setDefaultCrystalMapRepresentation,
+        setDefaultEMMapRepresentation): sets the shown scene's default for crystallographic maps to a surface,
+        or back to a mesh */
         setDefaultMapSurface: (state, action: PayloadAction<boolean>) => {
             state.defaultMapSurface = action.payload;
         },

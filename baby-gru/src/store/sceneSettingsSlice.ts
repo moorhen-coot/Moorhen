@@ -2,6 +2,7 @@ import { createSlice, PayloadAction } from "@reduxjs/toolkit";
 import type { ShadowMapQuality } from "../WebGLgComponents/mgWebGLParts/framebuffers";
 import { type AnaglyphColours, DEFAULT_ANAGLYPH_COLOURS } from "../WebGLgComponents/anaglyph";
 import { slabForZoom } from "../WebGLgComponents/slab";
+import { setDefaultMapLitLines, setDefaultMapSurface } from "./mapContourSettingsSlice";
 
 /** Set the fog and / or clip planes from the zoom, as Auto fog and Auto clip do (slabForZoom) */
 const execAutoClipFogByZoom = (state: typeof initialState, fog: boolean = true, clip: boolean = true) => {
@@ -27,6 +28,35 @@ export const DEFAULT_REPRESENTATION_STYLES = [
 ] as const;
 
 export type DefaultRepresentationStyle = (typeof DEFAULT_REPRESENTATION_STYLES)[number];
+
+/**
+ * How a scene draws a map it has not seen (loaded while it is shown, or since it was last shown): in one style
+ * ("lines" is a mesh), or as one of the map wizard's sets of representations, by its id
+ * (utils/Representation/mapRepresentationPresets.ts). A scene has one for crystallographic maps and one for EM
+ * maps (utils/Representation/defaultMapRepresentation.ts makes the records). Whether the scene shows such a map at
+ * all is another setting (`defaultCrystalMapVisible` / `defaultEMMapVisible`): a map it does not show still has
+ * its representations, hidden.
+ */
+export const DEFAULT_MAP_REPRESENTATIONS = [
+    "lines",
+    "lit-lines",
+    "solid",
+    "mesh-and-surface",
+    "filled-mesh",
+    "density-layers",
+    "envelope",
+] as const;
+
+export type DefaultMapRepresentation = (typeof DEFAULT_MAP_REPRESENTATIONS)[number];
+
+/**
+ * Where a scene draws an EM map it has not seen: "full", the whole map around its centre (an origin lock), or
+ * "local", around the view as a crystallographic map is (the map card's "Draw Local Map"). The draw modes of a map
+ * representation record (`MapDrawMode`, mapRepresentationData.ts).
+ */
+export const DEFAULT_EM_MAP_DRAW_MODES = ["full", "local"] as const;
+
+export type DefaultEMMapDrawMode = (typeof DEFAULT_EM_MAP_DRAW_MODES)[number];
 
 export const initialState: {
     origin: [number, number, number];
@@ -148,6 +178,19 @@ export const initialState: {
     doClip: boolean;
     /** How molecules this scene has not seen are drawn (see DEFAULT_REPRESENTATION_STYLES) */
     defaultRepresentationStyle: DefaultRepresentationStyle;
+    /** How crystallographic maps this scene has not seen are drawn (see DEFAULT_MAP_REPRESENTATIONS) */
+    defaultCrystalMapRepresentation: DefaultMapRepresentation;
+    /** How EM maps this scene has not seen are drawn (see DEFAULT_MAP_REPRESENTATIONS) */
+    defaultEMMapRepresentation: DefaultMapRepresentation;
+    /** Whether EM maps this scene has not seen are drawn whole or around the view (see DEFAULT_EM_MAP_DRAW_MODES) */
+    defaultEMMapDrawMode: DefaultEMMapDrawMode;
+    /**
+     * Whether the scene shows crystallographic maps it has not seen. False: they get their representations as the
+     * scene draws them, hidden (a scene for figures, where maps are for model building); the map's eye shows them.
+     */
+    defaultCrystalMapVisible: boolean;
+    /** Whether the scene shows EM maps it has not seen (see defaultCrystalMapVisible) */
+    defaultEMMapVisible: boolean;
     clipCap: boolean;
     backgroundColor: [number, number, number, number];
     height: number;
@@ -196,6 +239,13 @@ export const initialState: {
     doFog: true,
     doClip: true,
     defaultRepresentationStyle: "ribbons-and-ligands",
+    // As maps were drawn before a scene could say: a mesh, an EM map whole as a surface. "Model Building" draws
+    // EM maps around the view as a mesh and a surface (BUILT_IN_SCENE_PRESETS, userScenesSlice.ts)
+    defaultCrystalMapRepresentation: "lines",
+    defaultEMMapRepresentation: "solid",
+    defaultEMMapDrawMode: "full",
+    defaultCrystalMapVisible: true,
+    defaultEMMapVisible: true,
     clipCap: true,
     doPerspectiveProjection: false,
     useOffScreenBuffers: false,
@@ -253,6 +303,11 @@ export const PER_SCENE_PREFERENCE_KEYS = [
     "doFog",
     "doClip",
     "defaultRepresentationStyle",
+    "defaultCrystalMapRepresentation",
+    "defaultEMMapRepresentation",
+    "defaultEMMapDrawMode",
+    "defaultCrystalMapVisible",
+    "defaultEMMapVisible",
     "clipCap",
     "doPerspectiveProjection",
     "drawAxes",
@@ -335,6 +390,13 @@ export const isSamePerSceneSettings = (a: PerSceneSettings, b: PerSceneSettings)
 
 /** Whether a value can be stored in `key` (same type as its default), to reject malformed injected scenes or stored preferences */
 export const isValidSceneSettingValue = (key: PerSceneKey, value: unknown): boolean => {
+    // One of a list: a set of representations that no longer exists must not reach what draws a new map
+    if (key === "defaultCrystalMapRepresentation" || key === "defaultEMMapRepresentation") {
+        return (DEFAULT_MAP_REPRESENTATIONS as readonly unknown[]).includes(value);
+    }
+    if (key === "defaultEMMapDrawMode") {
+        return (DEFAULT_EM_MAP_DRAW_MODES as readonly unknown[]).includes(value);
+    }
     const defaultValue = initialState[key];
     if (Array.isArray(defaultValue)) {
         return Array.isArray(value) && value.length === defaultValue.length && value.every(item => typeof item === typeof defaultValue[0]);
@@ -451,6 +513,34 @@ const sceneSettingsSlice = createSlice({
         /* How molecules the shown scene has not seen are drawn: "ribbons-and-ligands", "CBs"... */
         setDefaultRepresentationStyle: (state, action: PayloadAction<DefaultRepresentationStyle>) => {
             state.defaultRepresentationStyle = action.payload;
+        },
+        // API
+        /* How crystallographic maps the shown scene has not seen are drawn: "lines", "solid", "mesh-and-surface"... */
+        setDefaultCrystalMapRepresentation: (state, action: PayloadAction<DefaultMapRepresentation>) => {
+            state.defaultCrystalMapRepresentation = action.payload;
+        },
+        // API
+        /* How EM maps the shown scene has not seen are drawn: "lines", "solid", "envelope"... */
+        setDefaultEMMapRepresentation: (state, action: PayloadAction<DefaultMapRepresentation>) => {
+            state.defaultEMMapRepresentation = action.payload;
+        },
+        // API
+        /* Where EM maps the shown scene has not seen are drawn: "full" (the whole map, around its centre) or
+        "local" (around the view) */
+        setDefaultEMMapDrawMode: (state, action: PayloadAction<DefaultEMMapDrawMode>) => {
+            state.defaultEMMapDrawMode = action.payload;
+        },
+        // API
+        /* Whether the shown scene shows crystallographic maps it has not seen. False: they are loaded hidden, with
+        the representations the scene gives them */
+        setDefaultCrystalMapVisible: (state, action: PayloadAction<boolean>) => {
+            state.defaultCrystalMapVisible = action.payload;
+        },
+        // API
+        /* Whether the shown scene shows EM maps it has not seen. False: they are loaded hidden, with the
+        representations the scene gives them */
+        setDefaultEMMapVisible: (state, action: PayloadAction<boolean>) => {
+            state.defaultEMMapVisible = action.payload;
         },
         // API
         /* Turn fog on or off, keeping its planes */
@@ -685,6 +775,19 @@ const sceneSettingsSlice = createSlice({
         },
 
     },
+    extraReducers: builder => {
+        // The two switches maps had before a scene had a default for them ("lit lines by default", "surface by
+        // default"; EM maps were surfaces whatever they said): they set the shown scene's default for
+        // crystallographic maps, and turning one off goes back to a mesh if its style is the default
+        builder.addCase(setDefaultMapLitLines, (state, action) => {
+            if (action.payload) state.defaultCrystalMapRepresentation = "lit-lines";
+            else if (state.defaultCrystalMapRepresentation === "lit-lines") state.defaultCrystalMapRepresentation = "lines";
+        });
+        builder.addCase(setDefaultMapSurface, (state, action) => {
+            if (action.payload) state.defaultCrystalMapRepresentation = "solid";
+            else if (state.defaultCrystalMapRepresentation === "solid") state.defaultCrystalMapRepresentation = "lines";
+        });
+    },
 });
 
 /** Some of the slab's four values, as the store keeps them (setClipAndFog) */
@@ -705,6 +808,11 @@ export const {
     setDoFog,
     setDoClip,
     setDefaultRepresentationStyle,
+    setDefaultCrystalMapRepresentation,
+    setDefaultEMMapRepresentation,
+    setDefaultEMMapDrawMode,
+    setDefaultCrystalMapVisible,
+    setDefaultEMMapVisible,
     setClipCap,
     resetSceneSettings,
     setEdgeDetectNormalScale,

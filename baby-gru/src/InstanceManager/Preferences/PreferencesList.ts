@@ -50,9 +50,7 @@ import { defaultValidationGradient, setValidationGradient } from "../../store/bo
 import { setElementsIndicesRestrict } from "../../store/glRefSlice";
 import { DEFAULT_ATOM_LABEL_DEFAULTS, setAtomLabelDefaults, setAtomLabelDepthMode, setGLLabelsFontFamily, setGLLabelsFontSize } from "../../store/labelSettingsSlice";
 import {
-    setDefaultMapLitLines,
     setDefaultMapSamplingRate,
-    setDefaultMapSurface,
     setMapLineWidth,
     setReContourMapOnlyOnMouseUp,
 } from "../../store/mapContourSettingsSlice";
@@ -108,12 +106,8 @@ export const PREFERENCES_MAP: { [key: number]: PreferenceEntry } = {
         selector: (state: RootState) => state.shortcutSettings.shortCuts,
         defaultValue: DEFAULT_SHORTCUTS,
     },
-    5: {
-        label: "defaultMapLitLines",
-        valueSetter: setDefaultMapLitLines,
-        selector: (state: RootState) => state.mapContourSettings.defaultMapLitLines,
-        defaultValue: false,
-    },
+    // 5 was "defaultMapLitLines" and 15 "defaultMapSurface": how a new map is drawn is each scene's now
+    // (defaultCrystalMapRepresentation / defaultEMMapRepresentation, sceneSettingsSlice.ts)
     6: {
         label: "enableRefineAfterMod",
         valueSetter: setEnableRefineAfterMod,
@@ -163,12 +157,6 @@ export const PREFERENCES_MAP: { [key: number]: PreferenceEntry } = {
         valueSetter: setShowShortcutToast,
         selector: (state: RootState) => state.shortcutSettings.showShortcutToast,
         defaultValue: true,
-    },
-    15: {
-        label: "defaultMapSurface",
-        valueSetter: setDefaultMapSurface,
-        selector: (state: RootState) => state.mapContourSettings.defaultMapSurface,
-        defaultValue: false,
     },
     16: {
         label: "defaultBondSmoothness",

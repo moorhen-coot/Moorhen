@@ -184,12 +184,15 @@ export const defaultContourLevel = (
 };
 
 /**
- * The display a map gets when it is loaded.
- * `preferences` are the global map preferences (`mapContourSettings.defaultMapLitLines` / `defaultMapSurface`).
+ * One record at a map's defaults: its load level, radius and colours, in the style given.
+ * What a new map is drawn as comes from the scene shown, and can be several of these (defaultMapRepresentation.ts).
+ * @param emDrawMode - An EM map is drawn whole around its centre ("full": an origin lock, when the centre is known)
+ *     or around the view ("local"). Other maps are drawn around the view.
  */
 export const createDefaultMapRepresentationData = (
     map: MoorhenMap,
-    preferences: { defaultMapLitLines: boolean; defaultMapSurface: boolean }
+    style: MapStyle,
+    emDrawMode: MapDrawMode = "full"
 ): MapRepresentationData => {
     // The 1.2 is headroom so a map does not stop just past the edge of the view. A cube's suggested radius is a
     // hard limit instead (the cell repeats beyond it), so it is taken as given.
@@ -206,7 +209,6 @@ export const createDefaultMapRepresentationData = (
         }
     }
     const contourLevel = defaultContourLevel(map);
-    const preferredStyle: MapStyle = preferences.defaultMapLitLines ? "lit-lines" : preferences.defaultMapSurface ? "solid" : "lines";
     const centre = map.mapCentre ?? map.cellCentre;
     return {
         id: guid(),
@@ -214,7 +216,7 @@ export const createDefaultMapRepresentationData = (
         visible: map.showOnLoad,
         contourLevel,
         radius: { local: localRadius, full: fullRadius },
-        style: map.isEM ? "solid" : preferredStyle,
+        style,
         alpha: { lines: 1, "lit-lines": 1, solid: 1, slice: 1 },
         // The map's own default colours, kept in the record: a map's default depends on the maps loaded before it
         // (MoorhenMap.setDefaultColour), so it would change over a save and reload, or between scenes
@@ -224,7 +226,7 @@ export const createDefaultMapRepresentationData = (
         colourShift: null,
         colourByMap: null,
         // mapCentre / cellCentre are scene origins (negated world coordinates)
-        originLock: map.isEM && centre ? { centre: centre.map(coord => -coord) as Vec3 } : null,
+        originLock: map.isEM && emDrawMode === "full" && centre ? { centre: centre.map(coord => -coord) as Vec3 } : null,
         slice: null,
         viewDependentTransparency: false,
     };
@@ -243,6 +245,17 @@ export const withChanges = (data: MapRepresentationData, changes: MapInitialDisp
     return next;
 };
 
-/** What a map made from another (sharpened, masked, flipped...) takes of its display: level, radius, style, opacity */
+/**
+ * What a map made from another (sharpened, masked, flipped...) takes of its display: level, radius, style, opacity,
+ * and whether it is drawn whole or around the view (where it is locked: both are on the same grid)
+ */
 export const displayToCopy = (data: MapRepresentationData | undefined): MapInitialDisplay =>
-    data ? { contourLevel: data.contourLevel, radius: { ...data.radius }, style: data.style, alpha: { ...data.alpha } } : {};
+    data
+        ? {
+              contourLevel: data.contourLevel,
+              radius: { ...data.radius },
+              style: data.style,
+              alpha: { ...data.alpha },
+              originLock: data.originLock ? { centre: [...data.originLock.centre] } : null,
+          }
+        : {};

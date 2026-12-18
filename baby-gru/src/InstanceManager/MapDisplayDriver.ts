@@ -7,10 +7,16 @@ import {
 import type { RootState } from "../store/MoorhenReduxStore";
 import type { MoorhenMap } from "../utils/MoorhenMap";
 import { MapRepresentation } from "../utils/Representation/MapRepresentation";
-import { type MapRepresentationData, createDefaultMapRepresentationData } from "../utils/Representation/mapRepresentationData";
+import type { MapRepresentationData } from "../utils/Representation/mapRepresentationData";
 import { guid } from "../utils/utils";
 import { onGpuMapContoursChanged } from "../WebGPUComponents/mapContour/setting";
-import { initialMapRepresentationData, lockedCentreFollowingView } from "./mapDisplayRecords";
+import { enqueueSnackbar } from "../store/snackbarSlice";
+import {
+    hiddenBySceneSnackbar,
+    initialMapRepresentationRecords,
+    isHiddenBySceneDefault,
+    lockedCentreFollowingView,
+} from "./mapDisplayRecords";
 import type { MoorhenInstance } from "./MoorhenInstance";
 
 /**
@@ -238,9 +244,10 @@ export class MapDisplayDriver {
     }
 
     /**
-     * New maps get their first record (with the display they were loaded with); a map left without any (its last
-     * removed by a host, a scene's records for it dropped) gets a new one at the defaults. Closed maps lose their
-     * records, and representations coloured by a closed map go back to their own colour.
+     * New maps get their records: as the scene shown draws new maps, with the display they were loaded with
+     * (mapDisplayRecords.ts). A map left without any (its last removed by a host, a scene's records for it dropped)
+     * gets them again. Closed maps lose their records, and representations coloured by a closed map go back to their
+     * own colour.
      */
     private syncMaps(maps: RootState["maps"]): void {
         const dispatch = this.instance.dispatch;
@@ -249,12 +256,11 @@ export class MapDisplayDriver {
             const isNew = !this.knownMapUids.has(map.uniqueId);
             const state = this.instance.store.getState();
             if (selectPrimaryMapRepresentation(state, map.uniqueId)) return;
-            if (isNew) {
-                dispatch(addMapRepresentation(initialMapRepresentationData(map, state, guid())));
-            } else {
-                const { defaultMapLitLines, defaultMapSurface } = state.mapContourSettings;
-                dispatch(addMapRepresentation({ ...createDefaultMapRepresentationData(map, { defaultMapLitLines, defaultMapSurface }), id: guid() }));
-            }
+            // One left without any: at the defaults, not as it was loaded
+            const records = initialMapRepresentationRecords(map, state, guid(), isNew ? (map.initialDisplay ?? null) : null);
+            records.forEach(record => dispatch(addMapRepresentation(record)));
+            // Loaded to be shown, in a scene that hides new maps of its kind: said, or it looks like a failed load
+            if (isNew && isHiddenBySceneDefault(map, state)) dispatch(enqueueSnackbar(hiddenBySceneSnackbar(map, state)));
         });
         const closed = [...this.knownMapUids].filter(uid => !uids.has(uid));
         closed.forEach(uid => {

@@ -62,14 +62,17 @@ import {
     setSceneContent,
 } from "../store/userScenesSlice";
 import { ColourRule, type ColourRuleData } from "../utils/MoorhenColourRule";
+import type { MoorhenMap } from "../utils/MoorhenMap";
 import type { MoorhenMolecule } from "../utils/MoorhenMolecule";
 import type { MoleculeRepresentation } from "../utils/Representation/MoorhenMoleculeRepresentation";
 import type { RepresentationBackup } from "../utils/Representation/RepresentationBuilder";
+import { drawSameMaps, sceneDefaultMapRecords, sceneDefaultMapVisible } from "../utils/Representation/defaultMapRepresentation";
 import { drawDefaultRepresentation } from "../utils/Representation/defaultRepresentation";
-import { mapDrawnKey } from "../utils/Representation/mapRepresentationData";
+import { type MapRepresentationData, mapDrawnKey } from "../utils/Representation/mapRepresentationData";
 import { isTransient } from "../utils/tags";
 // Type only: MoorhenInstance imports this module, a value import would be undefined while it loads
 import type { MoorhenInstance } from "./MoorhenInstance";
+import { hiddenBySceneSnackbar } from "./mapDisplayRecords";
 
 const isSnapshot = (sceneId: string) => sceneId.startsWith("snapshot-");
 
@@ -104,7 +107,7 @@ const replaceContent = (
         molecules: SceneContent["objects"]["molecules"];
         /** The molecules' default colour rules go with the representations that use them */
         moleculeDefaults: MoleculeDefaults | undefined;
-        /** The maps' representations, when they are copied too (a reset leaves them as they are) */
+        /** The maps' representations, when they are replaced too */
         maps?: { records: SceneSections["maps"]; names: SceneContent["objects"]["maps"] };
     }
 ): SceneContent => ({
@@ -630,7 +633,8 @@ export class MoorhenUserSceneManager {
      * Reset a scene's settings to its defaults (a built-in scene's original settings, the default
      * settings for other scenes) or, for a built-in scene, to its saved ones; optionally also give
      * every molecule the scene's default representations (bonds for "Model Building", ribbons and
-     * ligands otherwise). The settings saved as preferences and the camera are
+     * ligands otherwise) and every map its default one (the scene's choice for crystallographic maps
+     * and for EM maps). The settings saved as preferences and the camera are
      * not changed. Applied now if the scene is shown, otherwise on its next visit.
      * @param sceneId - The id of the scene.
      * @param to - "default" (the default) or "saved".
@@ -653,8 +657,14 @@ export class MoorhenUserSceneManager {
         // Default representations, keeping each molecule's colour rules: there is no fixed default to
         // go back to (Coot's chain colours, or what the molecule was loaded with: pLDDT, a fragment
         // colour...). The colour rules card changes them.
+        // No map seen: each gets the scene's default representation again, from how it is shown (its colours stay)
         const representations = withRepresentations
-            ? { representations: [], molecules: {}, moleculeDefaults: working.sections.moleculeDefaults }
+            ? {
+                  representations: [],
+                  molecules: {},
+                  moleculeDefaults: working.sections.moleculeDefaults,
+                  maps: { records: [], names: {} },
+              }
             : undefined;
         await this.replaceScene(sceneId, replaceContent(working, sceneSettings, representations), withRepresentations);
         return true;
@@ -1003,6 +1013,7 @@ export class MoorhenUserSceneManager {
         this.applySceneSettings(content);
         this.showAnnotations(content);
         this.showMaps(content);
+        this.showUnseenMaps(sceneId, content);
         for (const { moleculeUniqueId, params, kept } of wanted) {
             if (kept) {
                 // As a rebuilt one: with the scene's opacity (one kept for its shape may have another), faded as
@@ -1114,6 +1125,49 @@ export class MoorhenUserSceneManager {
             this.instance.dispatch(replaceMapRepresentationsOfMaps({ mapUids, records: structuredClone(wanted) }));
         }
         // As faded as the scene has them, whatever a movie left the drawn ones at
+        this.instance.mapDisplay?.fadesFromRecords();
+    }
+
+    /**
+     * Maps loaded since the scene was saved get its default representation (its settings are applied by now): the
+     * one for crystallographic maps or the one for EM maps (defaultMapRepresentation.ts), as molecules get its
+     * default style, and an EM map is drawn whole or around the view as the scene says. Made from the map as it is
+     * shown: its radii and colours stay, and its level when the default is a style. The scene shows it, unless it
+     * does not show new maps of that kind (`defaultCrystalMapVisible` / `defaultEMMapVisible`: the representations
+     * are there, hidden) or the map was loaded hidden and never shown. A map already drawn that way is left alone
+     * (not redrawn).
+     * A scene that says nothing of maps (saved before they were in scenes) keeps the shown ones.
+     */
+    private showUnseenMaps(sceneId: string, content: SceneContent) {
+        if (!content.sections.maps) return;
+        const sceneMaps = content.objects.maps ?? {};
+        const state = this.instance.store.getState();
+        const records = Object.values(state.mapRepresentations.representations);
+        const mapUids: string[] = [];
+        const wanted: MapRepresentationData[] = [];
+        const hiddenByScene = new Map<boolean, MoorhenMap>();
+        for (const map of this.instance.getMapList()) {
+            if (Object.hasOwn(sceneMaps, map.uniqueId)) continue;
+            const shown = records.filter(record => record.mapUid === map.uniqueId);
+            // Not reached the store yet: the display driver gives it the scene's default
+            if (shown.length === 0) continue;
+            const { hiddenWithMap: _hiddenWithMap, ...first } = shown[0];
+            // To be shown where the scene shows maps of its kind (sceneDefaultMapRecords): a map another scene does
+            // not show, or that was hidden there, is shown here. One loaded hidden and not shown since (a local
+            // resolution map, a map a host loads for later) stays hidden. Not as faded as a movie left it.
+            const base: MapRepresentationData = { ...first, visible: map.showOnLoad || shown.some(record => record.visible) };
+            delete base.fade;
+            const asDefault = sceneDefaultMapRecords(map, base, state.sceneSettings);
+            if (drawSameMaps(shown, asDefault)) continue;
+            mapUids.push(map.uniqueId);
+            wanted.push(...asDefault);
+            // A map that would be shown, and that this scene hides: said, once for each kind of map
+            if (base.visible && !sceneDefaultMapVisible(map, state.sceneSettings)) hiddenByScene.set(map.isEM, map);
+        }
+        if (mapUids.length === 0) return;
+        this.instance.dispatch(replaceMapRepresentationsOfMaps({ mapUids, records: wanted }));
+        // Named here: the scene is selected in the store once it is shown
+        hiddenByScene.forEach(map => this.instance.dispatch(enqueueSnackbar(hiddenBySceneSnackbar(map, state, sceneId))));
         this.instance.mapDisplay?.fadesFromRecords();
     }
 
