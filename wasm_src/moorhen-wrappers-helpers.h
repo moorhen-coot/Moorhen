@@ -10,6 +10,7 @@
  * found in the LICENSE file.
  */
 
+#include <functional>
 #include <assert.h>
 #include <stdio.h>
 #include <cstdio>
@@ -459,6 +460,8 @@ struct PickableMesh {
 std::pair<coot::simple_mesh_t,std::vector<std::vector<std::pair<unsigned,float>>>> GenerateMoorhenMetaBallsCootInstancedMesh(const coot::instanced_mesh_t &spheres_mesh, float gridSize, float r, float isoLevel, int n_threads=4);
 
 coot::instanced_mesh_t DrawSugarBlocks(mmdb::Manager *molHnd, const std::string &cid_str);
+void SetGlycoBlocksSymbolTable(int table);
+void SetGlycoBlocksPrivateerNameHook(std::function<std::string(const std::string&)> hook);
 #include "bloboids.hh"
 #include "smooth-surface.hh"
 bool isSugar(const std::string &resName);
@@ -1033,8 +1036,13 @@ class molecules_container_js : public molecules_container_t {
             return getSecondaryStructure(mol,imodel);
         }
 
-        coot::instanced_mesh_t DrawGlycoBlocks(int imol, const std::string &cid_str) {
+        // symbol_table: 0 glycoblocks' own SNFG tables, 1 privateer's (the symbols of its 2D glycan
+        // diagrams; residues it has none for are white flat hexagons with a letter). Passed with each
+        // call (the preference generalStates.glycoBlocksPrivateerSymbols), so draws never race on it.
+        coot::instanced_mesh_t DrawGlycoBlocks(int imol, const std::string &cid_str, int symbol_table) {
             mmdb::Manager *mol = get_mol(imol);
+            SetGlycoBlocksPrivateerNameHook([](const std::string &name){ return clipper::data::carbname_of(name); });
+            ::SetGlycoBlocksSymbolTable(symbol_table);
             return DrawSugarBlocks(mol,cid_str);
         }
 

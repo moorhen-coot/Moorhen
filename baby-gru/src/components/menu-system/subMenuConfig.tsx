@@ -3,7 +3,7 @@ import React from "react";
 import type { ModalKey } from "@/components/interface-base/ModalBase/ModalsContainer";
 import { setSceneSelectorOpen, setShownControl } from "@/store";
 import { RootState } from "../../store/MoorhenReduxStore";
-import { setDefaultExpandDisplayCards, setDevMode, setTransparentModalsOnMouseOut } from "../../store/generalStatesSlice";
+import { setDefaultExpandDisplayCards, setDevMode, setGlycoBlocksPrivateerSymbols, setTransparentModalsOnMouseOut, setUseSmoothSurface } from "../../store/generalStatesSlice";
 import { setEnableAtomHovering, setHoveredAtom } from "../../store/hoveringStatesSlice";
 import { setAtomLabelDepthMode } from "../../store/labelSettingsSlice";
 import {
@@ -739,6 +739,13 @@ export const subMenuMap: SubMenuMap = {
                 keywords: ["surface", "smooth", "analytic", "exact"],
                 description: "Which surface is drawn: exact, smooth or Coot's",
                 jsx: MenuItems.SurfaceKindPreference,
+            },
+            {
+                id: "glycoblocks-privateer-symbols",
+                label: "Use Privateer's glycoblock symbols",
+                type: "preferenceSwitch",
+                action: setGlycoBlocksPrivateerSymbols,
+                selector: (state: RootState) => state.generalStates.glycoBlocksPrivateerSymbols,
             },
             {
                 id: "dev-mode",

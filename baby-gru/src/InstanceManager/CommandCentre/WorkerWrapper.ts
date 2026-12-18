@@ -2114,8 +2114,12 @@ export class WorkerWrapper extends WorkerQueue {
     }
 
     /** Glycan blocks (SNFG symbols) for the carbohydrates of a selection. */
-    async DrawGlycoBlocks(imol: number, cid: string, options?: WorkerCommandOptions): Promise<libcootApi.InstancedMeshJS> {
-        return this.runCoot({ command: "DrawGlycoBlocks", commandArgs: [imol, cid], returnType: "instanced_mesh" }, false, options);
+    async DrawGlycoBlocks(imol: number, cid: string, privateerSymbols: boolean = true, options?: WorkerCommandOptions): Promise<libcootApi.InstancedMeshJS> {
+        return this.runCoot(
+            { command: "DrawGlycoBlocks", commandArgs: [imol, cid, privateerSymbols ? 1 : 0], returnType: "instanced_mesh" },
+            false,
+            options
+        );
     }
 
     /** Chemical features (donors, acceptors, aromatic rings...) of a selection. */

@@ -23,6 +23,7 @@ import { CommandSquashedError, isMissingCootFunction } from "@/InstanceManager/C
 import { wholeMeshPickInfo } from "../../WebGLgComponents/wholeMeshPick";
 import { type OwnedMeshPickInfo, type OwnerNumbering, newOwnerNumbering, ownedMeshPickInfo, ownedMeshPickInfoSliced } from "../../WebGLgComponents/ownedMeshPick";
 import { reassignNucleotideOwners } from "../../WebGLgComponents/nucleotideOwners";
+import { addGlycoBlockLabelTextures } from "../glycoBlockLabels";
 import { RibbonBuildOptions, RibbonBuildResult, atomKey, buildRibbonMesh, recolourRibbonVertices, ribbonOwnerColours } from "../ribbons/ribbonBuilder";
 import { RibbonWorkerSuperseded, buildRibbonMeshInBackground } from "../ribbons/ribbonWorkerClient";
 import { AnalyticSurfaceSuperseded, buildAnalyticSurfaceInBackground } from "../analyticSurface/analyticSurfaceClient";
@@ -2842,7 +2843,14 @@ export class MoleculeRepresentation {
      */
     async getGlycoBlockBuffers(cid: string, options?: WorkerCommandOptions) : Promise<PickableMesh[]>{
         try {
-            const glycoBlocksMesh = await this.workerCommand.DrawGlycoBlocks(this.parentMolecule.molNo, cid, options);
+            const glycoBlocksMesh = await this.workerCommand.DrawGlycoBlocks(
+                this.parentMolecule.molNo,
+                cid,
+                this.parentMolecule.store.getState().generalStates.glycoBlocksPrivateerSymbols ?? true,
+                options
+            );
+            // Blocks carrying a text label come as their own geometries; give them the texture.
+            addGlycoBlockLabelTextures(glycoBlocksMesh);
             const objects = [{...glycoBlocksMesh,pick_info:{}}];
             return objects;
         } catch (err) {
