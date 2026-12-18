@@ -61,3 +61,4 @@ export { LoadFiles } from "./LoadFiles";
 export { ManageSession } from "./ManageSession";
 export { ExportGltf } from "./ExportGltf";
 export { ExportMenuItem } from "./Export";
+export { SurfaceKindPreference } from "./SurfaceKindPreference";

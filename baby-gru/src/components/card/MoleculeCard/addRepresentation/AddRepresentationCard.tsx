@@ -79,7 +79,8 @@ export const AddCustomRepresentationCard = memo(
         const [surfaceChainsSeparate, setSurfaceChainsSeparate] = useState<boolean>(existingParams?.surfaceChainsSeparate ?? false);
         const [surfaceBondedLigands, setSurfaceBondedLigands] = useState<boolean>(!(existingParams?.surfaceExcludeBondedLigands ?? false));
         const [surfaceFreeLigands, setSurfaceFreeLigands] = useState<boolean>(!(existingParams?.surfaceExcludeFreeLigands ?? true));
-        const useSmoothSurface = useSelector((state: RootState) => state.generalStates.useSmoothSurface);
+        // Either of Moorhen's own surfaces: made from the atoms, so chain by chain if asked.
+        const useSmoothSurface = useSelector((state: RootState) => state.generalStates.useSmoothSurface || state.generalStates.useAnalyticSurface);
         // From the build parameters, as the opacity beside it is, falling back to the live
         // representation for one built before the params carried it.
         const [viewDependentTransparency, setViewDependentTransparency] = useState<boolean>(
