@@ -378,6 +378,56 @@ describe("undo and redo", () => {
         expect(history().size).toEqual({ undo: 0, redo: 0, atoms: 0 });
     });
 
+    test("a program's atoms given with files.update are a step named by its tag, after the ones before", async () => {
+        const molecule = await load();
+        const loaded = await workerAtoms(molecule);
+        await molecule.deleteCid("//A/10", true);
+        // What the program gives back, as Coot has it when read as a molecule of its own
+        const program = await load("5a3h_no_ligand.pdb");
+        const programAtoms = await workerAtoms(program);
+        await program.delete();
+
+        const details = "Rwork 0.1982, Rfree 0.2415";
+        await cloud.instance.files.update(molecule.uniqueId, readTestData("5a3h_no_ligand.pdb") as string, { tag: "servalcat refine", details });
+        await cloud.instance.whenMoleculesResolved();
+        expect(await workerAtoms(molecule)).toEqual(programAtoms);
+        expect(molecule.isModified).toBe(true);
+        const steps = history().steps.filter(step => step.moleculeUid === molecule.uniqueId);
+        expect(steps).toHaveLength(2);
+        expect(describeStep(steps[1]).title).toBe("servalcat refine");
+        expect(steps[1].details).toBe(details);
+        expect(steps[0].details).toBeNull();
+
+        // Undone, the step keeps what the program said of it, to be redone
+        await molecule.undo();
+        expect(history().steps.find(step => step.id === steps[1].id)).toMatchObject({ undone: true, details });
+        await molecule.undo();
+        expect(await workerAtoms(molecule)).toEqual(loaded);
+        expect(molecule.isModified).toBe(false);
+        await molecule.redo();
+        await molecule.redo();
+        expect(await workerAtoms(molecule)).toEqual(programAtoms);
+    });
+
+    test("files.update without a tag is named as an update from a file", async () => {
+        const molecule = await load();
+        await cloud.instance.files.update(molecule.uniqueId, new TextEncoder().encode(readTestData("5a3h_no_ligand.pdb") as string));
+        const [step] = history().steps;
+        expect(describeStep(step).title).toBe("update from file");
+        expect(step.details).toBeNull();
+    });
+
+    test("files.update refuses text with no residue and an unknown uid, and the history is as it was", async () => {
+        const molecule = await load();
+        await molecule.deleteCid("//A/10", true);
+        const atoms = await workerAtoms(molecule);
+        const steps = history().steps;
+        await expect(cloud.instance.files.update(molecule.uniqueId, "not a structure", { tag: "garbage" })).rejects.toThrow(/no residue/);
+        await expect(cloud.instance.files.update("no-such-uid", readTestData("5a3h.pdb") as string)).rejects.toThrow(/No molecule/);
+        expect(history().steps).toBe(steps);
+        expect(await workerAtoms(molecule)).toEqual(atoms);
+    });
+
     test("listeners of the history are told of each step added, undone and dropped", async () => {
         const molecule = await load();
         let calls = 0;

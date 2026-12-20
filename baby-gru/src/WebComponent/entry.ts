@@ -6,6 +6,7 @@ export {
     MoorhenToggleElement,
     MoorhenMoleculeSelectElement,
     MoorhenMapSelectElement,
+    MoorhenReflectionDataSelectElement,
     MoorhenChainSelectElement,
     MoorhenSliderElement,
     MoorhenColourPickerElement,
@@ -17,6 +18,7 @@ export type {
     MoorhenToggleElementAttributes,
     MoorhenMoleculeSelectElementAttributes,
     MoorhenMapSelectElementAttributes,
+    MoorhenReflectionDataSelectElementAttributes,
     MoorhenChainSelectElementAttributes,
     MoorhenSliderElementAttributes,
     MoorhenColourPickerElementAttributes,
@@ -38,3 +40,4 @@ export type { LoadFilesResult, StoredPreferences } from "../InstanceManager/Moor
 export { createCallbackBackupStorage } from "./ccp4cloud/backupStorage";
 export type { CloudBackup, BackupStorageCallbacks } from "./ccp4cloud/backupStorage";
 export type { MtzMapRequest } from "../utils/MtzLoading";
+export type { ReflectionData } from "../InstanceManager/ReflectionData";

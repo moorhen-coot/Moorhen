@@ -20,6 +20,7 @@ export {
     MoorhenMoleculeSelect,
     MoorhenChainSelect,
     MoorhenMapSelect,
+    MoorhenReflectionDataSelect,
     MoorhenInfoCard,
 } from "./elements";
 export type {
@@ -32,6 +33,7 @@ export type {
     MoorhenMoleculeSelectProps,
     MoorhenChainSelectProps,
     MoorhenMapSelectProps,
+    MoorhenReflectionDataSelectProps,
     MoorhenInfoCardProps,
 } from "./elements";
 
