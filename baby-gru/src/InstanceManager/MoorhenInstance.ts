@@ -85,16 +85,18 @@ export type LoadFilesResult = {
  * name. Anything left out is still taken from the file name.
  *
  * `name` and `uniqueId` apply to a file that makes one molecule or map: a structure, a map file, a
- * single-orbital cube. For a file that makes several (an MTZ, ligand poses, a cube of several orbitals)
- * the objects get new unique IDs and a warning says so; give MTZ maps their IDs with `maps` (see
- * {@link LoadFileSource}) or `files.loadMtz`.
+ * single-orbital cube. An MTZ makes one reflection data object (`MoorhenInstance.reflections`), which
+ * they name, and its maps get new unique IDs: give them theirs with `maps` (see {@link LoadFileSource}).
+ * For a file that makes several molecules or maps (ligand poses, a cube of several orbitals) the objects
+ * get new unique IDs and a warning says so.
  * @property visible - Show what the file makes once loaded (default true; false for a local-resolution
  * map). Hidden, it is loaded and listed but not drawn, does not move the view, and can be shown from
  * its card.
  * @property isDifference - For a map file: whether it is a difference map.
- * @property name - The name of the molecule or map in Moorhen.
- * @property uniqueId - The unique ID of the molecule or map, e.g. to restore one saved earlier. If a
- * molecule or map already has it, the file is not loaded and a warning is shown.
+ * @property name - The name of the molecule, map or reflection data in Moorhen.
+ * @property uniqueId - The unique ID of the molecule, map or reflection data, e.g. to restore one saved
+ * earlier. If a molecule, map or reflection data already has it, the file is not loaded and a warning is
+ * shown.
  */
 export type LoadFileOptions = {
     visible?: boolean;

@@ -904,7 +904,7 @@ export const autoOpenFiles = async (
         const uniqueId = options?.uniqueId;
         // Hidden: loaded and drawn, then hidden as the eye button of its card does, and not centred on
         const hidden = options?.visible === false;
-        if (uniqueId && (moorhenInstance.getMolecule(uniqueId) || moorhenInstance.getMap(uniqueId))) {
+        if (uniqueId && (moorhenInstance.getMolecule(uniqueId) || moorhenInstance.getMap(uniqueId) || moorhenInstance.reflections.get(uniqueId))) {
             dispatch(enqueueSnackbar({ message: `Unique ID ${uniqueId} already in use, ${file.name} not loaded`, variant: "warning" }));
             continue;
         }
@@ -1052,14 +1052,13 @@ export const autoOpenFiles = async (
             // The maps asked for. A file that cannot give them (missing columns, a unique ID in use)
             // loads nothing, said in a message, and the other files go on loading
             try {
-                returnValues.push(...(await loadMtzMaps(moorhenInstance, file, options.maps)));
+                returnValues.push(...(await loadMtzMaps(moorhenInstance, file, options.maps, true, { uniqueId, name: options.name })));
             } catch (err) {
                 console.warn(err);
             }
         } else if (kind === "mtz") {
-            const mtzMaps = await loadMtzMaps(moorhenInstance, file, undefined, !hidden);
-            warnUniqueIdNotUsed(mtzMaps.length, ": give each map its own with `maps`");
-            returnValues.push(...mtzMaps);
+            // The unique ID and name are the file's reflection data's; its maps have their own
+            returnValues.push(...(await loadMtzMaps(moorhenInstance, file, undefined, !hidden, { uniqueId, name: options?.name })));
         } else if (lowerName.endsWith(".pb")) {
             //Session file
             try {
