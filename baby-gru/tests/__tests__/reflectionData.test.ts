@@ -98,3 +98,34 @@ test("maps requested from an MTZ hold its record when they read observations fro
     await cloud.instance.files.loadMtz(jobUrl("5a3h_sigmaa.mtz"), [{ name: "again", columns: { F: "FWT", PHI: "PHWT" } }], "cloud");
     expect(cloud.instance.reflections.list()).toEqual([]);
 });
+
+test("the unique ID and name given for an MTZ are its reflection data's, and an ID in use is refused", async () => {
+    cloud = await createCloudInstance();
+    const source = { url: jobUrl("5a3h_fobs.mtz"), filename: "5a3h_fobs.mtz", uniqueId: "native-data", name: "native" };
+    const result = await cloud.instance.files.loadFiles(source, "cloud");
+    expect(result).toEqual([{ type: "reflections", uniqueID: "native-data", molNo: -1, fileName: "5a3h_fobs.mtz" }]);
+    expect(cloud.instance.reflections.get("native-data")).toMatchObject({ name: "native", fileName: "5a3h_fobs.mtz" });
+    expect(await cloud.instance.files.save("native-data")).toEqual(bytesOf("5a3h_fobs.mtz"));
+
+    // Taken by reflection data: the file is not loaded, as for a molecule or map
+    expect(await cloud.instance.files.loadFiles({ ...source, name: "again" }, "cloud")).toEqual([]);
+    expect(cloud.instance.reflections.list().map(record => record.name)).toEqual(["native"]);
+    const molecule = await cloud.instance.files.loadFiles(
+        { url: jobUrl("5a3h.pdb"), filename: "5a3h.pdb", uniqueId: "native-data" },
+        "cloud"
+    );
+    expect(molecule).toEqual([]);
+});
+
+test("an MTZ with maps: the unique ID given is the reflection data its maps share, and the maps have their own", async () => {
+    cloud = await createCloudInstance();
+    const result = await cloud.instance.files.loadFiles(
+        { url: jobUrl("5a3h_sigmaa.mtz"), filename: "5a3h_sigmaa.mtz", uniqueId: "sigmaa-data" },
+        "cloud"
+    );
+    await flush(100);
+    expect(result.every(entry => entry.type === "map" && entry.uniqueID !== "sigmaa-data")).toBe(true);
+    const maps = cloud.instance.getMapList() as MoorhenMap[];
+    expect(maps.map(map => map.reflectionDataUid)).toEqual(maps.map(() => "sigmaa-data"));
+    expect(cloud.instance.reflections.list().map(record => record.uniqueId)).toEqual(["sigmaa-data"]);
+});

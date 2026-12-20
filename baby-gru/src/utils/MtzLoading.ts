@@ -45,7 +45,12 @@ export const loadMtzMaps = async (
     source: string | URL | File,
     requests?: MtzMapRequest[],
     /** Without requests: show the maps found once loaded (default true) */
-    visible: boolean = true
+    visible: boolean = true,
+    /**
+     * The unique ID and name of the file's reflection data (`instance.reflections`), which every MTZ read makes;
+     * its maps have their own. By default a new unique ID, and the file name without its extension.
+     */
+    reflectionData: { uniqueId?: string; name?: string } = {}
 ): Promise<LoadFilesResult> => {
     let file: File;
     if (source instanceof File) {
@@ -63,7 +68,7 @@ export const loadMtzMaps = async (
         let record: ReflectionData;
         try {
             // Kept for itself until maps hold it
-            record = await instance.reflections.add(await file.arrayBuffer(), { fileName: file.name, loaded: true });
+            record = await instance.reflections.add(await file.arrayBuffer(), { fileName: file.name, loaded: true, ...reflectionData });
         } catch (err) {
             console.warn(err);
             instance.dispatch(enqueueSnackbar({ message: `Failed to read mtz file ${file.name}`, variant: "warning" }));
@@ -90,9 +95,10 @@ export const loadMtzMaps = async (
     }
 
     // Unique IDs checked before anything is sent to Coot, so that a clash loads nothing
-    const requestedIds = requests.map(request => request.uniqueId).filter(Boolean);
+    const requestedIds = [reflectionData.uniqueId, ...requests.map(request => request.uniqueId)].filter(Boolean);
     const takenIds = requestedIds.filter(
-        (uid, index) => instance.getMolecule(uid) || instance.getMap(uid) || requestedIds.indexOf(uid) !== index
+        (uid, index) =>
+            instance.getMolecule(uid) || instance.getMap(uid) || instance.reflections.get(uid) || requestedIds.indexOf(uid) !== index
     );
     if (takenIds.length > 0) {
         const message = `Unique ID already in use, ${file.name} not loaded: ${[...new Set(takenIds)].join(", ")}`;
@@ -148,7 +154,7 @@ export const loadMtzMaps = async (
         ["Fobs", "SigFobs", "FreeR"].every(role => labels.has(request.columns[role as "Fobs" | "SigFobs" | "FreeR"]));
 
     // One record for the maps of the file, held by those that read observations from it
-    const record = await instance.reflections.add(data, { fileName: file.name, loaded: true });
+    const record = await instance.reflections.add(data, { fileName: file.name, loaded: true, ...reflectionData });
     const newMaps = await instance.execWhenReady(async () => {
         const maps: MoorhenMap[] = [];
         try {
