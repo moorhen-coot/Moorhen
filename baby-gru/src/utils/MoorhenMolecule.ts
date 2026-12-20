@@ -164,6 +164,12 @@ const WHOLE_MOLECULE_CIDS = new Set(["/*/*/*/*:*", "/*/*/*/:*", "/*/*/*/", "/*/*
 export type GemmiStructureRecord = gemmi.Structure;
 
 /**
+ * How a change of the atoms is named in the history: `tag`, what made it ("servalcat refine"; "structure edit"
+ * when not given), and `details`, what that says of the change ("Rwork 0.198, Rfree 0.241"), shown with the step.
+ */
+export type StructureStepLabel = { tag?: string; details?: string };
+
+/**
  * Represents a molecule
  * @property {string} name - The name assigned to this molecule instance
  * @property {number} molNo - The imol assigned to this molecule instance
@@ -504,8 +510,12 @@ export class MoorhenMolecule {
      * Waits for the worker to have replied to everything queued, so that no command changes the worker's copy of
      * the atoms meanwhile. `edit` runs without interruption (it cannot be async); if it throws, the molecule is
      * left as it was.
+     * @param label - How the step of the history is named: "structure edit" unless a tag is given
      */
-    async editStructureRecord(edit: (record: GemmiStructureRecord) => GemmiStructureRecord | void): Promise<void> {
+    async editStructureRecord(
+        edit: (record: GemmiStructureRecord) => GemmiStructureRecord | void,
+        label: StructureStepLabel = {}
+    ): Promise<void> {
         const queue = this.moorhenInstance?.workerCommand;
         // Until the structure is the molecule's atoms and nothing is on its way that could change them
         for (;;) {
@@ -528,7 +538,7 @@ export class MoorhenMolecule {
         let changed: boolean;
         try {
             edited = edit(record) || record;
-            changed = this.putStructureRecord(edited, false);
+            changed = this.putStructureRecord(edited, false, label);
         } finally {
             if (edited !== record && !edited.isDeleted()) edited.delete();
             if (!record.isDeleted()) record.delete();
@@ -542,10 +552,12 @@ export class MoorhenMolecule {
      * metadata stays: see `replace_structure_record` (wasm_src/gemmi-wrappers-helpers.h). Then what is read from
      * the structure (sequences, ligands) is read again.
      * @param askWorker - Whether the worker has these atoms, and can be asked about their dictionaries
+     * @param label - How the step is named, for a change made on the main thread (a worker change is named after
+     * its commands)
      * @returns Whether anything was replaced: false when the incoming record is the one the structure has (the
      * serial numbers of the atoms aside), and the structure and what was read from it are then left as they are
      */
-    private putStructureRecord(incoming: gemmi.Structure, askWorker: boolean): boolean {
+    private putStructureRecord(incoming: gemmi.Structure, askWorker: boolean, label: StructureStepLabel = {}): boolean {
         // Whether the record about to be replaced is the one the file was read with
         const restoresFile = this.fileRevision === this.revisions.revisionOf(this, "gemmi");
         // What the replacement takes out, as what puts it back: the step of the history this change is
@@ -559,7 +571,8 @@ export class MoorhenMolecule {
         if (history) {
             try {
                 // From the worker's atoms, the step is named after the commands that changed them
-                history.record(this, diff, restoresFile, askWorker ? undefined : "structure edit");
+                if (askWorker) history.record(this, diff, restoresFile);
+                else history.record(this, diff, restoresFile, label.tag || "structure edit", label.details);
             } catch (err) {
                 // The structure has the new record whatever happened to the step: a failure here is not one to read
                 // the atoms (updateAtoms would take it for one, and free the structure). The molecule's steps may not
@@ -708,6 +721,37 @@ export class MoorhenMolecule {
         }
 
         return this.replaceModelWithCoordData(coordData);
+    }
+
+    /**
+     * Take the atoms of another file as a change of this molecule's, one step of its history: what a program that
+     * refined or rebuilt the molecule outside Moorhen gives back (`files.update`). Only the file's record goes in
+     * (models, links, cis peptides), as with {@link editStructureRecord}: the molecule keeps its metadata, and
+     * residues matched by chain, number, insertion code and name keep their entity and subchain. Undo puts the atoms
+     * back as they were before.
+     *
+     * Then redrawn. Rejects, leaving the molecule as it was, when the text has no residue (gemmi reads garbage as
+     * an empty structure, which would empty the molecule).
+     * @param coordData - PDB or mmCIF text; gemmi finds which from the content
+     * @param label - How the step is named ("update from file" unless a tag is given) and what is said of it
+     */
+    async updateModelWithCoordData(coordData: string, label: StructureStepLabel = {}): Promise<void> {
+        await this.editStructureRecord(
+            () => {
+                const incoming = readGemmiStructure(coordData, this.name);
+                // Counted without copying the model (models.get would)
+                const names = window.gemmiModule.structure_residue_names(incoming);
+                const residueTypes = names.size();
+                names.delete();
+                if (residueTypes === 0) {
+                    incoming.delete();
+                    throw new Error(`Molecule ${this.name}: the coordinates given hold no residue, and are not taken`);
+                }
+                return incoming;
+            },
+            { tag: label.tag || "update from file", details: label.details }
+        );
+        await this.redraw();
     }
 
     /**

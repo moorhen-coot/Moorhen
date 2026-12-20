@@ -15,6 +15,9 @@
  * Undoing is an edit of the gemmi structure like any other: the molecule's revision is raised, the worker is sent
  * the structure, and those who listen for molecule changes are told. The worker's own undo is not used.
  *
+ * A program that changed a molecule outside Moorhen gives its atoms back as a step too (`files.update`): named by the
+ * program (its tag) and with what it says of them (its details, R factors for a refinement), shown with the step.
+ *
  * Not in the history: a molecule made on the side (a fragment being refined), molecules being opened or closed,
  * and a file read in place of a molecule's (`files.replace`), which empties the molecule's history. Nothing of it
  * is saved with a session.
@@ -28,8 +31,13 @@ export type StructureHistoryStep = {
     /** Names this step as long as it is in the history, whether to undo or to redo */
     id: number;
     moleculeUid: string;
-    /** What made the change: the worker commands since the molecule's atoms were last read, or "structure edit" */
+    /**
+     * What made the change: the worker commands since the molecule's atoms were last read, "structure edit", or the
+     * tag a program gave its atoms with (`files.update`)
+     */
     commands: string[];
+    /** What the program that made the change says of it, as it gave it (`files.update`): "Rwork 0.198, Rfree 0.241" */
+    details: string | null;
     /** The residues the change left in place and changed, put in, and took out; null when not known */
     residues: { changed: number; added: number; removed: number; first: string; last: string } | null;
     /** How many atoms the history keeps for this step */
@@ -41,6 +49,7 @@ export type StructureHistoryStep = {
 type StructureHistoryEntry = {
     id: number;
     commands: string[];
+    details: string | null;
     residues: StructureHistoryStep["residues"];
     moleculeUid: string;
     /** Puts the molecule's record back as it was; lives in the wasm heap, and is deleted with the entry */
@@ -53,7 +62,8 @@ type StructureHistoryEntry = {
 
 /**
  * A step in words, for a list of the history: what made the change ("delete using cid") and the residues it
- * concerned ("A/10 removed", "2 changed, 1 removed (A/20 to A/280)").
+ * concerned ("A/10 removed", "2 changed, 1 removed (A/20 to A/280)"). `details`, what the program that made the
+ * change says of it, is the step's own and is not part of these: see {@link StructureHistoryStep.details}.
  */
 export const describeStep = (step: Pick<StructureHistoryStep, "commands" | "residues">): { title: string; detail: string } => {
     const title =
@@ -101,8 +111,10 @@ export class StructureHistory {
     /**
      * A change of a molecule's record, as the diff that puts it back. The history takes the diff over and deletes
      * it when the step is dropped. A molecule that is not one of the instance's has no history.
+     * @param source - What made the change, when not the worker commands noted since the atoms were last read
+     * @param details - What the program that made it says of the change, shown with the step
      */
-    record(molecule: MoorhenMolecule, diff: gemmi.StructureRecordDiff, restoresFile: boolean, source?: string): void {
+    record(molecule: MoorhenMolecule, diff: gemmi.StructureRecordDiff, restoresFile: boolean, source?: string, details?: string): void {
         const commands = source !== undefined ? [source] : (this.pendingCommands.get(molecule.molNo) ?? []);
         this.pendingCommands.delete(molecule.molNo);
         if (this.instance.getMolecule(molecule.uniqueId) !== molecule) {
@@ -114,6 +126,7 @@ export class StructureHistory {
         this.undoEntries.push({
             id: this.nextId++,
             commands,
+            details: details || null,
             residues: diff.whole
                 ? null
                 : {
@@ -160,6 +173,7 @@ export class StructureHistory {
                 id: entry.id,
                 moleculeUid: entry.moleculeUid,
                 commands: entry.commands,
+                details: entry.details,
                 residues: entry.residues,
                 atoms: entry.atoms,
                 undone,
@@ -292,6 +306,7 @@ export class StructureHistory {
             const other: StructureHistoryEntry = {
                 id: entry.id,
                 commands: entry.commands,
+                details: entry.details,
                 residues: entry.residues,
                 moleculeUid: entry.moleculeUid,
                 diff: back.diff,

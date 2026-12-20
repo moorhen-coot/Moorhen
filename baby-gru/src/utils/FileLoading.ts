@@ -6,7 +6,7 @@ import type { Dispatch, Store } from "redux";
 import { MoorhenInstance } from "@/InstanceManager";
 import { CootCommandError } from "@/InstanceManager/CommandCentre/CootCommandError";
 import type { GltfGroupsJS } from "@/InstanceManager/CommandCentre/WorkerWrapper";
-import type { LoadFileSettings } from "@/InstanceManager/MoorhenInstance";
+import type { LoadFileSettings, LoadFilesResult } from "@/InstanceManager/MoorhenInstance";
 import { MoorhenReduxStoreType, enqueueSnackbar, setSeqViewerOption, setShownBottomPanel } from "@/store";
 import { moorhensession } from "../protobuf/MoorhenSession";
 import { setActiveMap } from "../store/generalStatesSlice";
@@ -860,7 +860,7 @@ export const autoOpenFiles = async (
 
     const moleculesCreated: MoorhenMolecule[] = [];
     const mapsCreated: MoorhenMap[] = [];
-    const returnValues: { type: "molecule" | "map"; uniqueID: string; molNo: number; fileName: string }[] = [];
+    const returnValues: LoadFilesResult = [];
 
     // Names that belong to a glTF in this selection. Collected only so that the fall-through at
     // the end of the loop does not report a buffer or a texture as a file Moorhen did not

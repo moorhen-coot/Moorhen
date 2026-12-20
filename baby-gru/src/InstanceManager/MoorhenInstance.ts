@@ -50,6 +50,7 @@ import { Preferences } from "./Preferences/MoorhenPreferences";
 import { initPreferencePersistence } from "./Preferences/PreferencePersistence";
 import { StoreExtension } from "./StoreExtension";
 import { startStoreSyncs } from "./StoreSync";
+import { ReflectionDataRegistry } from "./ReflectionData";
 import { StructureHistory } from "./StructureHistory";
 import { MoorhenUiExtensions } from "./UiExtensions";
 import { MoorhenUserSceneManager } from "./UserSceneManager";
@@ -60,18 +61,20 @@ import type { MapRepresentationApi } from "./mapRepresentationApi";
  * What `MoorhenInstance.files.save` writes: a molecule as `"mmcif"` or `"pdb"` text, a map as the bytes of a
  * CCP4/MRC `"map"` file.
  */
-export type SaveFormat = "mmcif" | "pdb" | "map";
+export type SaveFormat = "mmcif" | "pdb" | "map" | "mtz";
 
 /**
  * Result of a file-loading operation: one entry per successfully loaded file,
  * describing the kind of object created and how to refer to it afterwards.
- * @property {string} type - "molecule" when a model was loaded, "map" when a map was loaded
- * @property {string} uniqueID - Unique ID of the created {@link MoorhenMolecule} or {@link MoorhenMap}
- * @property {number} molNo - Molecule/map number used by the Coot worker
+ * @property {string} type - "molecule" when a model was loaded, "map" when a map was loaded, "reflections" when
+ * an MTZ file Coot makes no map of (observations and free flags) was kept as reflection data
+ * (`MoorhenInstance.reflections`)
+ * @property {string} uniqueID - Unique ID of the created {@link MoorhenMolecule}, {@link MoorhenMap} or reflection data
+ * @property {number} molNo - Molecule/map number used by the Coot worker; -1 for reflection data, which Coot does not hold
  * @property {string} fileName - Name of the source file that was loaded
  */
 export type LoadFilesResult = {
-    type: "molecule" | "map";
+    type: "molecule" | "map" | "reflections";
     uniqueID: string;
     molNo: number;
     fileName: string;
@@ -254,6 +257,16 @@ export class MoorhenInstance extends StoreExtension {
      * await instance.structureHistory.redo(moleculeUid);   // the last change undone on one molecule
      */
     public readonly structureHistory = new StructureHistory(this);
+    /**
+     * The MTZ files read, kept on the main thread whole: one record per file, shared by the maps made from it, and
+     * kept for itself when the file has no map coefficients (observations and free flags only). What a map's
+     * reflection data is read from (`map.reflectionDataUid`), and what a program that needs the observations is
+     * given. See {@link ReflectionDataRegistry}.
+     * @example
+     * const reflections = instance.reflections.list().filter(r => r.header.records.columns.some(c => c.type === "I"));
+     * const mtz = instance.reflections.get(uid).data;
+     */
+    public readonly reflections = new ReflectionDataRegistry();
     private _menuSystem: MoorhenMenuSystem;
     private _uiExtensions = new MoorhenUiExtensions();
     private ready: boolean = false;
@@ -693,7 +706,9 @@ export class MoorhenInstance extends StoreExtension {
              * What is created is decided from the file name:
              * - `.pdb`, `.ent`, `.cif`, `.mmcif` are read as structures (a `.cif` that
              *   is not a structure is attempted as a ligand dictionary)
-             * - `.mtz` reflection data are read into one or more maps
+             * - `.mtz` reflection data are read into one or more maps; the file is kept whole on the main
+             *   thread (`MoorhenInstance.reflections`), and one Coot makes no map of (observations and free
+             *   flags only) is kept as reflection data, an entry of type "reflections"
              * - `.mrc`, `.map`, `.ccp4` (optionally `.gz`) are read as maps; names
              *   containing `fofc`, `diff`, `delfwt` or `mfo-dfc` are treated as difference maps and
              *   `_locres.mrc` as local-resolution maps
@@ -755,7 +770,9 @@ export class MoorhenInstance extends StoreExtension {
              *
              * - A molecule takes new coordinates (PDB or mmCIF), as text or bytes. The file is exchanged
              *   whole: what the molecule had from its first file beside the atoms (cell, entities, header)
-             *   is replaced by what the new one says, and `save` then gives the new file.
+             *   is replaced by what the new one says, and `save` then gives the new file. Its history is
+             *   emptied: nothing before can be undone. To give back the atoms of a program that refined or
+             *   rebuilt the molecule, as a step that can be undone, use `update`.
              * - A map read from an MTZ file takes new MTZ data, as bytes, and is recalculated
              *   from the same columns. Its reflection data (for R-factors and updating maps) is
              *   replaced too, if it had any.
@@ -796,6 +813,50 @@ export class MoorhenInstance extends StoreExtension {
             },
 
             /**
+             * Give a molecule the atoms of a program that changed it outside Moorhen (a refinement, a rebuild),
+             * as one step of its history: undo puts back the atoms from before, and the steps before stay.
+             *
+             * Only the atoms of the file are taken (models, links, cis peptides): the molecule keeps its name,
+             * representations and what its own file said beside the atoms (cell, entities, header). Residues are
+             * matched by model, chain, number, insertion code and name, so a program that keeps those (servalcat
+             * does) gives a step that changes the residues it moved and keeps their entities. The molecule is
+             * modified afterwards (`isModified`), and `save` gives its file with the new atoms.
+             *
+             * The step is named by `tag` in the History menu, and `details`, if given, is shown under it as it is:
+             * what the program says of its result, so that the steps of several runs can be told apart.
+             *
+             * @param uniqueID - The unique ID of the molecule, as returned by `loadFiles`.
+             * @param data - The new coordinates, PDB or mmCIF, as text or bytes; never a URL: fetch the file first.
+             * @param options.tag - Names the step: what made the change (default "update from file").
+             * @param options.details - One line said of the change, e.g. the R factors of a refinement.
+             * @returns A promise that resolves once the new atoms are drawn, and rejects, leaving the molecule as it
+             * was, if there is no such molecule (maps have no history: use `replace`) or if the data hold no residue.
+             * @example
+             * const { mmcif, rWork, rFree } = await runRefinement(await instance.files.save(moleculeID));
+             * await instance.files.update(moleculeID, mmcif, {
+             *     tag: "servalcat refine",
+             *     details: `Rwork ${rWork.toFixed(4)}, Rfree ${rFree.toFixed(4)}`,
+             * });
+             */
+            async update(
+                uniqueID: string,
+                data: string | ArrayBuffer | ArrayBufferView | Blob,
+                options: { tag?: string; details?: string } = {}
+            ): Promise<void> {
+                return execWhenReady(async () => {
+                    const molecule = moorhenInstance.getMolecule(uniqueID);
+                    if (!molecule) {
+                        if (moorhenInstance.getMap(uniqueID)) {
+                            throw new Error(`${uniqueID} is a map, which has no history: give it new data with replace`);
+                        }
+                        throw new Error(`No molecule with uniqueID ${uniqueID}`);
+                    }
+                    const coordData = typeof data === "string" ? data : await new Blob([data as BlobPart]).text();
+                    await molecule.updateModelWithCoordData(coordData, { tag: options.tag, details: options.details });
+                });
+            },
+
+            /**
              * A loaded molecule or map as a file, in its current state: what a host stores, or sends back to
              * where the data came from.
              *
@@ -815,13 +876,17 @@ export class MoorhenInstance extends StoreExtension {
              * A map is a CCP4/MRC map file (`format: "map"`), whatever it was read from: the map as Coot
              * holds it, not the reflection data of an MTZ.
              *
+             * Reflection data (`MoorhenInstance.reflections`, an entry of type "reflections") is the MTZ file
+             * as it was read (`format: "mtz"`). The reflection data of a map is `map.reflectionDataUid`.
+             *
              * The format need not be given. Giving it says what is expected back, text or bytes, and the call
              * rejects if the object is not of that kind.
              *
              * @param uniqueID - The unique ID of the molecule or map, as returned by `loadFiles`.
-             * @param options.format - `"mmcif"` (default for a molecule) or `"pdb"`; `"map"` for a map.
+             * @param options.format - `"mmcif"` (default for a molecule) or `"pdb"`; `"map"` for a map; `"mtz"`
+             * for reflection data.
              * @returns A promise that resolves to the contents of the file, text for a molecule and bytes for a
-             * map, and rejects if there is no such molecule or map, or if it cannot be saved in that format.
+             * map or reflection data, and rejects if there is no such molecule or map, or if it cannot be saved in that format.
              * @example
              * const mmcif = await instance.files.save(moleculeID, { format: "mmcif" });
              * await fetch(`${jobUrl}/model.mmcif`, { method: "PUT", body: mmcif });
@@ -841,11 +906,17 @@ export class MoorhenInstance extends StoreExtension {
                         if (format === undefined || format === "map") return new Uint8Array(await workerCommand.get_map(map.molNo));
                         throw new Error(`Map ${map.name} is saved as "map", not as "${format}"`);
                     }
-                    throw new Error(`No molecule or map with uniqueID ${uniqueID}`);
+                    const reflections = moorhenInstance.reflections.get(uniqueID);
+                    if (reflections) {
+                        // A copy: the record's bytes are read by its maps
+                        if (format === undefined || format === "mtz") return reflections.data.slice();
+                        throw new Error(`Reflection data ${reflections.name} is saved as "mtz", not as "${format}"`);
+                    }
+                    throw new Error(`No molecule, map or reflection data with uniqueID ${uniqueID}`);
                 });
             }) as {
                 (uniqueID: string, options: { format: "mmcif" | "pdb" }): Promise<string>;
-                (uniqueID: string, options: { format: "map" }): Promise<Uint8Array>;
+                (uniqueID: string, options: { format: "map" | "mtz" }): Promise<Uint8Array>;
                 (uniqueID: string, options?: { format?: SaveFormat }): Promise<string | Uint8Array>;
             },
 
@@ -2337,6 +2408,7 @@ export class MoorhenInstance extends StoreExtension {
         this._mapDisplay = null;
         // Its steps are kept in the wasm heap, which outlives the instance
         this.structureHistory.clear();
+        this.reflections.clear();
         if (this._commandCentre) {
             this.commandCentre.close();
             this._commandCentre = undefined;

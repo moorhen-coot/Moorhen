@@ -1131,6 +1131,8 @@ export class MoorhenTimeCapsule {
         maps.forEach(map => {
             map.delete();
         });
+        // Reflection data loaded alone too: the session replaces what was loaded (and does not save it yet)
+        moorhenInstance.reflections.clear();
 
         batch(() => {
             dispatch(emptyMolecules());

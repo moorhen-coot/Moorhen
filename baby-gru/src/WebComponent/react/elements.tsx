@@ -1,5 +1,6 @@
 import { createElement, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
 import type React from "react";
+import type { ReflectionData } from "../../InstanceManager/ReflectionData";
 import type { MoorhenSVG } from "../../components/icons";
 import type { MoorhenMap } from "../../utils/MoorhenMap";
 import type { MoorhenMolecule } from "../../utils/MoorhenMolecule";
@@ -12,6 +13,7 @@ import type {
     MoorhenMapSelectElement,
     MoorhenMoleculeSelectElement,
     MoorhenNumberInputElement,
+    MoorhenReflectionDataSelectElement,
     MoorhenSliderElement,
     MoorhenToggleElement,
 } from "../elements";
@@ -41,7 +43,11 @@ const toAttributeName = (prop: string) => prop.replace(/[A-Z]/g, letter => `-${l
  * they change, so the user's own changes are not overwritten on each render), events turned into
  * callbacks receiving the new value, everything else as attributes. Works the same in React 18 and 19.
  */
-function wrap<E extends HTMLElement, P extends object>(tag: string, displayName: string, spec: { properties?: string[]; events?: EventSpec<E> }) {
+function wrap<E extends HTMLElement, P extends object>(
+    tag: string,
+    displayName: string,
+    spec: { properties?: string[]; events?: EventSpec<E> }
+) {
     const properties = spec.properties ?? [];
     const events = spec.events ?? {};
 
@@ -83,7 +89,8 @@ function wrap<E extends HTMLElement, P extends object>(tag: string, displayName:
             const element = ref.current;
             if (!element) return;
             const listeners = Object.entries(events).map(([prop, { event, read }]) => {
-                const listener = () => (latest.current[prop] as ((value: unknown, element: E) => void) | undefined)?.(read(element), element);
+                const listener = () =>
+                    (latest.current[prop] as ((value: unknown, element: E) => void) | undefined)?.(read(element), element);
                 element.addEventListener(event, listener);
                 return () => element.removeEventListener(event, listener);
             });
@@ -216,13 +223,17 @@ export type MoorhenColourPickerProps = {
 };
 
 /** Moorhen's colour picker. */
-export const MoorhenColourPicker = wrap<MoorhenColourPickerElement, MoorhenColourPickerProps>("moorhen-colour-picker", "MoorhenColourPicker", {
-    properties: ["value"],
-    events: {
-        onChange: { event: "change", read: element => element.value },
-        onInput: { event: "input", read: element => element.value },
-    },
-});
+export const MoorhenColourPicker = wrap<MoorhenColourPickerElement, MoorhenColourPickerProps>(
+    "moorhen-colour-picker",
+    "MoorhenColourPicker",
+    {
+        properties: ["value"],
+        events: {
+            onChange: { event: "change", read: element => element.value },
+            onInput: { event: "input", read: element => element.value },
+        },
+    }
+);
 
 export type MoorhenMoleculeSelectProps = {
     /** A molecule's unique id; `null` for "Any molecule". */
@@ -240,10 +251,14 @@ export type MoorhenMoleculeSelectProps = {
 };
 
 /** Moorhen's molecule dropdown, or checkbox list with `multiple`. */
-export const MoorhenMoleculeSelect = wrap<MoorhenMoleculeSelectElement, MoorhenMoleculeSelectProps>("moorhen-molecule-select", "MoorhenMoleculeSelect", {
-    properties: ["value", "values", "filter"],
-    events: { onChange: { event: "change", read: element => (element.hasAttribute("multiple") ? element.values : element.value) } },
-});
+export const MoorhenMoleculeSelect = wrap<MoorhenMoleculeSelectElement, MoorhenMoleculeSelectProps>(
+    "moorhen-molecule-select",
+    "MoorhenMoleculeSelect",
+    {
+        properties: ["value", "values", "filter"],
+        events: { onChange: { event: "change", read: element => (element.hasAttribute("multiple") ? element.values : element.value) } },
+    }
+);
 
 export type MoorhenChainSelectProps = {
     /** The id of a molecule select whose molecule is followed. */
@@ -285,6 +300,25 @@ export const MoorhenMapSelect = wrap<MoorhenMapSelectElement, MoorhenMapSelectPr
     properties: ["value", "filter"],
     events: { onChange: { event: "change", read: element => element.value } },
 });
+
+export type MoorhenReflectionDataSelectProps = {
+    /** A reflection data unique id (`instance.reflections`). */
+    value?: string | null;
+    label?: string;
+    disabled?: boolean;
+    filter?: (reflections: ReflectionData) => boolean;
+    onChange?: MoorhenValueHandler<string | undefined, MoorhenReflectionDataSelectElement>;
+};
+
+/** Moorhen's reflection data dropdown: the MTZ files Moorhen keeps, with or without maps. */
+export const MoorhenReflectionDataSelect = wrap<MoorhenReflectionDataSelectElement, MoorhenReflectionDataSelectProps>(
+    "moorhen-reflections-select",
+    "MoorhenReflectionDataSelect",
+    {
+        properties: ["value", "filter"],
+        events: { onChange: { event: "change", read: element => element.value } },
+    }
+);
 
 export type MoorhenInfoCardProps = {
     /** Plain text; otherwise the children, which can be rich. */

@@ -74,7 +74,7 @@ export const MoorhenStructureHistoryMenu = () => {
                         key={step.id}
                         selected={current}
                         ariaCurrent={current}
-                        ariaLabel={`${step.undone ? "Redo up to" : "Undo back to"}: ${name}, ${title}, ${detail}`}
+                        ariaLabel={`${step.undone ? "Redo up to" : "Undo back to"}: ${name}, ${title}, ${detail}${step.details ? `, ${step.details}` : ""}`}
                         disabled={busy}
                         style={step.undone ? { color: "var(--moorhen-disabled)" } : undefined}
                         onClick={() => void run(() => history.goTo(step.id))}
@@ -84,6 +84,8 @@ export const MoorhenStructureHistoryMenu = () => {
                                 <strong>{name}</strong> · {title}
                             </span>
                             <small>{detail}</small>
+                            {/* What the program that made the step says of it (files.update) */}
+                            {step.details && <small>{step.details}</small>}
                         </MoorhenStack>
                     </MoorhenMenuItem>
                 );

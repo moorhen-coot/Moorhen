@@ -1,5 +1,6 @@
 import type { MoorhenInstance } from "@/InstanceManager";
 import type { LoadFilesResult } from "@/InstanceManager/MoorhenInstance";
+import type { ReflectionData } from "@/InstanceManager/ReflectionData";
 import { addMapList, enqueueSnackbar, setActiveMap } from "@/store";
 import { MoorhenMap } from "./MoorhenMap";
 import { readMTZHeader } from "./mapHeaders";
@@ -34,6 +35,10 @@ export type MtzMapRequest = {
 /**
  * Implementation of `MoorhenInstance.files.loadMtz`: fetch the file once, check the requested columns
  * against its header (only missing F/PHI columns are fatal), then read each map and add them all to the store together.
+ *
+ * The file is kept on the main thread (`instance.reflections`), one record for all its maps, held by those that
+ * read their observations from it. Without requests, a file Coot makes no map of (observations and free flags, no
+ * map coefficients) is kept for itself: the result has one entry of type "reflections" for it.
  */
 export const loadMtzMaps = async (
     instance: MoorhenInstance,
@@ -55,11 +60,25 @@ export const loadMtzMaps = async (
     }
 
     if (!requests) {
-        const newMaps = await instance.execWhenReady(() => MoorhenMap.autoReadMtz(file, instance));
-        if (newMaps.length === 0) {
+        let record: ReflectionData;
+        try {
+            // Kept for itself until maps hold it
+            record = await instance.reflections.add(await file.arrayBuffer(), { fileName: file.name, loaded: true });
+        } catch (err) {
+            console.warn(err);
             instance.dispatch(enqueueSnackbar({ message: `Failed to read mtz file ${file.name}`, variant: "warning" }));
             return [];
         }
+        const newMaps = await instance.execWhenReady(() => MoorhenMap.autoReadMtz(file, instance, record.uniqueId));
+        if (newMaps.length === 0) {
+            const columns = record.header.records.columns.map(column => column.label).join(", ");
+            instance.dispatch(
+                enqueueSnackbar({ message: `${file.name} has no map coefficients: kept as reflection data (${columns})`, variant: "info" })
+            );
+            return [{ type: "reflections", uniqueID: record.uniqueId, molNo: -1, fileName: file.name }];
+        }
+        // Its maps hold it, or none reads observations from it and it goes
+        instance.reflections.remove(record.uniqueId);
         newMaps.forEach(map => (map.showOnLoad = visible));
         instance.dispatch(addMapList(newMaps));
         // Difference maps are never made active by default
@@ -114,7 +133,9 @@ export const loadMtzMaps = async (
             reflectionRoles.some(role => request.columns[role] && !labels.has(request.columns[role]))
         );
         const missingLabels = [
-            ...new Set(affected.flatMap(request => reflectionRoles.map(role => request.columns[role]).filter(label => label && !labels.has(label)))),
+            ...new Set(
+                affected.flatMap(request => reflectionRoles.map(role => request.columns[role]).filter(label => label && !labels.has(label)))
+            ),
         ];
         const mapNames = affected.map(request => request.name ?? request.columns.F).join(", ");
         const message = `Live map updates and R-factors are not available for ${mapNames}: ${file.name} has no ${missingLabels.join(", ")} column${missingLabels.length > 1 ? "s" : ""}`;
@@ -126,6 +147,8 @@ export const loadMtzMaps = async (
     const hasReflectionColumns = (request: MtzMapRequest) =>
         ["Fobs", "SigFobs", "FreeR"].every(role => labels.has(request.columns[role as "Fobs" | "SigFobs" | "FreeR"]));
 
+    // One record for the maps of the file, held by those that read observations from it
+    const record = await instance.reflections.add(data, { fileName: file.name, loaded: true });
     const newMaps = await instance.execWhenReady(async () => {
         const maps: MoorhenMap[] = [];
         try {
@@ -138,7 +161,7 @@ export const loadMtzMaps = async (
                 const name = request.name ?? `${file.name.replace(/\.mtz$/i, "")}-${request.columns.F}`;
                 const map = await MoorhenMap.loadToCootFromMtzData(data, name, selectedColumns, instance, request.uniqueId);
                 if (selectedColumns.calcStructFact) {
-                    await map.associateToReflectionData(selectedColumns, data);
+                    await map.associateToReflectionData(selectedColumns, data, record.uniqueId);
                 }
                 // The requested colours (0-1, as documented above) go into the map's first display record (map-display.md).
                 // They used to go into a 0-255 colour list as they were, and were drawn almost black.
@@ -154,10 +177,12 @@ export const loadMtzMaps = async (
         } catch (err) {
             // All or nothing: the maps already read are closed in Coot, never having reached the store
             await Promise.all(maps.map(map => map.delete().catch(() => {})));
+            instance.reflections.remove(record.uniqueId);
             const message = `Failed to read maps from ${file.name}`;
             instance.dispatch(enqueueSnackbar({ message, variant: "error" }));
             throw err instanceof Error ? err : new Error(`${message}: ${err}`);
         }
+        instance.reflections.remove(record.uniqueId);
         return maps;
     });
     instance.dispatch(addMapList(newMaps));

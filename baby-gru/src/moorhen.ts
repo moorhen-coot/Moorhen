@@ -22,6 +22,8 @@ export { CootCommandError, CommandSquashedError, throwIfCootFailed } from "./Ins
 export { MoorhenTimeCapsule } from "./utils/MoorhenTimeCapsule";
 export { MoorhenMoleculeSelect } from "./components/inputs";
 export { MoorhenMapSelect } from "./components/inputs/Selector/MoorhenMapSelect";
+export { MoorhenReflectionDataSelect, reflectionDataResolution } from "./components/inputs/Selector/MoorhenReflectionDataSelect";
+export type { MoorhenReflectionDataSelectProps } from "./components/inputs/Selector/MoorhenReflectionDataSelect";
 export { MoorhenSlider } from "./components/inputs";
 export { FetchOnlineSources } from "./components/menu-item";
 export { MoorhenRamachandran } from "./components/validation-tools/MoorhenRamachandran";
@@ -40,6 +42,8 @@ export { autoOpenFiles } from "./utils/FileLoading";
 export { MoorhenInstance, MoorhenInstanceProvider } from "./InstanceManager";
 export type { LoadFilesResult, LoadFileFrom, LoadFileInput, LoadFileOptions, LoadFileSource, SaveFormat } from "./InstanceManager/MoorhenInstance";
 export type { MtzMapRequest } from "./utils/MtzLoading";
+export type { ReflectionData, ReflectionDataRegistry } from "./InstanceManager/ReflectionData";
+export type { StructureStepLabel } from "./utils/MoorhenMolecule";
 export type { BatchLigandSource, BatchLoadLigandsOptions, BatchLoadLigandsResult } from "./utils/BatchLigandLoading";
 export { MoorhenMenuSystem } from "./components/menu-system/MenuSystem";
 export { MoorhenUiExtensions } from "./InstanceManager/UiExtensions";

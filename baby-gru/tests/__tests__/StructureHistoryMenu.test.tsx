@@ -12,10 +12,18 @@ import { MoorhenStructureHistoryMenu } from "@/components/menu-system/StructureH
 import { createMoorhenStore } from "@/store/MoorhenReduxStore";
 import "./testUtils";
 
-const step = (id: number, undone: boolean, commands: string[], removed: number, first: string): StructureHistoryStep => ({
+const step = (
+    id: number,
+    undone: boolean,
+    commands: string[],
+    removed: number,
+    first: string,
+    details: string = null
+): StructureHistoryStep => ({
     id,
     moleculeUid: "uid-1",
     commands,
+    details,
     residues: { changed: 0, added: 0, removed, first, last: first },
     atoms: 4,
     undone,
@@ -71,6 +79,19 @@ test("the steps are listed latest first, with the last one done marked, and thos
     expect(rows.map(row => row.getAttribute("aria-label").split(":")[0])).toEqual(["Redo up to", "Undo back to", "Undo back to"]);
     expect((screen.getByLabelText("Undo") as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByLabelText("Redo") as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("a step given by a program shows what the program said of it under the residues", () => {
+    renderMenu([
+        step(1, false, ["servalcat refine"], 0, "A/1"),
+        step(2, false, ["servalcat refine"], 0, "A/1", "Rwork 0.1982, Rfree 0.2415"),
+    ]);
+    const rows = screen.getAllByRole("button").filter(button => button.textContent.includes("5a3h"));
+    expect(rows.map(row => row.textContent)).toEqual([
+        "5a3h · servalcat refineno residue changedRwork 0.1982, Rfree 0.2415",
+        "5a3h · servalcat refineno residue changed",
+    ]);
+    expect(rows[0].getAttribute("aria-label")).toBe("Undo back to: 5a3h, servalcat refine, no residue changed, Rwork 0.1982, Rfree 0.2415");
 });
 
 test("a click on a step goes to it, and the molecules that changed are drawn again", async () => {
