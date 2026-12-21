@@ -141,7 +141,8 @@ const colourRulesData = (molecule: MoorhenMolecule): ColourRuleData[] | null =>
  * Switching scene saves the current custom representations of every molecule, deletes them,
  * then restores the representations saved for the new scene. A scene visited for the first
  * time starts as a copy of the current one. Molecules a scene has not seen are drawn in its
- * default style, a scene setting (`defaultRepresentationStyle`: bonds in "Model Building").
+ * default style, a scene setting (`defaultRepresentationStyle`: bonds in "Model Building"). A
+ * snapshot shows only what it was taken with: molecules loaded since are not drawn there.
  * Access it through `moorhenInstance.userScene`.
  *
  * The scenes and snapshots, with what each shows (`content`), the selected scene and whether a
@@ -908,10 +909,11 @@ export class MoorhenUserSceneManager {
             }
         }
         this.putInSceneOrder(wanted.map(({ params }) => params.uniqueId));
-        // Molecules loaded since the scene was saved get its default style (its settings are applied by now)
+        // Molecules loaded since the scene was saved get its default style (its settings are applied by now). A
+        // snapshot draws none: their representations, not in it, are gone already
         const style = this.instance.store.getState().sceneSettings.defaultRepresentationStyle;
         for (const molecule of this.instance.getMoleculeList()) {
-            if (!Object.hasOwn(content.objects.molecules, molecule.uniqueId)) {
+            if (!isSnapshot(sceneId) && !Object.hasOwn(content.objects.molecules, molecule.uniqueId)) {
                 await drawDefaultRepresentation(this.instance, molecule.uniqueId, style);
             }
         }
