@@ -37,6 +37,7 @@ const shadowSoftness = (shadow: { softness: number }, texels: number, target: { 
 import { PREVIEW_WGSL } from './previewShaders';
 import { TextLayer, textBatchesOf } from './textLayer';
 import { OverlayLines, overlayLineBatchesOf } from './overlayLines';
+import { PencilOverlay } from './pencilOverlay';
 import { TexturedShapeLayer } from './texturedShapes';
 import { FieldShading } from './fieldShading';
 import type { SurfaceField } from './smoothSurface/surfaceField';
@@ -376,6 +377,8 @@ export class WebGPUPreviewRenderer {
     private readonly textLayer: TextLayer;
     /** The FPS meter and the measuring lines; drawn over the scene, before the text. */
     private readonly overlayLines: OverlayLines;
+    /** The pencil look (pencilOverlay.ts): over the scene, before the overlays. */
+    private readonly pencil: PencilOverlay;
     /** Planes of values coloured through a ramp (glRef.texturedShapes); after the meshes. */
     private readonly texturedShapes: TexturedShapeLayer;
     /** Meshes' textures (DisplayBuffer.materials), uploaded from the texture registry. */
@@ -502,6 +505,7 @@ export class WebGPUPreviewRenderer {
         this.frameTimer = GpuSpanTimer.create(device, "preview frame");
         this.textLayer = new TextLayer(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
         this.overlayLines = new OverlayLines(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
+        this.pencil = new PencilOverlay(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
         this.texturedShapes = new TexturedShapeLayer(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
         this.surfaceTextures = new SurfaceTextures(device);
         this.texturedPipelineLayout = device.createPipelineLayout({
@@ -717,6 +721,8 @@ export class WebGPUPreviewRenderer {
 
         const uniforms = frameUniforms(camera, target.width, target.height, this.frameData);
         const whole = uniforms.slice();
+        // Before `whole` is narrowed to a tile
+        const perAngstrom = pixelsPerAngstrom(whole, camera, target.width);
         // The projection is the frame's first 16 floats (Frame in previewShaders.ts).
         if (target.tile) narrowToTile(uniforms, target.tile, target.width, target.height);
 
@@ -770,7 +776,7 @@ export class WebGPUPreviewRenderer {
         let area = tile;
         if (EffectPasses.wanted(settings)) {
             if (target.tile) {
-                area = expandTile(target.tile, effectMargin(settings, pixelsPerAngstrom(whole, camera, target.width)), target.width, target.height);
+                area = expandTile(target.tile, effectMargin(settings, perAngstrom), target.width, target.height);
                 narrowToTile(whole, area, target.width, target.height);
             }
             this.device.queue.writeBuffer(this.gbufferFrameBuffer, 0, whole);
@@ -920,6 +926,20 @@ export class WebGPUPreviewRenderer {
         // Peeled, the hover overlay goes over the composite, against the opaque depth: drawn with
         // the peel layers it would be composited under the transparent ones, or out of them.
         if (peel) this.drawHoverOverlay(pass, plan.draws);
+        // The pencil look over the scene, under the overlays and the text
+        if (settings.pencil) {
+            this.pencil.draw(pass, {
+                ...settings.pencil,
+                gbuffer: EffectPasses.wanted(settings) ? this.effects.gbuffer : null,
+                camera: uniforms.subarray(0, 32),
+                viewport: { x: 0, y: 0, width: target.colour.width, height: target.colour.height },
+                pixelsPerAngstrom: perAngstrom,
+                origin: [tile.x, tile.y],
+                imageScale: target.width / (camera.canvas?.width || target.width),
+                paper: background,
+                transparentBackground: !!target.transparentBackground,
+            });
+        }
         // Then the overlays, as drawCore ends its frame: the FPS meter and measuring lines, over
         // everything, then text - over everything, or (atomLabelDepthMode) depth-tested.
         const view = uniforms.slice(16, 32) as unknown as mat4.mat4;
@@ -1038,6 +1058,7 @@ export class WebGPUPreviewRenderer {
 
             const uniforms = frameUniforms(viewCamera, view.width, view.height);
             const whole = uniforms.slice();
+            const perAngstrom = pixelsPerAngstrom(whole, viewCamera, view.width);
             narrowToTile(uniforms, part, view.width, view.height);
             const encoder = this.device.createCommandEncoder({ label: "preview view" });
 
@@ -1063,7 +1084,7 @@ export class WebGPUPreviewRenderer {
             let maps: EffectMaps | null = null;
             let area = part;
             if (EffectPasses.wanted(settings)) {
-                area = expandTile(part, effectMargin(settings, pixelsPerAngstrom(whole, viewCamera, view.width)), view.width, view.height);
+                area = expandTile(part, effectMargin(settings, perAngstrom), view.width, view.height);
                 narrowToTile(whole, area, view.width, view.height);
                 this.device.queue.writeBuffer(this.gbufferFrameBuffer, 0, whole);
                 const gbuffer = encoder.beginRenderPass({
@@ -1145,6 +1166,29 @@ export class WebGPUPreviewRenderer {
                 this.drawHoverOverlay(scene, items);
                 if (labelsInScene.length) labels += this.textLayer.draw(scene, labelsInScene, camera.zoom, view.height, allText);
                 scene.end();
+            }
+            // The pencil look over this view, with the view's own g-buffer for its shading: so before
+            // the depth blur and over the labels drawn with the scene, unlike in the ordinary view
+            if (settings.pencil) {
+                const pencilled = encoder.beginRenderPass({
+                    label: "pencil (view)",
+                    colorAttachments: [{ view: target.colour.createView(), loadOp: "load", storeOp: "store" }],
+                    depthStencilAttachment: { view: depthView, depthLoadOp: "load", depthStoreOp: "store" },
+                });
+                inView(pencilled);
+                pencilled.setBindGroup(0, frameGroup);
+                this.pencil.draw(pencilled, {
+                    ...settings.pencil,
+                    gbuffer: EffectPasses.wanted(settings) ? this.effects.gbuffer : null,
+                    camera: uniforms.subarray(0, 32),
+                    viewport: rect,
+                    pixelsPerAngstrom: perAngstrom,
+                    origin: [target.tile?.x ?? 0, target.tile?.y ?? 0],
+                    imageScale: target.width / (camera.canvas?.width || target.width),
+                    paper: background,
+                    transparentBackground: !!target.transparentBackground,
+                });
+                pencilled.end();
             }
             this.device.queue.submit([encoder.finish()]);
             drawn.push({ uniforms, rect, view, part, camera: viewCamera });
@@ -1237,6 +1281,7 @@ export class WebGPUPreviewRenderer {
         this.frameTimer?.destroy();
         this.textLayer.destroy();
         this.overlayLines.destroy();
+        this.pencil.destroy();
         this.texturedShapes.destroy();
         this.surfaceTextures.destroy();
         this.fieldShading.destroy();

@@ -24,6 +24,11 @@ import {
     setEdgeDetectDepthThreshold,
     setEdgeDetectNormalScale,
     setEdgeDetectNormalThreshold,
+    setDoPencil,
+    setPencilStrength,
+    setPencilStrokeSize,
+    setPencilShading,
+    setPencilOnModel,
     setAutoFog,
     setAutoClip,
     setFogClipOffset,
@@ -51,6 +56,7 @@ import { modalKeys } from "../../utils/enums";
 import { hexToRGB, rgbToHex } from "../../utils/utils";
 import { MoorhenButton, MoorhenSelect, MoorhenSlider, MoorhenToggle } from "../inputs";
 import { MAX_SHADOW_SOFTNESS } from "../../WebGLgComponents/shadowFrustum";
+import { webGPUUnavailableReason } from "../../WebGPUComponents/gpu";
 import { MoorhenColorSwatch } from "../inputs/MoorhenColourPicker/MoorhenColorSwatch";
 import { MoorhenStack } from "../interface-base";
 import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/DraggableModalBase";
@@ -130,6 +136,78 @@ const EdgeDetectPanel = () => {
                 setValue={val => dispatch(setEdgeDetectNormalThreshold(val))}
                 stepButtons={0.1}
                 decimalPlaces={1}
+            />
+        </MoorhenStack>
+    );
+};
+
+/** The pencil look: hatching strokes over the scene, fixed to the screen. Only the WebGPU renderer draws it */
+const PencilPanel = () => {
+    const dispatch = useDispatch();
+
+    const doPencil = useSelector((state: RootState) => state.sceneSettings.doPencil);
+    const pencilStrength = useSelector((state: RootState) => state.sceneSettings.pencilStrength);
+    const pencilStrokeSize = useSelector((state: RootState) => state.sceneSettings.pencilStrokeSize);
+    const pencilShading = useSelector((state: RootState) => state.sceneSettings.pencilShading);
+    const pencilOnModel = useSelector((state: RootState) => state.sceneSettings.pencilOnModel);
+    const useWebGPU = useSelector((state: RootState) => state.sceneSettings.useWebGPU);
+    const isDrawn = useWebGPU && webGPUUnavailableReason() === null;
+
+    return (
+        <MoorhenStack direction="vertical" card={true} title="Pencil">
+            <MoorhenToggle
+                type="switch"
+                checked={doPencil}
+                disabled={!isDrawn}
+                onChange={() => {
+                    dispatch(setDoPencil(!doPencil));
+                }}
+                label="Active"
+                tooltip="Pencil strokes over the scene, with the background as the paper between them. Best with outlines: the Pencil look."
+                disabledTooltip="Only the WebGPU renderer draws the pencil look."
+            />
+            <MoorhenSlider
+                isDisabled={!doPencil || !isDrawn}
+                minVal={0}
+                maxVal={2}
+                scale="linear"
+                sliderTitle="Strength"
+                value={pencilStrength}
+                setValue={val => dispatch(setPencilStrength(val))}
+                stepButtons={0.1}
+                decimalPlaces={1}
+            />
+            <MoorhenSlider
+                isDisabled={!doPencil || !isDrawn}
+                minVal={0.1}
+                maxVal={2}
+                scale="linear"
+                sliderTitle="Stroke size"
+                value={pencilStrokeSize}
+                setValue={val => dispatch(setPencilStrokeSize(val))}
+                stepButtons={0.05}
+                decimalPlaces={2}
+            />
+            <MoorhenSlider
+                isDisabled={!doPencil || !isDrawn}
+                minVal={0}
+                maxVal={1}
+                scale="linear"
+                sliderTitle="Shading"
+                value={pencilShading}
+                setValue={val => dispatch(setPencilShading(val))}
+                stepButtons={0.1}
+                decimalPlaces={1}
+            />
+            <MoorhenToggle
+                type="switch"
+                checked={pencilOnModel}
+                disabled={!doPencil || !isDrawn}
+                onChange={() => {
+                    dispatch(setPencilOnModel(!pencilOnModel));
+                }}
+                label="Strokes on the model"
+                tooltip="The strokes turn, move and zoom with the model. Off, they are fixed to the screen and the model slides under them."
             />
         </MoorhenStack>
     );
@@ -660,6 +738,7 @@ export const MoorhenSceneSettings = () => {
             {!newSlidersMode && <ClipFogPanel />}
             <BackgroundColorPanel />
             <EdgeDetectPanel />
+            <PencilPanel />
             <LightingPanel />
             {isWebGL2 && !newSlidersMode && <DepthBlurPanel />}
             <OcclusionPanel />

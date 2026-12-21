@@ -27,6 +27,11 @@ const LOOK_KEYS = [
     "edgeDetectNormalThreshold",
     "edgeDetectDepthScale",
     "edgeDetectNormalScale",
+    "doPencil",
+    "pencilStrength",
+    "pencilStrokeSize",
+    "pencilShading",
+    "pencilOnModel",
     "doShadow",
     "useOffScreenBuffers",
     "depthBlurRadius",
@@ -40,6 +45,33 @@ const grey = (value: number): [number, number, number, number] => [value, value,
 /** Moorhen's own look: every look starts from it and changes what it is about */
 const CLASSIC = Object.fromEntries(LOOK_KEYS.map(key => [key, initialState[key]])) as SceneLook["settings"];
 
+/** Flat colours with dark outlines: the Goodsell look */
+const GOODSELL: SceneLook["settings"] = {
+    ...CLASSIC,
+    ambient: grey(0.9),
+    diffuse: grey(0.15),
+    specular: grey(0),
+    // Thick silhouette lines only: a depth step of 1 A, sampled 4 pixels apart
+    doEdgeDetect: true,
+    edgeDetectDepthThreshold: 1.0,
+    edgeDetectDepthScale: 4,
+    edgeDetectNormalScale: 0,
+};
+
+/** Soft flat shading with outlines and cast shadows: the Cartoon look, and what the Pencil look draws over */
+const CARTOON: SceneLook["settings"] = {
+    ...CLASSIC,
+    ambient: grey(0.55),
+    diffuse: grey(0.55),
+    specular: grey(0.1),
+    specularPower: 16,
+    // Medium lines on silhouettes and on creases (normal edges)
+    doEdgeDetect: true,
+    edgeDetectDepthScale: 3,
+    edgeDetectNormalScale: 1,
+    doShadow: true,
+};
+
 export const SCENE_LOOKS: SceneLook[] = [
     {
         id: "classic",
@@ -51,34 +83,29 @@ export const SCENE_LOOKS: SceneLook[] = [
         id: "goodsell",
         label: "Goodsell",
         description: "Flat colours with dark outlines, in the style of David Goodsell's illustrations",
+        settings: GOODSELL,
+    },
+    {
+        id: "pencil",
+        label: "Pencil",
+        description:
+            "The Cartoon look with ambient occlusion, drawn in coloured pencil: hatching strokes that follow the light (WebGPU only)",
         settings: {
-            ...CLASSIC,
-            ambient: grey(0.9),
-            diffuse: grey(0.15),
-            specular: grey(0),
-            // Thick silhouette lines only: a depth step of 1 A, sampled 4 pixels apart
-            doEdgeDetect: true,
-            edgeDetectDepthThreshold: 1.0,
-            edgeDetectDepthScale: 4,
-            edgeDetectNormalScale: 0,
+            ...CARTOON,
+            // The occlusion darkens the strokes as well as the colours (pencilOverlay.ts)
+            doSSAO: true,
+            doPencil: true,
+            pencilStrength: 0.6,
+            pencilStrokeSize: 0.25,
+            pencilShading: 0.6,
+            pencilOnModel: true,
         },
     },
     {
         id: "cartoon",
         label: "Cartoon",
         description: "Soft flat shading with outlines and cast shadows",
-        settings: {
-            ...CLASSIC,
-            ambient: grey(0.55),
-            diffuse: grey(0.55),
-            specular: grey(0.1),
-            specularPower: 16,
-            // Medium lines on silhouettes and on creases (normal edges)
-            doEdgeDetect: true,
-            edgeDetectDepthScale: 3,
-            edgeDetectNormalScale: 1,
-            doShadow: true,
-        },
+        settings: CARTOON,
     },
     {
         id: "studio",

@@ -95,6 +95,9 @@ export interface ViewsReport {
     effectsChange: number;
     /** Multiple views: each half against a picture of its group alone round its origin. */
     multiple: { worst: number; drawn: number }[];
+    /** The same with the pencil look (pencilOverlay.ts), its strokes on the model and following the light. */
+    pencil: { worst: number; drawn: number }[];
+    pencilChanges: number;
     rendererErrors: string[];
 }
 
@@ -133,6 +136,10 @@ export default defineCase(async (_device: GPUDevice): Promise<ViewsReport> => {
         const ownA = (await shot([ga, sphere()], { origin: [-10, 0, 0], myQuat: [0, 0, 0, -1], canvas: { width: WIDTH / 2, height: HEIGHT } }, WIDTH / 2)).data;
         const ownB = (await shot([gb, sphere()], { origin: [10, 0, 0], myQuat: [0, 0, 0, -1], canvas: { width: WIDTH / 2, height: HEIGHT } }, WIDTH / 2)).data;
 
+        // The pencil look over the two eyes: each view's strokes are laid by its own g-buffer and turn.
+        const sceneSettings = { doPencil: true, pencilStrength: 1.5, pencilStrokeSize: 2, pencilShading: 1, pencilOnModel: true };
+        const pencilled = await halves(scene(), { store: { getState: () => ({ sceneSettings }) } });
+
         return {
             stereo: plain.halves,
             effects: effects.halves,
@@ -142,6 +149,8 @@ export default defineCase(async (_device: GPUDevice): Promise<ViewsReport> => {
             eyesDiffer: difference(plain.own[0], plain.own[1]),
             effectsChange: difference(effects.own[0], plain.own[0]),
             multiple: [half(multipleShot, ownA, 0), half(multipleShot, ownB, WIDTH / 2)],
+            pencil: pencilled.halves,
+            pencilChanges: difference(pencilled.own[0], plain.own[0]),
             rendererErrors,
         };
     } finally {
