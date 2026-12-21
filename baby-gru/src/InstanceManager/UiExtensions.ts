@@ -51,11 +51,17 @@ export type ElementModalExtension = ExtensionCallbacks & {
 
 export type ModalExtension = SlotModalExtension | ComponentModalExtension | ElementModalExtension;
 
+/**
+ * A side panel's tab icon: the name of one of Moorhen's icons, or an image (`{ src: url }`, square, drawn at the size of
+ * Moorhen's icons and in its own colours).
+ */
+export type SidePanelIcon = MoorhenSVG | { src: string };
+
 type SidePanelExtensionBase = ExtensionCallbacks & {
     id: string;
     /** Tab label. */
     label: string;
-    icon: MoorhenSVG;
+    icon: SidePanelIcon;
 };
 
 /**
@@ -97,6 +103,12 @@ export class MoorhenUiExtensions {
     private sidePanels: SidePanelExtension[] = [];
     private listeners: Set<() => void> = new Set();
     private _slotsOnly = false;
+
+    /**
+     * Whether a side panel's icon can be an image (`{ src: url }`) as well as one of Moorhen's icons: false (or absent)
+     * in older Moorhens, which draw nothing for an image. For plugins that work with either.
+     */
+    public readonly imageIcons = true;
 
     /**
      * Accept only slot entries from now on. Called by the container in web component mode.

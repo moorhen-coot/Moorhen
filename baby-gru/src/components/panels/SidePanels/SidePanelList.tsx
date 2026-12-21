@@ -1,5 +1,4 @@
 import React from "react";
-import { MoorhenSVG } from "../../icons";
 import { MoorhenSceneSettings } from "../../modal/MoorhenSceneSettingsModal";
 import { Moorhen2DObjectsPanel, Moorhen3DObjectsPanel, MoorhenAnnotationsPanel, MoorhenVectorsPanel } from "./ObjectPanels";
 import { LigandsPanel } from "./LigandsPanel";
@@ -7,9 +6,10 @@ import { MapsPanel } from "./MapsPanel";
 import { ModelsPanel } from "./ModelsPanel";
 import { MoviePanel } from "./MoviePanel/MoviePanel";
 import { SidePanelContainer } from "./utils/SidePanelContainer";
+import type { SidePanelIcon } from "@/InstanceManager/UiExtensions";
 
 export type SidePanelIDs = "models" | "maps" | "ligands" | "sceneSettings" | "vectors" | "overlay2DObjects"| "3DObjects" | "annotations" | "movie" | (string & {});
-export type MoorhenPanel = { icon: MoorhenSVG; label: string; panelContent: React.JSX.Element };
+export type MoorhenPanel = { icon: SidePanelIcon; label: string; panelContent: React.JSX.Element };
 export const PanelsList: Partial<Record<SidePanelIDs, MoorhenPanel>> = {
     maps: { icon: "menuMaps", label: "Maps", panelContent: <MapsPanel /> },
     models: { icon: "menuModels", label: "Models", panelContent: <ModelsPanel /> },

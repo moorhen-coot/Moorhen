@@ -123,7 +123,7 @@ document.getElementById("my-plugin-load")?.addEventListener("click", () =&gt; {
             <pre class="code-block" data-lang="typescript"><code>moorhenInstance.uiExtensions.addSidePanel({
     id: "my-plugin-panel",
     label: "My plugin",           // tab label, and title unless you give `title`
-    icon: "MatSymAdd",
+    icon: "MatSymAdd",            // one of Moorhen's icons, or an image: { src: "/my-plugin/logo.png" }
     slotName: "my-plugin-panel-body",
 });
 
@@ -565,6 +565,7 @@ export function ExamplePlugin() {
     description: "What my plugin adds to Moorhen.",
     authors: ["A. Author", "B. Author"],
     homepage: "https://example.org/my-plugin",
+    icon: "/my-plugin/logo.png",          // shown next to its name
     citations: [{ text: "Author A. &amp; Author B. (2026). My method. Journal 1, 1-10.", doi: "10.0000/example" }],
     open: () =&gt; moorhenInstance.modals.showModal({ key: "my-plugin" }),   // the Open button
 });
@@ -584,6 +585,9 @@ plugin.remove();</code></pre>
                 <li><code>moorhenInstance.plugins.list()</code> and <code>subscribe()</code> say which plugins are there;
                     <code>get(id)</code> and <code>remove(id)</code> reach one by its id.</li>
                 <li>The plugins are removed with the instance.</li>
+                <li>An image as a side panel's icon needs a Moorhen that can draw one:
+                    <code>moorhenInstance.uiExtensions.imageIcons</code> is <code>true</code> then. An older one draws
+                    nothing in the tab: give it one of Moorhen's icons instead.</li>
             </ul>
         </section>
 

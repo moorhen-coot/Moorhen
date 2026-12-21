@@ -4,9 +4,12 @@ import type { MoorhenPlugin } from "../../InstanceManager/Plugins";
 import { MoorhenButton } from "../inputs";
 
 const PluginEntry = ({ plugin }: { plugin: MoorhenPlugin }) => {
-    const { name, version, description, authors, homepage, citations, open } = plugin.info;
+    const { name, version, description, authors, homepage, citations, open, icon } = plugin.info;
     return (
         <li className="moorhen__plugin" data-plugin-id={plugin.info.id}>
+            {icon ? (
+                <img src={icon} alt="" draggable="false" style={{ width: "1.5rem", height: "1.5rem", objectFit: "contain", verticalAlign: "middle", marginRight: "0.4rem" }} />
+            ) : null}
             <strong>{name}</strong>
             {version ? ` ${version}` : null}
             {description ? <p>{description}</p> : null}
