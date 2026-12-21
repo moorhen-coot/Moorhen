@@ -12,7 +12,16 @@
     /* border: 1px solid var(--moorhen-border); */
     border-radius: 0.2rem;
 }
+/*
+ * The sizes are variables of the container (--column-width, --msv-font-size, --msv-name-width), not styles of
+ * each box: changing one re-renders nothing.
+ */
 .moorhen__seqviewer__residue-box {
+    /*
+     * The box's colour: the one the painter gives it from the colour rules (--msv-rule-color, see painter.ts),
+     * else its residue's or its sequence's own (--overlay-color), else the default.
+     */
+    --msv-colour: var(--msv-rule-color, var(--overlay-color, rgb(198, 205, 238)));
     cursor: pointer;
     min-width: var(--column-width, 1rem);
     max-width: var(--column-width, 1rem);
@@ -22,7 +31,7 @@
     align-items: center;
     justify-content: center;
     user-select: none;
-    font-size: 1rem;
+    font-size: var(--msv-font-size, 1rem);
     margin-bottom: 2px;
     color: black;
 }
@@ -102,23 +111,31 @@
 }
 
 .moorhen__seqviewer__residue-box.msv__even {
-    background-color: var(--overlay-color, rgb(198, 205, 238));
+    background-color: var(--msv-colour);
 }
 
 .moorhen__seqviewer__residue-box.msv__solid {
-    background-color: var(--overlay-color, rgb(198, 205, 238));
+    background-color: var(--msv-colour);
     border-left: 1px solid rgba(0, 0, 0, 0.25);
 }
 
 .moorhen__seqviewer__residue-box.msv__odd {
-    background-color: color-mix(in srgb, var(--overlay-color, rgb(198, 205, 238)), rgb(256, 256, 256) 30%);
+    background-color: color-mix(in srgb, var(--msv-colour), rgb(255, 255, 255) 30%);
 }
 
 .moorhen__seqviewer__residue-box.msv__empty {
     background-color: rgb(var(--moorhen-background));
+    cursor: default;
 }
 
-/* The hovered residue, set outside React (see applyHoveredResidue) */
+/* A run of residue numbers left out, no sequence shown having residues there */
+.moorhen__seqviewer__residue-box.msv__gap {
+    background-color: rgb(var(--moorhen-background));
+    color: var(--moorhen-primary);
+    cursor: default;
+}
+
+/* The hovered residue and the selection are set outside React, as attributes (see painter.ts) */
 .moorhen__seqviewer__residue-box[data-hovered] {
     background-color: rgb(230, 233, 166);
 }
@@ -127,22 +144,25 @@
     background-color: rgb(230, 233, 166);
 }
 
-.moorhen__seqviewer__residue-box.msv__empty:hover {
+.moorhen__seqviewer__residue-box.msv__empty:hover,
+.moorhen__seqviewer__residue-box.msv__gap:hover {
     background-color: rgba(var(--moorhen-background));
 }
 
-.moorhen__seqviewer__residue-box.msv__selected {
+.moorhen__seqviewer__residue-box[data-selected] {
     background-color: rgb(127, 224, 160);
     font-weight: bold;
     outline-offset: -2px;
     box-shadow: 0 0 6px 4px rgba(30, 180, 90, 0.4);
 }
 
-.moorhen__seqviewer__residue-box.msv__selected:hover {
+.moorhen__seqviewer__residue-box[data-selected]:hover,
+.moorhen__seqviewer__residue-box[data-selected][data-hovered] {
     background-color: rgb(230, 233, 166);
 }
 
-.moorhen__seqviewer__residue-box.glideSelect:hover {
+/* While a range is being dragged (data-gliding on the container), the residue under the mouse is its end */
+.moorhen__seqviewer-container[data-gliding] .moorhen__seqviewer__residue-box[data-col]:hover {
     background-color: rgb(127, 224, 160);
 }
 
@@ -183,6 +203,8 @@
 .moorhen__seqviewer__sticky-left-column {
     position: absolute;
     left: 0;
+    min-width: var(--msv-name-width, 2rem);
+    max-width: var(--msv-name-width, 2rem);
     overflow-x: hidden;
     color: var(--moorhen-primary);
     background: var(--moorhen-background);
@@ -217,6 +239,8 @@
 
 .moorhen__seqviewer__left-column-spacer {
     left: 0;
+    min-width: var(--msv-name-width, 2rem);
+    max-width: var(--msv-name-width, 2rem);
     margin-bottom: 2px;
     margin-left: 0px;
     min-height: var(--residue-box-height);

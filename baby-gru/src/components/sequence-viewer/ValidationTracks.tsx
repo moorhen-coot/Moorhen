@@ -9,8 +9,8 @@ import { RootState } from "@/store";
 interface ValidationTracksProps {
     sequence: SeqElement;
     residue: Residue | null;
-    columnWidth?: number;
-    handleResidueMouseUp?: (evt: React.MouseEvent<HTMLDivElement>) => void;
+    /** The residue's column: a click on the tracks is a click on the residue, which the viewer finds by it */
+    index: number;
     validationTracks?: string[];
     /** The colour gradient of the tracks: 0 is the good end, 1 the poor one */
     gradient?: GradientPreset | GradientColourTable;
@@ -21,7 +21,7 @@ export const ValidationTracks = memo((props: ValidationTracksProps) => {
     const {
         sequence,
         residue,
-        columnWidth,
+        index,
         validationTracks = ["Overall RMSZ", "Density Correlation"],
         gradient = "Pool Party",
     } = props;
@@ -41,7 +41,6 @@ export const ValidationTracks = memo((props: ValidationTracksProps) => {
                 className={`moorhen__seqviewer__residue-validation-box ${data.value === null ?  "empty" : ""}`}
                 style={
                     {
-                        "--column-width": `${columnWidth}rem`,
                         "--bar-color": `${getColorFromGradient(gradient, value, reverseGradient, true)}`,
                         "--bar-height": `${value * 100}%`,
                     } as React.CSSProperties
@@ -100,7 +99,7 @@ export const ValidationTracks = memo((props: ValidationTracksProps) => {
         }
     }, [props.popoverRef]);
 
-    if (normalizedTracks.length > 0) {
+    if (residue && normalizedTracks.length > 0) {
         return (
             <MoorhenPopover
                 isShown={isPopoverShown}
@@ -109,15 +108,9 @@ export const ValidationTracks = memo((props: ValidationTracksProps) => {
                 style={{maxHeight: `${glHeight}px` }}
                 link={
                     <div
-                        data-molname={sequence.molName}
-                        data-molno={sequence.molNo}
-                        data-chain={sequence.chain}
-                        data-resnum={residue.resNum - (sequence.residuesDisplayOffset ? sequence.residuesDisplayOffset : 0)}
-                        data-rescode={residue.resCode}
-                        data-rescid={residue.resCID}
+                        data-col={index}
                         onMouseEnter={() => setIsPopoverShown(true)}
                         // onMouseLeave={() => setIsPopoverShown(false)}
-                        onMouseUp={props.handleResidueMouseUp}
                     >
                         {tracks}
                     </div>
@@ -126,6 +119,7 @@ export const ValidationTracks = memo((props: ValidationTracksProps) => {
                 <span style={{ fontWeight: "bold", marginBottom: "0.5rem", display: "block" }}>
                     Residue Info: {sequence.chain} - {residue.resCode}
                     {residue.resNum}
+                    {residue.insCode ?? ""}
                 </span>
                <div style = {{maxHeight: `${glHeight -100}px`, width: "100%", overflow: "hidden" }}>
                 {popoverContent}

@@ -22,6 +22,7 @@ import { dictionaryKey } from "@/store/dictionariesSlice";
 import type { MoleculeLigandRecord } from "@/store/moleculesSlice";
 import type { MoorhenMolecule } from "@/utils/MoorhenMolecule";
 import { MoleculeRepresentation, type RepresentationStyles } from "@/utils/Representation/MoorhenMoleculeRepresentation";
+import { chainColourInData, chainColoursOfData } from "@/utils/chainColours";
 import { mmdbLigandCid } from "@/utils/ligandContacts";
 import {
     type LigandOrder,
@@ -633,9 +634,25 @@ const LigandCrystalButton = (props: { molecule: MoorhenMolecule }) => {
 // Shown on the colour button if the molecule has no single default colour to show
 const FALLBACK_SWATCH = "#a0a0a0";
 
-/** The carbon colour the molecule is drawn with by default: its first single-colour default rule. */
-const defaultCarbonColour = (molecule: MoorhenMolecule): string =>
-    molecule.defaultColourRules?.find(rule => !rule.isMultiColourRule && rule.color)?.color ?? FALLBACK_SWATCH;
+/**
+ * The carbon colour a ligand is drawn with by default: from the molecule's first default rule that is a single
+ * colour or a colour for each chain - of these, the colour of the ligand's chain (the first chain's for a ligand
+ * that is the whole molecule, or a chain the rule does not have).
+ * @param molecule - The ligand's molecule
+ * @param cid - The ligand's residue (/1/A/301(ATP)); none for a ligand that is the whole molecule
+ */
+const defaultCarbonColour = (molecule: MoorhenMolecule, cid?: string): string => {
+    for (const rule of molecule.defaultColourRules ?? []) {
+        if (rule.propertyType === "chains") {
+            const chain = cid?.split("/")[2];
+            const colour = (chain && chainColourInData(rule.multiColourData, chain)) || chainColoursOfData(rule.multiColourData)[0]?.colour;
+            if (colour) return colour;
+        } else if (!rule.isMultiColourRule && rule.color) {
+            return rule.color;
+        }
+    }
+    return FALLBACK_SWATCH;
+};
 
 /**
  * The selection of a ligand inside a model, with or without its hydrogens. A "cid" selection is
@@ -926,7 +943,7 @@ const LigandRepresentations = (props: { molecule: MoorhenMolecule; cid?: string 
             </MoorhenPopoverButton>
             <MoorhenStack direction="row" gap={"0.5rem"} style={{ alignItems: "center" }}>
             <MoorhenColourPicker
-                colour={hexToRGB(currentColour ?? defaultCarbonColour(molecule))}
+                colour={hexToRGB(currentColour ?? defaultCarbonColour(molecule, cid))}
                 onApply={applyColour}
                 tooltip="Carbon colour of this ligand"
                 position="left"

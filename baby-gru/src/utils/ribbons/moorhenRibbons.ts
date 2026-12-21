@@ -1,13 +1,40 @@
 /**
  * What Moorhen's ribbons need from a molecule, fetched and kept: the trace (from the molecule's
- * cached gemmi atoms) and the residues' secondary structure (from Coot). Both are kept against the
- * molecule's atom list, which Moorhen replaces whenever the coordinates change.
+ * cached gemmi atoms) and the residues' secondary structure (from Coot, or worked out here from the
+ * same atoms). Both are kept against the molecule's atom list, which Moorhen replaces whenever the
+ * coordinates change.
  */
+import {
+    RibbonSecondaryStructurePolicy,
+    defaultRibbonSecondaryStructurePolicy,
+    ribbonPolicyKey,
+    ribbonSecondaryStructureCodes,
+    ribbonSecondaryStructureOptions,
+} from "../secondaryStructure/ribbonPolicy";
+import { secondaryStructureOfAtoms } from "../secondaryStructure/secondaryStructureOfAtoms";
 import { SecondaryStructureSource } from "./ribbonBuilder";
 import { RibbonTrace, TraceAtomInfo, buildRibbonTrace } from "./ribbonTrace";
 
 /** Draw "Ribbons" and "Worm" with this module rather than Coot's MoleculesToTriangles. */
 export const ribbonSettings = { enabled: true };
+
+/**
+ * The secondary structure usage flags: Coot's three (MoleculesToTriangles: the file's HELIX and SHEET records, none,
+ * calculated by MMDB), and Moorhen's own calculation (src/utils/secondaryStructure), which Coot knows nothing of.
+ */
+export const SS_USAGE_HEADER = 0;
+export const SS_USAGE_NONE = 1;
+export const SS_USAGE_CALCULATED = 2;
+export const SS_USAGE_MOORHEN = 3;
+
+/**
+ * Names the secondary structure a usage flag gives, for caching what is made from it: Moorhen's depends on what
+ * the ribbon is to draw of it (`policy`) too.
+ */
+export const ribbonSecondaryStructureKey = (
+    ssUsage: number,
+    policy: RibbonSecondaryStructurePolicy = defaultRibbonSecondaryStructurePolicy
+): string => (ssUsage === SS_USAGE_MOORHEN ? `${ssUsage}:${ribbonPolicyKey(policy)}` : `${ssUsage}`);
 
 const traces = new WeakMap<object, RibbonTrace>();
 
@@ -27,7 +54,7 @@ export type RibbonResidueSpec = { resNum: number; insCode: string; modelNumber: 
 /** Runs a Coot command returning residue specs; null if this build of Coot has no such command. Throws any other failure. */
 export type FetchResidueSpecs = (command: string, args: unknown[]) => Promise<RibbonResidueSpec[] | null>;
 
-const secondaryStructures = new WeakMap<object, Map<number, Promise<SecondaryStructureSource | null>>>();
+const secondaryStructures = new WeakMap<object, Map<string, Promise<SecondaryStructureSource | null>>>();
 
 /**
  * Whether this build of Coot has get_ribbon_secondary_structure (wasm_src): unknown until asked.
@@ -48,7 +75,8 @@ const codesFrom = (specs: RibbonResidueSpec[], codes = new Map<string, number>()
 
 /**
  * The residues' secondary structure as `ssUsage` asks (0: the file's HELIX and SHEET records,
- * 1: none, 2: calculated), or null where this build of Coot cannot say (the header records need
+ * 1: none, 2: calculated by Coot, 3: calculated here from `atoms` and reduced to what a ribbon draws as
+ * `policy` says), or null where this build of Coot cannot say (the header records need
  * get_ribbon_secondary_structure, in wasm_src).
  */
 export const ribbonSecondaryStructure = (
@@ -56,14 +84,24 @@ export const ribbonSecondaryStructure = (
     imol: number,
     ssUsage: number,
     models: string[],
-    fetch: FetchResidueSpecs
+    fetch: FetchResidueSpecs,
+    policy: RibbonSecondaryStructurePolicy = defaultRibbonSecondaryStructurePolicy
 ): Promise<SecondaryStructureSource | null> => {
     let byUsage = secondaryStructures.get(atoms);
     if (!byUsage) secondaryStructures.set(atoms, (byUsage = new Map()));
-    let found = byUsage.get(ssUsage);
+    const key = ribbonSecondaryStructureKey(ssUsage, policy);
+    let found = byUsage.get(key);
     if (!found) {
         found = (async (): Promise<SecondaryStructureSource | null> => {
-            if (ssUsage === 1) return { kind: "none" };
+            if (ssUsage === SS_USAGE_NONE) return { kind: "none" };
+            if (ssUsage === SS_USAGE_MOORHEN) {
+                // The record is kept against the atoms too, and shared with the colour rule (secondaryStructureOfAtoms)
+                const ss = secondaryStructureOfAtoms(
+                    atoms as ArrayLike<TraceAtomInfo>,
+                    ribbonSecondaryStructureOptions(policy).piOverAlpha
+                );
+                return { kind: "codes", codes: ribbonSecondaryStructureCodes(ss, policy) };
+            }
             if (ribbonSecondaryStructureCall !== false) {
                 // Null only where this build of Coot has no such call (fetch throws any other failure): then not
                 // asked again this session, and said once.
@@ -86,13 +124,13 @@ export const ribbonSecondaryStructure = (
             }
             return { kind: "codes", codes };
         })();
-        byUsage.set(ssUsage, found);
+        byUsage.set(key, found);
         // A failure is not kept: the next draw asks again.
         found.then(
             result => {
-                if (!result) byUsage!.delete(ssUsage);
+                if (!result) byUsage!.delete(key);
             },
-            () => byUsage!.delete(ssUsage)
+            () => byUsage!.delete(key)
         );
     }
     return found;

@@ -77,7 +77,6 @@ const drag = async (rep, change, steps = 20) => {
 const load = async (file, where) => {
     const molecule = new MoorhenMolecule(instance)
     await molecule.loadToCootFromURL(where ?? path.join(__dirname, '..', 'test_data', file), file)
-    await molecule.fetchDefaultColourRules()
     return molecule
 }
 

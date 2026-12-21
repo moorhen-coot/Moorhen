@@ -10,6 +10,7 @@ import {
     MoorhenSelectionToSeqViewer,
     handleResiduesSelection,
     useHoveredResidueSubscription,
+    useResidueColoursSubscription,
 } from "../../../sequence-viewer/utils";
 
 export const MoorhenSequencesAccordion = (props: {
@@ -67,6 +68,8 @@ export const MoorhenSequencesAccordion = (props: {
     );
 
     const subscribeToHoveredResidue = useHoveredResidueSubscription();
+    // The molecule's colour rules, applied by the viewer outside React
+    const subscribeToResidueColours = useResidueColoursSubscription(props.molecule);
 
     return (
         <MoorhenAccordion title="Sequences">
@@ -82,6 +85,7 @@ export const MoorhenSequencesAccordion = (props: {
                     setSelectedResidues={residueSelectionCallback}
                     onHoverResidue={handleHoverResidue}
                     subscribeToHoveredResidue={subscribeToHoveredResidue}
+                    subscribeToResidueColours={subscribeToResidueColours}
                     maxDisplayHeight={8}
                 />
             )}

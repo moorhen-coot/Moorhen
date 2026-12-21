@@ -8,8 +8,9 @@ import { MoorhenReduxStoreType } from "@/store/MoorhenReduxStore";
 import type { MoorhenMolecule, ResidueInfo } from "@/utils//MoorhenMolecule";
 import { Shortcut } from "../InstanceManager/Preferences";
 import { gemmi } from "../types/gemmi";
-import { libcootApi } from "../types/libcoot";
 import { moorhen } from "../types/moorhen";
+import { SecondaryStructureColours, secondaryStructureColourRules, secondaryStructureColoursFrom } from "./secondaryStructure/secondaryStructureColours";
+import { secondaryStructureOfAtoms } from "./secondaryStructure/secondaryStructureOfAtoms";
 
 export const make3MFZipFile = async modelFile => {
     const zip = new JSZip();
@@ -708,45 +709,29 @@ const getNcsColourRules = (ncsRelatedChains: string[][]): string => {
     return result.join("|");
 };
 
-const getSecondaryStructureColourRules = (secondaryStructureInfo: libcootApi.ResidueSpecJS[]): string => {
-    const result: string[] = [];
-    const chainSS2Info: { [chainId: string]: { [ss2: number]: number[] } } = {};
-
-    const alphaHelix = "#d13d62";
-    const betaStrand = "#4b57bd";
-    const turn = "#d1c03d";
-
-    secondaryStructureInfo.forEach(residue => {
-        if (!(residue.chainId in chainSS2Info)) {
-            chainSS2Info[residue.chainId] = { 1: [], 2: [], 3: [] };
-        }
-        const ss2Type = residue.intUserData === 6 ? 1 : [1, 2].includes(residue.intUserData) ? 2 : 3;
-        chainSS2Info[residue.chainId][ss2Type].push(residue.resNum);
-    });
-
-    for (const chainId in chainSS2Info) {
-        for (const ss2Info in chainSS2Info[chainId]) {
-            if (chainSS2Info[chainId][ss2Info].length > 0) {
-                const residueRanges = findConsecutiveRanges(chainSS2Info[chainId][ss2Info]);
-                residueRanges.forEach(residueRange => {
-                    result.push(
-                        `//${chainId}/${residueRange[0]}-${residueRange[1]}^${ss2Info === "1" ? alphaHelix : ss2Info === "2" ? betaStrand : turn}`
-                    );
-                });
-            }
-        }
-    }
-
-    return result.join("|");
-};
-
-export const getMultiColourRuleArgs = async (molecule: MoorhenMolecule, ruleType: string): Promise<string> => {
+/**
+ * The "CID^colour|..." entries of a multi-colour rule of this type for the molecule as it is now.
+ * @param molecule - The molecule
+ * @param ruleType - The property: "secondary-structure", "jones-rainbow", "b-factor", "b-factor-norm", "af2-plddt", "mol-symm", "RMSF"
+ * @param options.secondaryStructureColours - For "secondary-structure": the colour of each class of residue (the default colours otherwise)
+ */
+export const getMultiColourRuleArgs = async (
+    molecule: MoorhenMolecule,
+    ruleType: string,
+    options: { secondaryStructureColours?: Partial<SecondaryStructureColours> | null } = {}
+): Promise<string> => {
     let multiRulesArgs: string;
     switch (ruleType) {
-        case "secondary-structure":
-            const secondaryStructureInfo = await molecule.getSecondaryStructInfo();
-            multiRulesArgs = getSecondaryStructureColourRules(secondaryStructureInfo);
+        case "secondary-structure": {
+            // Moorhen's own secondary structure (src/utils/secondaryStructure), every model, as the ribbons have it.
+            // A ColourRule of this type works this out again as the molecule changes (ColourRule.update).
+            const atoms = await molecule.gemmiAtomsForCid("/*/*/*/*");
+            multiRulesArgs = secondaryStructureColourRules(
+                secondaryStructureOfAtoms(atoms),
+                secondaryStructureColoursFrom(options.secondaryStructureColours)
+            );
             break;
+        }
         case "jones-rainbow":
             const chainResidueInfo = molecule.sequences.map(sequence =>
                 sequence.sequence.map(residue => {
