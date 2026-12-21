@@ -54,6 +54,7 @@ import { ReflectionDataRegistry } from "./ReflectionData";
 import { StructureHistory } from "./StructureHistory";
 import { MoorhenUiExtensions } from "./UiExtensions";
 import { MovieManager } from "./MovieManager";
+import { MoorhenPlugins } from "./Plugins";
 import { MoorhenUserSceneManager } from "./UserSceneManager";
 import { makeMapRepresentationApi } from "./mapRepresentationApi";
 import type { MapRepresentationApi } from "./mapRepresentationApi";
@@ -272,6 +273,7 @@ export class MoorhenInstance extends StoreExtension {
     public readonly reflections = new ReflectionDataRegistry();
     private _menuSystem: MoorhenMenuSystem;
     private _uiExtensions = new MoorhenUiExtensions();
+    private _plugins = new MoorhenPlugins(this._uiExtensions, () => this._menuSystem ?? null);
     private ready: boolean = false;
     private _webComponent: MoorhenWebComponent | null = null;
     private readyCallbacks: Array<() => void | Promise<void>> = [];
@@ -665,6 +667,15 @@ export class MoorhenInstance extends StoreExtension {
      */
     public get uiExtensions(): MoorhenUiExtensions {
         return this._uiExtensions;
+    }
+
+    /**
+     * The plugins added to this instance: what each says of itself (listed in Help > Plugins, with the references to
+     * cite), and what it added through {@link uiExtensions} and the menus, taken out when it is removed. See
+     * {@link MoorhenPlugins}.
+     */
+    public get plugins(): MoorhenPlugins {
+        return this._plugins;
     }
 
     /**
@@ -2457,6 +2468,8 @@ export class MoorhenInstance extends StoreExtension {
         this.storeSyncsUnsubscribe = null;
         this._mapDisplay?.stop();
         this._mapDisplay = null;
+        // Their workers and listeners end with the instance
+        this._plugins.removeAll();
         // Its steps are kept in the wasm heap, which outlives the instance
         this.structureHistory.clear();
         this.reflections.clear();

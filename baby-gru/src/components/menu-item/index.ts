@@ -42,6 +42,7 @@ export { MoveMoleculeHere } from "./MoveMoleculeHere";
 export { OpenLhasa } from "./OpenLhasa";
 export { RandomJiggleBlur } from "./RandomJiggleBlur";
 export { References } from "./References";
+export { Plugins } from "./Plugins";
 export { RefinementSettings } from "./RefinementSettings";
 export { RenameDisplayObject } from "./RenameDisplayObject";
 export { ScaleMap } from "./ScaleMap";
