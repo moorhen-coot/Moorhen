@@ -65,6 +65,7 @@ const _DEFAULT_NEGATIVE_MAP_COLOUR = { r: 0.800000011920929, g: 0.40000000596046
  * @property {string} style - Indicates whether the rendered map is drawn as lines, lit lines or a solid surphace
  * @property {boolean} isDifference - Indicates whether this is a difference map instance
  * @property {boolean} hasReflectionData - Indicates whether this map instance has been associated with observed reflection data
+ * @property {string | null} reflectionDataUid - The record of `moorhenInstance.reflections` its reflection data is kept in
  * @property {CommandCentre} commandCentre - The instance's command centre (Coot)
  * @constructor
  * @param {MoorhenInstance} moorhenInstance - The Moorhen instance the map belongs to
@@ -136,7 +137,13 @@ export class MoorhenMap {
      */
     isCube: boolean;
     hasReflectionData: boolean;
+    /**
+     * The record of `moorhenInstance.reflections` the map's reflection data is kept in, on the main thread: the MTZ
+     * file it was associated with, shared with the other maps of that file. Null without reflection data.
+     */
+    reflectionDataUid: string | null;
     selectedColumns: moorhen.selectedMtzColumns;
+    /** The copy of the reflection data Coot reads, a file in the worker named after the map, deleted with it */
     associatedReflectionFileName: string;
     uniqueId: string;
     mapRmsd: number;
@@ -179,6 +186,7 @@ export class MoorhenMap {
         this.isDifference = false;
         this.isCube = false;
         this.hasReflectionData = false;
+        this.reflectionDataUid = null;
         this.selectedColumns = null;
         this.associatedReflectionFileName = null;
         this.uniqueId = guid();
@@ -245,6 +253,10 @@ export class MoorhenMap {
             this.hasReflectionData ? workerCommand.delete_file_name(this.associatedReflectionFileName) : Promise.resolve(),
         ];
         this.store.dispatch(setDisplayBuffers([...newBuffers]));
+        if (this.reflectionDataUid) {
+            this.moorhenInstance.reflections.release(this.reflectionDataUid, this.uniqueId);
+            this.reflectionDataUid = null;
+        }
         await Promise.all(promises);
     }
 
@@ -524,12 +536,14 @@ export class MoorhenMap {
      * Static method used to automatically read multiple maps from a single mtz file
      * @param {File} source - The mtz file
      * @param {moorhenInstance} - The instance
-     * @param {Store} store - The redux store
+     * @param {string} [reflectionDataUid] - The record of `moorhenInstance.reflections` the file is kept in already;
+     * otherwise each map with observations keeps it in one (the same for all, their bytes being the same)
      * @returns {moorhen.Map[]} A list of maps resulting from reading the mtz file
      */
     static async autoReadMtz(
         source: File,
-        moorhenInstance: MoorhenInstance
+        moorhenInstance: MoorhenInstance,
+        reflectionDataUid?: string
     ): Promise<moorhen.Map[]> {
         const mtzWrapper = new MoorhenMtzWrapper();
         await mtzWrapper.loadHeaderFromFile(source);
@@ -582,7 +596,7 @@ export class MoorhenMap {
                         useWeight: autoReadInfo.weights_used,
                         calcStructFact: true,
                     };
-                    await newMap.associateToReflectionData(newMap.selectedColumns, mtzWrapper.reflectionData);
+                    await newMap.associateToReflectionData(newMap.selectedColumns, mtzWrapper.reflectionData, reflectionDataUid);
                     newMap.dataOrigin = "mtz";
                     // await newMap.init();
                     return newMap;
@@ -881,12 +895,19 @@ export class MoorhenMap {
     }
 
     /**
-     * Associate this map with a set of observed reflections
+     * Associate this map with a set of observed reflections: Coot is given a copy to calculate R factors and update
+     * maps with, and the file is kept on the main thread (`moorhenInstance.reflections`), in the record given or in
+     * a new one (the same as a record with the same bytes).
      * @param {moorhen.selectedMtzColumns} selectedColumns - Object indicating the selected MTZ columns
      * @param {Uint8Array} reflectionData - The reflection data that will be associates to this map
+     * @param {string} [reflectionDataUid] - The record the data are kept in already: the file the map was read from
      * @returns {Promise<moorhen.WorkerResponse>} - Void promise
      */
-    async associateToReflectionData(selectedColumns: moorhen.selectedMtzColumns, reflectionData: Uint8Array | ArrayBuffer): Promise<void> {
+    async associateToReflectionData(
+        selectedColumns: moorhen.selectedMtzColumns,
+        reflectionData: Uint8Array | ArrayBuffer,
+        reflectionDataUid?: string
+    ): Promise<void> {
         if (!selectedColumns.Fobs || !selectedColumns.SigFobs || !selectedColumns.FreeR) {
             console.warn("WARNING: Missing column data, cannot associate reflection data with map");
             return Promise.resolve();
@@ -906,6 +927,16 @@ export class MoorhenMap {
             console.warn("Unable to associate reflection data with map");
             return;
         }
+        const reflections = this.moorhenInstance.reflections;
+        const record = reflectionDataUid
+            ? reflections.get(reflectionDataUid)
+            : await reflections.add(reflectionData, { fileName: `${this.name.replace(/\.mtz$/i, "")}.mtz` });
+        if (!record) throw new Error(`Map ${this.name}: no reflection data with uniqueID ${reflectionDataUid} to associate it with`);
+        reflections.hold(record.uniqueId, this.uniqueId);
+        if (this.reflectionDataUid && this.reflectionDataUid !== record.uniqueId) {
+            reflections.release(this.reflectionDataUid, this.uniqueId);
+        }
+        this.reflectionDataUid = record.uniqueId;
         this.hasReflectionData = true;
         this.selectedColumns = {
             ...this.selectedColumns,
@@ -915,13 +946,16 @@ export class MoorhenMap {
     }
 
     /**
-     * Fetch the reflection data associated with this map
+     * Fetch the reflection data associated with this map: the MTZ file kept on the main thread
+     * (`moorhenInstance.reflections`), not Coot's copy
      * @returns {Promise<moorhen.WorkerResponse<Uint8Array>>} The reflection data
      */
     async fetchReflectionData(): Promise<moorhen.WorkerResponse<Uint8Array>> {
         if (this.hasReflectionData) {
-            const mtzData = await this.moorhenInstance.workerCommand.get_mtz_data(this.molNo, this.associatedReflectionFileName);
-            return asWorkerResponse("get_mtz_data", { mtzData });
+            const record = this.reflectionDataUid ? this.moorhenInstance.reflections.get(this.reflectionDataUid) : undefined;
+            if (!record) throw new Error(`Map ${this.name}: its reflection data is not kept (record ${this.reflectionDataUid})`);
+            // A copy, as the worker's reply was: the caller may hand it to a worker of its own, which would detach the record's
+            return asWorkerResponse("get_mtz_data", { mtzData: record.data.slice() });
         } else {
             console.log("Map has no reflection data associated...");
         }

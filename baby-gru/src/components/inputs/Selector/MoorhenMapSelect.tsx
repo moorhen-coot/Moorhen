@@ -116,14 +116,24 @@ export const MoorhenMapSelect = (props: MoorhenMapSelectPropsType | MoorhenMapSe
         onChange?.(evt);
     };
 
+    // A selection that is not among the listed maps (its map was closed, or the filter leaves it out) shows as the
+    // first entry while the value still names it: it is replaced as an empty one is
+    const isListed = (value: number | string | null | undefined) => filteredMaps.some(map => (useUniqueId ? map.uniqueId : map.molNo) === value);
+    const gone = selectedMap !== null && selectedMap !== undefined && selectedMap !== "" && !isListed(selectedMap);
+
     useEffect(() => {
         if (selectedMap === null || selectedMap === undefined || selectedMap === "") {
             const selectedMapValue = resolveDefaultSelection();
             if (selectedMapValue !== null) {
                 setSelectedMap(selectedMapValue);
             }
+        } else if (gone) {
+            // The default when it is listed, else the first map listed: a default that is gone too would stay
+            const fallback = resolveDefaultSelection();
+            if (fallback !== null && isListed(fallback)) setSelectedMap(fallback);
+            else setSelectedMap(filteredMaps.length > 0 ? (useUniqueId ? filteredMaps[0].uniqueId : filteredMaps[0].molNo) : null);
         }
-    }, [props.defaultValue, maps, selectedMap, useUniqueId]);
+    }, [props.defaultValue, maps, selectedMap, useUniqueId, gone]);
 
     const isDisabled = props.disabled ?? filteredMaps.length === 0;
 

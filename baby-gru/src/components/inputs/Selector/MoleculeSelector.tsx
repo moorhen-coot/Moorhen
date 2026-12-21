@@ -78,14 +78,30 @@ export const MoorhenMoleculeSelect = (props: MoorhenMoleculeSelectMolNoType | Mo
         return useUniqueId ? moleculesList[0].uniqueId : moleculesList[0].molNo;
     };
 
+    // What the dropdown lists: a selection that is not among them (its molecule was closed, or the filter leaves it
+    // out) shows as the first entry while the value still names it, and is replaced as an empty one is
+    const listed = moleculesList.filter(filterFunction);
+    const isAny = selectedMolecule === "" || selectedMolecule === -999999;
+    const gone =
+        selectedMolecule !== undefined &&
+        selectedMolecule !== -1 &&
+        !(allowAny && isAny) &&
+        !listed.some(molecule => (useUniqueId ? molecule.uniqueId : molecule.molNo) === selectedMolecule);
+
     useEffect(() => {
         if (selectedMolecule === undefined || selectedMolecule === -1 || selectedMolecule === "") {
             const newSelection = getDefaultValue();
             if (newSelection !== undefined) {
                 setSelectedMolecule(newSelection);
             }
+        } else if (gone) {
+            // From the listed molecules only, which is what the dropdown shows: a default the filter left out would
+            // be gone in turn
+            if (allowAny) setSelectedMolecule(useUniqueId ? "" : -999999);
+            else if (listed.length > 0) setSelectedMolecule(useUniqueId ? listed[0].uniqueId : listed[0].molNo);
+            else setSelectedMolecule(undefined);
         }
-    }, [moleculesList, selectedMolecule, useUniqueId]);
+    }, [moleculesList, selectedMolecule, useUniqueId, gone]);
 
 
     let disabled: boolean = props.disabled;

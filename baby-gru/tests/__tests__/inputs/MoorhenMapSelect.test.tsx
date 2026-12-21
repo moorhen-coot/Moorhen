@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom";
 import { screen } from "@testing-library/react";
 import { MoorhenMapSelect } from "../../../src/components/inputs/Selector/MoorhenMapSelect";
+import { MoorhenProvider } from "../../../src/components/MoorhenProvider";
 import { renderWithinInstance } from "../testUtils";
 
 describe("MoorhenMapSelect", () => {
@@ -27,6 +28,23 @@ describe("MoorhenMapSelect", () => {
         renderWithinInstance(<MoorhenMapSelect maps={mockMaps as any} filterFunction={(map: any) => !map.hasReflectionData} />);
         expect(screen.queryByText("0: 2FoFc")).not.toBeInTheDocument();
         expect(screen.getByText("1: FoFc")).toBeInTheDocument();
+    });
+
+    test("a selected map that is closed is replaced by the first listed, which the dropdown shows", () => {
+        const first = { molNo: 0, uniqueId: "first", name: "2FoFc" };
+        const second = { molNo: 1, uniqueId: "second", name: "FoFc" };
+        const setSelected = jest.fn();
+        const select = (maps: any[]) => (
+            <MoorhenProvider>
+                <MoorhenMapSelect useUniqueId={true} maps={maps} selectedMap="first" setSelectedMap={setSelected} />
+            </MoorhenProvider>
+        );
+        const { rerender } = renderWithinInstance(<MoorhenMapSelect useUniqueId={true} maps={[first, second] as any} selectedMap="first" setSelectedMap={setSelected} />);
+        expect(setSelected).not.toHaveBeenCalled();
+        rerender(select([second]));
+        expect(setSelected).toHaveBeenLastCalledWith("second");
+        rerender(select([]));
+        expect(setSelected).toHaveBeenLastCalledWith(null);
     });
 
     test("renders with custom label", () => {

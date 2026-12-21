@@ -2,9 +2,7 @@ import { useDispatch, useStore } from "react-redux";
 import { useCallback, useRef } from "react";
 import { RootState, enqueueSnackbar } from "@/store";
 import { useCommandCentre, useMoorhenInstance } from "../../InstanceManager";
-import { setActiveMap } from "../../store/generalStatesSlice";
-import { addMapList } from "../../store/mapsSlice";
-import { MoorhenMap } from "../../utils/MoorhenMap";
+import { loadMtzMaps } from "../../utils/MtzLoading";
 import { MoorhenButton, MoorhenFileInput } from "../inputs";
 
 export const AutoOpenMtz = () => {
@@ -20,19 +18,9 @@ export const AutoOpenMtz = () => {
         }
 
         try {
-            const file = filesRef.current.files[0];
-            const newMaps = await MoorhenMap.autoReadMtz(file, moorhenInstance);
-            if (newMaps.length === 0) {
-                dispatch(enqueueSnackbar({ message: "Error reading mtz file", variant: "error" }));
-            } else {
-                dispatch(addMapList(newMaps));
-                // Difference maps are never made active by default
-                const firstNonDiffMap = newMaps.find(map => !map.isDifference);
-                if (firstNonDiffMap) {
-                    dispatch(setActiveMap(firstNonDiffMap));
-                }
-                document.body.click();
-            }
+            // As a file dropped: its maps, or its reflection data alone when Coot makes no map of it
+            const loaded = await loadMtzMaps(moorhenInstance, filesRef.current.files[0]);
+            if (loaded.length > 0) document.body.click();
         } catch (err) {
             console.warn(err);
             dispatch(enqueueSnackbar({ message: "Error reading mtz file", variant: "error" }));

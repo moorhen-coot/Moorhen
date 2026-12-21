@@ -80,6 +80,18 @@ describe("uiExtensions rendering", () => {
         expect(onOpen).toHaveBeenCalledTimes(1);
     });
 
+    test("a side panel's tab icon can be an image, which Moorhen says it can draw", () => {
+        const { container } = renderContainers();
+        expect(instance.uiExtensions.imageIcons).toBe(true);
+        act(() => {
+            instance.uiExtensions.addSidePanel({ id: "logo-panel", label: "Logo panel", icon: { src: "data:image/png;base64,AAAA" }, slotName: "logo-panel-body" });
+            dispatch(setShownSidePanel("logo-panel"));
+        });
+        const image = container.querySelector('img[aria-label="Logo panel"]');
+        expect(image).not.toBeNull();
+        expect(image).toHaveAttribute("src", "data:image/png;base64,AAAA");
+    });
+
     test("a modal registered while its key is already open gets onOpen, and onClose when removed", () => {
         renderContainers();
         const onOpen = jest.fn();

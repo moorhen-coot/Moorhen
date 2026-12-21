@@ -1,7 +1,7 @@
 import { useDispatch, useSelector } from "react-redux";
 import React, { useState } from "react";
 import { RootState, setShownSidePanel } from "@/store";
-import { MoorhenSVG } from "../../icons";
+import type { SidePanelIcon } from "@/InstanceManager/UiExtensions";
 import { MoorhenIcon } from "../../icons/MoorhenIcon";
 import { MoorhenButton } from "../../inputs";
 import { MoorhenStack } from "../../interface-base/Stack/Stack";
@@ -9,7 +9,7 @@ import { SidePanelIDs } from "./SidePanelList";
 
 type TabsToggleProps = {
     label: string;
-    icon: MoorhenSVG;
+    icon: SidePanelIcon;
     showHintLabel?: boolean;
     id: SidePanelIDs;
     onDelete: (id: SidePanelIDs) => void;
@@ -43,7 +43,13 @@ export const TabsToggle = (props: TabsToggleProps) => {
                         hover={hovered}
                         style={{ color: iconColor }}
                     />
-                    {icon && <MoorhenIcon size="medium" isActive={true} moorhenSVG={icon} hover={hovered} style={{ color: iconColor }} />}
+                    {icon &&
+                        (typeof icon === "string" ? (
+                            <MoorhenIcon size="medium" isActive={true} moorhenSVG={icon} hover={hovered} style={{ color: iconColor }} />
+                        ) : (
+                            // An image keeps its colours: faded as the other tabs' icons are while its panel is not shown
+                            <MoorhenIcon size="medium" isActive={true} src={icon.src} alt={label} hover={hovered} style={{ opacity: isShown ? 1 : 0.6 }} />
+                        ))}
                     {showHintLabel && <div className="moorhen__panel-container-toggle-button-hint-label">{label}</div>}
                 </MoorhenStack>
             </button>

@@ -1,5 +1,9 @@
 import "@testing-library/jest-dom";
 import { fireEvent, waitFor } from "@testing-library/react";
+import fs from "fs";
+import path from "path";
+import { TextDecoder as NodeTextDecoder } from "util";
+import { ReflectionDataRegistry } from "../../../src/InstanceManager/ReflectionData";
 import {
     MoorhenButtonElement,
     MoorhenChainSelectElement,
@@ -8,13 +12,19 @@ import {
     MoorhenMapSelectElement,
     MoorhenMoleculeSelectElement,
     MoorhenNumberInputElement,
+    MoorhenReflectionDataSelectElement,
     MoorhenSliderElement,
     MoorhenToggleElement,
 } from "../../../src/WebComponent/elements";
-import { addMap, removeMap } from "../../../src/store/mapsSlice";
 import { createMoorhenStore } from "../../../src/store/MoorhenReduxStore";
+import { addMap, removeMap } from "../../../src/store/mapsSlice";
 import { addMolecule, removeMolecule } from "../../../src/store/moleculesSlice";
 import { setIsDark } from "../../../src/store/sceneSettingsSlice";
+
+// jsdom has no TextDecoder; the MTZ header reader uses it
+if (typeof globalThis.TextDecoder === "undefined") {
+    globalThis.TextDecoder = NodeTextDecoder as unknown as typeof TextDecoder;
+}
 
 // jsdom has no ResizeObserver; popovers use it
 global.ResizeObserver = class ResizeObserver {
@@ -26,11 +36,12 @@ global.ResizeObserver = class ResizeObserver {
 // A stand-in for <moorhen-web-component>: only what the UI elements use
 class FakeMoorhenHost extends HTMLElement {
     public store = createMoorhenStore();
+    public reflections = new ReflectionDataRegistry();
     public moorhenStyleSheet = ".moorhen__button__default { color: red; }";
     // Where popovers portal to, as Moorhen's popup container
     public popupContainer = { current: null as HTMLDivElement | null };
     public getMoorhenInstance() {
-        return Promise.resolve({ store: this.store, getContainerRef: () => this.popupContainer });
+        return Promise.resolve({ store: this.store, reflections: this.reflections, getContainerRef: () => this.popupContainer });
     }
 }
 
@@ -42,6 +53,7 @@ beforeAll(() => {
     customElements.define("moorhen-toggle", MoorhenToggleElement);
     customElements.define("moorhen-molecule-select", MoorhenMoleculeSelectElement);
     customElements.define("moorhen-map-select", MoorhenMapSelectElement);
+    customElements.define("moorhen-reflections-select", MoorhenReflectionDataSelectElement);
     customElements.define("moorhen-chain-select", MoorhenChainSelectElement);
     customElements.define("moorhen-slider", MoorhenSliderElement);
     customElements.define("moorhen-colour-picker", MoorhenColourPickerElement);
@@ -118,7 +130,11 @@ describe("<moorhen-button>", () => {
 
 describe("<moorhen-toggle>", () => {
     test("a changed attribute sets the state, the same one does not undo the user's, and only the user fires change", async () => {
-        const { element, inner } = await mountElement<MoorhenToggleElement>(`<moorhen-toggle checked label="Option"></moorhen-toggle>`, "moorhen-toggle", "input");
+        const { element, inner } = await mountElement<MoorhenToggleElement>(
+            `<moorhen-toggle checked label="Option"></moorhen-toggle>`,
+            "moorhen-toggle",
+            "input"
+        );
         const input = () => inner<HTMLInputElement>("input");
         const onChange = jest.fn();
         element.addEventListener("change", onChange);
@@ -259,6 +275,45 @@ describe("<moorhen-map-select>", () => {
 
         element.filter = map => map.isDifference;
         await waitFor(() => expect([...select().options].map(o => o.textContent)).toEqual(["1: fofc"]));
+    });
+});
+
+describe("<moorhen-reflections-select>", () => {
+    const mtz = (fileName: string) => new Uint8Array(fs.readFileSync(path.join(__dirname, "../../test_data", fileName)));
+
+    test("lists the reflection data kept live, with resolutions, and picks the first by unique id, without an event", async () => {
+        const mounted = await mountElement<MoorhenReflectionDataSelectElement>(
+            `<moorhen-reflections-select></moorhen-reflections-select>`,
+            "moorhen-reflections-select",
+            "select"
+        );
+        const { host, element } = mounted;
+        const select = () => mounted.inner<HTMLSelectElement>("select");
+        expect(select().disabled).toBe(true);
+        expect(element.value).toBeUndefined();
+
+        const onChange = jest.fn(() => element.value);
+        element.addEventListener("change", onChange);
+        const fobs = await host.reflections.add(mtz("5a3h_fobs.mtz"), { fileName: "5a3h_fobs.mtz", loaded: true });
+        const sigmaa = await host.reflections.add(mtz("5a3h_sigmaa.mtz"), { fileName: "5a3h_sigmaa.mtz", loaded: true });
+        await waitFor(() => expect(element.value).toBe(fobs.uniqueId));
+        expect(select().disabled).toBe(false);
+        expect([...select().options].map(o => o.textContent)).toEqual(["5a3h_fobs (1.82 Å)", "5a3h_sigmaa (1.82 Å)"]);
+        expect(onChange).not.toHaveBeenCalled();
+
+        select().value = sigmaa.uniqueId;
+        select().dispatchEvent(new Event("change", { bubbles: true }));
+        await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+        expect(onChange).toHaveReturnedWith(sigmaa.uniqueId);
+
+        // What was picked is dropped: the first left
+        host.reflections.remove(sigmaa.uniqueId);
+        await waitFor(() => expect(element.value).toBe(fobs.uniqueId));
+        expect([...select().options].map(o => o.value)).toEqual([fobs.uniqueId]);
+
+        // Only files with map coefficients: none
+        element.filter = r => r.header.records.columns.some(c => c.type === "P");
+        await waitFor(() => expect(select().disabled).toBe(true));
     });
 });
 
@@ -452,7 +507,13 @@ describe("multiple", () => {
 
         // A script sets the selection: no event
         element.values = ["uid-2", "uid-0"];
-        await waitFor(() => expect(checkBoxes(element).filter(box => box.input.checked).map(box => box.label)).toEqual(["0: first", "2: third"]));
+        await waitFor(() =>
+            expect(
+                checkBoxes(element)
+                    .filter(box => box.input.checked)
+                    .map(box => box.label)
+            ).toEqual(["0: first", "2: third"])
+        );
         expect(onChange).toHaveBeenCalledTimes(2);
     });
 
@@ -548,7 +609,9 @@ describe("<moorhen-number-input>", () => {
     const later = () => new Promise(resolve => setTimeout(resolve, 10));
 
     test("input while typing, change once when focus leaves", async () => {
-        const { element, input, onInput, onChange } = await mountNumber(`<moorhen-number-input value="8" decimal-digits="1"></moorhen-number-input>`);
+        const { element, input, onInput, onChange } = await mountNumber(
+            `<moorhen-number-input value="8" decimal-digits="1"></moorhen-number-input>`
+        );
         expect(element.value).toBe(8);
         await waitFor(() => expect(input().value).toBe("8.0"));
 
@@ -566,7 +629,9 @@ describe("<moorhen-number-input>", () => {
     });
 
     test("with wait-return, nothing until Enter, then input and change", async () => {
-        const { element, input, onInput, onChange } = await mountNumber(`<moorhen-number-input value="1" wait-return></moorhen-number-input>`);
+        const { element, input, onInput, onChange } = await mountNumber(
+            `<moorhen-number-input value="1" wait-return></moorhen-number-input>`
+        );
         input().focus();
         userSetsValue(input(), "5");
         await later();
@@ -581,7 +646,9 @@ describe("<moorhen-number-input>", () => {
     });
 
     test("a committed value is kept within min and max", async () => {
-        const { element, input, onChange } = await mountNumber(`<moorhen-number-input value="5" min="0" max="10" wait-return></moorhen-number-input>`);
+        const { element, input, onChange } = await mountNumber(
+            `<moorhen-number-input value="5" min="0" max="10" wait-return></moorhen-number-input>`
+        );
         input().focus();
         userSetsValue(input(), "42");
         fireEvent.keyDown(input(), { key: "Enter" });
@@ -618,7 +685,11 @@ describe("<moorhen-number-input>", () => {
 
 describe("driven by attributes", () => {
     test("a changed value attribute sets the value of a number input, a slider and a molecule select, without events", async () => {
-        const number = await mountElement<MoorhenNumberInputElement>(`<moorhen-number-input value="1"></moorhen-number-input>`, "moorhen-number-input", "input");
+        const number = await mountElement<MoorhenNumberInputElement>(
+            `<moorhen-number-input value="1"></moorhen-number-input>`,
+            "moorhen-number-input",
+            "input"
+        );
         const onEvent = jest.fn();
         number.element.addEventListener("change", onEvent);
         number.element.addEventListener("input", onEvent);
@@ -628,12 +699,20 @@ describe("driven by attributes", () => {
         expect(number.element.value).toBe(3);
         expect(onEvent).not.toHaveBeenCalled();
 
-        const slider = await mountElement<MoorhenSliderElement>(`<moorhen-slider value="10"></moorhen-slider>`, "moorhen-slider", 'input[type="range"]');
+        const slider = await mountElement<MoorhenSliderElement>(
+            `<moorhen-slider value="10"></moorhen-slider>`,
+            "moorhen-slider",
+            'input[type="range"]'
+        );
         slider.element.value = 20;
         slider.element.setAttribute("value", "30");
         await waitFor(() => expect(slider.element.value).toBe(30));
 
-        const select = await mountElement<MoorhenMoleculeSelectElement>(`<moorhen-molecule-select></moorhen-molecule-select>`, "moorhen-molecule-select", "select");
+        const select = await mountElement<MoorhenMoleculeSelectElement>(
+            `<moorhen-molecule-select></moorhen-molecule-select>`,
+            "moorhen-molecule-select",
+            "select"
+        );
         select.host.store.dispatch(addMolecule(fakeMolecule(0, "first")));
         select.host.store.dispatch(addMolecule(fakeMolecule(1, "second")));
         await waitFor(() => expect(select.element.value).toBe("uid-0"));
@@ -685,7 +764,9 @@ describe("elements outside the web component", () => {
             await waitFor(() => expect(element.shadowRoot?.querySelector("button, input")).toBeTruthy());
         }
         first.store.dispatch(setIsDark(true));
-        await waitFor(() => expect(document.getElementById("outside")!.shadowRoot!.querySelector("[data-theme]")!.getAttribute("data-theme")).toBe("dark"));
+        await waitFor(() =>
+            expect(document.getElementById("outside")!.shadowRoot!.querySelector("[data-theme]")!.getAttribute("data-theme")).toBe("dark")
+        );
 
         // Two in the page: the `moorhen` attribute says which
         document.body.insertAdjacentHTML(

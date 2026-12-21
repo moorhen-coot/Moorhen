@@ -95,7 +95,7 @@ test("a map is saved as a CCP4 map file, which is read back as the same map", as
 
 test("what cannot be saved is refused by name", async () => {
     const uniqueID = await load("5a3h.mmcif");
-    await expect(cloud.instance.files.save("no-such-id")).rejects.toThrow(/No molecule or map with uniqueID no-such-id/);
+    await expect(cloud.instance.files.save("no-such-id")).rejects.toThrow(/No molecule, map or reflection data with uniqueID no-such-id/);
     await expect(cloud.instance.files.save(uniqueID, { format: "map" })).rejects.toThrow(/saved as "mmcif" or "pdb", not as "map"/);
     const [map] = await cloud.instance.files.loadMtz(jobUrl("5a3h_sigmaa.mtz"), [{ name: "map", columns: { F: "FWT", PHI: "PHWT" } }]);
     await expect(cloud.instance.files.save(map.uniqueID, { format: "pdb" })).rejects.toThrow(/saved as "map", not as "pdb"/);

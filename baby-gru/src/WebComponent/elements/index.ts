@@ -5,6 +5,7 @@ import { MoorhenInfoCardElement } from "./MoorhenInfoCardElement";
 import { MoorhenMapSelectElement } from "./MoorhenMapSelectElement";
 import { MoorhenMoleculeSelectElement } from "./MoorhenMoleculeSelectElement";
 import { MoorhenNumberInputElement } from "./MoorhenNumberInputElement";
+import { MoorhenReflectionDataSelectElement } from "./MoorhenReflectionDataSelectElement";
 import { MoorhenSliderElement } from "./MoorhenSliderElement";
 import { MoorhenToggleElement } from "./MoorhenToggleElement";
 
@@ -17,6 +18,8 @@ export { MoorhenMoleculeSelectElement } from "./MoorhenMoleculeSelectElement";
 export type { MoorhenMoleculeSelectElementAttributes } from "./MoorhenMoleculeSelectElement";
 export { MoorhenMapSelectElement } from "./MoorhenMapSelectElement";
 export type { MoorhenMapSelectElementAttributes } from "./MoorhenMapSelectElement";
+export { MoorhenReflectionDataSelectElement } from "./MoorhenReflectionDataSelectElement";
+export type { MoorhenReflectionDataSelectElementAttributes } from "./MoorhenReflectionDataSelectElement";
 export { MoorhenChainSelectElement } from "./MoorhenChainSelectElement";
 export type { MoorhenChainSelectElementAttributes } from "./MoorhenChainSelectElement";
 export { MoorhenSliderElement } from "./MoorhenSliderElement";
@@ -33,6 +36,7 @@ const elements: Record<string, CustomElementConstructor> = {
     "moorhen-toggle": MoorhenToggleElement,
     "moorhen-molecule-select": MoorhenMoleculeSelectElement,
     "moorhen-map-select": MoorhenMapSelectElement,
+    "moorhen-reflections-select": MoorhenReflectionDataSelectElement,
     "moorhen-chain-select": MoorhenChainSelectElement,
     "moorhen-slider": MoorhenSliderElement,
     "moorhen-colour-picker": MoorhenColourPickerElement,
