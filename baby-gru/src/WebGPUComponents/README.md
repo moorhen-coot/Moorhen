@@ -9,9 +9,10 @@ While WebGPU draws, maps are contoured here on the GPU instead of by Coot.
 gpu/            shared infrastructure: the device, flag constants, compute helpers, scan, timer
 previewRenderer.ts, previewScene.ts, previewShaders.ts
                 the WebGPU renderer (the names are from when it was a preview)
-depthPeel.ts, effectPasses.ts, shadowMap.ts, depthBlur.ts, anaglyphCombine.ts, pencilOverlay.ts
-                its passes: transparency, ambient occlusion and edges, shadows, depth blur, anaglyph,
-                the pencil look
+depthPeel.ts, effectPasses.ts, shadowMap.ts, depthBlur.ts, anaglyphCombine.ts
+                its passes: transparency, ambient occlusion and edges, shadows, depth blur, anaglyph
+pencilStrokes.ts
+                the pencil look: strokes every surface draws on itself
 textLayer.ts, overlayLines.ts, texturedShapes.ts, surfaceTextures.ts, snapshotTiles.ts
                 labels, overlays, textured shapes, mesh textures, tiled snapshots
 instanceApi.ts, rendererReport.ts, buildMode.ts

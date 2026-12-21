@@ -24,6 +24,7 @@ import type { OverlayLinesSource } from './overlayLines';
 import type { TexturedShapeSource } from './texturedShapes';
 import { SHADOW_MAP_TEXELS, type ShadowMapQuality } from '../WebGLgComponents/shadowMapQuality';
 import { type DepthBlurSettings, depthBlurKernel } from './depthBlur';
+import type { PencilSettings } from './pencilStrokes';
 
 /**
  * What the WebGPU renderer reads off the WebGL renderer each frame. MGWebGL has all of these; tests pass
@@ -65,7 +66,7 @@ export interface PreviewCameraSource extends TextSource, OverlayLinesSource {
         glRef?: { hoverSize?: number; texturedShapes?: TexturedShapeSource[] };
         sceneSettings?: {
             shadowMapQuality?: ShadowMapQuality; depthPeelLayers?: number;
-            /** The pencil look (pencilOverlay.ts). */
+            /** The pencil look (pencilStrokes.ts). */
             doPencil?: boolean; pencilStrength?: number; pencilStrokeSize?: number; pencilShading?: number; pencilOnModel?: boolean;
         };
         /** The section the sequence viewer hovers (hoverHighlight.ts). */
@@ -145,11 +146,10 @@ export interface EffectSettings {
     /** Depth blur (depthBlur.ts); absent, as null, is off. */
     depthBlur?: DepthBlurSettings | null;
     /**
-     * The pencil look (pencilOverlay.ts): the scene's pencilStrength, pencilStrokeSize, pencilShading
-     * and pencilOnModel; absent, as null, is off. With shading or on the model it asks for the
-     * g-buffer (EffectPasses.wanted).
+     * The pencil look (pencilStrokes.ts): the scene's pencilStrength, pencilStrokeSize, pencilShading
+     * and pencilOnModel; absent, as null, is off.
      */
-    pencil?: { strength: number; strokeSize: number; shading: number; onModel: boolean } | null;
+    pencil?: PencilSettings | null;
 }
 
 /** Pixels of the image's shorter side that make one unit of WebGL's edge scale (effectSettings). */
@@ -634,7 +634,10 @@ function copiesOf(buffer: DisplayBuffer): { copies: ArrayLike<number>[]; greyCop
 /** Dev-menu shading diagnostics (temporary, banding investigation): N.L drawn as contour stripes. */
 export const shadingDebug = { stripes: false };
 
-export const FRAME_FLOATS = 124;
+export const FRAME_FLOATS = 152;
+
+/** Where the frame's shadow receiver-plane matrix and smooth bias start (shadowPlane, shadowSmooth; setShadowPlaneUniforms): after the pencil's floats (PENCIL_FRAME_OFFSET + PENCIL_FRAME_FLOATS in pencilStrokes.ts). */
+export const FRAME_SHADOW_PLANE = 136;
 
 /**
  * The camera for an image `width` x `height` (the WebGPU canvas, a snapshot, a view of a divided
@@ -712,9 +715,9 @@ export function frameUniforms(source: PreviewCameraSource, width: number, height
     out.set([0, 0, 0, 0], 100);
     // Fog into the fog colour; the renderer sets x for a transparent snapshot's fading.
     out.set([0, 0, 0, 0], 104);
-    // The shadow map's receiver-plane matrix (a mat3x3f: three padded columns) and smooth bias,
-    // likewise (shadowPlane.ts).
-    out.fill(0, 108, 124);
+    // No pencil; the renderer sets it for a frame that has it (setPencilFrame, pencilStrokes.ts).
+    // Nor the shadow map's receiver-plane matrix and smooth bias, likewise (shadowPlane.ts).
+    out.fill(0, 108, FRAME_FLOATS);
     return out;
 }
 

@@ -159,7 +159,7 @@ export const initialState: {
     edgeDetectNormalScale: number;
     /**
      * The pencil look: hatching strokes over the scene, with the background
-     * as the paper (WebGPUComponents/pencilOverlay.ts). Drawn by the WebGPU renderer only.
+     * as the paper (WebGPUComponents/pencilStrokes.ts). Drawn by the WebGPU renderer only.
      */
     doPencil: boolean;
     /** How much paper shows between the pencil's strokes and how dark they are: 0 none, 2 the most. */

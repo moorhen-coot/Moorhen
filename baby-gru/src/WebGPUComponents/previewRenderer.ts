@@ -40,7 +40,7 @@ const shadowSoftness = (shadow: { softness: number }, texels: number, target: { 
 import { PREVIEW_WGSL } from './previewShaders';
 import { TextLayer, textBatchesOf } from './textLayer';
 import { OverlayLines, overlayLineBatchesOf } from './overlayLines';
-import { PencilOverlay } from './pencilOverlay';
+import { setPencilFrame } from './pencilStrokes';
 import { TexturedShapeLayer } from './texturedShapes';
 import { FieldShading } from './fieldShading';
 import type { SurfaceField } from './smoothSurface/surfaceField';
@@ -273,6 +273,9 @@ type PassKind = "main" | "gbuffer" | "shadow" | "peel";
  * and a search of the atoms for the colour, each fragment): "depth" draws its depth alone, colour
  * writes off; "after-depth" then shades it where its depth is the nearest, so each pixel is shaded
  * once however many layers of the surface lie behind it. "none": as everything else is drawn.
+ *
+ * And for every opaque mesh while the pencil look lays its strokes on the model (pencilStrokes.ts,
+ * prepassMeshes): the strokes are worked out by each fragment, at up to six places in the pattern.
  */
 type Prepass = "none" | "depth" | "after-depth";
 
@@ -286,8 +289,8 @@ function withPrepass(out: { targets: GPUColorTargetState[]; depthStencil: GPUDep
         };
     }
     if (prepass === "after-depth") {
-        // The same positions (FieldOut's is invariant), so the same depths: less-equal lets exactly
-        // the nearest through.
+        // The same positions (VOut's and FieldOut's are invariant), so the same depths: less-equal
+        // lets exactly the nearest through.
         return { ...out, depthStencil: { ...out.depthStencil, depthWriteEnabled: false, depthCompare: "less-equal" as GPUCompareFunction } };
     }
     return out;
@@ -386,8 +389,6 @@ export class WebGPUPreviewRenderer {
     private readonly textLayer: TextLayer;
     /** The FPS meter and the measuring lines; drawn over the scene, before the text. */
     private readonly overlayLines: OverlayLines;
-    /** The pencil look (pencilOverlay.ts): over the scene, before the overlays. */
-    private readonly pencil: PencilOverlay;
     /** Planes of values coloured through a ramp (glRef.texturedShapes); after the meshes. */
     private readonly texturedShapes: TexturedShapeLayer;
     /** Meshes' textures (DisplayBuffer.materials), uploaded from the texture registry. */
@@ -525,7 +526,6 @@ export class WebGPUPreviewRenderer {
         this.frameTimer = GpuSpanTimer.create(device, "preview frame");
         this.textLayer = new TextLayer(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
         this.overlayLines = new OverlayLines(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
-        this.pencil = new PencilOverlay(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
         this.texturedShapes = new TexturedShapeLayer(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT);
         this.surfaceTextures = new SurfaceTextures(device);
         this.texturedPipelineLayout = device.createPipelineLayout({
@@ -830,6 +830,16 @@ export class WebGPUPreviewRenderer {
         // A transparent snapshot fades with distance rather than fogging into the background's
         // colour (fogged in previewShaders.ts): over that colour, the same picture.
         uniforms.set([target.transparentBackground ? 1 : 0, shadingDebug.stripes ? 1 : 0, 0, 0], 104);
+        // The pencil look's strokes, which every surface draws on itself (pencilStrokes.ts). On the
+        // model they cost enough a fragment that the opaque meshes take the depth pre-pass, so that
+        // each pixel is shaded once (Prepass)
+        this.prepassMeshes = !!settings.pencil?.onModel && settings.pencil.strength > 0;
+        setPencilFrame(uniforms, settings.pencil, {
+            viewport: { x: 0, y: 0, width: target.colour.width, height: target.colour.height },
+            pixelsPerAngstrom: perAngstrom,
+            origin: [tile.x, tile.y],
+            imageScale: target.width / (camera.canvas?.width || target.width),
+        });
         this.device.queue.writeBuffer(this.frameBuffer, 0, uniforms);
 
         let shapes = 0;
@@ -982,20 +992,6 @@ export class WebGPUPreviewRenderer {
         // Peeled, the hover overlay goes over the composite, against the opaque depth: drawn with
         // the peel layers it would be composited under the transparent ones, or out of them.
         if (peel) this.drawHoverOverlay(pass, plan.draws);
-        // The pencil look over the scene, under the outline, the overlays and the text
-        if (settings.pencil) {
-            this.pencil.draw(pass, {
-                ...settings.pencil,
-                gbuffer: EffectPasses.wanted(settings) ? this.effects.gbuffer : null,
-                camera: uniforms.subarray(0, 32),
-                viewport: { x: 0, y: 0, width: target.colour.width, height: target.colour.height },
-                pixelsPerAngstrom: perAngstrom,
-                origin: [tile.x, tile.y],
-                imageScale: target.width / (camera.canvas?.width || target.width),
-                paper: background,
-                transparentBackground: !!target.transparentBackground,
-            });
-        }
         // The outline round the hovered residue, over it all but the overlays and text
         if (outline) this.hoverOutline.composite(pass, undefined, frameGroup);
         // Then the overlays, as drawCore ends its frame: the FPS meter and measuring lines, over
@@ -1161,6 +1157,12 @@ export class WebGPUPreviewRenderer {
             // (it - rect + part), and so the map's (that - area).
             uniforms.set([part.x - area.x - rect.x, part.y - area.y - rect.y, 1 / area.width, 1 / area.height], 80);
             uniforms.set([target.transparentBackground ? 1 : 0, shadingDebug.stripes ? 1 : 0, 0, 0], 104);
+            setPencilFrame(uniforms, settings.pencil, {
+                viewport: rect,
+                pixelsPerAngstrom: perAngstrom,
+                origin: [target.tile?.x ?? 0, target.tile?.y ?? 0],
+                imageScale: target.width / (camera.canvas?.width || target.width),
+            });
             this.device.queue.writeBuffer(this.frameBuffer, 0, uniforms);
             const frameGroup = maps || shadowMap ? this.effectsBindGroup(maps, shadowMap) : this.frameBindGroup;
             const loadOp: GPULoadOp = first ? "clear" : "load";
@@ -1239,29 +1241,6 @@ export class WebGPUPreviewRenderer {
                 });
                 this.hoverOutline.composite(outlined, rect);
                 outlined.end();
-            }
-            // The pencil look over this view, with the view's own g-buffer for its shading: so before
-            // the depth blur and over the labels drawn with the scene, unlike in the ordinary view
-            if (settings.pencil) {
-                const pencilled = encoder.beginRenderPass({
-                    label: "pencil (view)",
-                    colorAttachments: [{ view: target.colour.createView(), loadOp: "load", storeOp: "store" }],
-                    depthStencilAttachment: { view: depthView, depthLoadOp: "load", depthStoreOp: "store" },
-                });
-                inView(pencilled);
-                pencilled.setBindGroup(0, frameGroup);
-                this.pencil.draw(pencilled, {
-                    ...settings.pencil,
-                    gbuffer: EffectPasses.wanted(settings) ? this.effects.gbuffer : null,
-                    camera: uniforms.subarray(0, 32),
-                    viewport: rect,
-                    pixelsPerAngstrom: perAngstrom,
-                    origin: [target.tile?.x ?? 0, target.tile?.y ?? 0],
-                    imageScale: target.width / (camera.canvas?.width || target.width),
-                    paper: background,
-                    transparentBackground: !!target.transparentBackground,
-                });
-                pencilled.end();
             }
             this.submit([encoder.finish()]);
             drawn.push({ uniforms, rect, view, part, camera: viewCamera });
@@ -1355,7 +1334,6 @@ export class WebGPUPreviewRenderer {
         this.frameTimer?.destroy();
         this.textLayer.destroy();
         this.overlayLines.destroy();
-        this.pencil.destroy();
         this.texturedShapes.destroy();
         this.surfaceTextures.destroy();
         this.fieldShading.destroy();
@@ -1507,6 +1485,13 @@ export class WebGPUPreviewRenderer {
         this.device.queue.writeBuffer(sub.drawUniforms, 0, data);
     }
 
+    /**
+     * Set for a frame whose opaque meshes all take the depth pre-pass in its scene passes: the
+     * pencil look with its strokes on the model. Not the textured ones, whose positions are not
+     * invariant (TexturedOut).
+     */
+    private prepassMeshes = false;
+
     /** The depth pre-pass (Prepass) of `items` into `pass`, before they are drawn "after-depth". */
     private depthPrepass(pass: GPURenderPassEncoder, items: readonly PreviewDraw[], camera: PreviewCameraSource, mode: "main" | "gbuffer"): void {
         for (const item of items) if (!item.transparent) this.drawOne(pass, item, camera, mode, "depth");
@@ -1521,8 +1506,10 @@ export class WebGPUPreviewRenderer {
     private drawOne(pass: GPURenderPassEncoder, item: PreviewDraw, camera: PreviewCameraSource, mode: PassKind = "main", prepass: Prepass = "none"): void {
         const sub = this.resources.get(item.buffer)?.[item.index];
         if (!sub) return;
-        // Only what is shaded per pixel from a field takes the depth pre-pass: the rest, not even its uniforms.
-        if (prepass === "depth" && (item.transparent || item.primitive !== "triangles" || sub.segments || !this.fieldOf(item))) return;
+        // Only what is shaded per pixel from a field takes the depth pre-pass, or with prepassMeshes
+        // every mesh in a scene pass: the rest, not even its uniforms.
+        const prepassMesh = this.prepassMeshes && mode === "main";
+        if (prepass === "depth" && (item.transparent || item.primitive !== "triangles" || sub.segments || !(prepassMesh || this.fieldOf(item)))) return;
         if ((mode === "gbuffer" || mode === "shadow") && item.primitive === "lines") return;
         if (mode === "shadow" && item.transparent) return;
 
@@ -1565,9 +1552,10 @@ export class WebGPUPreviewRenderer {
         // Shaded per pixel from its field, in every pass that shades (the shadow map only wants depth).
         const fieldOf = !material && mode !== "shadow" ? this.fieldOf(item) : null;
         const field = fieldOf ? this.fieldShading.bindGroupFor(fieldOf, item.colourSource === "vertex" && this.perPixel.colours) : null;
-        // The depth pre-pass draws only what is shaded per pixel from a field, and only opaque; what
-        // it drew is then shaded where its depth equals the nearest.
-        const prepassed = !!field && !item.transparent;
+        // The depth pre-pass draws only what is shaded per pixel from a field (or with prepassMeshes
+        // every untextured mesh), and only opaque; what it drew is then shaded where its depth equals
+        // the nearest.
+        const prepassed = (!!field || (prepassMesh && !material)) && !item.transparent;
         if (prepass === "depth" && !prepassed) return;
         const stage = prepassed ? prepass : "none";
         const kind = pipelineKind(item.instanced, item.colourSource);

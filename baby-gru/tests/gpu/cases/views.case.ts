@@ -95,7 +95,7 @@ export interface ViewsReport {
     effectsChange: number;
     /** Multiple views: each half against a picture of its group alone round its origin. */
     multiple: { worst: number; drawn: number }[];
-    /** The same with the pencil look (pencilOverlay.ts), its strokes on the model and following the light. */
+    /** The same with the pencil look (pencilStrokes.ts), its strokes on the model and following the light. */
     pencil: { worst: number; drawn: number }[];
     pencilChanges: number;
     rendererErrors: string[];

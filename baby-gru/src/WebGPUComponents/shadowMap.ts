@@ -26,7 +26,7 @@ import { quatToMat4 } from '../WebGLgComponents/quatToMat4.js';
 import { DEPTH_MINUS_ONE_TO_ZERO_ONE, slabNearFar } from '../WebGLgComponents/mgWebGLParts/projection';
 import { fitShadowFrustum, lightAxes, radiusAbout, softShadowRegion, type ShadowMapRegion } from '../WebGLgComponents/shadowFrustum';
 import type { DisplayBuffer } from '../WebGLgComponents/displayBuffer';
-import { FRAME_FLOATS, type PreviewCameraSource } from './previewScene';
+import { FRAME_FLOATS, FRAME_SHADOW_PLANE, type PreviewCameraSource } from './previewScene';
 import { shadowPlaneMatrix, smoothShadowBias } from '../WebGLgComponents/shadowPlane';
 
 /** The depth-test slack in the lit pass, in 0..1 depth, as triangle-fragment-shader.js's lookup. */
@@ -172,9 +172,9 @@ export function setShadowPlaneUniforms(uniforms: Float32Array, textureMatrix: Ar
     const plane = shadowPlaneMatrix(textureMatrix);
     // A mat3x3f's columns are padded to four floats.
     for (let column = 0; column < 3; column++) {
-        uniforms.set([plane[3 * column], plane[3 * column + 1], plane[3 * column + 2], 0], 108 + 4 * column);
+        uniforms.set([plane[3 * column], plane[3 * column + 1], plane[3 * column + 2], 0], FRAME_SHADOW_PLANE + 4 * column);
     }
-    uniforms.set([smoothShadowBias(textureMatrix, bias), 0, 0, 0], 120);
+    uniforms.set([smoothShadowBias(textureMatrix, bias), 0, 0, 0], FRAME_SHADOW_PLANE + 12);
 }
 
 /**

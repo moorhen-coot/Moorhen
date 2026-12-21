@@ -92,7 +92,7 @@ export const SCENE_LOOKS: SceneLook[] = [
             "The Cartoon look with ambient occlusion, drawn in coloured pencil: hatching strokes that follow the light (WebGPU only)",
         settings: {
             ...CARTOON,
-            // The occlusion darkens the strokes as well as the colours (pencilOverlay.ts)
+            // The occlusion darkens the strokes as well as the colours (pencilStrokes.ts)
             doSSAO: true,
             doPencil: true,
             pencilStrength: 0.6,
