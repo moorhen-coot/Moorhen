@@ -136,6 +136,15 @@ const triangle_fragment_shader_body = (discards) => `#version 300 es\n
     uniform vec2 metallicRoughnessFactors;
 
     in highp vec4 ShadowCoord;
+    // The surface's normal in shadow-map space, from the vertex shader (shadow-plane-snippet.js;
+    // shadowPlane.ts says why). Zero where there is no normal to follow.
+    in highp vec3 vShadowPlane;
+    // The bias where there is: the scene's, or 0.1 A of the map's depth if less (smoothShadowBias).
+    uniform highp float smoothShadowBias;
+    // Whether this program's vertex shader gives the plane from a normal at all (not thick lines).
+    // A uniform, so the triangle's plane - two derivatives and a 2x2 inverse - is taken only where
+    // it is used, in control flow the same across the 2x2 quad.
+    uniform bool shadowPlaneFromNormal;
     uniform sampler2DShadow ShadowMap;
     uniform sampler2D SSAOMap;
     uniform sampler2D edgeDetectMap;
@@ -202,9 +211,15 @@ ${anaglyph_colour_snippet}
 
     out vec4 fragColor;
 
-    // How this surface's depth in the shadow map changes per unit of shadow-map uv, worked out once
-    // per fragment at the top of main. See lookup.
+    // How this surface's depth in the shadow map changes per unit of shadow-map uv, and the bias the
+    // comparison is pushed back by, worked out once per fragment at the top of main. See lookup.
     highp vec2 shadowDepthSlope;
+    highp float shadowBias;
+    // What lookup needs of them, also once per fragment rather than once per tap of a soft kernel:
+    // the slope per texel of offset, its cap, and the depth compared at no offset.
+    highp vec2 shadowSlopePerTexel;
+    highp float shadowAlongCap;
+    highp float shadowDepth;
 
     // Beer-Lambert through a shell, then the fifth power that keeps the bulk glassy while the rim
     // stays solid. Coot's curve, from meshes.shader, matched deliberately so that the same figure
@@ -232,6 +247,14 @@ ${anaglyph_colour_snippet}
       return inverse(uvPerPixel) * vec2(dx.z, dy.z);
     }
 
+    // The same slope from the interpolated normal instead, the smooth surface the triangles stand
+    // for (shadow-plane-snippet.js): the plane n.x du + n.y dv + n.z dz = 0 in map space. Zero where
+    // it is edge-on to the light, as above.
+    highp vec2 normalDepthSlope(highp vec3 n) {
+      if(abs(n.z) < 1e-6 * length(n.xy)) return vec2(0.0);
+      return -n.xy / n.z;
+    }
+
     float lookup(vec2 offSet){
       // Offsets in shadow-map texels. xPixelOffset and yPixelOffset are 1/width and 1/height of
       // the shadow texture, already set from rttFramebufferDepth - this used to offset by
@@ -248,7 +271,9 @@ ${anaglyph_colour_snippet}
       // The bias is in normalised depth, so what it means in angstrom depends on the light's
       // near-to-far range. That range used to be a fixed 0.1 to 1000 whatever the scene, making
       // this about 5 A - wider than an alpha helix, which is why shadows sat away from their
-      // casters. Now that the range is fitted to the scene it comes to well under one.
+      // casters. Now that the range is fitted to the scene it comes to well under one. And where
+      // the plane follows the surface's normal it is 0.1 A at most (shadowBias: smoothShadowBias,
+      // shadowPlane.ts).
       //
       // Each tap compares against the depth the surface itself has at that tap, not at the
       // fragment. A soft kernel reaches several texels out, and on a surface sloped to the light
@@ -257,14 +282,21 @@ ${anaglyph_colour_snippet}
       // Following the plane removes that for any radius. Capped at twice the bias so that
       // near edge-on surfaces, where the slope runs away, cannot push the comparison far enough
       // behind a real occluder to let light through it.
-      highp float alongSurface = clamp(dot(shadowDepthSlope, duv), -0.01, 0.01);
-      //
+      highp float alongSurface = clamp(dot(shadowSlopePerTexel, offSet), -shadowAlongCap, shadowAlongCap);
+      return texture(ShadowMap, vec3(uv, shadowDepth + alongSurface));
+    }
+
+    // lookup's per-fragment terms, once shadowDepthSlope and shadowBias are known.
+    void prepareShadowLookup() {
+      highp vec2 texel = vec2(xPixelOffset, yPixelOffset);
+      shadowSlopePerTexel = shadowDepthSlope * texel;
+      shadowAlongCap = 2.0 * shadowBias;
       // And a texel's worth of that slope on top of the flat bias. Each texel holds one depth
       // for the whole of its area, so a sloped surface sits up to a texel's slope in front of or
       // behind it. Negligible at full resolution, but a soft shadow renders a coarser map and the
       // speckles would come straight back.
-      highp float withinTexel = min(dot(abs(shadowDepthSlope), vec2(xPixelOffset, yPixelOffset)), 0.01);
-      return texture(ShadowMap, vec3(uv, ShadowCoord.z + alongSurface - 0.005 - withinTexel));
+      highp float withinTexel = min(dot(abs(shadowSlopePerTexel), vec2(1.0)), shadowAlongCap);
+      shadowDepth = ShadowCoord.z - shadowBias - withinTexel;
     }
 
     // The normal map's normal, in the frame of N, from the surface's tangent frame at this pixel.
@@ -317,8 +349,22 @@ ${anaglyph_colour_snippet}
       // Only with shadows: two derivatives and a 2x2 inverse that nothing else uses, in the
       // fragment shader every surface goes through. doShadows is a uniform, so the branch is the
       // same across the 2x2 quad and the derivatives inside it stay valid.
+      //
+      // The triangle's plane is still taken, for geometry with no normal (thick lines). Where there
+      // is one, the plane follows it: from each triangle, a facet near edge-on to the light got a
+      // slope - and so a bias - of its own, enough on a curved tube to put it in front of its caster,
+      // a lit cut through the middle of a cast shadow along the triangle's edges.
       shadowDepthSlope = vec2(0.0);
-      if(doShadows) shadowDepthSlope = receiverPlaneDepthSlope();
+      shadowBias = 0.005;
+      if(doShadows) {
+          if(!shadowPlaneFromNormal) {
+              shadowDepthSlope = receiverPlaneDepthSlope();
+          } else if(dot(vShadowPlane, vShadowPlane) > 0.0) {
+              shadowDepthSlope = normalDepthSlope(vShadowPlane);
+              shadowBias = smoothShadowBias;
+          }
+          prepareShadowLookup();
+      }
 ${discards ? clipAndPeelDiscards : ""}
       float shad = 1.0;
       if(doShadows){

@@ -20,7 +20,7 @@ import type * as mat4 from 'gl-matrix/mat4';
 import * as quat from 'gl-matrix/quat';
 import { BufferUsage, GpuSpanTimer, MapMode, ShaderStage, TextureUsage, getGpuContext, withGpuOwner } from './gpu';
 import { SnapshotTile, expandTile, narrowToTile, planTiles } from './snapshotTiles';
-import { type CasterBounds, type ShadowSoftness, casterBounds, shadowCamera, shadowFrameUniforms } from './shadowMap';
+import { type CasterBounds, type ShadowSoftness, casterBounds, setShadowPlaneUniforms, shadowCamera, shadowFrameUniforms } from './shadowMap';
 import { SCREENSHOT_HARD_SHADOW_RADIUS_TEXELS, SCREENSHOT_SOFT_SHADOW_TARGET_TEXELS, SOFT_SHADOW_TARGET_TEXELS } from '../WebGLgComponents/shadowFrustum';
 
 /**
@@ -761,6 +761,7 @@ export class WebGPUPreviewRenderer {
             shadowPass.end();
             uniforms.set(light.textureMatrix, 84);
             uniforms.set([1 / texels, 1 / texels, light.bias, light.region.radiusTexels], 100);
+            setShadowPlaneUniforms(uniforms, light.textureMatrix, light.bias);
         }
 
         // Ambient occlusion and edges, if asked for: the scene into the g-buffer, then the maps.
@@ -1058,6 +1059,7 @@ export class WebGPUPreviewRenderer {
                 shadowPass.end();
                 uniforms.set(light.textureMatrix, 84);
                 uniforms.set([1 / shadowTexels, 1 / shadowTexels, light.bias, light.region.radiusTexels], 100);
+                setShadowPlaneUniforms(uniforms, light.textureMatrix, light.bias);
             }
 
             let maps: EffectMaps | null = null;

@@ -18,6 +18,7 @@ import { beginGpuTimer, endGpuTimer, recordFrame, renderStats, waitForGpu } from
 import { ensureDepthPeelResolveBuffer, resolveDepthPeelResolveBuffer } from './framebuffers';
 import { SCREENSHOT_HARD_SHADOW_RADIUS_TEXELS, SCREENSHOT_SOFT_SHADOW_TARGET_TEXELS, SOFT_SHADOW_TARGET_TEXELS, fitShadowFrustum, lightAxes, radiusAbout, softShadowRegion } from '../shadowFrustum';
 import { anaglyphChannels } from '../anaglyph';
+import { shadowPlaneMatrix, smoothShadowBias } from '../shadowPlane';
 import { leftOutOfPicture } from '../hoverSuppression';
 import { anyOverlayBehindScene } from '../../store/overlaysSlice';
 
@@ -178,6 +179,22 @@ const SHADOW_TEXTURE_UNIT = 6;
 export function shadowNormalOffset(textureMatrix: ArrayLike<number>, width: number): number {
     const perUnit = Math.hypot(textureMatrix[0], textureMatrix[4], textureMatrix[8]);
     return perUnit > 0 ? 1.5 / width / perUnit : 0;
+}
+
+/** The triangle fragment shader's flat shadow bias, in normalised light depth (lookup in triangle-fragment-shader.js). */
+const SCENE_SHADOW_BIAS = 0.005;
+
+const shadowPlaneScratch = new Float32Array(9);
+
+/**
+ * The receiver-plane matrix and smooth bias the triangle shaders follow a surface's normal with
+ * (shadow-plane-snippet.js; shadowPlane.ts says why), for a shadow map at `textureMatrix`. Programs
+ * without them - lines have no normal, spheres their own plane - are left alone.
+ */
+function setShadowPlaneUniforms(gl: WebGLRenderingContext, program: any, textureMatrix: ArrayLike<number>): void {
+    if (program.shadowPlaneMatrix) gl.uniformMatrix3fv(program.shadowPlaneMatrix, false, shadowPlaneMatrix(textureMatrix, shadowPlaneScratch));
+    if (program.smoothShadowBias) gl.uniform1f(program.smoothShadowBias, smoothShadowBias(textureMatrix, SCENE_SHADOW_BIAS));
+    if (program.shadowPlaneFromNormal) gl.uniform1i(program.shadowPlaneFromNormal, program.shadowPlaneMatrix ? 1 : 0);
 }
 
 /** Where a mesh's glTF normal map is read from. */
@@ -885,6 +902,7 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                     self.gl.uniform1f(theShader.yPixelOffset, 1.0/self.rttFramebufferDepth.height);
                     self.gl.uniformMatrix4fv(theShader.textureMatrixUniform, false, self.textureMatrix);
                     if (theShader.shadowNormalOffset) self.gl.uniform1f(theShader.shadowNormalOffset, shadowNormalOffset(self.textureMatrix, self.rttFramebufferDepth.width));
+                    setShadowPlaneUniforms(self.gl, theShader, self.textureMatrix);
                     self.gl.uniform1i(theShader.doShadows, true);
                     if(self.renderToTexture)
                         self.gl.uniform1i(theShader.shadowQuality, 1);
@@ -1115,6 +1133,7 @@ export function drawTriangles(self: MGWebGL, calculatingShadowMap, invMat) {
                     self.gl.uniform1f(program.yPixelOffset, 1.0/self.rttFramebufferDepth.height);
                     self.gl.uniformMatrix4fv(program.textureMatrixUniform, false, self.textureMatrix);
                     if (program.shadowNormalOffset) self.gl.uniform1f(program.shadowNormalOffset, shadowNormalOffset(self.textureMatrix, self.rttFramebufferDepth.width));
+                    setShadowPlaneUniforms(self.gl, program, self.textureMatrix);
                     self.gl.uniform1i(program.doShadows, true);
                     if(self.renderToTexture)
                         self.gl.uniform1i(program.shadowQuality, 1);
