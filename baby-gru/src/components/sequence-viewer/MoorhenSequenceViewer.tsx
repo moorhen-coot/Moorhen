@@ -1,24 +1,48 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useStateWithRef } from "../../hooks/useStateWithRef";
 import { clickedResidueType } from "../card/MoleculeCard/MoleculeCard";
 import { MoorhenButton } from "../inputs";
 import type { GradientColourTable, GradientPreset } from "../inputs/MoorhenGradientPicker/gradientPresets";
 import { CustomHorizontalScrollbar } from "./CustomHorizontalScrollbar";
-import type { HoveredResidue, HoveredResidueSubscription, ResiduesSelection, SeqElement } from "./MoorhenSeqViewTypes";
+import type {
+    HoveredResidue,
+    HoveredResidueSubscription,
+    ResidueColoursSubscription,
+    ResiduesSelection,
+    SeqElement,
+    SeqViewerSelection,
+} from "./MoorhenSeqViewTypes";
 import "./MoorhenSequenceViewer.css";
 import { SequenceRow } from "./SequenceRow";
+import { DEFAULT_COLLAPSE_GAPS_OVER, type LayoutCell, type LayoutRow, type SeqViewerLayout, buildLayout } from "./layout";
+import { SeqViewerPainter } from "./painter";
+import { compareResidueIds } from "./residues";
+import { compileSelection, rangeSelection, withAddedRange } from "./selection";
 
 type MoorhenSequenceViewerPropsType = {
     sequences: SeqElement | SeqElement[];
     clickedResidue?: clickedResidueType;
-    onResidueClick?: (modelIndex: number, molName: string, chain: string, seqNum: number) => void;
-    selectedResidues?: ResiduesSelection;
-    setSelectedResidues?: (selection: ResiduesSelection) => void;
+    /** A short click on a residue. `insCode` is the residue's insertion code ("": none), `resCID` its CID. */
+    onResidueClick?: (modelIndex: number, molName: string, chain: string, seqNum: number, insCode?: string, resCID?: string) => void;
+    /**
+     * The residues shown selected: a range of a chain, CIDs (one, several joined by "||", or a list), or a list
+     * of those. Without setSelectedResidues it is only the selection the viewer starts with.
+     */
+    selectedResidues?: SeqViewerSelection | null;
+    /**
+     * The range of residues the user selects in the viewer: its ends in order, in one chain. `add`: it was made
+     * with Control (or Command) held, to be added to the selection as a piece of its own, not to replace it.
+     */
+    setSelectedResidues?: (selection: ResiduesSelection, add?: boolean) => void;
     onHoverResidue?: (molName: string, chain: string, resNum: number, resCode: string, resCID: string) => void;
     /** The residue to highlight as hovered. Prefer subscribeToHoveredResidue: a change of this prop re-renders the viewer. */
     hoveredResidue?: HoveredResidue;
     /** Highlights the hovered residue it reports, outside React (no re-render at mouse rate) */
     subscribeToHoveredResidue?: HoveredResidueSubscription;
+    /**
+     * Colours the residues it reports colours for, outside React (no re-render when the colours change). The
+     * colours a sequence or a residue is given (SeqElement.colour, Residue.colour) show where it reports none.
+     */
+    subscribeToResidueColours?: ResidueColoursSubscription;
     maxDisplayHeight?: number;
     nameColumnWidth?: number;
     columnWidth?: number;
@@ -34,8 +58,28 @@ type MoorhenSequenceViewerPropsType = {
     validationTracks?: string[];
     /** The colour gradient of the validation tracks, as a preset name or as colour stops (0 is the good end) */
     validationGradient?: GradientPreset | GradientColourTable;
+    /**
+     * A run of more residue numbers than this that none of the sequences shown has a residue for takes a single
+     * column, not one each. Default 30; Infinity: never.
+     */
+    collapseGapsOver?: number;
 };
 
+type ResidueEnd = { molNo: number; chain: string; resNum: number; insCode: string };
+
+const nameSpacerStyle: React.CSSProperties = { minWidth: "var(--msv-name-width)", maxWidth: "var(--msv-name-width)" };
+
+/**
+ * Sequences, one per row, lined up by residue number.
+ *
+ * What is expensive here is the number of residue boxes, so they are rendered as seldom as possible:
+ *
+ * - React renders the rows from the layout (layout.ts), which changes only with the sequences shown. Rows and
+ *   boxes are memoized on it, and are given nothing else that changes: no selection, no hover, no colour rule,
+ *   no size (the sizes are CSS variables of the container) and no handler (the mouse is handled here, once).
+ * - The selection, the hovered residue and the colours of the colour rules are put on the boxes by the painter
+ *   (painter.ts), outside React.
+ */
 export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType) => {
     const {
         nameColumnWidth = 2,
@@ -45,9 +89,15 @@ export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType
         showTitleBar = true,
         className,
         onHoverResidue,
+        onResidueClick,
         showValidationData = false,
         validationGradient,
+        collapseGapsOver = DEFAULT_COLLAPSE_GAPS_OVER,
+        subscribeToHoveredResidue,
+        subscribeToResidueColours,
+        hoveredResidue: hoveredResidueProp,
     } = props;
+
     const inputArray = useMemo(() => (Array.isArray(props.sequences) ? props.sequences : [props.sequences]), [props.sequences]);
     const noSequence: boolean = inputArray.length === 0;
     const invalidSequences: boolean = inputArray.some(seqObj => !seqObj || !seqObj.residues || seqObj.residues.length === 0);
@@ -58,161 +108,278 @@ export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType
         return props.validationTracks.map((track, index) => (track === "" ? `empty track ${index + 1}` : track));
     }, [props.validationTracks]);
 
-
-    const applyOffset = (seqArray: SeqElement[]) =>
-        seqArray.map(seq => ({
-            ...seq,
-            residues: seq.residues.map(res => ({
-                ...res,
-                resNum: res.resNum + (seq.residuesDisplayOffset ?? 0),
-            })),
-        }));
-
-    const sequencesArray = useMemo(() => {
+    const orderedSequences = useMemo(() => {
         if (noSequence || invalidSequences) return [];
-        return applyOffset(inputArray);
-    }, [inputArray, noSequence, invalidSequences]);
+        if (!reOrder) return inputArray;
+        return inputArray.slice().sort((a, b) => {
+            const chainA = a.chain.toUpperCase();
+            const chainB = b.chain.toUpperCase();
+            if (chainA < chainB) return -1;
+            if (chainA > chainB) return 1;
+            return 0;
+        });
+    }, [inputArray, reOrder, noSequence, invalidSequences]);
 
-    const seqLength = sequencesArray.length;
-    const [, setIsScrolling, isScrollingRef] = useStateWithRef<boolean>(false);
+    /** The rows shown: `displayHeight` of the sequences, from the one the up and down buttons have scrolled to */
+    const seqLength = orderedSequences.length;
     const displayHeight = props.displayHeight
         ? props.displayHeight
         : props.maxDisplayHeight < seqLength
           ? props.maxDisplayHeight
           : seqLength;
+    const [scrolledTo, setScrolledTo] = useState<number>(0);
+    const lastStart = Math.max(seqLength - displayHeight, 0);
+    const firstRow = Math.min(scrolledTo, lastStart);
 
-    //const [displayHeight, setDisplayHeight] = useState<number>(_displayHeight > 0 ? _displayHeight : 1);
-    const [sequencesSlice, setSequencesSlices] = useState<[number, number]>([0, displayHeight]);
+    const layout: SeqViewerLayout | null = useMemo(() => {
+        if (orderedSequences.length === 0) return null;
+        return buildLayout(orderedSequences.slice(firstRow, firstRow + displayHeight), collapseGapsOver);
+    }, [orderedSequences, firstRow, displayHeight, collapseGapsOver]);
+
+    const [ownSelection, setOwnSelection] = useState<SeqViewerSelection | null>(props.selectedResidues ?? null);
+    const { setSelectedResidues } = props;
+    const selection = setSelectedResidues ? props.selectedResidues : ownSelection;
+    const compiledSelection = useMemo(() => compileSelection(selection), [selection]);
+
+    /** What the mouse handlers read: they are made once, and must see the layout, selection and callbacks of now */
+    const latestRef = useRef({ layout, selection, compiledSelection, onHoverResidue, onResidueClick, setSelectedResidues, lastStart });
+    useLayoutEffect(() => {
+        latestRef.current = { layout, selection, compiledSelection, onHoverResidue, onResidueClick, setSelectedResidues, lastStart };
+    });
+
+    const containerRef = useRef<HTMLDivElement>(null);
+    const hoveredInfoRef = useRef<HTMLDivElement>(null);
     const mouseIsHoveringRef = useRef<boolean>(false);
-    
-    const [_selectedResidues, _setSelectedResidues] = useState<ResiduesSelection>(
-        props.selectedResidues ? props.selectedResidues : null
-    );
-    const selectedResiduesRef = useRef<ResiduesSelection>(props.selectedResidues ? props.selectedResidues : null);
-
-    const selectedResidues = props.setSelectedResidues ? props.selectedResidues : _selectedResidues;
-    selectedResiduesRef.current = selectedResidues;
-    const setSelectedResidues = props.setSelectedResidues ? props.setSelectedResidues : _setSelectedResidues;
-
-
-    const [glideSelectStartRes, setGlideSelectStartRes, glideSelectStartResRef] = useStateWithRef<ResiduesSelection>(null);
-    const [isGliding, setIsGliding, isGlidingRef] = useStateWithRef<boolean>(false);
-    const clickTimer = useRef<NodeJS.Timeout | null>(null);
-
-    const handleResidueMouseDown = useCallback(evt => {
-        const molNo = Number(evt.currentTarget.dataset.molno);
-        const chain = evt.currentTarget.dataset.chain;
-        const resNum = Number(evt.currentTarget.dataset.resnum);
-        if (evt.shiftKey) {
-            return;
-        } else {
-            setGlideSelectStartRes({ molNo: molNo, chain: chain, range: [resNum, null] });
-            clearClickTimer();
-            // Long press: once the timer fires, the mouse up will select (single residue or range)
-            clickTimer.current = setTimeout(() => {
-                clickTimer.current = null;
-                setIsGliding(true);
-            }, 300);
-        }
+    const isScrollingRef = useRef<boolean>(false);
+    const setIsScrolling = useCallback((isScrolling: boolean) => {
+        isScrollingRef.current = isScrolling;
     }, []);
 
-    const clearClickTimer = () => {
+    /**
+     * The selection, the hovered residue and the colours of the colour rules are shown outside React, by the
+     * painter: nothing renders when they change. It reads the residue boxes after each render that may have
+     * changed them, and is told of the changes as they come.
+     */
+    const [painter] = useState(() => new SeqViewerPainter());
+
+    useLayoutEffect(() => {
+        painter.index(containerRef.current, layout);
+        return () => painter.index(null, null);
+    }, [painter, layout, showValidationData, validationTracks, validationGradient]);
+
+    useLayoutEffect(() => {
+        painter.setSelection(compiledSelection);
+    }, [painter, compiledSelection]);
+
+    // In a layout effect: the colours it has at once are on the boxes before the browser first paints them
+    useLayoutEffect(() => {
+        if (!subscribeToResidueColours) {
+            painter.setColours(null);
+            return;
+        }
+        return subscribeToResidueColours(colours => painter.setColours(colours));
+    }, [painter, subscribeToResidueColours]);
+
+    useEffect(() => {
+        if (!subscribeToHoveredResidue) return;
+        return subscribeToHoveredResidue(residue => painter.setHovered(residue));
+    }, [painter, subscribeToHoveredResidue]);
+
+    useEffect(() => {
+        if (subscribeToHoveredResidue) return;
+        painter.setHovered(hoveredResidueProp ?? null);
+    }, [painter, hoveredResidueProp, subscribeToHoveredResidue]);
+
+    /**
+     * Selecting with the mouse. A short click on a residue only centres on it (onResidueClick); a long one
+     * selects it; pressing on a residue and releasing on another of the same chain selects the range between
+     * them, shown as it is dragged; a shift-click extends the selection to the residue, or starts one there.
+     *
+     * With Control (or Command, a Control-click being a right click on a Mac) held when the button goes down,
+     * what is selected is added to the selection as a piece of its own, leaving out what is in between: a click,
+     * short or long, adds the residue, a drag the range. The selection there is stays shown as it is dragged.
+     *
+     * One handler of each kind, on the container, for all the residue boxes: a box says which column it is
+     * (data-col) and its row which row (data-msv-row), and the layout says what residue that is.
+     */
+    const glideStartRef = useRef<ResidueEnd | null>(null);
+    /** The selection being made is added to the one there is */
+    const glideAddsRef = useRef<boolean>(false);
+    const isGlidingRef = useRef<boolean>(false);
+    const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const lastOverRef = useRef<Element | null>(null);
+
+    const clearClickTimer = useCallback(() => {
         if (clickTimer.current) {
             clearTimeout(clickTimer.current);
             clickTimer.current = null;
         }
-    };
-
-    const handleResidueMouseUp = useCallback(evt => {
-        const molName = evt.currentTarget.dataset.molname;
-        const molNo = Number(evt.currentTarget.dataset.molno);
-        const chain = evt.currentTarget.dataset.chain;
-        const resNum = Number(evt.currentTarget.dataset.resnum);
-        if (evt.shiftKey) {
-            handleShiftSelect(molNo, chain, resNum);
-            return;
-        }
-        const start = glideSelectStartResRef.current;
-        const isDrag = start && (start.molNo !== molNo || start.chain !== chain || start.range[0] !== resNum);
-        const isShortClick = clickTimer.current !== null;
-        clearClickTimer();
-        if (start && (isDrag || !isShortClick)) {
-            // Long click (selects the residue) or click-and-drag (selects the range)
-            handleGlideSelect(molNo, chain, resNum);
-        } else {
-            // Short click on a single residue: center on it only, no selection
-            handleResidueClick(molName, chain, resNum);
-        }
-        setGlideSelectStartRes(null);
-        setIsGliding(false);
     }, []);
 
-    const handleGlideSelect = (molNo, chain, resNum) => {
-        if (molNo === glideSelectStartResRef.current.molNo && chain === glideSelectStartResRef.current.chain) {
-            setSelectedResidues({
-                molNo: molNo,
-                chain: chain,
-                range: [glideSelectStartResRef.current.range[0], resNum],
-            });
-        } else {
-            setGlideSelectStartRes(null);
-        }
-    };
+    const showGlide = useCallback(
+        (end: ResidueEnd) => {
+            const start = glideStartRef.current;
+            if (!start) return;
+            isGlidingRef.current = true;
+            containerRef.current?.setAttribute("data-gliding", "");
+            const sameChain = start.molNo === end.molNo && start.chain === end.chain;
+            const range = rangeSelection(start.molNo, start.chain, start, sameChain ? end : start);
+            painter.setPreview(compileSelection(glideAddsRef.current ? withAddedRange(latestRef.current.selection, range) : range));
+        },
+        [painter]
+    );
 
-    const handleShiftSelect = (molNo, chain, resNum) => {
-        const currentSelection = selectedResiduesRef.current;
+    const endGlide = useCallback(() => {
+        clearClickTimer();
+        glideStartRef.current = null;
+        glideAddsRef.current = false;
+        isGlidingRef.current = false;
+        containerRef.current?.removeAttribute("data-gliding");
+        painter.setPreview(null);
+    }, [painter, clearClickTimer]);
 
-        let newSelection: ResiduesSelection = currentSelection
-            ? {
-                  molNo: currentSelection.molNo,
-                  chain: currentSelection.chain,
-                  range: [...currentSelection.range],
-              }
-            : null;
+    // A button released outside the viewer ends the selection being made, selecting nothing
+    useEffect(() => {
+        const onMouseUp = () => {
+            if (glideStartRef.current) endGlide();
+        };
+        window.addEventListener("mouseup", onMouseUp);
+        return () => {
+            window.removeEventListener("mouseup", onMouseUp);
+            clearClickTimer();
+        };
+    }, [endGlide, clearClickTimer]);
 
-        if (!currentSelection) {
-            newSelection = {
-                molNo: molNo,
-                chain: chain,
-                range: [resNum, resNum],
-            };
-        } else if (currentSelection && molNo === currentSelection.molNo && chain === currentSelection.chain) {
-            const orderedSelectionRange =
-                currentSelection.range[0] < currentSelection.range[1]
-                    ? currentSelection.range
-                    : [currentSelection.range[1], currentSelection.range[0]];
-            if (resNum < orderedSelectionRange[0]) {
-                newSelection = {
-                    molNo: molNo,
-                    chain: chain,
-                    range: [resNum, orderedSelectionRange[1]],
-                };
-            } else if (resNum > orderedSelectionRange[1]) {
-                newSelection = {
-                    molNo: molNo,
-                    chain: chain,
-                    range: [orderedSelectionRange[0], resNum],
-                };
+    const select = useCallback((newSelection: ResiduesSelection, add: boolean = false) => {
+        const { setSelectedResidues } = latestRef.current;
+        if (setSelectedResidues) setSelectedResidues(newSelection, add);
+        else setOwnSelection(current => (add ? withAddedRange(current, newSelection) : newSelection));
+    }, []);
+
+    /** The residue under the mouse: of a residue box, or (`boxOnly` false) of anything that stands for a residue */
+    const residueAt = useCallback(
+        (evt: React.MouseEvent, boxOnly: boolean): { element: Element; row: LayoutRow; cell: LayoutCell; end: ResidueEnd } | null => {
+            const target = evt.target as Element | null;
+            const element = target?.closest?.(boxOnly ? ".moorhen__seqviewer__residue-box[data-col]" : "[data-col]") as HTMLElement | null;
+            const rowElement = element?.closest("[data-msv-row]") as HTMLElement | null;
+            if (!element || !rowElement) return null;
+            const row = latestRef.current.layout?.rows[Number(rowElement.dataset.msvRow)];
+            const cell = row?.cells[Number(element.dataset.col)];
+            if (!row || !cell) return null;
+            const { molNo, chain } = row.sequence;
+            return { element, row, cell, end: { molNo, chain, resNum: cell.residue.resNum, insCode: cell.residue.insCode ?? "" } };
+        },
+        []
+    );
+
+    const handleMouseOver = useCallback(
+        (evt: React.MouseEvent<HTMLDivElement>) => {
+            const hit = residueAt(evt, true);
+            if (!hit) {
+                lastOverRef.current = null;
+                return;
             }
-        }
+            // Within a box, the mouse is over the same residue
+            if (hit.element === lastOverRef.current) return;
+            lastOverRef.current = hit.element;
+            const { sequence } = hit.row;
+            const { residue } = hit.cell;
 
-        if (newSelection !== currentSelection) {
-            setSelectedResidues(newSelection);
-            // if (props.setSelectedResidue) {
-            //     props.setSelectedResidue(newSelection);
-            // }
-        }
-    };
+            const { onHoverResidue } = latestRef.current;
+            if (onHoverResidue && mouseIsHoveringRef.current && !isScrollingRef.current) {
+                onHoverResidue(sequence.molName, sequence.chain, residue.resNum, residue.resCode, residue.resCID);
+            }
+            // The title bar is written directly: a state would re-render the viewer at mouse rate
+            if (hoveredInfoRef.current) {
+                const name = residue.resName ? ` (${residue.resName})` : "";
+                hoveredInfoRef.current.textContent = `Chain: ${sequence.chain} Res: ${residue.resNum}${residue.insCode ?? ""} ${residue.resCode}${name}`;
+            }
+            if (glideStartRef.current) {
+                if (evt.buttons === 0) endGlide();
+                else showGlide(hit.end);
+            }
+        },
+        [residueAt, showGlide, endGlide]
+    );
 
-    const handleResidueClick = (molName, chain, resNum) => {
-        setIsGliding(false);
-        if (props.onResidueClick) props.onResidueClick(0, molName, chain, resNum);
-    };
+    const handleMouseDown = useCallback(
+        (evt: React.MouseEvent<HTMLDivElement>) => {
+            const hit = residueAt(evt, true);
+            if (!hit || evt.shiftKey || evt.button !== 0) return;
+            const start = hit.end;
+            glideStartRef.current = start;
+            glideAddsRef.current = evt.ctrlKey || evt.metaKey;
+            clearClickTimer();
+            if (glideAddsRef.current) {
+                // Adding selects on any click, so the residue shows as selected at once
+                showGlide(start);
+                return;
+            }
+            // Long press: once the timer fires, the mouse up will select (single residue or range)
+            clickTimer.current = setTimeout(() => {
+                clickTimer.current = null;
+                if (glideStartRef.current === start && !isGlidingRef.current) showGlide(start);
+            }, 300);
+        },
+        [residueAt, showGlide, clearClickTimer]
+    );
+
+    const handleMouseUp = useCallback(
+        (evt: React.MouseEvent<HTMLDivElement>) => {
+            if (evt.button !== 0) return;
+            const hit = residueAt(evt, false);
+            const start = glideStartRef.current;
+            const isShortClick = clickTimer.current !== null;
+            const adds = glideAddsRef.current;
+            endGlide();
+            if (!hit) return;
+            const { end } = hit;
+
+            if (evt.shiftKey) {
+                // Extend the selection to this residue, if it is one range of this chain; else start one here
+                const current = latestRef.current.compiledSelection?.range ?? null;
+                if (!current || current.molNo !== end.molNo || current.chain !== end.chain) {
+                    select(rangeSelection(end.molNo, end.chain, end, end));
+                    return;
+                }
+                const [loIns, hiIns] = current.insCodes ?? ["", ""];
+                const lo = { resNum: current.range[0], insCode: loIns };
+                const hi = { resNum: current.range[1], insCode: hiIns };
+                if (compareResidueIds(end.resNum, end.insCode, lo.resNum, lo.insCode) < 0) {
+                    select(rangeSelection(end.molNo, end.chain, end, hi));
+                } else if (compareResidueIds(end.resNum, end.insCode, hi.resNum, hi.insCode) > 0) {
+                    select(rangeSelection(end.molNo, end.chain, lo, end));
+                }
+                return;
+            }
+
+            const isDrag =
+                start &&
+                (start.molNo !== end.molNo || start.chain !== end.chain || start.resNum !== end.resNum || start.insCode !== end.insCode);
+            if (start && (isDrag || !isShortClick || adds)) {
+                // Long click (selects the residue), click-and-drag (selects the range) or any click that adds, within a chain
+                if (start.molNo === end.molNo && start.chain === end.chain) {
+                    select(rangeSelection(end.molNo, end.chain, start, end), adds);
+                }
+            } else {
+                // Short click on a single residue: center on it only, no selection
+                const { sequence } = hit.row;
+                latestRef.current.onResidueClick?.(0, sequence.molName, sequence.chain, end.resNum, end.insCode, hit.cell.residue.resCID);
+            }
+        },
+        [residueAt, endGlide, select]
+    );
 
     /** this part is the scroll down functionality */
-    const holdInterval = useRef<NodeJS.Timeout | null>(null);
-    const timeoutScroll = useRef<NodeJS.Timeout | null>(null);
-    const startScrollUp = val => {
+    const holdInterval = useRef<ReturnType<typeof setInterval> | null>(null);
+    const timeoutScroll = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const scroll = (val: number) => {
+        const { lastStart } = latestRef.current;
+        setScrolledTo(prev => Math.min(Math.max(Math.min(prev, lastStart) + val, 0), lastStart));
+    };
+
+    const startScrollUp = (val: number) => {
         scroll(val);
 
         timeoutScroll.current = setTimeout(() => {
@@ -222,21 +389,6 @@ export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType
         }, 500);
     };
 
-    const scroll = val => {
-        if (sequencesSlice[0] === 0 && val < 0) {
-            return;
-        }
-        if (sequencesSlice[1] === sequencesArray.length && val > 0) {
-            return;
-        }
-
-        setSequencesSlices(prev => {
-            if (prev[0] === 0 && val < 0) return prev;
-            if (prev[1] === sequencesArray.length && val > 0) return prev;
-            return [prev[0] + val, prev[0] + val + displayHeight];
-        });
-    };
-
     const stopScroll = () => {
         clearTimeout(timeoutScroll.current);
         clearInterval(holdInterval.current);
@@ -244,291 +396,71 @@ export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType
         timeoutScroll.current = null;
     };
 
-    // const handleChangeDisplaySize = val => {
-    //     if (val > 0 && displayHeight < sequencesArray.length) {
-    //         setDisplayHeight(prev => Math.min(prev + 1, props.maxDisplayHeight));
-    //     } else if (val < 0) {
-    //         setDisplayHeight(prev => Math.max(prev - 1, 1));
-    //     }
-    // };
-
-    useMemo(() => {
-        if (noSequence || invalidSequences) return [];
-        setSequencesSlices(current => [current[0], current[0] + displayHeight]);
-    }, [inputArray, displayHeight, noSequence, invalidSequences]);
-
-    const [sequencesToDisplay, minVal, maxVal] = useMemo(() => {
-        if (noSequence || invalidSequences) {
-            return [null, 0, 0];
-        }
-        const sequenceElements: SeqElement[] = [];
-        let orderedSequences: SeqElement[] = [];
-        const orderedSelectionRange =
-            selectedResidues?.range[0] < selectedResidues?.range[1]
-                ? selectedResidues?.range
-                : [selectedResidues?.range[1], selectedResidues?.range[0]];
-        if (reOrder) {
-            orderedSequences = sequencesArray.slice().sort((a, b) => {
-                const chainA = a.chain.toUpperCase();
-                const chainB = b.chain.toUpperCase();
-                if (chainA < chainB) return -1;
-                if (chainA > chainB) return 1;
-                return 0;
-            });
-        } else {
-            orderedSequences = sequencesArray;
-        }
-
-        const slicedSequences = orderedSequences.slice(sequencesSlice[0], sequencesSlice[1]);
-
-        const maxVal =
-            Math.max(
-                ...slicedSequences.map(seqObj => {
-                    const sequence = seqObj.residues;
-                    return sequence[sequence.length - 1].resNum;
-                })
-            ) + 1;
-
-        const minVal = Math.min(
-            ...slicedSequences.map(seqObj => {
-                const sequence = seqObj.residues;
-                return sequence[0].resNum;
-            })
-        );
-
-        slicedSequences.forEach(seqObj => {
-            const sequence = seqObj.residues;
-            const molNo = seqObj.molNo;
-            const chain = seqObj.chain;
-            const lastResi = sequence[sequence.length - 1].resNum;
-            const firstResi = sequence[0].resNum;
-            const residues = [];
-
-            for (let i = minVal; i < maxVal; i++) {
-                if (!sequence.some(residue => residue.resNum === i)) {
-                    if (i < firstResi) {
-                        residues.push(null);
-                    } else if (i < lastResi) {
-                        if (seqObj.missingAs === "none") {
-                            residues.push(null);
-                        } else {
-                            residues.push({
-                                resNum: i,
-                                resCode: seqObj.missingAs ? seqObj.missingAs : "-",
-                                resCID: "",
-                                selected: false,
-                                hovered: false,
-                            });
-                        }
-                    } else {
-                        residues.push(null);
-                    }
-                } else {
-                    const resi = sequence.find(residue => residue.resNum === i);
-
-                    let selected = false;
-                    if (isGliding) {
-                        if (glideSelectStartRes && molNo === glideSelectStartRes.molNo && chain === glideSelectStartRes.chain) {
-                            if (glideSelectStartRes.range[0] === resi.resNum) {
-                                selected = true;
-                            }
-                        }
-                    } else {
-                        if (selectedResidues && molNo === selectedResidues.molNo && chain === selectedResidues.chain) {
-                            if (resi.resNum >= orderedSelectionRange[0] && resi.resNum <= orderedSelectionRange[1]) {
-                                selected = true;
-                            }
-                        }
-                    }
-
-                    residues.push({
-                        ...resi,
-                        selected: selected,
-                    });
-                }
-            }
-            sequenceElements.push({
-                ...seqObj,
-                residues: residues,
-            });
-        });
-        return [sequenceElements, minVal, maxVal];
-    }, [
-        sequencesArray,
-        sequencesSlice,
-        isGliding,
-        glideSelectStartRes,
-        props.selectedResidues,
-        selectedResidues,
-        noSequence,
-        invalidSequences,
-        inputArray,
-    ]);
+    useEffect(() => stopScroll, []);
 
     const tickMarks = useMemo(() => {
-        if (noSequence || invalidSequences) {
-            return null;
-        }
-        const ticks = [];
-        let startVal = minVal;
-        const mod = minVal % 5;
-        if (mod !== 1 && mod !== -4) {
-            const n = (6 - mod) % 5;
-            ticks.push(
-                <div
-                    key={"start tick"}
-                    className={`moorhen__seqviewer__tick-mark`}
-                    style={{ maxWidth: columnWidth * n + "rem", minWidth: columnWidth * n + "rem" }}
-                ></div>
-            );
-            startVal += n;
-        }
-
-        for (let i = startVal; i < maxVal; i = i + 5) {
-            const left = maxVal - i;
-            ticks.push(
-                <div
-                    key={"tick " + i}
-                    className={`moorhen__seqviewer__tick-mark`}
-                    style={
-                        left < 5
-                            ? { maxWidth: left * columnWidth + "rem", minWidth: left * columnWidth + "rem" }
-                            : { maxWidth: columnWidth * 5 + "rem", minWidth: columnWidth * 5 + "rem" }
-                    }
-                >
-                    {i}
+        if (!layout) return null;
+        return layout.ticks.map((tick, index) => {
+            const width = `calc(var(--column-width) * ${tick.span})`;
+            return (
+                <div key={index} className={`moorhen__seqviewer__tick-mark`} style={{ maxWidth: width, minWidth: width }}>
+                    {tick.label}
                 </div>
             );
-        }
-        return ticks;
-    }, [maxVal, minVal, columnWidth, noSequence, invalidSequences]);
-
-    /**
-     * The hovered residue (from the 3D view, or the viewer itself through onHoverResidue) is shown
-     * outside React: a data-hovered attribute moved from residue box to residue box, so no component
-     * re-renders at mouse rate. An attribute, not a class: React rewrites className when the
-     * selection changes, but leaves an attribute it does not manage alone.
-     */
-    const containerRef = useRef<HTMLDivElement>(null);
-    const hoveredInfoRef = useRef<HTMLDivElement>(null);
-    const hoveredResidueRef = useRef<HoveredResidue | null>(null);
-    const hoveredElementsRef = useRef<Element[]>([]);
-
-    const applyHoveredResidue = useCallback(() => {
-        const residue = hoveredResidueRef.current;
-        const container = containerRef.current;
-        const elements =
-            residue && container
-                ? Array.from(
-                      container.querySelectorAll(
-                          `.moorhen__seqviewer__residue-box[data-molno="${residue.molNo}"][data-chain="${CSS.escape(residue.chain)}"][data-resnum="${residue.resNum}"]`
-                      )
-                  )
-                : [];
-        hoveredElementsRef.current.forEach(element => {
-            if (!elements.includes(element)) element.removeAttribute("data-hovered");
         });
-        elements.forEach(element => element.setAttribute("data-hovered", ""));
-        hoveredElementsRef.current = elements;
-    }, []);
-
-    const { subscribeToHoveredResidue, hoveredResidue: hoveredResidueProp } = props;
-    useEffect(() => {
-        if (!subscribeToHoveredResidue) return;
-        return subscribeToHoveredResidue(residue => {
-            hoveredResidueRef.current = residue;
-            applyHoveredResidue();
-        });
-    }, [subscribeToHoveredResidue, applyHoveredResidue]);
-
-    useEffect(() => {
-        if (subscribeToHoveredResidue) return;
-        hoveredResidueRef.current = hoveredResidueProp ?? null;
-        applyHoveredResidue();
-    }, [hoveredResidueProp, subscribeToHoveredResidue, applyHoveredResidue]);
-
-    // Residue boxes mounted by a render (scrolled into view, sequences changed) get the attribute too
-    useLayoutEffect(() => {
-        applyHoveredResidue();
-    });
-
-    const handleResidueMouseOver = useCallback(
-        evt => {
-            const resNum = Number(evt.currentTarget.dataset.resnum);
-            const chain = evt.currentTarget.dataset.chain;
-            const molName = evt.currentTarget.dataset.molname;
-            const resCode = evt.currentTarget.dataset.rescode;
-
-            if (onHoverResidue && mouseIsHoveringRef.current && !isScrollingRef.current) {
-                const resCID = evt.currentTarget.dataset.rescid;
-                onHoverResidue(molName, chain, resNum, resCode, resCID);
-            }
-            // The title bar is written directly: a state would re-render the viewer at mouse rate
-            if (hoveredInfoRef.current) {
-                hoveredInfoRef.current.textContent = `Chain: ${chain} Res: ${resNum} ${resCode}`;
-            }
-        },
-        [onHoverResidue, isScrollingRef]
-    );
+    }, [layout]);
 
     const listOfSeqs: React.JSX.Element[] = useMemo(() => {
-        if (noSequence || invalidSequences) {
-            return null;
-        }
-        return sequencesToDisplay?.map((seqObj, index) => {
+        if (!layout) return null;
+        return layout.rows.map((row, index) => {
+            const seqObj = row.sequence;
             return (
                 <SequenceRow
-                    key={`${seqObj.molNo}-${seqObj.chain}-${seqObj.key ? seqObj.key : index}`}
-                    sequence={seqObj}
-                    nameColumnWidth={nameColumnWidth}
-                    columnWidth={columnWidth}
-                    fontSize={fontSize}
-                    isGliding={isGlidingRef.current}
-                    handleResidueMouseOver={handleResidueMouseOver}
-                    handleResidueMouseDown={handleResidueMouseDown}
-                    handleResidueMouseUp={handleResidueMouseUp}
+                    // By the row's place among all the sequences, so that scrolling the rows moves them, not remounts them
+                    key={`${seqObj.molNo}-${seqObj.chain}-${seqObj.key ? seqObj.key : firstRow + index}`}
+                    row={row}
+                    rowIndex={index}
+                    columns={layout.columns}
                     showValidationData={showValidationData}
                     validationTracks={validationTracks}
                     validationGradient={validationGradient}
                 />
             );
         });
-    }, [
-        noSequence,
-        invalidSequences,
-        sequencesToDisplay,
-        nameColumnWidth,
-        columnWidth,
-        fontSize,
-        isGlidingRef,
-        handleResidueMouseOver,
-        handleResidueMouseDown,
-        handleResidueMouseUp,
-        validationTracks,
-        validationGradient,
-    ]);
+    }, [layout, firstRow, showValidationData, validationTracks, validationGradient]);
 
     const leftButtonsBar =
         seqLength > displayHeight ? (
             <div className="moorhen__seqviewer-updown-buttons-bar">
-                <MoorhenButton type="icon-only" icon="MatSymArrowUpward" onMouseDown={() => startScrollUp(-1)} onMouseUp={stopScroll} />
-                <MoorhenButton type="icon-only" icon="MatSymArrowDownward" onMouseDown={() => startScrollUp(+1)} onMouseUp={stopScroll} />
-                {/* {seqLength > 1 ? (
-                <>
-                    <div onClick={() => handleChangeDisplaySize(1)}>
-                        <AddOutlined></AddOutlined>
-                    </div>
-                    <div onClick={() => handleChangeDisplaySize(-1)}>
-                        <RemoveOutlined></RemoveOutlined>
-                    </div>
-                </>
-            ) : null} */}
+                <MoorhenButton
+                    type="icon-only"
+                    icon="MatSymArrowUpward"
+                    onMouseDown={() => startScrollUp(-1)}
+                    onMouseUp={stopScroll}
+                    onMouseLeave={stopScroll}
+                />
+                <MoorhenButton
+                    type="icon-only"
+                    icon="MatSymArrowDownward"
+                    onMouseDown={() => startScrollUp(+1)}
+                    onMouseUp={stopScroll}
+                    onMouseLeave={stopScroll}
+                />
             </div>
         ) : null;
 
-    const scrollbarKey = useMemo(() => {
-        return `${sequencesToDisplay?.length}-${minVal}-${maxVal}-${displayHeight}`;
-    }, [sequencesToDisplay?.length, minVal, maxVal, displayHeight]);
+    // The scrollbar measures what it scrolls again when the rows or the columns change
+    const scrollbarKey = `${props.forceRedrawScrollBarKey ?? ""}-${layout?.rows.length}-${layout?.columns.length}-${showValidationData}`;
+
+    const containerStyle = useMemo(
+        () =>
+            ({
+                "--column-width": `${columnWidth}rem`,
+                "--msv-font-size": `${fontSize}rem`,
+                "--msv-name-width": `${nameColumnWidth}rem`,
+            }) as React.CSSProperties,
+        [columnWidth, fontSize, nameColumnWidth]
+    );
 
     if (noSequence) {
         return <div className="moorhen__seqviewer-container moorhen__seqviewer-no-sequence">No sequences available</div>;
@@ -543,14 +475,18 @@ export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType
             <div
                 ref={containerRef}
                 className={`moorhen__seqviewer-container ${className ?? ""}`}
-                // style={{ ...props.style, height: (showTitleBar ? 72 : 50) + displayHeight * 26 + "px" }}
+                style={containerStyle}
                 /** Detect mouse on the seq viewer to switch to css hover of the residues box => better (feeling of) performance*/
                 onMouseEnter={() => {
                     mouseIsHoveringRef.current = true;
                 }}
                 onMouseLeave={() => {
                     mouseIsHoveringRef.current = false;
+                    lastOverRef.current = null;
                 }}
+                onMouseOver={handleMouseOver}
+                onMouseDown={handleMouseDown}
+                onMouseUp={handleMouseUp}
             >
                 <div>
                     {showTitleBar && (
@@ -561,13 +497,9 @@ export const MoorhenSequenceViewer = memo((props: MoorhenSequenceViewerPropsType
                 </div>
                 <div style={{ display: "flex", flexDirection: "row" }}>
                     {leftButtonsBar}
-                    <CustomHorizontalScrollbar
-                        key={scrollbarKey}
-                        onDraggingChange={setIsScrolling}
-                        forceRedrawScrollBarKey={props.forceRedrawScrollBarKey}
-                    >
+                    <CustomHorizontalScrollbar onDraggingChange={setIsScrolling} forceRedrawScrollBarKey={scrollbarKey}>
                         <div className="moorhen__seqviewer__sticky-tick-marks">
-                            <div style={{ minWidth: `${nameColumnWidth}rem`, maxWidth: `${nameColumnWidth}rem` }}></div>
+                            <div style={nameSpacerStyle}></div>
                             {tickMarks}
                         </div>
                         {listOfSeqs}

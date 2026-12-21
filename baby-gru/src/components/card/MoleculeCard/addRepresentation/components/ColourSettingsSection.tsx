@@ -7,6 +7,8 @@ import { ColourRule } from "../../../../../utils/MoorhenColourRule";
 import { moorhen } from "../../../../../types/moorhen";
 import { RepresentationStyles } from "@/utils";
 import { M2T_SURFACE_REPRESENTATIONS } from "../../../../../utils/enums";
+import type { SecondaryStructureColours } from "../../../../../utils/secondaryStructure/secondaryStructureColours";
+import { SecondaryStructureColourButton } from "../../SecondaryStructureColourButton";
 
 interface ColourSettingsSectionProps {
     useDefaultColours: boolean;
@@ -27,6 +29,9 @@ interface ColourSettingsSectionProps {
     urlPrefix: string;
     representation?: moorhen.MoleculeRepresentation;
     ncsColourRuleRef: React.MutableRefObject<ColourRule | null>;
+    /** For colour by secondary structure: the colour of each class of residue; null for the default colours */
+    secondaryStructureColours: SecondaryStructureColours | null;
+    setSecondaryStructureColours: (colours: SecondaryStructureColours) => void;
 }
 
 export const ColourSettingsSection = (props: ColourSettingsSectionProps) => {
@@ -49,6 +54,8 @@ export const ColourSettingsSection = (props: ColourSettingsSectionProps) => {
         urlPrefix,
         representation,
         ncsColourRuleRef,
+        secondaryStructureColours,
+        setSecondaryStructureColours,
     } = props;
 
     const handleColourModeChange = (evt: React.ChangeEvent<HTMLSelectElement>) => {
@@ -181,19 +188,7 @@ export const ColourSettingsSection = (props: ColourSettingsSectionProps) => {
                                 onClick={() => {}}
                             />
                         ) : colourMode === "secondary-structure" ? (
-                            <img
-                                className="colour-rule-icon"
-                                src={`${urlPrefix}/pixmaps/secondary-structure-grey.svg`}
-                                alt="ss2"
-                                style={{
-                                    width: "30px",
-                                    height: "30px",
-                                    borderRadius: "3px",
-                                    border: "1px solid #c9c9c9",
-                                    padding: 0,
-                                }}
-                                onClick={() => {}}
-                            />
+                            <SecondaryStructureColourButton colours={secondaryStructureColours} onChange={setSecondaryStructureColours} />
                         ) : colourMode === "electrostatics" ? (
                             <img
                                 className="colour-rule-icon"

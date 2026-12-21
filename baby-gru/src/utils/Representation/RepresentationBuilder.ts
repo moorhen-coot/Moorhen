@@ -1,6 +1,7 @@
 import { moorhen } from "@/types/moorhen";
 import { ColourRule, ColourRuleType } from "../MoorhenColourRule";
 import type { MoorhenMolecule } from "../MoorhenMolecule";
+import { SecondaryStructureColours, secondaryStructureColoursFrom } from "../secondaryStructure/secondaryStructureColours";
 import { getMultiColourRuleArgs } from "../utils";
 import { NUCLEOTIDE_NAMES } from "../residueKinds";
 import { MoleculeRepresentation, RepresentationStyles, gaussianSurfSettings, m2tParameters, residueEnvironmentOptions } from "./MoorhenMoleculeRepresentation";
@@ -400,7 +401,15 @@ export interface BuildColourRuleParams {
     applyColourToNonCarbonAtoms: boolean;
     ncsColourRule: ColourRule | null;
     styleSelectValue: string;
+    /** For colourMode "secondary-structure": the colour of each class of residue; null or absent for the default colours */
+    secondaryStructureColours?: SecondaryStructureColours | null;
 }
+
+/** The colours of the "secondary-structure" rule among these (as saved: ColourRule.objectify), null if none has its own. */
+export const secondaryStructureColoursOfRules = (rules: moorhen.ColourRuleObject[] | null | undefined): SecondaryStructureColours | null => {
+    const colours = rules?.find(rule => rule.ruleType === "secondary-structure")?.secondaryStructureColours;
+    return colours ? secondaryStructureColoursFrom(colours) : null;
+};
 
 /**
  * Build a ColourRule based on the colour mode and other parameters.
@@ -417,6 +426,7 @@ export async function buildColourRule(params: BuildColourRuleParams): Promise<Co
         applyColourToNonCarbonAtoms,
         ncsColourRule,
         styleSelectValue,
+        secondaryStructureColours = null,
     } = params;
 
     if (useDefaultColours) {
@@ -454,9 +464,14 @@ export async function buildColourRule(params: BuildColourRuleParams): Promise<Co
         case "af2-plddt": {
             colourRule = new ColourRule(colourMode, "/*/*/*/*:*", "#ffffff", molecule.commandCentre, true, applyColourToNonCarbonAtoms);
             colourRule.setLabel(getColourModeLabel(colourMode));
-            const ruleArgs = await getMultiColourRuleArgs(molecule, colourMode);
-            colourRule.multiColourData = ruleArgs;
             colourRule.setParentMolecule(molecule);
+            if (colourRule.isSecondaryStructureRule) {
+                // Worked out by the rule itself, now and again whenever the molecule has changed (ColourRule.update)
+                colourRule.setSecondaryStructureColours(secondaryStructureColours);
+                await colourRule.update();
+            } else {
+                colourRule.multiColourData = await getMultiColourRuleArgs(molecule, colourMode);
+            }
             break;
         }
         default:
@@ -528,6 +543,12 @@ export interface CreateRepresentationParams {
     applyColourToNonCarbonAtoms?: boolean;
     /** A ColourRule, or its serialised form (ColourRule.objectify()) */
     ncsColourRule?: ColourRule | moorhen.ColourRuleObject | null;
+    /**
+     * For colourMode "secondary-structure": the colour of each class of residue (see SecondaryStructureColours and
+     * SECONDARY_STRUCTURE_COLOUR_PRESETS). Absent: the colours the representation has if it is being edited, the
+     * default ones otherwise. null: the default ones.
+     */
+    secondaryStructureColours?: SecondaryStructureColours | null;
     /**
      * Exact colour rules to apply, in serialised form (e.g. from MoleculeRepresentation.backup()). When
      * provided, these are used instead of building a rule from colourMode/colour; null means default colours.
@@ -782,6 +803,7 @@ export async function createRepresentation(params: CreateRepresentationParams): 
         useDefaultColours = colour === "" ? (existingParams?.useDefaultColours ?? true) : false,
         applyColourToNonCarbonAtoms = existingParams?.applyColourToNonCarbonAtoms ?? false,
         ncsColourRule: ncsColourRuleInput = existingParams?.ncsColourRule ?? null,
+        secondaryStructureColours = secondaryStructureColoursOfRules(existingParams?.colourRules),
         isCustom = true,
         bondOptions = existingParams?.bondOptions ?? undefined,
         m2tParams = existingParams?.m2tParams ?? undefined,
@@ -878,6 +900,7 @@ export async function createRepresentation(params: CreateRepresentationParams): 
         applyColourToNonCarbonAtoms,
         ncsColourRule,
         styleSelectValue: representationStyle,
+        secondaryStructureColours,
     });
 
     const isEdit = existingRepresentation != null;

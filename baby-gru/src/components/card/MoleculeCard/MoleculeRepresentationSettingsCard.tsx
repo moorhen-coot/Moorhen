@@ -2,6 +2,7 @@ import { useDispatch } from "react-redux";
 import { memo, useCallback, useEffect, useState } from "react";
 import { MoleculeRepresentation, MoorhenMolecule } from "@/utils";
 import type { NucleotideBaseStyle } from "@/utils/ribbons/ribbonBases";
+import { SS_USAGE_CALCULATED, SS_USAGE_HEADER, SS_USAGE_MOORHEN, SS_USAGE_NONE } from "@/utils/ribbons/moorhenRibbons";
 import type { RibbonShape } from "@/utils/ribbons/ribbonGeometry";
 import { setRequestDrawScene } from "../../../store/glRefSlice";
 import { moorhen } from "../../../types/moorhen";
@@ -426,6 +427,10 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
     const [ssUsageScheme, setSsUsageScheme] = useState<number>(
         molecule ? molecule.defaultM2tParams.ssUsageScheme : representation.m2tParams.ssUsageScheme
     );
+    // Off only where the parameters say so: an older session does not mention it
+    const [helix310AndPi, setHelix310AndPi] = useState<boolean>(
+        (molecule ? molecule.defaultM2tParams : representation.m2tParams).ribbonStyle310AndPiAsHelix !== false
+    );
     const [ribbonLook, setRibbonLook] = useState<RibbonLook>(() =>
         ribbonLookOf(molecule ? molecule.defaultM2tParams : representation.m2tParams)
     );
@@ -465,6 +470,7 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
             dishStyleAngularSampling !==
                 (molecule ? molecule.defaultM2tParams.dishStyleAngularSampling : representation.m2tParams.dishStyleAngularSampling) ||
             ssUsageScheme !== (molecule ? molecule.defaultM2tParams.ssUsageScheme : representation.m2tParams.ssUsageScheme) ||
+            helix310AndPi !== ((molecule ? molecule.defaultM2tParams : representation.m2tParams).ribbonStyle310AndPiAsHelix !== false) ||
             RIBBON_LOOK_KEYS.some(
                 key => ribbonLook[key] !== ribbonLookOf(molecule ? molecule.defaultM2tParams : representation.m2tParams)[key]
             )
@@ -481,6 +487,7 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
                 nucleotideRibbonStyle: nucleotideRibbonStyle,
                 dishStyleAngularSampling: dishStyleAngularSampling,
                 ssUsageScheme: ssUsageScheme,
+                ribbonStyle310AndPiAsHelix: helix310AndPi,
                 ...ribbonLook,
             };
 
@@ -512,6 +519,7 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
         nucleotideRibbonStyle,
         dishStyleAngularSampling,
         ssUsageScheme,
+        helix310AndPi,
         ribbonLook,
     ]);
 
@@ -600,10 +608,20 @@ export const RibbonSettingsPanel = (props: MoleculeSettingPanelProps) => {
                 value={ssUsageScheme}
                 onChange={evt => setSsUsageScheme(parseInt(evt.target.value))}
             >
-                <option value={"0"}>Use header</option>
-                <option value={"1"}>None</option>
-                <option value={"2"}>Calculate secondary structure</option>
+                <option value={SS_USAGE_MOORHEN}>Calculate secondary structure</option>
+                <option value={SS_USAGE_CALCULATED}>Calculate secondary structure (Coot)</option>
+                <option value={SS_USAGE_HEADER}>Use header</option>
+                <option value={SS_USAGE_NONE}>None</option>
             </MoorhenSelect>
+            <MoorhenToggle
+                type="switch"
+                label="3-10 and π helices as helix"
+                checked={helix310AndPi}
+                onChange={() => setHelix310AndPi(prev => !prev)}
+                disabled={ssUsageScheme !== SS_USAGE_MOORHEN}
+                tooltip="Draw 3-10 and π helices as helix ribbons. Switched off, only α-helices are, and the others are drawn as coil."
+                disabledTooltip={ssUsageScheme !== SS_USAGE_MOORHEN && "Only for the secondary structure Moorhen calculates."}
+            />
             <MoorhenSelect
                 label="Nucleotide ribbon style"
                 value={nucleotideRibbonStyle}

@@ -16,6 +16,8 @@ export { MoleculeRepresentation } from "./utils/Representation/MoorhenMoleculeRe
 export { MoorhenMolecule } from "./utils/MoorhenMolecule";
 export { MoorhenMap } from "./utils/MoorhenMap";
 export { getMultiColourRuleArgs } from "./utils/utils";
+export { SECONDARY_STRUCTURE_COLOUR_PRESETS, defaultSecondaryStructureColours } from "./utils/secondaryStructure/secondaryStructureColours";
+export type { SecondaryStructureColours } from "./utils/secondaryStructure/secondaryStructureColours";
 export { CommandCentre } from "./InstanceManager/CommandCentre";
 export { WorkerWrapper, CootCommandWrapper } from "./InstanceManager/CommandCentre/WorkerWrapper";
 export { CootCommandError, CommandSquashedError, throwIfCootFailed } from "./InstanceManager/CommandCentre/CootCommandError";

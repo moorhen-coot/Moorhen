@@ -336,6 +336,75 @@ describe("Moorhen's ribbons in Moorhen", () => {
         expect(sent.map(([param]) => param)).not.toContain("ribbonStyleHelixShape")
     })
 
+    test("take the secondary structure Moorhen calculates unless told otherwise, with 3-10 and pi helices as helix unless switched off", async () => {
+        const molecule = await load('5a3h.pdb')
+        const rep = representation(molecule)
+        // The default, for a molecule and for a representation of its own parameters: Moorhen's (3), which Coot's M2T,
+        // drawing in the ribbons' place or writing a file, is given as calculated (2). A worm has none.
+        expect(molecule.defaultM2tParams).toMatchObject({ ssUsageScheme: 3, ribbonStyle310AndPiAsHelix: true })
+        expect(new MoleculeRepresentation("CRs", "/*/*/*/*", molecule.commandCentre).m2tParams).toMatchObject({ ssUsageScheme: 3, ribbonStyle310AndPiAsHelix: true })
+        expect([rep.getSsUsageScheme(), rep.getM2tSsUsageScheme()]).toEqual([3, 2])
+        const worm = representation(molecule, "Worm")
+        expect([worm.getSsUsageScheme(), worm.getM2tSsUsageScheme()]).toEqual([1, 1])
+        expect(rep.getRibbonSecondaryStructurePolicy()).toMatchObject({ helix310AndPiAsHelix: true, polyprolineAsHelix: false, loneBridgeAsStrand: false })
+
+        // Coot is not asked for secondary structure, and is when it is to calculate it
+        const asked = []
+        const commandSpy = jest.spyOn(rep.workerCommand, "command")
+        const cootAskedDuring = async fn => {
+            commandSpy.mockClear()
+            const result = await fn()
+            asked.push(commandSpy.mock.calls.filter(([message]) => /secondary_structure/i.test(message.command)).length)
+            return result
+        }
+        const positions = async () => Array.from((await rep.buildRibbons("CRs", "/*/*/*/*")).mesh.positions)
+        const usual = await cootAskedDuring(positions)
+        expect(usual.length).toBeGreaterThan(3000)
+        expect(asked).toEqual([0])
+
+        // An older session's parameters do not say whether 3-10 and pi helices are helix: they are
+        const { ribbonStyle310AndPiAsHelix, ...older } = molecule.defaultM2tParams
+        molecule.defaultM2tParams = older
+        expect(rep.getRibbonSecondaryStructurePolicy().helix310AndPiAsHelix).toBe(true)
+        expect(await positions()).toEqual(usual)
+
+        // Switched off: another ribbon (5a3h has 3-10 helices on their own and on the ends of alpha helices)
+        molecule.defaultM2tParams = { ...older, ribbonStyle310AndPiAsHelix: false }
+        expect(rep.getRibbonSecondaryStructurePolicy().helix310AndPiAsHelix).toBe(false)
+        const alphaOnly = await cootAskedDuring(positions)
+        expect(alphaOnly).not.toEqual(usual)
+        expect(asked).toEqual([0, 0])
+        // A representation's own parameters over the molecule's
+        const own = representation(molecule)
+        own.setM2tParams({ ribbonStyle310AndPiAsHelix: true })
+        expect(own.getRibbonSecondaryStructurePolicy().helix310AndPiAsHelix).toBe(true)
+        expect(Array.from((await own.buildRibbons("CRs", "/*/*/*/*")).mesh.positions)).toEqual(usual)
+
+        // Coot's calculation: asked for, and another ribbon again; the switch is not its business
+        molecule.defaultM2tParams = { ...older, ssUsageScheme: 2 }
+        expect([rep.getSsUsageScheme(), rep.getM2tSsUsageScheme()]).toEqual([2, 2])
+        const coot = await cootAskedDuring(positions)
+        expect(asked[2]).toBeGreaterThan(0)
+        expect(coot).not.toEqual(usual)
+        expect(coot).not.toEqual(alphaOnly)
+        molecule.defaultM2tParams = { ...older, ssUsageScheme: 2, ribbonStyle310AndPiAsHelix: false }
+        expect(await positions()).toEqual(coot)
+        commandSpy.mockRestore()
+
+        // Coot is not sent the switch
+        const sent = []
+        const intSpy = jest.spyOn(rep.workerCommand, "M2T_updateIntParameter").mockImplementation(async (imol, param, value) => { sent.push([param, value]) })
+        const floatSpy = jest.spyOn(rep.workerCommand, "M2T_updateFloatParameter").mockImplementation(async (imol, param, value) => { sent.push([param, value]) })
+        try {
+            await rep.applyM2tParams()
+        } finally {
+            intSpy.mockRestore()
+            floatSpy.mockRestore()
+        }
+        expect(sent.length).toBeGreaterThan(5)
+        expect(sent.map(([param]) => param)).not.toContain("ribbonStyle310AndPiAsHelix")
+    })
+
     test("export what is drawn", async () => {
         const molecule = await load('5a3h.pdb')
         const rep = representation(molecule)
