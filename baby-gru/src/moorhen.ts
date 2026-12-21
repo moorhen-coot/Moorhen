@@ -48,6 +48,8 @@ export type { BatchLigandSource, BatchLoadLigandsOptions, BatchLoadLigandsResult
 export { MoorhenMenuSystem } from "./components/menu-system/MenuSystem";
 export { MoorhenUiExtensions } from "./InstanceManager/UiExtensions";
 export type { ModalExtension, SlotModalExtension, ComponentModalExtension, SidePanelExtension, SlotSidePanelExtension, ContentSidePanelExtension } from "./InstanceManager/UiExtensions";
+export { MoorhenPlugins, MoorhenPlugin } from "./InstanceManager/Plugins";
+export type { MoorhenPluginInfo, MoorhenPluginCitation } from "./InstanceManager/Plugins";
 export { reducers as MoorhenStoreReducers } from "./store/MoorhenReduxStore";
 export type { RootState } from "./store/MoorhenReduxStore" ;
 export { useCommandCentre, useCommandAndCapsule, useMoorhenInstance } from '@/InstanceManager';

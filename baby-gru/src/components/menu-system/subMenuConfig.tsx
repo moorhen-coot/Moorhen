@@ -848,6 +848,14 @@ export const subMenuMap: SubMenuMap = {
                 description: "Moorhen references",
                 content: MenuItems.References,
             },
+            {
+                id: "plugins",
+                label: "Plugins...",
+                type: "popover",
+                keywords: ["plugins", "extensions", "citations"],
+                description: "The plugins added to this Moorhen, with their references",
+                content: MenuItems.Plugins,
+            },
         ],
     },
     // The File menu's imports, under its Import... item

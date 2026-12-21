@@ -46,8 +46,9 @@
 
         <p>
             This tutorial builds a small plugin step by step: a modal with a button, then view controls that stay in sync
-            with Moorhen, then molecule and chain pickers, and finally the same plugin packaged as one React component
-            that only loads its tools when the user first opens it.
+            with Moorhen, then molecule and chain pickers, then the same plugin packaged as one React component
+            that only loads its tools when the user first opens it, and finally the plugin registered with Moorhen, which
+            lists it in <em>Help &gt; Plugins</em> and removes it as a whole.
         </p>
 
         <p class="note-technical">
@@ -545,6 +546,45 @@ export function ExamplePlugin() {
                 pick a molecule and its chains, and report them to the snackbar. The app&rsquo;s <code>App.tsx</code>
                 only renders <code>&lt;ExamplePlugin /&gt;</code> inside the web component.
             </p>
+        </section>
+
+        <section>
+            <h2>8. Registering your plugin</h2>
+
+            <p>
+                Register the plugin with <code>moorhenInstance.plugins</code> and add its modals, panels and menu entries
+                through what <code>register</code> returns. Moorhen then lists it in <em>Help &gt; Plugins</em>, with its
+                version, authors and the references to cite, and an <em>Open</em> and a <em>Remove</em> button. Removing it
+                takes out everything it added, and runs its own clean-up:
+            </p>
+
+            <pre class="code-block" data-lang="typescript"><code>const plugin = moorhenInstance.plugins.register({
+    id: "my-plugin",                      // registering this id again replaces the plugin
+    name: "My plugin",
+    version: "1.0.0",                     // optional, as everything below
+    description: "What my plugin adds to Moorhen.",
+    authors: ["A. Author", "B. Author"],
+    homepage: "https://example.org/my-plugin",
+    citations: [{ text: "Author A. &amp; Author B. (2026). My method. Journal 1, 1-10.", doi: "10.0000/example" }],
+    open: () =&gt; moorhenInstance.modals.showModal({ key: "my-plugin" }),   // the Open button
+});
+
+plugin.addModal({ id: "my-plugin", title: "My plugin", slotName: "my-plugin-body" });
+plugin.addMenuItems([{ id: "open-my-plugin", label: "My plugin…", type: "showModal", modal: "my-plugin" }], "file");
+plugin.onRemove(() =&gt; worker.terminate());
+
+// Later, or from Help &gt; Plugins: the modal, the menu entry and the worker go
+plugin.remove();</code></pre>
+
+            <ul>
+                <li><code>addModal</code>, <code>addSidePanel</code>, <code>addMenuItems</code> (as
+                    <code>menuSystem.addToExistingSubmenu</code>) and <code>addMainMenu</code> each return a function that
+                    takes that one thing out sooner. Menu entries are skipped in a Moorhen without menus.</li>
+                <li>Clean-ups run last first. One that throws is logged, and the others still run.</li>
+                <li><code>moorhenInstance.plugins.list()</code> and <code>subscribe()</code> say which plugins are there;
+                    <code>get(id)</code> and <code>remove(id)</code> reach one by its id.</li>
+                <li>The plugins are removed with the instance.</li>
+            </ul>
         </section>
 
         <section>
