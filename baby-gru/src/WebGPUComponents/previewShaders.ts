@@ -51,6 +51,8 @@ struct Frame {
     fog: vec4f,          // x: 1 to fade into nothing with distance rather than into fogColour (a
                          // transparent snapshot: the picture is premultiplied, on nothing);
                          // y: 1 to draw N.L as contour stripes (shadingDebug, temporary)
+    shadowPlane: mat3x3f, // a model-space normal to its receiver plane's normal in the shadow map (shadowPlane.ts)
+    shadowSmooth: vec4f, // x: the bias of a surface whose plane follows its normal (smoothShadowBias, shadowPlane.ts)
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -143,19 +145,8 @@ fn planeSlope(a: vec3f, b: vec3f) -> vec2f {
     return vec2f(b.y * a.z - a.y * b.z, a.x * b.z - b.x * a.z) / det;
 }
 
-// For a surface drawn as itself: its plane from the screen derivatives of where it lands in the
-// map, as triangle-fragment-shader.js does. On a flat triangle these are the same however pixels
-// pair up in their 2 x 2 quads, so a snapshot drawn in tiles matches one drawn whole. The early
-// return is on a uniform, so the derivatives are taken in uniform control flow; and nothing is
-// paid with shadows off.
-fn shadowAt(p: vec4f) -> f32 {
-    if (frame.effects.z < 0.5) { return 1.0; }
-    return shadowLookup(p, planeSlope(dpdx(p.xyz), dpdy(p.xyz)));
-}
-
 // For a sphere impostor, whose surface is not the square it is drawn on: its tangent plane, from
-// the model-space normal there, taken into the map by the shadow matrix (an orthographic light, so
-// its 3 x 3 part maps directions). Exact, where screen derivatives of a curved surface would vary
+// the model-space normal there, taken into the map as a plane's normal goes (frame.shadowPlane). Exact, where screen derivatives of a curved surface would vary
 // with how pixels pair in their quads - which differs between a snapshot's tiles and the whole.
 fn shadowAtNormal(p: vec4f, n: vec3f) -> f32 {
     return shadowAtNormalBiased(p, n, frame.shadowParams.z);
@@ -163,10 +154,34 @@ fn shadowAtNormal(p: vec4f, n: vec3f) -> f32 {
 
 fn shadowAtNormalBiased(p: vec4f, n: vec3f, bias: f32) -> f32 {
     if (frame.effects.z < 0.5) { return 1.0; }
-    let a = normalize(cross(n, select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.9)));
-    let b = cross(n, a);
-    let m = mat3x3f(frame.shadowMatrix[0].xyz, frame.shadowMatrix[1].xyz, frame.shadowMatrix[2].xyz);
-    return shadowLookupBiased(p, planeSlope(m * a, m * b), bias);
+    return shadowLookupBiased(p, normalSlope(frame.shadowPlane * n), bias);
+}
+
+// The receiver plane's slope from its normal in the map, m (frame.shadowPlane times a model-space
+// normal, of any length): the plane m.x du + m.y dv + m.z depth = 0. Zero where it is edge-on to the
+// light, as planeSlope.
+fn normalSlope(m: vec3f) -> vec2f {
+    if (abs(m.z) <= 1e-6 * length(m.xy)) { return vec2f(0.0); }
+    return -m.xy / m.z;
+}
+
+// For a mesh: the receiver plane from its interpolated normal, the surface the triangles stand for,
+// rather than from each triangle's plane. Taken from the triangle, each facet's slope to the light
+// set its own bias - up to three times the scene's - and on a curved tube in a cast shadow a facet
+// near edge-on to the light was pushed in front of the caster: a straight-edged lit cut through the
+// middle of the shadow, along the triangle's edges. Smooth normals give neighbouring facets nearly
+// the same plane, so the bias can be the smooth surface's, in Å (frame.shadowSmooth: shadowPlane.ts).
+//
+// The facet's slope is still there, from the screen derivatives of where it lands in the map, for
+// anything drawn with no normal at all. The derivatives are taken before the branch on the normal,
+// and the early return is on a uniform, so they are taken in uniform control flow; and nothing is
+// paid with shadows off.
+fn meshShadow(p: vec4f, normal: vec3f) -> f32 {
+    if (frame.effects.z < 0.5) { return 1.0; }
+    let dx = dpdx(p.xyz);
+    let dy = dpdy(p.xyz);
+    if (dot(normal, normal) <= 0.0) { return shadowLookup(p, planeSlope(dx, dy)); }
+    return shadowLookupBiased(p, normalSlope(frame.shadowPlane * normal), frame.shadowSmooth.x);
 }
 
 // WebGL's use of it: the light dimmed by up to a half and the highlight taken away, both
@@ -266,7 +281,7 @@ struct VOut {
     @location(0) colour: vec4f,
     @location(1) normal: vec3f,
     @location(2) eyeDistance: f32,
-    // Where this is in the shadow map (shadowAt).
+    // Where this is in the shadow map (meshShadow).
     @location(5) shadowPos: vec4f,
     // The hover highlight, as vHighlight in triangle-fragment-shader.js (withHighlight): 1 for
     // nothing, 2 for lit (an instance or section), 0..1 a smooth mesh's share of the hovered point.
@@ -425,7 +440,7 @@ fn withHighlight(colour: vec4f, h: f32) -> vec4f {
 // The edge factor scales everything, back faces too; the occlusion only the lit front.
 fn meshColour(in: VOut, frontFacing: bool) -> vec4f {
     // Back faces are drawn flat in their own colour, as in WebGL.
-    let shadow = shadowAt(in.shadowPos);
+    let shadow = meshShadow(in.shadowPos, in.normal);
     let colour = select(in.colour * backShade(shadow), lit(in.colour, in.normal, occlusionAt(in.position), shadow), frontFacing);
     return withHighlight(
         fogged(colour * edgeAt(in.position),
@@ -641,8 +656,9 @@ fn texturedColour(in: TexturedOut, frontFacing: bool) -> vec4f {
         shininess = clamp((2.0 / (r2 * r2) - 2.0) / 4.0, 1.0, 1024.0);
         specularTint = vec4f(mix(vec3f(1.0), colour.rgb, metallic) * (1.0 - roughness), 1.0);
     }
-    // Back faces flat in their (textured) colour, as fs_main.
-    let shadow = shadowAt(in.shadowPos);
+    // Back faces flat in their (textured) colour, as fs_main. The shadow from the geometric normal,
+    // not the normal map's: it is the shape the map was rendered from.
+    let shadow = meshShadow(in.shadowPos, in.normal);
     let surface = select(colour * backShade(shadow),
         litSurface(colour, n, shininess, specularTint, metallic, roughness, occlusionAt(in.position), shadow), frontFacing);
     // n, not in.normal: where there is a normal map the shell follows the mapped normal, as
@@ -734,26 +750,17 @@ fn fieldBase(in: FieldOut) -> vec4f {
 // The shadow with the field's normal rather than the triangle's, both where it is looked up and the
 // plane its bias follows: the lookup a texel and a half out along the normal from this fragment, as
 // finish() does from the vertices; the receiver plane the smooth surface's tangent plane, as
-// shadowAtNormal gives a sphere its own. From the triangle (shadowAt), each facet's slope to the
+// shadowAtNormal gives a sphere its own. From the triangle's plane, each facet's slope to the
 // light set its own bias, and at a grazing angle neighbouring facets' slopes differ enough that
 // whole triangles fell in and out of shadow.
 //
-// And a bias in Å, not the scene's: that is a share of the light's whole depth range (shadowMap.ts),
-// about an Å on a large structure and up to three with the slope's share, sized to hide facets
-// shadowing themselves - so a shadow began that far from what cast it, a lit line along its edge.
-// Followed along the smooth tangent plane, the surface needs only what its triangles stray from the
-// smooth surface by, a few hundredths of an Å. The scene's bias stays the most.
-const FIELD_SHADOW_BIAS = 0.1;
-
+// And a bias in Å, not the scene's (frame.shadowSmooth: shadowPlane.ts).
 fn fieldShadow(in: FieldOut, n: vec3f) -> f32 {
     if (frame.effects.z < 0.5) { return 1.0; }
     let world = draw.model * vec4f(in.local, 1.0);
     let perUnit = length(vec3f(frame.shadowMatrix[0].x, frame.shadowMatrix[1].x, frame.shadowMatrix[2].x));
     let along = select(vec3f(0.0), n * (1.5 * frame.shadowParams.x / perUnit), perUnit > 0.0);
-    // Map depth per Å: the shadow matrix's depth row (an orthographic light).
-    let depthPerUnit = length(vec3f(frame.shadowMatrix[0].z, frame.shadowMatrix[1].z, frame.shadowMatrix[2].z));
-    let bias = min(frame.shadowParams.z, FIELD_SHADOW_BIAS * depthPerUnit);
-    return shadowAtNormalBiased(frame.shadowMatrix * (world + vec4f(along, 0.0)), n, bias);
+    return shadowAtNormalBiased(frame.shadowMatrix * (world + vec4f(along, 0.0)), n, frame.shadowSmooth.x);
 }
 
 fn fieldColour(in: FieldOut, frontFacing: bool) -> vec4f {

@@ -615,7 +615,7 @@ function copiesOf(buffer: DisplayBuffer): { copies: ArrayLike<number>[]; greyCop
 /** Dev-menu shading diagnostics (temporary, banding investigation): N.L drawn as contour stripes. */
 export const shadingDebug = { stripes: false };
 
-export const FRAME_FLOATS = 108;
+export const FRAME_FLOATS = 124;
 
 /**
  * The camera for an image `width` x `height` (the WebGPU canvas, a snapshot, a view of a divided
@@ -693,6 +693,9 @@ export function frameUniforms(source: PreviewCameraSource, width: number, height
     out.set([0, 0, 0, 0], 100);
     // Fog into the fog colour; the renderer sets x for a transparent snapshot's fading.
     out.set([0, 0, 0, 0], 104);
+    // The shadow map's receiver-plane matrix (a mat3x3f: three padded columns) and smooth bias,
+    // likewise (shadowPlane.ts).
+    out.fill(0, 108, 124);
     return out;
 }
 
