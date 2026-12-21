@@ -292,6 +292,7 @@ export {
     setTransparentModalsOnMouseOut,
     setUseGemmi,
     setUseSmoothSurface,
+    setGlycoBlocksPrivateerSymbols,
     setShowHoverInfo,
     setAllowScripting,
     setAllowAddNewFittedLigand,

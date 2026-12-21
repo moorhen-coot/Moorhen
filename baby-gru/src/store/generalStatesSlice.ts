@@ -25,6 +25,12 @@ const initialState: {
      * precedence over useSmoothSurface.
      */
     useAnalyticSurface: boolean;
+    /**
+     * Draw glycoblocks with privateer's symbol table (the symbols of its 2D glycan diagrams; sugars it
+     * has none for are white hexagons with a letter) rather than glycoblocks' own SNFG tables, which
+     * draw modified sugars as their parent sugar. A user preference; on by default.
+     */
+    glycoBlocksPrivateerSymbols: boolean;
     userPreferencesMounted: boolean;
     appTitle: string;
     cootInitialized: boolean;
@@ -71,6 +77,7 @@ const initialState: {
     devMode: null,
     useGemmi: true,
     useSmoothSurface: true,
+    glycoBlocksPrivateerSymbols: true,
     useAnalyticSurface: false,
     userPreferencesMounted: false,
     appTitle: "Moorhen",
@@ -189,6 +196,9 @@ const generalStatesSlice = createSlice({
         },
         setUseSmoothSurface: (state, action: PayloadAction<boolean>) => {
             state.useSmoothSurface = action.payload;
+        },
+        setGlycoBlocksPrivateerSymbols: (state, action: PayloadAction<boolean>) => {
+            state.glycoBlocksPrivateerSymbols = action.payload;
         },
         setUseAnalyticSurface: (state, action: PayloadAction<boolean>) => {
             state.useAnalyticSurface = action.payload;
@@ -309,6 +319,7 @@ export const {
     setTransparentModalsOnMouseOut,
     setUseGemmi,
     setUseSmoothSurface,
+    setGlycoBlocksPrivateerSymbols,
     setUseAnalyticSurface,
     setShowHoverInfo,
     setAllowScripting,
