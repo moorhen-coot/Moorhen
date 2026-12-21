@@ -17,6 +17,9 @@ var thick_lines_normal_vertex_shader_source = `#version 300 es\n
     out lowp vec3 v;
     out lowp vec4 eyePos;
     out highp vec4 ShadowCoord;
+    // A line has no surface normal to follow: a zero normal, so the fragment shader takes the
+    // triangle's plane and the scene's bias, as before (shadow-plane-snippet.js).
+    out highp vec3 vShadowPlane;
 
     out float vHighlight;
 
@@ -37,6 +40,7 @@ var thick_lines_normal_vertex_shader_source = `#version 300 es\n
         vec4 theVert = aVertexPosition;
 
         ShadowCoord = TextureMatrix * theVert;
+        vShadowPlane = vec3(0.0);
 
         float lineSize = pixelZoom*dot(aVertexNormal,aVertexNormal);
         vec3 lineY = lineSize * normalize(cross(aVertexNormal,screenZ));

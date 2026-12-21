@@ -1,3 +1,5 @@
+import {shadow_plane_snippet} from './shadow-plane-snippet.js';
+
 var triangle_instanced_vertex_shader_source = `#version 300 es\n
     in vec3 aVertexPosition;
     in vec4 aVertexColour;
@@ -28,6 +30,9 @@ var triangle_instanced_vertex_shader_source = `#version 300 es\n
     out highp vec3 vModelPos;
     out mediump mat4 mvInvMatrix;
     out highp vec4 ShadowCoord;
+    // The plane the shadow lookup's bias follows (shadow-plane-snippet.js).
+    out highp vec3 vShadowPlane;
+${shadow_plane_snippet}
 
     out lowp vec4 eyePos;
 
@@ -74,6 +79,7 @@ var triangle_instanced_vertex_shader_source = `#version 300 es\n
       highp vec3 shadowNormal = instanceNormal(aVertexNormal, outlineSize+instanceSize);
       highp float normalLength = length(shadowNormal);
       ShadowCoord = TextureMatrix * (theVert + vec4(normalLength > 0.0 ? shadowNormal / normalLength * shadowNormalOffset : vec3(0.0), 0.0));
+      vShadowPlane = shadowPlane(shadowNormal);
 
       gl_Position = uPMatrix * uMVMatrix * theVert;
       vColor = aVertexColour;

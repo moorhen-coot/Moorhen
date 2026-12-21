@@ -921,6 +921,9 @@ export function initShaders(vertexShader, fragmentShader, gl) {
     shaderProgram.edgeDetectMap = gl.getUniformLocation(shaderProgram, "edgeDetectMap");
     shaderProgram.xPixelOffset = gl.getUniformLocation(shaderProgram, "xPixelOffset");
     shaderProgram.shadowNormalOffset = gl.getUniformLocation(shaderProgram, "shadowNormalOffset");
+    shaderProgram.shadowPlaneMatrix = gl.getUniformLocation(shaderProgram, "shadowPlaneMatrix");
+    shaderProgram.smoothShadowBias = gl.getUniformLocation(shaderProgram, "smoothShadowBias");
+    shaderProgram.shadowPlaneFromNormal = gl.getUniformLocation(shaderProgram, "shadowPlaneFromNormal");
     shaderProgram.yPixelOffset = gl.getUniformLocation(shaderProgram, "yPixelOffset");
     shaderProgram.xSSAOScaling = gl.getUniformLocation(shaderProgram, "xSSAOScaling");
     shaderProgram.ySSAOScaling = gl.getUniformLocation(shaderProgram, "ySSAOScaling");
@@ -1037,6 +1040,9 @@ export function initShadersInstanced(vertexShader, fragmentShader, gl) {
     shaderProgramInstanced.edgeDetectMap = gl.getUniformLocation(shaderProgramInstanced, "edgeDetectMap");
     shaderProgramInstanced.xPixelOffset = gl.getUniformLocation(shaderProgramInstanced, "xPixelOffset");
     shaderProgramInstanced.shadowNormalOffset = gl.getUniformLocation(shaderProgramInstanced, "shadowNormalOffset");
+    shaderProgramInstanced.shadowPlaneMatrix = gl.getUniformLocation(shaderProgramInstanced, "shadowPlaneMatrix");
+    shaderProgramInstanced.smoothShadowBias = gl.getUniformLocation(shaderProgramInstanced, "smoothShadowBias");
+    shaderProgramInstanced.shadowPlaneFromNormal = gl.getUniformLocation(shaderProgramInstanced, "shadowPlaneFromNormal");
     shaderProgramInstanced.yPixelOffset = gl.getUniformLocation(shaderProgramInstanced, "yPixelOffset");
     shaderProgramInstanced.xSSAOScaling = gl.getUniformLocation(shaderProgramInstanced, "xSSAOScaling");
     shaderProgramInstanced.ySSAOScaling = gl.getUniformLocation(shaderProgramInstanced, "ySSAOScaling");
@@ -1294,6 +1300,8 @@ export function initThickLineNormalShaders(vertexShader, fragmentShader, gl) {
     shaderProgramThickLinesNormal.mvInvMatrixUniform = gl.getUniformLocation(shaderProgramThickLinesNormal, "uMVINVMatrix");
     shaderProgramThickLinesNormal.screenZ = gl.getUniformLocation(shaderProgramThickLinesNormal, "screenZ");
     shaderProgramThickLinesNormal.textureMatrixUniform = gl.getUniformLocation(shaderProgramThickLinesNormal, "TextureMatrix");
+    shaderProgramThickLinesNormal.smoothShadowBias = gl.getUniformLocation(shaderProgramThickLinesNormal, "smoothShadowBias");
+    shaderProgramThickLinesNormal.shadowPlaneFromNormal = gl.getUniformLocation(shaderProgramThickLinesNormal, "shadowPlaneFromNormal");
 
     shaderProgramThickLinesNormal.fog_start = gl.getUniformLocation(shaderProgramThickLinesNormal, "fog_start");
     shaderProgramThickLinesNormal.fog_end = gl.getUniformLocation(shaderProgramThickLinesNormal, "fog_end");

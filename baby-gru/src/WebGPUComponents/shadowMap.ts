@@ -27,6 +27,7 @@ import { DEPTH_MINUS_ONE_TO_ZERO_ONE, slabNearFar } from '../WebGLgComponents/mg
 import { fitShadowFrustum, lightAxes, radiusAbout, softShadowRegion, type ShadowMapRegion } from '../WebGLgComponents/shadowFrustum';
 import type { DisplayBuffer } from '../WebGLgComponents/displayBuffer';
 import { FRAME_FLOATS, type PreviewCameraSource } from './previewScene';
+import { shadowPlaneMatrix, smoothShadowBias } from '../WebGLgComponents/shadowPlane';
 
 /** The depth-test slack in the lit pass, in 0..1 depth, as triangle-fragment-shader.js's lookup. */
 export const SHADOW_BIAS = 0.005;
@@ -160,6 +161,20 @@ export function shadowCamera(source: PreviewCameraSource, bounds: CasterBounds |
         bias,
         region,
     };
+}
+
+/**
+ * The frame's receiver-plane matrix and smooth bias (Frame's shadowPlane and shadowSmooth in
+ * previewShaders.ts; shadowPlane.ts says why), for a shadow map at `textureMatrix` whose scene
+ * bias is `bias`.
+ */
+export function setShadowPlaneUniforms(uniforms: Float32Array, textureMatrix: ArrayLike<number>, bias: number): void {
+    const plane = shadowPlaneMatrix(textureMatrix);
+    // A mat3x3f's columns are padded to four floats.
+    for (let column = 0; column < 3; column++) {
+        uniforms.set([plane[3 * column], plane[3 * column + 1], plane[3 * column + 2], 0], 108 + 4 * column);
+    }
+    uniforms.set([smoothShadowBias(textureMatrix, bias), 0, 0, 0], 120);
 }
 
 /**
