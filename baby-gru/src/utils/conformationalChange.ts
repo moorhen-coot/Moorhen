@@ -7,7 +7,6 @@ import {
     type ChainRamaData,
     type GemmiOmegaData,
 } from "@/utils/torsionAnalysis";
-import { fetchRamachandranDataForModel } from "@/components/validation/MoorhenRamachandran";
 
 /**
  * Utilities for calculating conformational changes between

@@ -42,7 +42,6 @@ import { MoorhenCheckListTestModal } from "../../modal/MoorhenCheckListTestModal
 import { MoorhenClashAnalysisModal } from "../../modal/MoorhenClashAnalysisModal";
 import { MoorhenLoadConformationalChangeModal } from "../../modal/MoorhenLoadConformationalChangeModal";
 import { MoorhenConformationalChangeValidationModal } from "../../modal/MoorhenConformationalChangeValidationModal";
-
 export type BuiltInModalKey =
     | "acedrg"
     | "query-seq"

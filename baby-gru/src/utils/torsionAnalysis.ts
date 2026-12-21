@@ -424,7 +424,7 @@ export const calculateResidueTorsions = (
 
         const omega = omegaByKey.get(omegaKey) ?? null;
 
-        const ramaKey =
+        const ramaKey: `${number}:${string}:${number}` =
             `${current.modelNumber}:${current.chainId}:${Number(current.residueId)}`;
 
         const ramaResidue = ramaByKey.get(ramaKey);
