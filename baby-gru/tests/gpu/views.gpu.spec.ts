@@ -10,7 +10,8 @@ test("a divided canvas: each view the picture a canvas of its own size draws", a
     // The eyes are turned apart, and each half of the stereo picture is that eye's picture.
     expect(r.eyesDiffer).toBeGreaterThan(50);
     expect(r.effectsChange).toBeGreaterThan(20);
-    for (const halfOf of [r.stereo, r.effects, r.peeled, r.multiple]) {
+    expect(r.pencilChanges).toBeGreaterThan(20);
+    for (const halfOf of [r.stereo, r.effects, r.peeled, r.multiple, r.pencil]) {
         for (const h of halfOf) {
             expect(h.drawn).toBeGreaterThan(500);
             expect(h.worst).toBeLessThanOrEqual(1);

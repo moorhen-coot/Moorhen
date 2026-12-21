@@ -24,6 +24,7 @@ import type { OverlayLinesSource } from './overlayLines';
 import type { TexturedShapeSource } from './texturedShapes';
 import { SHADOW_MAP_TEXELS, type ShadowMapQuality } from '../WebGLgComponents/shadowMapQuality';
 import { type DepthBlurSettings, depthBlurKernel } from './depthBlur';
+import type { PencilSettings } from './pencilStrokes';
 
 /**
  * What the WebGPU renderer reads off the WebGL renderer each frame. MGWebGL has all of these; tests pass
@@ -63,7 +64,11 @@ export interface PreviewCameraSource extends TextSource, OverlayLinesSource {
      */
     store?: { getState(): {
         glRef?: { hoverSize?: number; texturedShapes?: TexturedShapeSource[] };
-        sceneSettings?: { shadowMapQuality?: ShadowMapQuality; depthPeelLayers?: number };
+        sceneSettings?: {
+            shadowMapQuality?: ShadowMapQuality; depthPeelLayers?: number;
+            /** The pencil look (pencilStrokes.ts). */
+            doPencil?: boolean; pencilStrength?: number; pencilStrokeSize?: number; pencilShading?: number; pencilOnModel?: boolean;
+        };
         /** The section the sequence viewer hovers (hoverHighlight.ts). */
         hoveringStates?: { hoveredSection?: { bufferId: string; section: number } | null };
     } };
@@ -140,6 +145,11 @@ export interface EffectSettings {
     edges: { depthThreshold: number; normalThreshold: number; depthStep: number; normalStep: number } | null;
     /** Depth blur (depthBlur.ts); absent, as null, is off. */
     depthBlur?: DepthBlurSettings | null;
+    /**
+     * The pencil look (pencilStrokes.ts): the scene's pencilStrength, pencilStrokeSize, pencilShading
+     * and pencilOnModel; absent, as null, is off.
+     */
+    pencil?: PencilSettings | null;
 }
 
 /** Pixels of the image's shorter side that make one unit of WebGL's edge scale (effectSettings). */
@@ -162,6 +172,7 @@ export const EDGE_SCALE_SIDE = 2400;
 export function effectSettings(source: PreviewCameraSource, width: number, height: number): EffectSettings {
     const pixelsPerScale = Math.max(1, Math.min(width, height)) / EDGE_SCALE_SIDE;
     const step = (scale: number | undefined) => (scale && scale > 0 ? scale * pixelsPerScale : 0);
+    const scene = source.store?.getState().sceneSettings;
     return {
         ssao: source.doSSAO ? { radius: source.ssaoRadius ?? 5, strength: source.ssaoBias ?? 1 } : null,
         shadow: source.doShadow
@@ -179,6 +190,14 @@ export function effectSettings(source: PreviewCameraSource, width: number, heigh
             }
             : null,
         depthBlur: source.useOffScreenBuffers ? depthBlurSettings(source) : null,
+        pencil: scene?.doPencil
+            ? {
+                  strength: scene.pencilStrength ?? 1,
+                  strokeSize: scene.pencilStrokeSize ?? 1,
+                  shading: scene.pencilShading ?? 0,
+                  onModel: !!scene.pencilOnModel,
+              }
+            : null,
     };
 }
 
@@ -615,7 +634,7 @@ function copiesOf(buffer: DisplayBuffer): { copies: ArrayLike<number>[]; greyCop
 /** Dev-menu shading diagnostics (temporary, banding investigation): N.L drawn as contour stripes. */
 export const shadingDebug = { stripes: false };
 
-export const FRAME_FLOATS = 108;
+export const FRAME_FLOATS = 136;
 
 /**
  * The camera for an image `width` x `height` (the WebGPU canvas, a snapshot, a view of a divided
@@ -693,6 +712,8 @@ export function frameUniforms(source: PreviewCameraSource, width: number, height
     out.set([0, 0, 0, 0], 100);
     // Fog into the fog colour; the renderer sets x for a transparent snapshot's fading.
     out.set([0, 0, 0, 0], 104);
+    // No pencil; the renderer sets it for a frame that has it (setPencilFrame, pencilStrokes.ts).
+    out.fill(0, 108, FRAME_FLOATS);
     return out;
 }
 

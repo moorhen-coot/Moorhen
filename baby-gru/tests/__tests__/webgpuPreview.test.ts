@@ -399,7 +399,7 @@ describe("planMeshChunks", () => {
 
 describe("effectSettings", () => {
     it("is nothing when the scene has no effects on", () => {
-        expect(effectSettings(camera(), 1948, 1322)).toEqual({ ssao: null, shadow: null, edges: null, depthBlur: null });
+        expect(effectSettings(camera(), 1948, 1322)).toEqual({ ssao: null, shadow: null, edges: null, depthBlur: null, pencil: null });
     });
 
     it("takes occlusion's radius and strength (ssaoBias) as WebGL does", () => {

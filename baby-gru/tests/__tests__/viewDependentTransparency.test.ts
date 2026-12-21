@@ -173,8 +173,11 @@ describe("the WebGPU shader", () => {
         // And to a surface shaded per pixel (the smooth surface), along its field's normal
         expect(wgsl).toContain("viewDependentAlpha(base.a, n)");
         expect(wgsl.match(/viewDependentAlpha\(/g)).toHaveLength(5);
-        // fs_line and fs_line_peel pass the alpha straight through, as WebGL's lines shader does.
-        expect(wgsl).toContain("fn fs_line(in: VOut) -> @location(0) vec4f {\n    return fogged(in.colour, in.colour.a, in.eyeDistance);");
+        // fs_line and fs_line_peel pass the alpha straight through, as WebGL's lines shader does (the pencil's
+        // strokes, put on the fogged colour, leave it alone).
+        expect(wgsl).toContain(
+            "fn fs_line(in: VOut) -> @location(0) vec4f {\n    return pencilledLine(fogged(in.colour, in.colour.a, in.eyeDistance), in.position);"
+        );
     });
 });
 

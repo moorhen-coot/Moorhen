@@ -325,8 +325,13 @@ export const MoorhenWebGPUMainView = (props: { glRef: React.RefObject<MGWebGL> }
                         //     read their level, radius, style and colours when a frame is drawn, and
                         //     a level or radius change asks for none - opacity worked only because
                         //     it does (map-display.md);
-                        //   - the map contour settings: the line width.
-                        const watched = (state: RootState) => [state.glRef.displayBuffers, state.mapRepresentations, state.mapContourSettings, state.maps];
+                        //   - the map contour settings: the line width;
+                        //   - the pencil look's settings, which only this renderer reads.
+                        const watched = (state: RootState) => [
+                            state.glRef.displayBuffers, state.mapRepresentations, state.mapContourSettings, state.maps,
+                            state.sceneSettings.doPencil, state.sceneSettings.pencilStrength, state.sceneSettings.pencilStrokeSize,
+                            state.sceneSettings.pencilShading, state.sceneSettings.pencilOnModel,
+                        ];
                         let last = watched(store.getState());
                         unsubscribe = store.subscribe(() => {
                             const now = watched(store.getState());
