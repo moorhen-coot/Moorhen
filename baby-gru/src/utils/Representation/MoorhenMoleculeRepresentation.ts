@@ -1288,6 +1288,8 @@ export class MoleculeRepresentation implements DisplayBufferOwner {
                     newBuffers = newBuffers.filter(glBuffer => glBuffer !== buffer);
                 } else if ("labels" in buffer) {
                     newLabelBuffers = newLabelBuffers.filter(buf => buf.uuid !== buffer.uuid);
+                    // Published with the meshes (buildBuffers): it leaves the renderer's list with them
+                    newBuffers = newBuffers.filter(glBuffer => glBuffer !== buffer);
                 }
             });
             this.buffers = [];

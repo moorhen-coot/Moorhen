@@ -14,7 +14,7 @@
  */
 import type { DisplayBuffer } from "../../WebGLgComponents/displayBuffer";
 import { releaseSurfaceField } from "../../WebGPUComponents/smoothSurface/surfaceField";
-import { setDisplayBuffers } from "../../store/glRefSlice";
+import { setDisplayBuffers, setLabelBuffers } from "../../store/glRefSlice";
 
 /** Something that puts display buffers in the renderer's list, and answers for the ones it put there */
 export interface DisplayBufferOwner {
@@ -64,8 +64,14 @@ export const findStrayDisplayBuffers = (displayBuffers: readonly DisplayBuffer[]
 
 /** The part of the store this needs */
 interface DisplayBufferStore {
-    getState(): { glRef: { displayBuffers?: DisplayBuffer[]; glCtx?: WebGLRenderingContext | WebGL2RenderingContext | null } };
-    dispatch(action: ReturnType<typeof setDisplayBuffers>): unknown;
+    getState(): {
+        glRef: {
+            displayBuffers?: DisplayBuffer[];
+            labelBuffers?: { uuid: string }[];
+            glCtx?: WebGLRenderingContext | WebGL2RenderingContext | null;
+        };
+    };
+    dispatch(action: ReturnType<typeof setDisplayBuffers> | ReturnType<typeof setLabelBuffers>): unknown;
 }
 
 /**
@@ -74,14 +80,24 @@ interface DisplayBufferStore {
  * The caller asks for the redraw.
  */
 export const dropStrayDisplayBuffers = (store: DisplayBufferStore): StrayDisplayBuffers[] => {
-    const { displayBuffers, glCtx } = store.getState().glRef;
+    const { displayBuffers, labelBuffers, glCtx } = store.getState().glRef;
     const strays = findStrayDisplayBuffers(displayBuffers ?? []);
     if (strays.length === 0) return strays;
     const gone = new Set(strays.flatMap(stray => stray.buffers));
+    // The list also holds the plain records appendOtherData makes for text labels ({labels, uuid}): their
+    // labels are drawn from labelBuffers, and they hold nothing on the GPU
+    const goneLabels = new Set<string>();
     gone.forEach(buffer => {
+        if ("labels" in buffer) {
+            goneLabels.add((buffer as unknown as { uuid: string }).uuid);
+            return;
+        }
         buffer.fieldShading?.forEach(field => releaseSurfaceField(field));
         buffer.clearBuffers(glCtx ?? null);
     });
     store.dispatch(setDisplayBuffers(displayBuffers.filter(buffer => !gone.has(buffer))));
+    if (goneLabels.size > 0 && labelBuffers) {
+        store.dispatch(setLabelBuffers(labelBuffers.filter(label => !goneLabels.has(label.uuid))));
+    }
     return strays;
 };

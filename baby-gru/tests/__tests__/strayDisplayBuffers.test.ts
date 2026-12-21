@@ -65,6 +65,21 @@ describe("finding stray display buffers", () => {
         expect(first.cleared + last.cleared).toBe(0);
     });
 
+    test("a text labels record left astray leaves the list, and its labels with it", () => {
+        // appendOtherData's record for text labels: in the list with the meshes, holding nothing on the GPU
+        const labels = { labels: [{ text: "N" }], uuid: "labels-1" } as unknown as DisplayBuffer;
+        const mesh = fakeBuffer();
+        claimDisplayBuffers(fakeOwner("environment", []), [mesh, labels]);
+        const kept = { label: { text: "CA" }, uuid: "labels-2" };
+        const state = {
+            glRef: { displayBuffers: [mesh, labels], labelBuffers: [{ label: { text: "N" }, uuid: "labels-1" }, kept], glCtx: null },
+        };
+        const dispatched: { payload: unknown[] }[] = [];
+        dropStrayDisplayBuffers({ getState: () => state, dispatch: action => dispatched.push(action) });
+        expect(dispatched.map(action => action.payload)).toEqual([[], [kept]]);
+        expect(mesh.cleared).toBe(1);
+    });
+
     test("with no stray, nothing is dispatched", () => {
         const held = fakeBuffer();
         claimDisplayBuffers(fakeOwner("surface", [held]), [held]);
@@ -126,6 +141,19 @@ describe("with a molecule loaded", () => {
             expect(findStrayDisplayBuffers(onScreen())).toEqual([]);
         }
     );
+
+    test("a representation's text labels leave the renderer's list when it is deleted", async () => {
+        const spheres = await addSpheres();
+        // As appendOtherData makes them for a representation with text labels
+        const labels = { labels: [], uuid: "labels-of-spheres" } as unknown as DisplayBuffer;
+        claimDisplayBuffers(spheres, [labels]);
+        spheres.buffers = [...spheres.buffers, labels as never];
+        cloud.store.dispatch({ type: "glRef/setDisplayBuffers", payload: [...onScreen(), labels] });
+        await cloud.instance.representation.delete(spheres.uniqueId);
+        expect(onScreen()).not.toContain(labels);
+        expect(await cloud.instance.userScene.select("Model Building")).toBe(true);
+        expect(errors).not.toHaveBeenCalled();
+    });
 
     test("a scene switch with nothing astray removes nothing and reports nothing", async () => {
         await addSpheres();
