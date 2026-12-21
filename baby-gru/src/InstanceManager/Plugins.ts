@@ -24,6 +24,8 @@ export type MoorhenPluginInfo = {
     authors?: string[];
     /** Where to read more about it. */
     homepage?: string;
+    /** An image to show next to its name (a URL; square), such as the logo of the program it brings. */
+    icon?: string;
     citations?: MoorhenPluginCitation[];
     /** Opens the plugin's own view (its modal, its side panel): offered as "Open" in Help > Plugins. */
     open?: () => void;

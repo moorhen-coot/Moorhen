@@ -39,6 +39,7 @@ describe("Help > Plugins", () => {
                 description: "Refinement against X-ray data and cryo-EM maps.",
                 authors: ["Keitaro Yamashita", "Garib N. Murshudov"],
                 homepage: "https://github.com/keitaroyam/servalcat",
+                icon: "data:image/png;base64,AAAA",
                 citations: [{ text: "Yamashita K. et al. (2021). Acta Cryst. D77, 1282-1291.", doi: "10.1107/S2059798321009475" }],
                 open,
             });
@@ -47,6 +48,7 @@ describe("Help > Plugins", () => {
         expect(screen.getByText("Servalcat refinement")).toBeInTheDocument();
         expect(screen.getByText(/0\.4\.156/)).toBeInTheDocument();
         expect(screen.getByText("By Keitaro Yamashita, Garib N. Murshudov")).toBeInTheDocument();
+        expect(document.querySelector('[data-plugin-id="servalcat"] img')).toHaveAttribute("src", "data:image/png;base64,AAAA");
         expect(screen.getByText("doi:10.1107/S2059798321009475")).toHaveAttribute("href", "https://doi.org/10.1107/S2059798321009475");
         expect(instance.menuSystem.getItems("calculate")[0]).toMatchObject({ id: "servalcat-open" });
 
