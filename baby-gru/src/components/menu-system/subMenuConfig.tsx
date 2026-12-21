@@ -746,6 +746,14 @@ export const subMenuMap: SubMenuMap = {
                 selector: (state: RootState) => state.shortcutSettings.shortcutOnHoveredAtom,
             },
             {
+                id: "surface-kind",
+                label: "Molecular surfaces",
+                type: "customJSX",
+                keywords: ["surface", "smooth", "analytic", "exact"],
+                description: "Which surface is drawn: exact, smooth or Coot's",
+                jsx: MenuItems.SurfaceKindPreference,
+            },
+            {
                 id: "dev-mode",
                 label: "Developer mode",
                 type: "preferenceSwitch",

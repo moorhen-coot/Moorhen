@@ -16,9 +16,12 @@
  * transparency is off.
  */
 import type { DisplayBuffer } from '../WebGLgComponents/displayBuffer';
-import type * as mat4 from 'gl-matrix/mat4';
+import * as mat4 from 'gl-matrix/mat4';
+import { viewProjection } from '../WebGLgComponents/mgWebGLParts/projection';
+import { type CapShape, capShapeOf, instanceBall, planeMayCut } from '../WebGLgComponents/clipCaps';
+import { hoveredCopyOf } from '../WebGLgComponents/symmetryHover';
 import * as quat from 'gl-matrix/quat';
-import { BufferUsage, GpuSpanTimer, MapMode, ShaderStage, TextureUsage, getGpuContext } from './gpu';
+import { BufferUsage, GpuSpanTimer, MapMode, ShaderStage, TextureUsage, getGpuContext, withGpuOwner } from './gpu';
 import { SnapshotTile, expandTile, narrowToTile, planTiles } from './snapshotTiles';
 import { type CasterBounds, type ShadowSoftness, casterBounds, shadowCamera, shadowFrameUniforms } from './shadowMap';
 import { SCREENSHOT_HARD_SHADOW_RADIUS_TEXELS, SCREENSHOT_SOFT_SHADOW_TARGET_TEXELS, SOFT_SHADOW_TARGET_TEXELS } from '../WebGLgComponents/shadowFrustum';
@@ -38,15 +41,23 @@ import { PREVIEW_WGSL } from './previewShaders';
 import { TextLayer, textBatchesOf } from './textLayer';
 import { OverlayLines, overlayLineBatchesOf } from './overlayLines';
 import { TexturedShapeLayer } from './texturedShapes';
+import { FieldShading } from './fieldShading';
+import type { SurfaceField } from './smoothSurface/surfaceField';
+import { smoothSurfaceSetting } from '../utils/smoothSurface';
 import { SurfaceTextures } from './surfaceTextures';
 import { EffectMaps, EffectPasses, GBUFFER_DEPTH_FORMAT, GBUFFER_NORMAL_FORMAT, effectMargin, gbufferScale } from './effectPasses';
 import { DepthPeel, PEEL_COLOUR_FORMAT, PEEL_DEPTH_FORMAT, type PeelTargets, transparentLayers } from './depthPeel';
 import { DepthBlur, depthBlurMargin } from './depthBlur';
 import { AnaglyphCombine, anaglyphUniforms } from './anaglyphCombine';
 import { type HoverHighlight, type HoverOverlay, NO_HIGHLIGHT, NO_HOVER, type SubBufferHighlight, hoverHighlight } from './hoverHighlight';
-import { HoverOverlayLayer } from './hoverOverlay';
+import { HOVER_ORANGE, HoverOverlayLayer } from './hoverOverlay';
+import { HoverOutlineLayer, type OutlineGroup, type OutlineMesh, type OutlineRun, outlineColour } from './hoverOutline';
+import { type WorldBox, sectionsBox, selectedInstanceRuns, unionBox } from '../WebGLgComponents/instanceRuns';
+import { hoverOutlineSettings, meshPartBox, selectionFillColour, selectionOutlineColour } from '../WebGLgComponents/hoverOutline';
+import { SELECTED_MASK, SELECTED_POINT, selectionBox, selectionInfluence } from '../WebGLgComponents/meshSelection';
+import { type Shows, hoverRunBuffers, selectionRunBuffers, whatShows } from '../WebGLgComponents/outlineVisibility';
 import {
-    ColourSource, FRAME_FLOATS, MeshChunk, PreviewCameraSource, PreviewDraw, PreviewPlan, PreviewView, effectSettings, frameUniforms, hoverSphereRadius, interactiveGlow, interactiveModel, planMeshChunks, planFrame, previewViews, symmetryCopyGrey, viewShows,
+    ColourSource, FRAME_FLOATS, MeshChunk, PreviewCameraSource, PreviewDraw, PreviewPlan, PreviewView, effectSettings, frameUniforms, hoverSphereRadius, interactiveGlow, interactiveModel, planMeshChunks, previewCameraFrame, planFrame, previewViews, shadingDebug, symmetryCopyGrey, viewShows,
 } from './previewScene';
 
 
@@ -72,7 +83,7 @@ function pixelsPerAngstrom(frame: Float32Array, camera: PreviewCameraSource, wid
 
 const SAMPLE_COUNT = 4;
 /** Floats in a Draw uniform block (previewShaders.ts): colour, params, copyColour, model, ambient, output, highlight. */
-const DRAW_FLOATS = 40;
+const DRAW_FLOATS = 44;
 /** Bytes between one copy's Draw block and the next: the uniform offset alignment WebGPU guarantees. */
 const DRAW_STRIDE = 256;
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -97,6 +108,7 @@ function drawBlock(colour: ArrayLike<number>, alpha: number, halfWidth: number, 
     const ints = new Int32Array(out.buffer, out.byteOffset, out.length);
     const sectionKnown = firstVertex !== null && highlight.from >= 0;
     ints.set([highlight.instance, sectionKnown ? highlight.from : -1, sectionKnown ? highlight.to : -1, firstVertex ?? 0], offset + 36);
+    ints.set([highlight.runFrom, highlight.runTo, Math.round(hoverOutlineSettings.lighten * 1000), 0], offset + 40);
 }
 
 const DEPTH_FORMAT: GPUTextureFormat = "depth24plus";
@@ -142,6 +154,11 @@ interface FrameTarget {
     softShadows?: boolean;
     /** The background cleared to nothing (alpha 0), for a screenshot with a transparent background. */
     transparentBackground?: boolean;
+    /**
+     * Smooth surfaces shaded and coloured per pixel from their fields wherever they have one, whatever
+     * the settings (smoothSurfaceSetting.fieldShading, pixelColours) say for the canvas: screenshots.
+     */
+    bestSurfaces?: boolean;
 }
 
 /**
@@ -250,6 +267,31 @@ interface SubBufferResources {
  */
 type PassKind = "main" | "gbuffer" | "shadow" | "peel";
 
+/**
+ * The depth pre-pass, for what is shaded per pixel from a field (fs_field: 64 loads for the normal
+ * and a search of the atoms for the colour, each fragment): "depth" draws its depth alone, colour
+ * writes off; "after-depth" then shades it where its depth is the nearest, so each pixel is shaded
+ * once however many layers of the surface lie behind it. "none": as everything else is drawn.
+ */
+type Prepass = "none" | "depth" | "after-depth";
+
+/** A pass's outputs for a pre-pass stage: colour writes off and depth written; then equal depth passes. */
+function withPrepass(out: { targets: GPUColorTargetState[]; depthStencil: GPUDepthStencilState; multisample: GPUMultisampleState }, prepass: Prepass) {
+    if (prepass === "depth") {
+        return {
+            ...out,
+            targets: out.targets.map(target => ({ format: target.format, writeMask: 0 })),
+            depthStencil: { ...out.depthStencil, depthWriteEnabled: true, depthCompare: "less" as GPUCompareFunction },
+        };
+    }
+    if (prepass === "after-depth") {
+        // The same positions (FieldOut's is invariant), so the same depths: less-equal lets exactly
+        // the nearest through.
+        return { ...out, depthStencil: { ...out.depthStencil, depthWriteEnabled: false, depthCompare: "less-equal" as GPUCompareFunction } };
+    }
+    return out;
+}
+
 type PipelineKind = "mesh-vertex" | "mesh-uniform" | "instanced-vertex" | "instanced-instance" | "instanced-uniform" | "spheres";
 
 const pipelineKind = (instanced: boolean, colour: ColourSource): PipelineKind =>
@@ -349,10 +391,26 @@ export class WebGPUPreviewRenderer {
     private readonly surfaceTextures: SurfaceTextures;
     /** Textured meshes: the frame, the draw, and the material at group 2. */
     private readonly texturedPipelineLayout: GPUPipelineLayout;
+    /** Smooth surfaces shaded per pixel from their field (fieldShading.ts): the field at group 2. */
+    private readonly fieldShading: FieldShading;
+    private readonly fieldPipelineLayout: GPUPipelineLayout;
     /** The smooth mesh hover overlay (MetaBalls, surfaces): drawn after the scene. */
     private readonly hoverOverlay: HoverOverlayLayer;
+    /** The residue selection on ribbons and surfaces (meshSelection.ts): a pale fill, drawn as the hover overlay is, under it */
+    private readonly selectionOverlay: HoverOverlayLayer;
+    /** Whether the frame being drawn shows the residue selection: not in a picture; set by drawFrame. */
+    private selectionShown = true;
+    /** What of the hover's and the selection's lit meshes and bonds is outlined and filled (outlineVisibility.ts); set by drawFrame. */
+    private hoverShows: Shows = whatShows([], []);
+    private selectionShows: Shows = whatShows([], []);
+    /** The outline round a hovered residue of instances lit by residue (Moorhen's own bonds) */
+    private readonly hoverOutline: HoverOutlineLayer;
     /** What the hover lights in the frame being drawn (hoverHighlight.ts); set by drawFrame. */
     private hover: HoverHighlight = NO_HOVER;
+    /** The symmetry copy the hover is on, by its placement; null for the original (symmetryHover.ts) */
+    private hoverSymmetry: ArrayLike<number> | null = null;
+    /** Whether the frame being drawn shades smooth surfaces per pixel from their fields, and colours them; set by drawFrame. */
+    private perPixel = { normals: true, colours: true };
     /** On the shared device: removed again by destroy(), which must not destroy the device. */
     private readonly errorListener: (event: GPUUncapturedErrorEvent) => void;
 
@@ -469,8 +527,17 @@ export class WebGPUPreviewRenderer {
         this.texturedPipelineLayout = device.createPipelineLayout({
             bindGroupLayouts: [this.frameLayout, this.drawLayout, this.surfaceTextures.layout],
         });
+        this.fieldShading = new FieldShading(device);
+        this.fieldPipelineLayout = device.createPipelineLayout({
+            bindGroupLayouts: [this.frameLayout, this.drawLayout, this.fieldShading.layout],
+        });
         this.hoverOverlay = new HoverOverlayLayer(device, this.module, this.frameLayout, this.drawLayout,
             this.colourTargetState(true), DEPTH_FORMAT, SAMPLE_COUNT, maxBufferBytes);
+        this.selectionOverlay = new HoverOverlayLayer(device, this.module, this.frameLayout, this.drawLayout,
+            this.colourTargetState(true), DEPTH_FORMAT, SAMPLE_COUNT, maxBufferBytes,
+            { layout: this.hoverOverlay.layout, fieldLayout: this.hoverOverlay.fieldLayout });
+        this.hoverOutline = new HoverOutlineLayer(device, this.format, this.frameLayout, SAMPLE_COUNT, DEPTH_FORMAT,
+            { module: this.module, drawLayout: this.drawLayout, overlayLayout: this.hoverOverlay.layout });
     }
 
     /**
@@ -566,7 +633,7 @@ export class WebGPUPreviewRenderer {
      * not for every frame.
      */
     async snapshot(displayBuffers: readonly DisplayBuffer[], camera: PreviewCameraSource, gpuDraws: readonly PreviewGpuDraw[],
-                   width: number, height: number, options: { maxTile?: number; softShadows?: boolean; transparentBackground?: boolean } = {}): Promise<PreviewSnapshot> {
+                   width: number, height: number, options: { maxTile?: number; softShadows?: boolean; transparentBackground?: boolean; bestSurfaces?: boolean } = {}): Promise<PreviewSnapshot> {
         width = Math.round(width);
         height = Math.round(height);
         const settings = effectSettings(camera, width, height);
@@ -604,11 +671,12 @@ export class WebGPUPreviewRenderer {
                         width, height, tile: drawn, colour: targets.colour, depth: targets.depth, resolve: image.createView(), timed: false,
                         softShadows: options.softShadows,
                         transparentBackground: options.transparentBackground,
+                        bestSurfaces: options.bestSurfaces,
                     });
                     const encoder = this.device.createCommandEncoder({ label: "snapshot copy" });
                     encoder.copyTextureToBuffer({ texture: image, origin: [tile.x - drawn.x, tile.y - drawn.y] },
                         { buffer: readback, bytesPerRow }, [tile.width, tile.height]);
-                    this.device.queue.submit([encoder.finish()]);
+                    this.submit([encoder.finish()]);
                     await readback.mapAsync(MapMode.READ);
                     const rows = new Uint8Array(readback.getMappedRange());
                     for (let row = 0; row < tile.height; row++) {
@@ -658,6 +726,20 @@ export class WebGPUPreviewRenderer {
         const uploads = this.syncResources(displayBuffers, plan.draws);
         // What the hover lights: read by writeDrawBlocks and drawHoverOverlay, in every view.
         this.hover = hoverHighlight(camera, displayBuffers);
+        this.hoverSymmetry = camera.hoverSuppressed ? null : camera.state?.hover_symmetry ?? null;
+        this.selectionShown = !camera.hoverSuppressed;
+        // What can be seen of what is lit (outlineVisibility.ts): bonds in an opaque surface, or a see-through surface round bonds, not
+        this.hoverShows = whatShows(this.hover.overlays.map(overlay => overlay.buffer),
+            hoverRunBuffers(displayBuffers, camera.pickLevel ?? 0, camera.state?.hoveridx ?? -1, camera.state?.hover_point ?? -1,
+                camera.store?.getState().hoveringStates?.hoveredSection ?? null));
+        this.selectionShows = whatShows(displayBuffers.filter(buffer => buffer?.visible && buffer.pick_info?.selected_owners),
+            selectionRunBuffers(displayBuffers));
+        // Whether smooth surfaces with a field are shaded and coloured from it in this frame: read at
+        // draw time, so switching either costs a frame, not a new surface.
+        this.perPixel = {
+            normals: !!target.bestSurfaces || smoothSurfaceSetting.fieldShading,
+            colours: !!target.bestSurfaces || smoothSurfaceSetting.pixelColours,
+        };
         // A divided canvas - three ways, stereo side by side or crossed, multiple views - is drawn
         // view by view (drawViews); the ordinary view keeps the frame below, its passes unchanged.
         const views = previewViews(camera, displayBuffers, target.width, target.height);
@@ -730,7 +812,8 @@ export class WebGPUPreviewRenderer {
                 timestampWrites: startTiming(),
             });
             gbuffer.setBindGroup(0, this.gbufferFrameBindGroup);
-            for (const item of plan.draws) this.drawOne(gbuffer, item, camera, "gbuffer");
+            this.depthPrepass(gbuffer, plan.draws, camera, "gbuffer");
+            for (const item of plan.draws) this.drawOne(gbuffer, item, camera, "gbuffer", "after-depth");
             for (const item of gpuDraws) this.drawGpu(gbuffer, item, camera.zoom, "gbuffer");
             gbuffer.end();
             maps = this.effects.encode(encoder, settings, whole.subarray(0, 16), [area.x, area.y]);
@@ -739,7 +822,7 @@ export class WebGPUPreviewRenderer {
         uniforms.set([tile.x - area.x, tile.y - area.y, 1 / area.width, 1 / area.height], 80);
         // A transparent snapshot fades with distance rather than fogging into the background's
         // colour (fogged in previewShaders.ts): over that colour, the same picture.
-        uniforms.set([target.transparentBackground ? 1 : 0, 0, 0, 0], 104);
+        uniforms.set([target.transparentBackground ? 1 : 0, shadingDebug.stripes ? 1 : 0, 0, 0], 104);
         this.device.queue.writeBuffer(this.frameBuffer, 0, uniforms);
 
         let shapes = 0;
@@ -760,6 +843,11 @@ export class WebGPUPreviewRenderer {
         const anyTransparent = plan.draws.some(item => item.transparent && !item.buffer.isHoverBuffer)
             || gpuDraws.some(item => item.transparent);
         const peelLayers = transparentLayers(camera, anyTransparent);
+        // The hovered residue's outline (hoverOutline.ts): drawn against the scene's depth once the scene is
+        // drawn, so the scene's pass ends there, keeping its colour and depth, and the overlays follow in a pass
+        // of their own, as with depth blur.
+        const outlineGroups = this.outlineGroups(plan.draws, background, camera, displayBuffers);
+        const outline = outlineGroups.length > 0;
         let pass: GPURenderPassEncoder | null = null;
         let peel: PeelTargets | null = null;
         if (peelLayers > 0) {
@@ -772,7 +860,8 @@ export class WebGPUPreviewRenderer {
                 depthStencilAttachment: { view: peel.opaqueDepthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
             });
             opaque.setBindGroup(0, frameGroup);
-            for (const item of plan.draws) if (!item.transparent) this.drawOne(opaque, item, camera);
+            this.depthPrepass(opaque, plan.draws, camera, "main");
+            for (const item of plan.draws) if (!item.transparent) this.drawOne(opaque, item, camera, "main", "after-depth");
             for (const item of gpuDraws) if (!item.transparent) this.drawGpu(opaque, item, camera.zoom);
             // Textured shapes after the meshes, as GLrender draws them after drawTriangles; they are
             // opaque, so they hide what is behind them.
@@ -799,7 +888,7 @@ export class WebGPUPreviewRenderer {
             this.depthPeel.composite(composite, peel);
             composite.end();
 
-            if (!blur) {
+            if (!blur && !outline) {
                 // Overlays and text over the composite, against the opaque depth, and the resolve.
                 pass = encoder.beginRenderPass({
                     label: "overlays",
@@ -814,40 +903,49 @@ export class WebGPUPreviewRenderer {
             // With depth blur, resolved into the sharp picture, its depth kept for the blur; without,
             // the overlays follow in this pass and it resolves into the image.
             const scene = encoder.beginRenderPass({
-                label: blur ? "scene" : undefined,
-                timestampWrites: blur ? startTiming() : endTiming(),
+                label: blur || outline ? "scene" : undefined,
+                timestampWrites: blur || outline ? startTiming() : endTiming(),
                 colorAttachments: [{
                     view: target.colour.createView(),
-                    resolveTarget: blur?.sharpView ?? target.resolve,
+                    // With an outline and no blur, kept multisampled for the overlays' pass to resolve
+                    resolveTarget: blur?.sharpView ?? (outline ? undefined : target.resolve),
                     clearValue: clearColour,
                     loadOp: "clear",
-                    storeOp: "discard",
+                    storeOp: outline && !blur ? "store" : "discard",
                 }],
                 depthStencilAttachment: {
                     view: target.depth.createView(),
                     depthClearValue: 1.0,
                     depthLoadOp: "clear",
-                    depthStoreOp: blur ? "store" : "discard",
+                    depthStoreOp: blur || outline ? "store" : "discard",
                 },
             });
             scene.setBindGroup(0, frameGroup);
 
             // Opaque first, then transparent over it, as the WebGL renderer orders them.
+            this.depthPrepass(scene, plan.draws, camera, "main");
             for (const transparent of [false, true]) {
                 for (const item of plan.draws) {
                     if (item.transparent !== transparent) continue;
-                    this.drawOne(scene, item, camera);
+                    this.drawOne(scene, item, camera, "main", "after-depth");
                 }
                 for (const item of gpuDraws) {
                     if (item.transparent === transparent) this.drawGpu(scene, item, camera.zoom);
                 }
             }
+            // Where the front clip plane cuts the balls of Moorhen's own bonds, their caps, after the meshes (drawClipCaps)
+            this.drawClipCaps(scene, plan.draws, camera);
             // Textured shapes after the meshes, as GLrender draws them after drawTriangles.
             shapes = this.texturedShapes.draw(scene, camera.store?.getState().glRef?.texturedShapes ?? []);
             // The hover overlay last, as drawCore draws it after the scene (and so under the blur).
             this.drawHoverOverlay(scene, plan.draws);
-            if (blur) scene.end();
+            if (blur || outline) scene.end();
             else pass = scene;
+        }
+        if (outline) {
+            const depth = peel ? peel.opaqueDepthView : target.depth.createView();
+            this.hoverOutline.encodeMask(encoder, frameGroup, depth, target.colour.width, target.colour.height, outlineGroups, camera.zoom,
+                { projection: uniforms.subarray(0, 16), view: uniforms.subarray(16, 32) });
         }
         if (blur && blurSettings) {
             // The blur and the mix into the multisampled colour, then the overlays over that, sharp,
@@ -864,10 +962,21 @@ export class WebGPUPreviewRenderer {
             });
             pass.setBindGroup(0, frameGroup);
         }
+        if (!pass && outline) {
+            pass = encoder.beginRenderPass({
+                label: "overlays",
+                timestampWrites: endTiming(),
+                colorAttachments: [{ view: target.colour.createView(), resolveTarget: target.resolve, loadOp: "load", storeOp: "discard" }],
+                depthStencilAttachment: { view: peel ? peel.opaqueDepthView : target.depth.createView(), depthLoadOp: "load", depthStoreOp: "discard" },
+            });
+            pass.setBindGroup(0, frameGroup);
+        }
         if (!pass) throw new Error("No pass for the overlays");
         // Peeled, the hover overlay goes over the composite, against the opaque depth: drawn with
         // the peel layers it would be composited under the transparent ones, or out of them.
         if (peel) this.drawHoverOverlay(pass, plan.draws);
+        // The outline round the hovered residue, over it all but the overlays and text
+        if (outline) this.hoverOutline.composite(pass, undefined, frameGroup);
         // Then the overlays, as drawCore ends its frame: the FPS meter and measuring lines, over
         // everything, then text - over everything, or (atomLabelDepthMode) depth-tested.
         const view = uniforms.slice(16, 32) as unknown as mat4.mat4;
@@ -876,9 +985,10 @@ export class WebGPUPreviewRenderer {
         pass.end();
         this.dropGpuDrawUniforms(gpuDraws);
         if (timing) this.frameTimer.resolve(encoder);
-        this.device.queue.submit([encoder.finish()]);
+        this.submit([encoder.finish()]);
         if (timing) this.frameTimer.collect();
         this.surfaceTextures.prune();
+        this.fieldShading.prune();
 
         return { plan, uploads, cpuMs: performance.now() - started, labels, overlaySegments, shapes, peelLayers };
     }
@@ -1027,7 +1137,7 @@ export class WebGPUPreviewRenderer {
             // The effects maps cover `area` of the view; a pixel of the target is the view's pixel
             // (it - rect + part), and so the map's (that - area).
             uniforms.set([part.x - area.x - rect.x, part.y - area.y - rect.y, 1 / area.width, 1 / area.height], 80);
-            uniforms.set([target.transparentBackground ? 1 : 0, 0, 0, 0], 104);
+            uniforms.set([target.transparentBackground ? 1 : 0, shadingDebug.stripes ? 1 : 0, 0, 0], 104);
             this.device.queue.writeBuffer(this.frameBuffer, 0, uniforms);
             const frameGroup = maps || shadowMap ? this.effectsBindGroup(maps, shadowMap) : this.frameBindGroup;
             const loadOp: GPULoadOp = first ? "clear" : "load";
@@ -1064,7 +1174,7 @@ export class WebGPUPreviewRenderer {
                 inView(composite);
                 this.depthPeel.composite(composite, peel);
                 composite.end();
-                if (this.hoverOverlayItems(items).length > 0) {
+                if (this.anyOverlay(items)) {
                     const over = encoder.beginRenderPass({
                         label: "hover overlay (view)",
                         colorAttachments: [{ view: target.colour.createView(), loadOp: "load", storeOp: "store" }],
@@ -1088,12 +1198,26 @@ export class WebGPUPreviewRenderer {
                     for (const item of items) if (item.transparent === transparent) this.drawOne(scene, item, viewCamera);
                     for (const item of gpuDraws) if (item.transparent === transparent) this.drawGpu(scene, item, camera.zoom);
                 }
+                this.drawClipCaps(scene, items, viewCamera);
                 shapes = this.texturedShapes.draw(scene, shapesSource);
                 this.drawHoverOverlay(scene, items);
                 if (labelsInScene.length) labels += this.textLayer.draw(scene, labelsInScene, camera.zoom, view.height, allText);
                 scene.end();
             }
-            this.device.queue.submit([encoder.finish()]);
+            // The hovered residue's outline (hoverOutline.ts) in this view: against the view's depth, and kept to it
+            const outlineGroups = this.outlineGroups(items, background, camera, displayBuffers);
+            if (outlineGroups.length > 0) {
+                this.hoverOutline.encodeMask(encoder, frameGroup, depthView, target.colour.width, target.colour.height, outlineGroups, camera.zoom,
+                    { projection: uniforms.subarray(0, 16), view: uniforms.subarray(16, 32) }, rect);
+                const outlined = encoder.beginRenderPass({
+                    label: "hover outline (view)",
+                    colorAttachments: [{ view: target.colour.createView(), loadOp: "load", storeOp: "store" }],
+                    depthStencilAttachment: { view: depthView, depthLoadOp: "load", depthStoreOp: "store" },
+                });
+                this.hoverOutline.composite(outlined, rect);
+                outlined.end();
+            }
+            this.submit([encoder.finish()]);
             drawn.push({ uniforms, rect, view, part, camera: viewCamera });
             first = false;
         }
@@ -1153,10 +1277,11 @@ export class WebGPUPreviewRenderer {
                 this.dropGpuDrawUniforms(gpuDraws);
                 if (timing) this.frameTimer.resolve(encoder);
             }
-            this.device.queue.submit([encoder.finish()]);
+            this.submit([encoder.finish()]);
         });
         if (timing) this.frameTimer.collect();
         this.surfaceTextures.prune();
+        this.fieldShading.prune();
         return { plan, uploads, cpuMs: performance.now() - started, labels, overlaySegments, shapes, peelLayers };
     }
 
@@ -1164,6 +1289,7 @@ export class WebGPUPreviewRenderer {
     destroy(): void {
         this.destroyed = true;
         for (const subs of this.resources.values()) subs.forEach(sub => sub?.buffers.forEach(b => b.destroy()));
+        for (const buffer of this.retiredBuffers.splice(0)) buffer.destroy();
         this.resources.clear();
         this.colourTarget?.destroy();
         this.depthTarget?.destroy();
@@ -1185,7 +1311,10 @@ export class WebGPUPreviewRenderer {
         this.overlayLines.destroy();
         this.texturedShapes.destroy();
         this.surfaceTextures.destroy();
+        this.fieldShading.destroy();
         this.hoverOverlay.destroy();
+        this.selectionOverlay.destroy();
+        this.hoverOutline.destroy();
         this.effects.destroy();
         if (canvasOwners.get(this.context) === this) {
             this.context.unconfigure();
@@ -1274,6 +1403,18 @@ export class WebGPUPreviewRenderer {
      * The sub-buffer's Draw blocks for this frame: the original's, then one per symmetry copy, with
      * room made for more copies than last time.
      */
+    /** Buffers replaced while a frame was being encoded, destroyed once it is submitted (submit) */
+    private retiredBuffers: GPUBuffer[] = [];
+
+    /** Submit `commands`, then destroy what was replaced while they were encoded */
+    private submit(commands: GPUCommandBuffer[]): void {
+        try {
+            this.device.queue.submit(commands);
+        } finally {
+            for (const buffer of this.retiredBuffers.splice(0)) buffer.destroy();
+        }
+    }
+
     private writeDrawBlocks(sub: SubBufferResources, item: PreviewDraw, camera: PreviewCameraSource,
                             halfWidth = 0, segmentColours = 0): void {
         const background = camera.background_colour;
@@ -1286,7 +1427,9 @@ export class WebGPUPreviewRenderer {
                 label: "draw uniforms", size: count * DRAW_STRIDE, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST,
             });
             sub.buffers[sub.buffers.indexOf(old)] = sub.drawUniforms;
-            old.destroy();
+            // Not destroyed until this frame is submitted: a pass already encoded this frame (the shadow map, or an
+            // outline's or overlay's draw groups, taken before the copies made room) may still bind it
+            this.retiredBuffers.push(old);
             sub.bindGroups = Array.from({ length: count }, (_, n) => this.device.createBindGroup({
                 layout: this.drawLayout,
                 entries: [{ binding: 0, resource: { buffer: sub.drawUniforms, offset: n * DRAW_STRIDE, size: DRAW_FLOATS * 4 } }],
@@ -1302,16 +1445,24 @@ export class WebGPUPreviewRenderer {
         const glow = item.glow ? interactiveGlow(Date.now()) : null;
         // The hover lights instanced meshes in their draw (hoverHighlight.ts); the copies too, as
         // WebGL's uniforms stay set across them.
-        const highlight = item.instanced && item.primitive === "triangles" ? this.hover.forBuffer(item.buffer) : NO_HIGHLIGHT;
+        const highlight = item.instanced && item.primitive === "triangles" ? this.hover.forBuffer(item.buffer, item.index) : NO_HIGHLIGHT;
+        // Lit on the copy the hover is on alone (symmetryHover.ts): -1 the original, n copy n, null none
+        const litCopy = hoveredCopyOf(item.copies, this.hoverSymmetry);
         chunks.forEach((chunk, c) => {
             const firstVertex = chunk ? chunk.firstVertex : 0;
             const at = (k: number) => (c * copies + k) * DRAW_STRIDE / 4;
             const edgeDense = !!b.viewDependentTransparency;
-            drawBlock(custom, alpha, halfWidth, null, model, data, at(0), segmentColours, glow, !item.transparent, highlight, firstVertex, edgeDense);
+            drawBlock(custom, alpha, halfWidth, null, model, data, at(0), segmentColours, glow, !item.transparent,
+                litCopy === -1 ? highlight : NO_HIGHLIGHT, firstVertex, edgeDense);
             item.copies.forEach((model, n) => drawBlock(custom, alpha, halfWidth, grey, model, data, at(n + 1), segmentColours, null,
-                !item.transparent, highlight, firstVertex, edgeDense));
+                !item.transparent, litCopy === n ? highlight : NO_HIGHLIGHT, firstVertex, edgeDense));
         });
         this.device.queue.writeBuffer(sub.drawUniforms, 0, data);
+    }
+
+    /** The depth pre-pass (Prepass) of `items` into `pass`, before they are drawn "after-depth". */
+    private depthPrepass(pass: GPURenderPassEncoder, items: readonly PreviewDraw[], camera: PreviewCameraSource, mode: "main" | "gbuffer"): void {
+        for (const item of items) if (!item.transparent) this.drawOne(pass, item, camera, mode, "depth");
     }
 
     /**
@@ -1320,9 +1471,11 @@ export class WebGPUPreviewRenderer {
      * "shadow": into the shadow map, what WebGL's shadow pass draws - the same, less anything
      * transparent or faded (shouldCastShadow).
      */
-    private drawOne(pass: GPURenderPassEncoder, item: PreviewDraw, camera: PreviewCameraSource, mode: PassKind = "main"): void {
+    private drawOne(pass: GPURenderPassEncoder, item: PreviewDraw, camera: PreviewCameraSource, mode: PassKind = "main", prepass: Prepass = "none"): void {
         const sub = this.resources.get(item.buffer)?.[item.index];
         if (!sub) return;
+        // Only what is shaded per pixel from a field takes the depth pre-pass: the rest, not even its uniforms.
+        if (prepass === "depth" && (item.transparent || item.primitive !== "triangles" || sub.segments || !this.fieldOf(item))) return;
         if ((mode === "gbuffer" || mode === "shadow") && item.primitive === "lines") return;
         if (mode === "shadow" && item.transparent) return;
 
@@ -1362,8 +1515,16 @@ export class WebGPUPreviewRenderer {
         // Textured only if its material has a texture that is registered; otherwise drawn as if it
         // had no material, as drawCore does.
         const material = item.material && (mode === "main" || mode === "peel") ? this.surfaceTextures.bindGroupFor(item.material) : null;
+        // Shaded per pixel from its field, in every pass that shades (the shadow map only wants depth).
+        const fieldOf = !material && mode !== "shadow" ? this.fieldOf(item) : null;
+        const field = fieldOf ? this.fieldShading.bindGroupFor(fieldOf, item.colourSource === "vertex" && this.perPixel.colours) : null;
+        // The depth pre-pass draws only what is shaded per pixel from a field, and only opaque; what
+        // it drew is then shaded where its depth equals the nearest.
+        const prepassed = !!field && !item.transparent;
+        if (prepass === "depth" && !prepassed) return;
+        const stage = prepassed ? prepass : "none";
         const kind = pipelineKind(item.instanced, item.colourSource);
-        pass.setPipeline(this.pipeline(kind, item.transparent, !!material, mode));
+        pass.setPipeline(this.pipeline(kind, item.transparent, !!material, mode, !!field, stage));
         const colourSlot = item.colourSource !== "uniform";
         if (item.colourSource === "instance") pass.setVertexBuffer(2, sub.instanceColour);
         let slot = colourSlot ? 3 : 2;
@@ -1375,6 +1536,7 @@ export class WebGPUPreviewRenderer {
         // The texture coordinates come after everything else (see pipeline()).
         const uvSlot = slot;
         if (material) pass.setBindGroup(2, material);
+        if (field) pass.setBindGroup(2, field);
         for (let copy = 0; copy < copies; copy++) {
             for (let c = 0; c < sub.chunks.length; c++) {
                 const chunk = sub.chunks[c];
@@ -1393,11 +1555,43 @@ export class WebGPUPreviewRenderer {
      * The draws the hover overlays light, those the frame (or view) draws: each lit smooth mesh's
      * first sub-buffer, a mesh not instanced, as drawCore requires.
      */
-    private hoverOverlayItems(items: readonly PreviewDraw[]): { overlay: HoverOverlay; item: PreviewDraw }[] {
+    private hoverOverlayItems(items: readonly PreviewDraw[]): { overlay: HoverOverlay; item: PreviewDraw; block: number }[] {
         return this.hover.overlays.flatMap(overlay => {
+            if (!this.hoverShows.mesh(overlay.buffer)) return [];
             const item = items.find(d => d.buffer === overlay.buffer && d.index === 0 && d.primitive === "triangles" && !d.instanced);
-            return item ? [{ overlay, item }] : [];
+            const block = item ? this.hoverBlock(item) : null;
+            return item && block !== null ? [{ overlay, item, block }] : [];
         });
+    }
+
+    /**
+     * Which of each chunk's Draw blocks the hover's part of `item` is drawn with: 0 the original's, n + 1 its copy n's
+     * where the hover is on that symmetry copy; null where the hover is on a copy it does not have (symmetryHover.ts)
+     */
+    private hoverBlock(item: PreviewDraw): number | null {
+        const copy = hoveredCopyOf(item.copies, this.hoverSymmetry);
+        return copy === null ? null : copy + 1;
+    }
+
+    /**
+     * The draws the residue selection lights (meshSelection.ts): each ribbon's or surface's first sub-buffer with any of
+     * its residues selected, lit by the selection's lists as the hover's overlay is by the hovered point.
+     */
+    private selectionOverlayItems(items: readonly PreviewDraw[]): { overlay: HoverOverlay; item: PreviewDraw }[] {
+        if (!this.selectionShown) return [];
+        return items.flatMap(item => {
+            if (item.index !== 0 || item.primitive !== "triangles" || item.instanced || !item.buffer.pick_info?.selected_owners) return [];
+            if (!this.selectionShows.mesh(item.buffer)) return [];
+            const influence = selectionInfluence(item.buffer.pick_info);
+            return influence
+                ? [{ overlay: { buffer: item.buffer, point: SELECTED_POINT, mask: SELECTED_MASK, whole: false, influence }, item }]
+                : [];
+        });
+    }
+
+    /** Whether there is any overlay to draw over `items`: the selection's or the hover's */
+    private anyOverlay(items: readonly PreviewDraw[]): boolean {
+        return this.selectionOverlayItems(items).length > 0 || this.hoverOverlayItems(items).length > 0;
     }
 
     /**
@@ -1406,12 +1600,199 @@ export class WebGPUPreviewRenderer {
      * frame's overlays share the hovered point and mask, so one uniform does for them all.
      */
     private drawHoverOverlay(pass: GPURenderPassEncoder, items: readonly PreviewDraw[]): void {
-        for (const { overlay, item } of this.hoverOverlayItems(items)) {
+        // The selection's pale fill first, under the hover's orange (as drawCore draws them)
+        const selectionColour = selectionFillColour();
+        for (const { overlay, item } of this.selectionOverlayItems(items)) {
             const sub = this.resources.get(item.buffer)?.[0];
             if (!sub || sub.chunks.length === 0) continue;
             const copies = 1 + item.copies.length;
-            this.hoverOverlay.draw(pass, overlay, sub.chunks, sub.chunks.map((_, c) => sub.bindGroups[c * copies]));
+            this.selectionOverlay.draw(pass, overlay, sub.chunks, sub.chunks.map((_, c) => sub.bindGroups[c * copies]),
+                { transparent: item.transparent, field: !item.material ? this.fieldOf(item) : null, colour: selectionColour, pixelShare: false });
         }
+        // Fainter where an outline marks the hovered part too (hoverOutline.ts), as in WebGL
+        const fill = hoverOutlineSettings.enabled && hoverOutlineSettings.meshes ? hoverOutlineSettings.meshFill : 1.0;
+        const hoverColour = [HOVER_ORANGE[0], HOVER_ORANGE[1], HOVER_ORANGE[2], fill];
+        for (const { overlay, item, block } of this.hoverOverlayItems(items)) {
+            const sub = this.resources.get(item.buffer)?.[0];
+            if (!sub || sub.chunks.length === 0) continue;
+            const copies = 1 + item.copies.length;
+            // Lit as the mesh under it is: per pixel from its field, if it is drawn that way. On the copy the hover is on.
+            this.hoverOverlay.draw(pass, overlay, sub.chunks, sub.chunks.map((_, c) => sub.bindGroups[c * copies + block]),
+                { transparent: item.transparent, field: !item.material ? this.fieldOf(item) : null, colour: hoverColour });
+        }
+    }
+
+    /** The lit part of each overlay's mesh, for the outline's mask: drawn as `layer` draws its overlay */
+    private outlineMeshes(layer: HoverOverlayLayer, lit: readonly { overlay: HoverOverlay; item: PreviewDraw; block?: number }[],
+                          colour: readonly number[]): OutlineMesh[] {
+        return lit.flatMap(({ overlay, item, block = 0 }) => {
+            const sub = this.resources.get(item.buffer)?.[0];
+            if (!sub || sub.chunks.length === 0) return [];
+            const group = layer.groupFor(overlay, colour);
+            if (!group) return [];
+            const copies = 1 + item.copies.length;
+            return [{ chunks: sub.chunks, drawGroups: sub.chunks.map((_, c) => sub.bindGroups[c * copies + block]), group }];
+        });
+    }
+
+    /**
+     * The outlines (hoverOutline.ts) of `items`: round the residue selection's runs of instances, in its colour, and
+     * round those the hover lights a residue at a time (Moorhen's own bonds), over it. Only outlines with runs; none
+     * in a picture (`suppressed`), which has no hover, nor the selection, whose balls are hover buffers too.
+     */
+    private outlineGroups(items: readonly PreviewDraw[], background: ArrayLike<number>, camera: PreviewCameraSource,
+                          displayBuffers: readonly DisplayBuffer[]): OutlineGroup[] {
+        if (!hoverOutlineSettings.enabled || camera.hoverSuppressed) return [];
+        const selected: OutlineRun[] = [];
+        const hovered: OutlineRun[] = [];
+        // Round each, for the area its passes need: null where not known (the whole view)
+        type Box = WorldBox | undefined | null;
+        const add = (box: Box, more: Box): Box => (box === null || more === null ? null : unionBox(box, more));
+        let selectedBox: Box = undefined;
+        let hoveredBox: Box = undefined;
+        const residueLevel = Math.round(camera.pickLevel ?? 0) === 0;
+        const hoveridx = camera.state?.hoveridx ?? -1;
+        const hoverPoint = camera.state?.hover_point ?? -1;
+        const asked = camera.store?.getState().hoveringStates?.hoveredSection ?? null;
+        const boxed = new Set<DisplayBuffer>();
+        for (const item of items) {
+            if (!item.instanced || item.primitive !== "triangles" || !item.buffer.pick_info?.instance_level_ranges) continue;
+            const sub = this.resources.get(item.buffer)?.[item.index];
+            if (!sub?.instanceOrigin || !sub.instanceSize || !sub.instanceOrientation) continue;
+            // A ball's cap goes into the mask with it, drawn with each chunk's Draw block for the original (drawClipCaps)
+            // Each chunk's Draw block for a copy (0 the original): where it is drawn, and (a ball's cap goes into the mask with
+            // it) what the clip caps are drawn with (drawClipCaps). The selection on the original; the hover on the copy it is on.
+            const copies = 1 + item.copies.length;
+            const blocks = (k: number) => sub.chunks.map((_, c) => sub.bindGroups[c * copies + k]);
+            const shape = capShapeOf(item.buffer as never, item.index);
+            const drawnFrom = (k: number) => ({
+                chunks: sub.chunks, origin: sub.instanceOrigin!, size: sub.instanceSize!, orientation: sub.instanceOrientation!, drawGroups: blocks(k),
+                cap: sub.instanceColour && shape ? { colour: sub.instanceColour, drawGroups: blocks(k), shape } : undefined,
+            });
+            if (this.selectionShows.runs(item.buffer)) {
+                for (const [from, to] of selectedInstanceRuns(item.buffer, item.index)) selected.push({ ...drawnFrom(0), from, to });
+            }
+            const { runFrom, runTo } = this.hover.forBuffer(item.buffer, item.index);
+            const block = this.hoverBlock(item);
+            if (runFrom >= 0 && runTo > runFrom && block !== null && this.hoverShows.runs(item.buffer)) hovered.push({ ...drawnFrom(block), from: runFrom, to: runTo });
+            // Each buffer's bounds once, for all its sub-buffers
+            if (boxed.has(item.buffer)) continue;
+            boxed.add(item.buffer);
+            const sections = item.buffer.pick_info.selected_sections;
+            if (sections?.length) selectedBox = add(selectedBox, sectionsBox(item.buffer, sections));
+            if (runFrom >= 0) {
+                const section = hoveridx > -1 && displayBuffers[hoveridx] === item.buffer && hoverPoint > -1
+                    ? item.buffer.pick_info.pick_point_sections?.[hoverPoint] ?? -1
+                    : asked && item.buffer.id === asked.bufferId ? asked.section : -1;
+                hoveredBox = add(hoveredBox, residueLevel && section > -1 ? sectionsBox(item.buffer, [section]) : null);
+            }
+        }
+        // Ribbons and surfaces: the selection's part and the hover's, as their overlays light them
+        const selectedLit = this.selectionOverlayItems(items);
+        const selectedMeshes = this.outlineMeshes(this.selectionOverlay, selectedLit, selectionFillColour());
+        for (const { item } of selectedLit) selectedBox = add(selectedBox, selectionBox(item.buffer.pick_info));
+        let hoveredMeshes: OutlineMesh[] = [];
+        if (hoverOutlineSettings.meshes) {
+            const lit = this.hoverOverlayItems(items);
+            const fill = hoverOutlineSettings.meshFill;
+            hoveredMeshes = this.outlineMeshes(this.hoverOverlay, lit, [HOVER_ORANGE[0], HOVER_ORANGE[1], HOVER_ORANGE[2], fill]);
+            if (hoveredMeshes.length) {
+                const first = this.hover.overlays[0];
+                const point = first && displayBuffers[hoveridx] === first.buffer && hoverPoint > -1 ? hoverPoint
+                    : first && asked && first.buffer.id === asked.bufferId ? asked.section : -1;
+                hoveredBox = add(hoveredBox, first && !first.whole && point > -1
+                    ? meshPartBox(first.buffer.pick_info, point, camera.pickLevel ?? 0, this.hover.overlays.length > 1) : null);
+            }
+        }
+        // The box is the original's: for a hover on a symmetry copy, the whole view
+        if (this.hoverSymmetry) hoveredBox = null;
+        return [
+            { kind: "selection" as const, runs: selected, meshes: selectedMeshes, colour: selectionOutlineColour(background), box: selectedBox ?? null },
+            { kind: "hover" as const, runs: hovered, meshes: hoveredMeshes, colour: outlineColour(background), box: hoveredBox ?? null },
+        ].filter(group => group.runs.length > 0 || group.meshes.length > 0);
+    }
+
+    /** Balls' caps, sticks' and ORTEP balls' (the pipeline constants capCylinder, capOctant) */
+    private clipCapPipelines: Record<CapShape, GPURenderPipeline> | null = null;
+
+    /**
+     * Clip caps for the balls and sticks of Moorhen's own bonds, as WebGL's clipCaps.ts: their instances drawn again by vs_clip_cap and
+     * fs_clip_cap (previewShaders.ts), after the scene's meshes, into the scene's pass. The vertex stage throws away every
+     * ball the front clip plane does not cut, so only the cut ones are shaded, and the scene's own pipelines are untouched.
+     * Each draw with its chunks' Draw blocks (written by its draw this frame): the original's and each symmetry copy's model
+     * matrix, a copy's grey, and the lit run. A copy (or a dragged molecule) whose instances the plane does not reach at all
+     * is not drawn. Not in a peeled frame.
+     */
+    private drawClipCaps(pass: GPURenderPassEncoder, items: readonly PreviewDraw[], camera: PreviewCameraSource): void {
+        if (!camera.clipCapPerfectSpheres) return;
+        const capped = (item: PreviewDraw, shape: CapShape) => item.instanced
+            && item.primitive === "triangles" && !item.transparent && item.colourSource === "instance"
+            && capShapeOf(item.buffer as never, item.index) === shape;
+        // Sticks first, so that where a stick's cap and its ball's meet at the plane, the ball's colour is the one seen
+        const sticks = items.filter(item => capped(item, "cylinder"));
+        const balls = items.filter(item => capped(item, "sphere"));
+        const orteps = items.filter(item => capped(item, "ortep"));
+        if (!sticks.length && !balls.length && !orteps.length) return;
+        const pipeline = (shape: CapShape) => this.device.createRenderPipeline({
+            label: `clip caps (${shape})`,
+            layout: this.device.createPipelineLayout({ bindGroupLayouts: [this.frameLayout, this.drawLayout] }),
+            vertex: {
+                module: this.module, entryPoint: "vs_clip_cap", constants: { capCylinder: shape === "cylinder" ? 1 : 0 },
+                buffers: [
+                    { arrayStride: 12, stepMode: "vertex", attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] },
+                    { arrayStride: 16, stepMode: "instance", attributes: [{ shaderLocation: 2, offset: 0, format: "float32x4" }] },
+                    { arrayStride: 12, stepMode: "instance", attributes: [{ shaderLocation: 3, offset: 0, format: "float32x3" }] },
+                    { arrayStride: 12, stepMode: "instance", attributes: [{ shaderLocation: 4, offset: 0, format: "float32x3" }] },
+                    { arrayStride: 64, stepMode: "instance",
+                      attributes: [0, 1, 2, 3].map(i => ({ shaderLocation: 5 + i, offset: 16 * i, format: "float32x4" as GPUVertexFormat })) },
+                ],
+            },
+            fragment: { module: this.module, entryPoint: "fs_clip_cap", targets: [this.colourTargetState(false)],
+                        constants: { capCylinder: shape === "cylinder" ? 1 : 0, capOctant: shape === "ortep" ? 1 : 0 } },
+            primitive: { topology: "triangle-list", cullMode: "none" },
+            // Always: inside its region a cap is nearest (vs_clip_cap). Depth is still written, for what is drawn after.
+            depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: "always" },
+            multisample: { count: SAMPLE_COUNT },
+        });
+        this.clipCapPipelines ??= { sphere: pipeline("sphere"), cylinder: pipeline("cylinder"), ortep: pipeline("ortep") };
+        // The view (its aspect does not matter to it), to find which copies the plane may cut
+        const { view } = viewProjection(previewCameraFrame(camera, 1, 1), "zeroToOne");
+        const placed = new Float32Array(16) as unknown as mat4.mat4;
+        for (const [kind, drawn] of [["cylinder", sticks], ["sphere", balls], ["ortep", orteps]] as const) {
+            if (!drawn.length) continue;
+            pass.setPipeline(this.clipCapPipelines[kind]);
+            for (const item of drawn) {
+                const sub = this.resources.get(item.buffer)?.[item.index];
+                if (!sub?.instanceColour || !sub.instanceOrigin || !sub.instanceSize || !sub.instanceOrientation) continue;
+                const copies = 1 + item.copies.length;
+                // The original (where a drag has it) and each symmetry copy, but only those the plane may cut
+                const ball = instanceBall(item.buffer, item.index);
+                const b = item.buffer;
+                const models = [item.moving ? interactiveModel(b.transformMatrixInteractive, b.transformOriginInteractive, camera.origin) : IDENTITY, ...item.copies];
+                const cut = models.map((model, copy) => ({ copy, cut: planeMayCut(mat4.multiply(placed, view, model as mat4.mat4), ball, camera.gl_clipPlane0) }))
+                    .filter(({ cut }) => cut).map(({ copy }) => copy);
+                if (!cut.length) continue;
+                pass.setVertexBuffer(1, sub.instanceColour);
+                pass.setVertexBuffer(2, sub.instanceOrigin);
+                pass.setVertexBuffer(3, sub.instanceSize);
+                pass.setVertexBuffer(4, sub.instanceOrientation);
+                sub.chunks.forEach((chunk, c) => {
+                    pass.setVertexBuffer(0, chunk.position);
+                    pass.setIndexBuffer(chunk.index, "uint32");
+                    for (const copy of cut) {
+                        const drawGroup = sub.bindGroups[c * copies + copy];
+                        if (!drawGroup) continue;
+                        pass.setBindGroup(1, drawGroup);
+                        pass.drawIndexed(chunk.indexCount, item.instanceCount, 0, chunk.baseVertex);
+                    }
+                });
+            }
+        }
+    }
+
+    /** The field `item` is shaded per pixel from in this frame (perPixel), or null: drawn per vertex. */
+    private fieldOf(item: PreviewDraw): SurfaceField | null {
+        return this.perPixel.normals && this.fieldShading.usable(item.fieldShading) ? item.fieldShading : null;
     }
 
     private drawGpu(pass: GPURenderPassEncoder, item: PreviewGpuDraw, zoom: number, mode: PassKind = "main"): void {
@@ -1468,6 +1849,7 @@ export class WebGPUPreviewRenderer {
             }
         }
         this.hoverOverlay.forget(present);
+        this.selectionOverlay.forget(present);
 
         let uploads = 0;
         for (const item of draws) {
@@ -1481,7 +1863,8 @@ export class WebGPUPreviewRenderer {
             if (existing && existing.dataVersion === item.buffer.dataVersion
                 && existing.sources.every((s, i) => s === sources[i])) continue;
             existing?.buffers.forEach(b => b.destroy());
-            subs[item.index] = this.upload(item, sources);
+            // Counted as the display buffer's (gpu/gpuMemory.ts): the memory report names its molecule or map.
+            subs[item.index] = withGpuOwner(item.buffer, () => this.upload(item, sources));
             uploads++;
         }
         return uploads;
@@ -1702,10 +2085,12 @@ export class WebGPUPreviewRenderer {
 
     /**
      * `textured`: with texture coordinates in the last vertex buffer slot and a material at group
-     * 2, through the *_textured entry points and fs_textured. `pass`: which pass it draws in.
+     * 2, through the *_textured entry points and fs_textured. `field`: a mesh (not instanced) shaded
+     * per pixel from its field at group 2, through the *_field entry points. `pass`: which pass it
+     * draws in.
      */
-    private pipeline(kind: PipelineKind, transparent: boolean, textured = false, pass: PassKind = "main"): GPURenderPipeline {
-        const key = `${kind}|${transparent}${textured ? "|textured" : ""}|${pass}`;
+    private pipeline(kind: PipelineKind, transparent: boolean, textured = false, pass: PassKind = "main", field = false, prepass: Prepass = "none"): GPURenderPipeline {
+        const key = `${kind}|${transparent}${textured ? "|textured" : ""}${field ? "|field" : ""}|${pass}${prepass === "none" ? "" : `|${prepass}`}`;
         const cached = this.pipelines.get(key);
         if (cached) return cached;
 
@@ -1718,7 +2103,7 @@ export class WebGPUPreviewRenderer {
             attributes: [0, 1, 2, 3].map(i => ({ shaderLocation: 5 + i, offset: 16 * i, format: "float32x4" as GPUVertexFormat })),
         };
 
-        const out = this.outputs(transparent, pass);
+        const out = withPrepass(this.outputs(transparent, pass), prepass);
         if (kind === "spheres") {
             const pipeline = this.device.createRenderPipeline({
                 label: `preview ${key}`,
@@ -1754,15 +2139,18 @@ export class WebGPUPreviewRenderer {
             buffers.push({ arrayStride: 8, stepMode: "vertex", attributes: [{ shaderLocation: 9, offset: 0, format: "float32x2" }] });
             entryPoint += "_textured";
         }
+        if (field) entryPoint += "_field";
 
         const pipeline = this.device.createRenderPipeline({
             label: `preview ${key}`,
-            layout: textured ? this.texturedPipelineLayout : this.pipelineLayout,
+            layout: textured ? this.texturedPipelineLayout : field ? this.fieldPipelineLayout : this.pipelineLayout,
             vertex: { module: this.module, entryPoint, buffers },
             // The shadow map needs only depth: no fragment stage at all.
             fragment: pass === "shadow" ? undefined : {
                 module: this.module,
-                entryPoint: pass === "gbuffer" ? "fs_gbuffer" : textured ? (pass === "peel" ? "fs_textured_peel" : "fs_textured")
+                entryPoint: prepass === "depth" ? "fs_depth_only"
+                    : field ? (pass === "gbuffer" ? "fs_field_gbuffer" : pass === "peel" ? "fs_field_peel" : "fs_field")
+                    : pass === "gbuffer" ? "fs_gbuffer" : textured ? (pass === "peel" ? "fs_textured_peel" : "fs_textured")
                     : pass === "peel" ? "fs_main_peel" : "fs_main",
                 targets: out.targets,
             },

@@ -1,5 +1,11 @@
 #include "gemmi-wrappers-helpers.h"
 
+// SeqId::str() has an argument from gemmi 0.7.5 on (dot_before_icode, false by default), which embind would
+// make required: bound as before, without it
+std::string seqid_str(const gemmi::SeqId& seqid) {
+    return seqid.str();
+}
+
 EMSCRIPTEN_BINDINGS(gemmi_core) {
     class_<std::complex<double>>("complexdouble")
     .constructor<double, double>()
@@ -606,7 +612,7 @@ EMSCRIPTEN_BINDINGS(gemmi_core) {
     .property("num",&gemmi::SeqId::num)
     .property("icode",&gemmi::SeqId::icode)
     .function("has_icode",&gemmi::SeqId::has_icode)
-    .function("str",&gemmi::SeqId::str)
+    .function("str",&seqid_str)
     ;
 
     class_<gemmi::ResidueId>("ResidueId")
@@ -997,7 +1003,6 @@ EMSCRIPTEN_BINDINGS(gemmi_core) {
     .property("starting_model",&gemmi::Metadata::starting_model)
     .property("remark_300_detail",&gemmi::Metadata::remark_300_detail)
     .function("has_restr",&gemmi::Metadata::has_restr)
-    .function("has_tls",&gemmi::Metadata::has_tls)
     //.function("has_d",...) // pointer-to-member params not supported by --emit-tsd
     //.function("has_i",...) // pointer-to-member params not supported by --emit-tsd
     //.function("has_s",...) // pointer-to-member params not supported by --emit-tsd

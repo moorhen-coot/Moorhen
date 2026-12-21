@@ -43,7 +43,20 @@ export type LinkEnd = {
     altLoc: string;
 };
 
-export type ConnectionLink = { name: string; end1: LinkEnd; end2: LinkEnd };
+/**
+ * `type`: gemmi's connection type ("covale", "disulf", "hydrog", "metalc", "unknown"); `asu`: whether the second atom is
+ * in the same asymmetric unit ("same"), a symmetry copy ("different"), or either ("any"). Either missing where gemmi
+ * did not say.
+ */
+export type ConnectionLink = { name: string; end1: LinkEnd; end2: LinkEnd; type?: string; asu?: string };
+
+const CONNECTION_TYPES = ["covale", "disulf", "hydrog", "metalc", "unknown"];
+const ASUS = ["same", "different", "any"];
+/** An embind enum value's name, from its number (gemmi's own order), or undefined */
+const enumName = (value: unknown, names: string[]): string | undefined => {
+    const n = typeof value === "number" ? value : (value as { value?: unknown } | null | undefined)?.value;
+    return typeof n === "number" ? names[n] : undefined;
+};
 
 /** A representation as this planner needs to see it. */
 export type LinkCandidateRepresentation = {
@@ -100,7 +113,7 @@ export const readConnections = (structure: any): ConnectionLink[] => {
         const partner2 = connection.partner2;
         const end1 = readEnd(partner1);
         const end2 = readEnd(partner2);
-        if (end1 && end2) links.push({ name: connection.name, end1, end2 });
+        if (end1 && end2) links.push({ name: connection.name, end1, end2, type: enumName(connection.type, CONNECTION_TYPES), asu: enumName(connection.asu, ASUS) });
         partner1.delete?.();
         partner2.delete?.();
         connection.delete?.();

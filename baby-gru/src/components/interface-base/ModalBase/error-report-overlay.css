@@ -1,0 +1,62 @@
+@import "../../../colors.css";
+@import "../../../z-indexes.css";
+
+/* Covers the whole of Moorhen (its inner container), menus, panels and modals included */
+.moorhen__error-report-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-error-report);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: hsl(0 0% 0% / 0.6);
+}
+
+.moorhen__error-report {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    max-width: min(40rem, 90%);
+    max-height: 90%;
+    overflow-y: auto;
+    box-sizing: border-box;
+    padding: 1.5rem;
+    border: 1px solid var(--moorhen-border);
+    border-radius: 0.5rem;
+    background-color: var(--moorhen-background);
+    color: var(--moorhen-primary);
+    font-family: var(--moorhen-font-family);
+    box-shadow: var(--moorhen-shadow-shape) var(--moorhen-inactive-shadow);
+}
+
+.moorhen__error-report-title {
+    margin: 0;
+    color: var(--moorhen-danger);
+    font-size: 1.2rem;
+}
+
+.moorhen__error-report p {
+    margin: 0;
+}
+
+.moorhen__error-report a {
+    color: var(--moorhen-accent);
+}
+
+.moorhen__error-report-details {
+    margin: 0;
+    padding: 0.5rem;
+    border-radius: 0.25rem;
+    background-color: var(--moorhen-background-shaded);
+    color: var(--moorhen-danger);
+    font-family: monospace;
+    font-size: 0.8rem;
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+}
+
+.moorhen__error-report-buttons {
+    display: flex;
+    justify-content: flex-end;
+}

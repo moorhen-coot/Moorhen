@@ -14,6 +14,17 @@ export type ResidueSelection = {
 const initialState: {
     devMode: boolean;
     useGemmi: boolean;
+    /**
+     * Draw molecular, van der Waals and accessible surfaces as Moorhen's smooth surface
+     * (smoothSurface.ts) rather than M2T's. A user preference; on by default.
+     */
+    useSmoothSurface: boolean;
+    /**
+     * Draw them instead as Moorhen's analytic molecular surface (utils/analyticSurface): the
+     * solvent-excluded surface itself, triangulated patch by patch. A user preference; takes
+     * precedence over useSmoothSurface.
+     */
+    useAnalyticSurface: boolean;
     userPreferencesMounted: boolean;
     appTitle: string;
     cootInitialized: boolean;
@@ -59,6 +70,8 @@ const initialState: {
 } = {
     devMode: null,
     useGemmi: true,
+    useSmoothSurface: true,
+    useAnalyticSurface: false,
     userPreferencesMounted: false,
     appTitle: "Moorhen",
     cootInitialized: false,
@@ -173,6 +186,12 @@ const generalStatesSlice = createSlice({
         // API  generalOptions
         setUseGemmi: (state, action: PayloadAction<boolean>) => {
             state.useGemmi = action.payload;
+        },
+        setUseSmoothSurface: (state, action: PayloadAction<boolean>) => {
+            state.useSmoothSurface = action.payload;
+        },
+        setUseAnalyticSurface: (state, action: PayloadAction<boolean>) => {
+            state.useAnalyticSurface = action.payload;
         },
         clearResidueSelection: state => {
             state.residueSelection = {
@@ -289,6 +308,8 @@ export const {
     setDefaultExpandDisplayCards,
     setTransparentModalsOnMouseOut,
     setUseGemmi,
+    setUseSmoothSurface,
+    setUseAnalyticSurface,
     setShowHoverInfo,
     setAllowScripting,
     setAllowAddNewFittedLigand,

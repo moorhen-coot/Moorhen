@@ -26,6 +26,8 @@
  * Frame must match the packing in previewScene.ts (frameUniforms, FRAME_FLOATS).
  */
 
+import { ATOM_COLOUR_WGSL, ATOM_SHARE_WGSL, FIELD_GRADIENT_WGSL } from "./smoothSurface/surfaceField";
+
 /** The per-frame uniforms, at group 0, shared by every pipeline the renderer draws a frame with. */
 export const FRAME_WGSL = /* wgsl */ `
 struct Frame {
@@ -47,7 +49,8 @@ struct Frame {
     shadowMatrix: mat4x4f, // model space to the shadow map: x, y in 0..1 (rows down), z the depth
     shadowParams: vec4f, // the map's texel size (x, y), the depth bias, the soft filter's radius in texels (0 hard)
     fog: vec4f,          // x: 1 to fade into nothing with distance rather than into fogColour (a
-                         // transparent snapshot: the picture is premultiplied, on nothing)
+                         // transparent snapshot: the picture is premultiplied, on nothing);
+                         // y: 1 to draw N.L as contour stripes (shadingDebug, temporary)
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -58,7 +61,7 @@ struct Draw {
     colour: vec4f,       // used when the colour comes from a uniform (customColour)
     params: vec4f,       // alpha multiplier (an object fade), thick lines' half width (Å) or
                          // every sphere's radius (a hover highlight; 0 for their own),
-                         // 1 to colour everything copyColour (a grey symmetry copy),
+                         // 1 to colour everything copyColour (a grey symmetry copy; its own alpha kept),
                          // segments' colour: 0 their first vertex's, 1 each end's own, 2 draw.colour
     copyColour: vec4f,
     model: mat4x4f,      // where this copy goes: a symmetry operator, or identity for the original
@@ -70,6 +73,9 @@ struct Draw {
     highlight: vec4i,    // the hover (hoverHighlight.ts), for instanced meshes: x the instance lit
                          // whole, y and z the mesh vertices [y, z) lit (a section), -1 for none;
                          // w the mesh vertex this chunk's vertex 0 is (see MeshChunk)
+    instances: vec4i,    // x, y: the instances [x, y) lit, a residue of Moorhen's own bonds
+                         // (instanceRuns.ts), -1 for none; z: how much they are lightened, in
+                         // thousandths (hoverOutlineSettings.lighten: an outline marks them too)
 };
 
 fn ambientLight() -> vec4f {
@@ -102,8 +108,11 @@ fn ambientLight() -> vec4f {
 // worth of that slope on top of the bias, since each texel holds one depth for all its area and a
 // soft map's texels are big.
 fn shadowLookup(p: vec4f, slope: vec2f) -> f32 {
+    return shadowLookupBiased(p, slope, frame.shadowParams.z);
+}
+
+fn shadowLookupBiased(p: vec4f, slope: vec2f, bias: f32) -> f32 {
     let texel = frame.shadowParams.xy;
-    let bias = frame.shadowParams.z;
     let depth = p.z - bias - min(dot(abs(slope), texel), 2.0 * bias);
     let radius = frame.shadowParams.w;
     if (radius <= 0.0) {
@@ -152,11 +161,15 @@ fn shadowAt(p: vec4f) -> f32 {
 // its 3 x 3 part maps directions). Exact, where screen derivatives of a curved surface would vary
 // with how pixels pair in their quads - which differs between a snapshot's tiles and the whole.
 fn shadowAtNormal(p: vec4f, n: vec3f) -> f32 {
+    return shadowAtNormalBiased(p, n, frame.shadowParams.z);
+}
+
+fn shadowAtNormalBiased(p: vec4f, n: vec3f, bias: f32) -> f32 {
     if (frame.effects.z < 0.5) { return 1.0; }
     let a = normalize(cross(n, select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.9)));
     let b = cross(n, a);
     let m = mat3x3f(frame.shadowMatrix[0].xyz, frame.shadowMatrix[1].xyz, frame.shadowMatrix[2].xyz);
-    return shadowLookup(p, planeSlope(m * a, m * b));
+    return shadowLookupBiased(p, planeSlope(m * a, m * b), bias);
 }
 
 // WebGL's use of it: the light dimmed by up to a half and the highlight taken away, both
@@ -269,7 +282,8 @@ fn finish(world: vec4f, normal: vec3f, colour: vec4f) -> VOut {
     // by turning the light and eye into the copy's frame.
     let eye = frame.view * (draw.model * world);
     out.position = frame.projection * eye;
-    out.colour = select(colour, draw.copyColour, draw.params.z > 0.5);
+    // A grey symmetry copy keeps its own alpha: see-through where the original is
+    out.colour = select(colour, vec4f(draw.copyColour.rgb, colour.a), draw.params.z > 0.5);
     out.normal = (draw.model * vec4f(normal, 0.0)).xyz;
     out.eyeDistance = abs(eye.z / eye.w);
     // Looked up in the shadow map a texel and a half out along the normal, as
@@ -302,13 +316,16 @@ fn instanceWorld(position: vec3f, origin: vec3f, size: vec3f, o0: vec4f, o1: vec
     return world;
 }
 
-fn instanceNormal(normal: vec3f, o0: vec4f, o1: vec4f, o2: vec4f, o3: vec4f) -> vec3f {
-    return (mat4x4f(o0, o1, o2, o3) * vec4f(normal, 1.0)).xyz;
+// A normal through the instance's frame and size: by their inverse transpose, right for a frame that stretches unevenly
+// (a thermal ellipsoid's, utils/bonds/ellipsoids.ts) and the frame's turn alone for any other
+fn instanceNormal(normal: vec3f, size: vec3f, o0: vec4f, o1: vec4f, o2: vec4f) -> vec3f {
+    let s = select(size, vec3f(1.0), abs(size) < vec3f(1e-9));
+    return normalize(transpose(inverse3(mat3x3f(o0.xyz, o1.xyz, o2.xyz))) * (normal / s));
 }
 
 fn placeInstance(position: vec3f, normal: vec3f, origin: vec3f, size: vec3f,
                  o0: vec4f, o1: vec4f, o2: vec4f, o3: vec4f, colour: vec4f) -> VOut {
-    return finish(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, o0, o1, o2, o3), colour);
+    return finish(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, size, o0, o1, o2), colour);
 }
 
 // The hover highlight of an instanced mesh, as triangle-instanced-vertex-shader.js has it: 2 (lit:
@@ -320,7 +337,9 @@ fn instanceHighlight(instance: u32, vertex: u32) -> f32 {
     let id = i32(vertex) + h.w;
     let wholeInstance = h.x >= 0 && i32(instance) == h.x;
     let section = h.y >= 0 && id >= h.y && id < h.z;
-    return select(1.0, 2.0, wholeInstance || section);
+    let run = draw.instances.x >= 0 && i32(instance) >= draw.instances.x && i32(instance) < draw.instances.y;
+    let runLit = select(1.0, 1.0 + f32(draw.instances.z) / 1000.0, run);
+    return select(runLit, 2.0, wholeInstance || section);
 }
 
 // Used for both per-vertex and per-instance colours: the pipeline's step mode is the difference.
@@ -356,6 +375,8 @@ fn lit(base: vec4f, normal: vec3f, occ: f32, shadow: f32) -> vec4f {
     let R = normalize(-reflect(L, n));
     let diffuse = frame.diffuse * max(dot(n, L), 0.0);
     let specular = frame.specular * pow(max(dot(R, E), 0.0), frame.params.z);
+    // BANDING TEST 3 (temporary): N.L as contour stripes, 20 per unit.
+    if (frame.fog.y > 0.5) { return vec4f(vec3f(step(0.5, fract(dot(n, normalize(L)) * 20.0))), 1.0); }
     return shaded((1.5 * base * ambientLight() + 1.2 * base * diffuse) * occ, specular, terminatorShadow(shadow, n));
 }
 
@@ -398,17 +419,14 @@ fn fogged(colour: vec4f, alpha: f32, eyeDistance: f32) -> vec4f {
     return out;
 }
 
-// The hover highlight on a finished colour, as the end of triangle-fragment-shader.js has it: a
-// green ring where a smooth mesh's share of the hovered point crosses 0.45; above 1, lightened
-// halfway to white (an instance or a section lit); below 1, that much of the alpha (the smooth
+// The hover highlight on a finished colour, as the end of triangle-fragment-shader.js has it:
+// above 1, lightened halfway to white (an instance or a section lit); below 1, that much of the alpha (the smooth
 // mesh overlay fading away from the hovered point). At exactly 1, nothing changes. Where the
 // colour is premultiplied (an opaque pipeline in a transparent snapshot: fogged), so is the change.
 fn withHighlight(colour: vec4f, h: f32) -> vec4f {
     let premultiplied = frame.fog.x > 0.5 && draw.output.x > 0.5;
     let scale = select(1.0, colour.a, premultiplied);
-    let ring = smoothstep(0.4, 0.45, h) - smoothstep(0.45, 0.5, h);
-    var rgb = colour.rgb + ring * vec3f(0.4, 1.0, 0.0) * scale;
-    rgb = mix(rgb, vec3f(scale), 0.5 * clamp(h - 1.0, 0.0, 1.0));
+    let rgb = mix(colour.rgb, vec3f(scale), 0.5 * clamp(h - 1.0, 0.0, 1.0));
     let fade = min(h, 1.0);
     return vec4f(select(rgb, rgb * fade, premultiplied), colour.a * fade);
 }
@@ -445,12 +463,16 @@ fn fs_main_peel(in: VOut, @builtin(front_facing) frontFacing: bool) -> @location
 // when its owner code equals the hovered one under the mask: all ones for one point; a surface
 // masks off the residue half to light a chain, or everything to light the molecule. A vertex in
 // the groove between two residues of one chain belongs to both, so the matches are summed, not the
-// first taken. whole: every vertex fully (a cavity, which has no lists).
+// first taken. whole: every vertex fully (a cavity, which has no lists). pixelShare: a surface shaded
+// per pixel from its field, whose atoms and their owner codes are bound too (fs_hover_overlay_field),
+// lit by each pixel's own share rather than its vertices' blended.
 struct Hover {
     point: u32,
     mask: u32,
     whole: u32,
-    unused: u32,
+    pixelShare: u32,
+    // The hover's orange, or the residue selection's pale fill (meshSelection.ts); alpha as opaque as it is at most
+    colour: vec4f,
 };
 
 @group(2) @binding(12) var<uniform> hover: Hover;
@@ -473,9 +495,231 @@ fn hoverWeight(v: u32) -> f32 {
 @vertex
 fn vs_hover_overlay(@location(0) position: vec3f, @location(1) normal: vec3f,
                     @builtin(vertex_index) vertex: u32) -> VOut {
-    var out = finish(vec4f(position, 1.0), normal, vec4f(0.9, 0.5, 0.0, 1.0));
+    var out = finish(vec4f(position, 1.0), normal, hover.colour);
     out.highlight = hoverWeight(u32(i32(vertex) + draw.highlight.w));
     return out;
+}
+
+// Clip caps (clipCaps.ts in WebGL, previewRenderer's drawClipCaps here): where the front clip plane cuts a ball or a stick
+// of Moorhen's own bonds, the pixels where, along the pixel's ray, the true solid's front is cut away and its back is not,
+// drawn flat in its colour at the plane's depth, so that what is inside is hidden. A ball or stick the plane does not cut
+// (or every one, with frame.params.w, the clip cap setting, off) is put outside the view and never rasterised. Nothing can
+// be in front of the front clip plane, so the caps are drawn with no depth test (depthCompare "always"): inside its own
+// region a cap simply wins, where a test against the mesh a hair behind it at the cap's edge made noise. Sticks are
+// unit cylinders along z from 0 to 1, scaled by (radius, radius, length): capCylinder, a pipeline constant, says which.
+override capCylinder: bool = false;
+// An ORTEP ball (an octant cut away: x > 0, y > 0, z < 0 in its own space), capped but not across the gap: fragment only
+override capOctant: bool = false;
+
+struct CapOut {
+    @builtin(position) position: vec4f,
+    @location(0) colour: vec4f,
+    @location(1) eye: vec3f,
+    // A ball's centre, or a stick's two ends; and its radius
+    @location(2) @interpolate(flat) a: vec3f,
+    @location(3) @interpolate(flat) b: vec3f,
+    @location(4) @interpolate(flat) radius: f32,
+    // A ball's eye space to its own, where it is the unit sphere (a thermal ellipsoid's too): its rows
+    @location(5) @interpolate(flat) toUnit0: vec3f,
+    @location(6) @interpolate(flat) toUnit1: vec3f,
+    @location(7) @interpolate(flat) toUnit2: vec3f,
+};
+
+// The inverse of m, by its adjugate
+fn inverse3(m: mat3x3f) -> mat3x3f {
+    let a = m[0];
+    let b = m[1];
+    let c = m[2];
+    let r0 = cross(b, c);
+    let r1 = cross(c, a);
+    let r2 = cross(a, b);
+    let det = dot(a, r0);
+    // Rows r0, r1, r2 over the determinant: as columns, the transpose
+    return transpose(mat3x3f(r0, r1, r2)) * (1.0 / det);
+}
+
+@vertex
+fn vs_clip_cap(@location(0) position: vec3f, @location(2) colour: vec4f,
+               @location(3) origin: vec3f, @location(4) size: vec3f,
+               @location(5) o0: vec4f, @location(6) o1: vec4f,
+               @location(7) o2: vec4f, @location(8) o3: vec4f,
+               @builtin(instance_index) instance: u32) -> CapOut {
+    var out: CapOut;
+    let modelView = frame.view * draw.model;
+    let planeLength = length(frame.clipPlane0.xyz);
+    var cut: bool;
+    if (capCylinder) {
+        let a = modelView * instanceWorld(vec3f(0.0), origin, size, o0, o1, o2, o3);
+        let b = modelView * instanceWorld(vec3f(0.0, 0.0, 1.0), origin, size, o0, o1, o2, o3);
+        let side = modelView * instanceWorld(vec3f(1.0, 0.0, 0.0), origin, size, o0, o1, o2, o3);
+        let radius = length(side.xyz - a.xyz);
+        let da = dot(a, frame.clipPlane0) / planeLength;
+        let db = dot(b, frame.clipPlane0) / planeLength;
+        let axis = b.xyz - a.xyz;
+        let along = length(axis);
+        let cosine = select(1.0, dot(axis / along, frame.clipPlane0.xyz / planeLength), along > 0.0);
+        // How far the stick's side reaches either way of its axis, towards the plane's normal
+        let reach = radius * sqrt(max(0.0, 1.0 - cosine * cosine));
+        cut = min(da, db) - reach < 0.0 && max(da, db) + reach > 0.0;
+        out.a = a.xyz;
+        out.b = b.xyz;
+        out.radius = radius;
+    } else {
+        // The unit sphere, through the instance's frame and size, into eye space: a ball, or an ellipsoid
+        let centre = modelView * vec4f(origin, 1.0);
+        let mv3 = mat3x3f(modelView[0].xyz, modelView[1].xyz, modelView[2].xyz);
+        let o3 = mat3x3f(o0.xyz, o1.xyz, o2.xyz);
+        let toEye = mv3 * o3 * mat3x3f(vec3f(size.x, 0.0, 0.0), vec3f(0.0, size.y, 0.0), vec3f(0.0, 0.0, size.z));
+        // How far it reaches along the plane's normal (its support), either side of its centre
+        let reach = length(transpose(toEye) * (frame.clipPlane0.xyz / planeLength));
+        cut = abs(dot(centre, frame.clipPlane0) / planeLength) < reach;
+        out.a = centre.xyz;
+        out.radius = reach;
+        let toUnit = transpose(inverse3(toEye));
+        out.toUnit0 = toUnit[0];
+        out.toUnit1 = toUnit[1];
+        out.toUnit2 = toUnit[2];
+    }
+    if (!cut || frame.params.w < 0.5) {
+        out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+        return out;
+    }
+    let eye = modelView * instanceWorld(position, origin, size, o0, o1, o2, o3);
+    out.position = frame.projection * eye;
+    out.eye = eye.xyz;
+    // Lit with its residue, as the scene's shader lights it
+    let run = draw.instances.x >= 0 && i32(instance) >= draw.instances.x && i32(instance) < draw.instances.y;
+    // A symmetry copy in its grey, as the scene's shader draws it
+    let base = select(colour.rgb, draw.copyColour.rgb, draw.params.z > 0.5);
+    let lit = select(base, mix(base, vec3f(1.0), 0.5 * f32(draw.instances.z) / 1000.0), run);
+    out.colour = vec4f(lit, 1.0);
+    return out;
+}
+
+struct CapFragment {
+    @location(0) colour: vec4f,
+    @builtin(frag_depth) depth: f32,
+};
+
+// Where along the line (o + t d, d a unit vector; t either side of o) it is inside the solid, [x, y]; x >= y for nowhere
+fn capSpan(in: CapOut, o: vec3f, d: vec3f) -> vec2f {
+    if (!capCylinder) {
+        // In the ball's own space, the unit sphere: |o' + t d'| = 1
+        let rel = o - in.a;
+        let oc = vec3f(dot(in.toUnit0, rel), dot(in.toUnit1, rel), dot(in.toUnit2, rel));
+        let dc = vec3f(dot(in.toUnit0, d), dot(in.toUnit1, d), dot(in.toUnit2, d));
+        let a = dot(dc, dc);
+        let b = dot(oc, dc);
+        let disc = b * b - a * (dot(oc, oc) - 1.0);
+        if (disc < 0.0) { return vec2f(1.0, -1.0); }
+        let s = sqrt(disc);
+        return vec2f((-b - s) / a, (-b + s) / a);
+    }
+    // The capped cylinder from a to b
+    let ba = in.b - in.a;
+    let oc = o - in.a;
+    let baba = dot(ba, ba);
+    let bard = dot(ba, d);
+    let baoc = dot(ba, oc);
+    let k2 = baba - bard * bard;
+    let k1 = baba * dot(oc, d) - baoc * bard;
+    let k0 = baba * dot(oc, oc) - baoc * baoc - in.radius * in.radius * baba;
+    var t1 = -1e30;
+    var t2 = 1e30;
+    if (abs(k2) < 1e-6 * baba) {
+        // Along the axis: inside the round, or not at all
+        if (k0 > 0.0) { return vec2f(1.0, -1.0); }
+    } else {
+        let h = k1 * k1 - k2 * k0;
+        if (h < 0.0) { return vec2f(1.0, -1.0); }
+        let s = sqrt(h);
+        t1 = (-k1 - s) / k2;
+        t2 = (-k1 + s) / k2;
+    }
+    // Between its two ends
+    if (abs(bard) < 1e-9) {
+        if (baoc < 0.0 || baoc > baba) { return vec2f(1.0, -1.0); }
+    } else {
+        let s0 = -baoc / bard;
+        let s1 = (baba - baoc) / bard;
+        t1 = max(t1, min(s0, s1));
+        t2 = min(t2, max(s0, s1));
+    }
+    return vec2f(t1, t2);
+}
+
+// The cap's depth at this pixel, or -1 where there is no cap
+fn capDepth(in: CapOut) -> f32 {
+    // The pixel's ray: from the eye, or straight in, for an orthographic view (its projection's w row is 0 0 0 1). Taken
+    // from this fragment's own point on it, beside the solid, not from the eye: from the eye, hundreds of Å away, the
+    // solid's equation lost a stick's or a ball's radius to rounding, and caps came and went pixel by pixel as noise.
+    let perspective = frame.projection[3].w < 0.5;
+    let o = in.eye;
+    let d = select(vec3f(0.0, 0.0, -1.0), normalize(in.eye), perspective);
+    let span = capSpan(in, o, d);
+    if (span.x >= span.y) { return -1.0; }
+    let front = o + span.x * d;
+    let back = o + span.y * d;
+    // Cap only where the front is cut away and the back is not
+    if (dot(vec4f(front, 1.0), frame.clipPlane0) >= 0.0 || dot(vec4f(back, 1.0), frame.clipPlane0) < 0.0) { return -1.0; }
+    let t = -(dot(o, frame.clipPlane0.xyz) + frame.clipPlane0.w) / dot(d, frame.clipPlane0.xyz);
+    if (capOctant) {
+        let rel = o + t * d - in.a;
+        let p = vec3f(dot(in.toUnit0, rel), dot(in.toUnit1, rel), dot(in.toUnit2, rel));
+        if (p.x > 0.0 && p.y > 0.0 && p.z < 0.0) { return -1.0; }
+    }
+    let clip = frame.projection * vec4f(o + t * d, 1.0);
+    return clamp(clip.z / clip.w, 0.0, 1.0);
+}
+
+@fragment
+fn fs_clip_cap(in: CapOut) -> CapFragment {
+    let depth = capDepth(in);
+    if (depth < 0.0) { discard; }
+    var out: CapFragment;
+    out.colour = in.colour;
+    out.depth = depth;
+    return out;
+}
+
+// The cap as part of the hover's (or the selection's) outline mask (hoverOutline.ts): a cut ball or stick counts as solid
+// there, so the outline neither rings a hole where the cap is nor what is inside. A touch nearer than the cap the scene
+// drew, so as not to lose to it by rounding.
+@fragment
+fn fs_clip_cap_mask(in: CapOut) -> CapFragment {
+    let depth = capDepth(in);
+    if (depth < 0.0) { discard; }
+    var out: CapFragment;
+    out.colour = vec4f(1.0);
+    out.depth = max(depth - 1e-5, 0.0);
+    return out;
+}
+
+// A run of instances as the outline's mask (hoverOutline.ts, with its fs_mask), placed by its Draw block's model: where the
+// run is drawn - the original, a drag, or the symmetry copy the hover is on (symmetryHover.ts)
+struct OutlineRunOut {
+    @builtin(position) position: vec4f,
+    @location(0) eye: vec4f,
+};
+
+@vertex
+fn vs_outline_run_mask(@location(0) position: vec3f, @location(1) origin: vec3f, @location(2) size: vec3f,
+                       @location(3) o0: vec4f, @location(4) o1: vec4f, @location(5) o2: vec4f, @location(6) o3: vec4f) -> OutlineRunOut {
+    var out: OutlineRunOut;
+    out.eye = frame.view * draw.model * instanceWorld(position, origin, size, o0, o1, o2, o3);
+    out.position = frame.projection * out.eye;
+    return out;
+}
+
+// The hover's (or the selection's) part of a mesh as the outline's mask (hoverOutline.ts): where its share passes a
+// half, the edge there antialiased over a pixel by the share's slope, as WebGL's MESH_MASK_FS
+@fragment
+fn fs_outline_mesh_mask(in: VOut) -> @location(0) vec4f {
+    let w = in.highlight;
+    let slope = fwidth(w);
+    let a = select(step(0.5, w), clamp((w - 0.5) / slope + 0.5, 0.0, 1.0), slope > 0.0);
+    if (a <= 0.0) { discard; }
+    return vec4f(a);
 }
 
 // The g-buffer (effectPasses.ts): the surface's normal in eye space, w = 1 where anything is drawn.
@@ -548,7 +792,7 @@ fn vs_instanced_attribute_colour_textured(@location(0) position: vec3f, @locatio
                                           @location(7) o2: vec4f, @location(8) o3: vec4f,
                                           @location(9) uv: vec2f,
                                           @builtin(instance_index) instance: u32, @builtin(vertex_index) vertex: u32) -> TexturedOut {
-    var out = textured(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, o0, o1, o2, o3), colour, uv);
+    var out = textured(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, size, o0, o1, o2), colour, uv);
     out.highlight = instanceHighlight(instance, vertex);
     return out;
 }
@@ -560,7 +804,7 @@ fn vs_instanced_uniform_colour_textured(@location(0) position: vec3f, @location(
                                         @location(7) o2: vec4f, @location(8) o3: vec4f,
                                         @location(9) uv: vec2f,
                                         @builtin(instance_index) instance: u32, @builtin(vertex_index) vertex: u32) -> TexturedOut {
-    var out = textured(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, o0, o1, o2, o3), draw.colour, uv);
+    var out = textured(instanceWorld(position, origin, size, o0, o1, o2, o3), instanceNormal(normal, size, o0, o1, o2), draw.colour, uv);
     out.highlight = instanceHighlight(instance, vertex);
     return out;
 }
@@ -583,6 +827,8 @@ fn litSurface(base: vec4f, n: vec3f, shininess: f32, specularTint: vec4f, metall
     let R = normalize(-reflect(L, n));
     let diffuse = frame.diffuse * (max(dot(n, L), 0.0) * (1.0 - metallic) + metallic * metalReflection(n, E, L, roughness));
     let specular = specularTint * frame.specular * pow(max(dot(R, E), 0.0), shininess);
+    // BANDING TEST 3 (temporary): N.L as contour stripes, 20 per unit.
+    if (frame.fog.y > 0.5) { return vec4f(vec3f(step(0.5, fract(dot(n, normalize(L)) * 20.0))), 1.0); }
     return shaded((1.5 * base * ambientLight() + 1.2 * base * diffuse) * occ, specular, terminatorShadow(shadow, n));
 }
 
@@ -651,6 +897,166 @@ fn fs_textured_peel(in: TexturedOut, @builtin(front_facing) frontFacing: bool) -
     let colour = texturedColour(in, frontFacing);
     if (!peelKeep(in.position, in.position.z)) { discard; }
     return colour;
+}
+
+// Smooth surfaces shaded per pixel from their field (smoothSurface/surfaceField.ts): each fragment's
+// normal is the field's B-spline gradient where the fragment is, in the mesh's own frame, turned by
+// the copy's operator as finish() turns vertex normals. Everything else as fs_main. The vertex normal
+// stays the fallback, where the gradient vanishes (deep inside or far out, never on the surface).
+@group(2) @binding(16) var<uniform> fieldGrid: FieldGrid;
+@group(2) @binding(17) var<storage, read> fieldValues: array<f32>;
+${FIELD_GRADIENT_WGSL}
+// And coloured per pixel from its atoms, when they are attached (fieldGrid.binDims.w).
+@group(2) @binding(18) var<storage, read> colourAtoms: array<vec4f>;
+@group(2) @binding(19) var<storage, read> atomColours: array<vec4f>;
+@group(2) @binding(20) var<storage, read> colourBinStart: array<u32>;
+@group(2) @binding(21) var<storage, read> colourBinMembers: array<u32>;
+${ATOM_COLOUR_WGSL}
+
+struct FieldOut {
+    // Invariant, as VOut's: the hover overlay draws the mesh again with vs_hover_overlay.
+    @builtin(position) @invariant position: vec4f,
+    @location(0) colour: vec4f,
+    @location(1) normal: vec3f,
+    @location(2) eyeDistance: f32,
+    // Where the fragment is in the mesh's own frame - the field's.
+    @location(3) local: vec3f,
+    @location(5) shadowPos: vec4f,
+    @location(6) highlight: f32,
+};
+
+fn fielded(position: vec3f, normal: vec3f, colour: vec4f) -> FieldOut {
+    let v = finish(vec4f(position, 1.0), normal, colour);
+    var out: FieldOut;
+    out.position = v.position;
+    out.colour = v.colour;
+    out.normal = v.normal;
+    out.eyeDistance = v.eyeDistance;
+    out.local = position;
+    out.shadowPos = v.shadowPos;
+    out.highlight = v.highlight;
+    return out;
+}
+
+@vertex
+fn vs_mesh_vertex_colour_field(@location(0) position: vec3f, @location(1) normal: vec3f,
+                               @location(2) colour: vec4f) -> FieldOut {
+    return fielded(position, normal, colour);
+}
+
+@vertex
+fn vs_mesh_uniform_colour_field(@location(0) position: vec3f, @location(1) normal: vec3f) -> FieldOut {
+    return fielded(position, normal, draw.colour);
+}
+
+fn fieldNormal(in: FieldOut) -> vec3f {
+    let g = fieldGradient(in.local);
+    let len = length(g);
+    if (len < 1e-12) { return in.normal; }
+    return (draw.model * vec4f(g / len, 0.0)).xyz;
+}
+
+// The fragment's own colour from the atoms, where it has them - not for a grey symmetry copy, which
+// is coloured as a whole (finish). The alpha stays the vertex colour's: the representation's opacity
+// is written there (setNonCustomOpacity), never into the atoms' colours.
+fn fieldBase(in: FieldOut) -> vec4f {
+    if (draw.params.z > 0.5) { return in.colour; }
+    return vec4f(atomColourAt(in.local, in.colour).rgb, in.colour.a);
+}
+
+// The shadow with the field's normal rather than the triangle's, both where it is looked up and the
+// plane its bias follows: the lookup a texel and a half out along the normal from this fragment, as
+// finish() does from the vertices; the receiver plane the smooth surface's tangent plane, as
+// shadowAtNormal gives a sphere its own. From the triangle (shadowAt), each facet's slope to the
+// light set its own bias, and at a grazing angle neighbouring facets' slopes differ enough that
+// whole triangles fell in and out of shadow.
+//
+// And a bias in Å, not the scene's: that is a share of the light's whole depth range (shadowMap.ts),
+// about an Å on a large structure and up to three with the slope's share, sized to hide facets
+// shadowing themselves - so a shadow began that far from what cast it, a lit line along its edge.
+// Followed along the smooth tangent plane, the surface needs only what its triangles stray from the
+// smooth surface by, a few hundredths of an Å. The scene's bias stays the most.
+const FIELD_SHADOW_BIAS = 0.1;
+
+fn fieldShadow(in: FieldOut, n: vec3f) -> f32 {
+    if (frame.effects.z < 0.5) { return 1.0; }
+    let world = draw.model * vec4f(in.local, 1.0);
+    let perUnit = length(vec3f(frame.shadowMatrix[0].x, frame.shadowMatrix[1].x, frame.shadowMatrix[2].x));
+    let along = select(vec3f(0.0), n * (1.5 * frame.shadowParams.x / perUnit), perUnit > 0.0);
+    // Map depth per Å: the shadow matrix's depth row (an orthographic light).
+    let depthPerUnit = length(vec3f(frame.shadowMatrix[0].z, frame.shadowMatrix[1].z, frame.shadowMatrix[2].z));
+    let bias = min(frame.shadowParams.z, FIELD_SHADOW_BIAS * depthPerUnit);
+    return shadowAtNormalBiased(frame.shadowMatrix * (world + vec4f(along, 0.0)), n, bias);
+}
+
+fn fieldColour(in: FieldOut, frontFacing: bool) -> vec4f {
+    return withHighlight(fieldColourOf(in, fieldBase(in), frontFacing), in.highlight);
+}
+
+// A surface shaded per pixel, in colour base: its own (fieldColour), or the hover's orange.
+fn fieldColourOf(in: FieldOut, base: vec4f, frontFacing: bool) -> vec4f {
+    let n = normalize(fieldNormal(in));
+    let shadow = fieldShadow(in, n);
+    let colour = select(base * backShade(shadow), lit(base, n, occlusionAt(in.position), shadow), frontFacing);
+    // Denser at the edge as a mesh is (meshColour), along the field's normal.
+    return fogged(colour * edgeAt(in.position), viewDependentAlpha(base.a, n), in.eyeDistance);
+}
+
+@fragment
+fn fs_field(in: FieldOut, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4f {
+    return fieldColour(in, frontFacing);
+}
+
+// Unlike fs_main_peel, the peel test first: nothing in fieldColour takes derivatives (its shadow
+// plane is the field normal's, its lookups are explicit-level), so a fragment that is not in this
+// layer - most of them, in every layer - is thrown away before its normal and colour are worked out,
+// not after.
+@fragment
+fn fs_field_peel(in: FieldOut, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4f {
+    if (!peelKeep(in.position, in.position.z)) { discard; }
+    return fieldColour(in, frontFacing);
+}
+
+// The hover overlay (vs_hover_overlay) on a surface shaded per pixel from its field: lit as the surface
+// under it is, by the field's normal at each pixel rather than the vertices' across the triangle - so
+// the orange shows no triangles the surface does not. And, where the surface is coloured per pixel from
+// its atoms, each pixel as opaque as the hovered residue's own share of it (atomShareAt, by the colour
+// blend's weights, so the hover's edge is the colour's), not the vertices' shares blended across the
+// triangle - which stepped along the triangles. The vertices' shares still decide where that is needed:
+// none at any corner, nothing lit; all of all three, all of it.
+@group(2) @binding(22) var<storage, read> atomOwnerCodes: array<u32>;
+${ATOM_SHARE_WGSL}
+
+@vertex
+fn vs_hover_overlay_field(@location(0) position: vec3f, @location(1) normal: vec3f,
+                          @builtin(vertex_index) vertex: u32) -> FieldOut {
+    var out = fielded(position, normal, hover.colour);
+    out.highlight = hoverWeight(u32(i32(vertex) + draw.highlight.w));
+    return out;
+}
+
+@fragment
+fn fs_hover_overlay_field(in: FieldOut, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4f {
+    var h = in.highlight;
+    if (h <= 0.0) { discard; }
+    if (hover.pixelShare != 0u && hover.whole == 0u && h < 0.999) {
+        let share = atomShareAt(in.local, hover.point, hover.mask);
+        if (share >= 0.0) { h = share; }
+        if (h <= 0.0) { discard; }
+    }
+    return withHighlight(fieldColourOf(in, in.colour, frontFacing), min(h, 1.0));
+}
+
+// The depth pre-pass (previewRenderer.ts, Prepass): depth alone, its colour writes masked off.
+@fragment
+fn fs_depth_only() -> @location(0) vec4f {
+    return vec4f(0.0);
+}
+
+// The g-buffer with the same normals the picture is lit with, so ambient occlusion and edges agree.
+@fragment
+fn fs_field_gbuffer(in: FieldOut) -> @location(0) vec4f {
+    return vec4f(normalize((frame.view * vec4f(fieldNormal(in), 0.0)).xyz), 1.0);
 }
 
 // Thick lines, drawn from a mesh's own vertex buffers and a list of its edges as pairs of vertex
@@ -812,7 +1218,8 @@ fn vs_sphere(@builtin(vertex_index) vertex: u32, @location(0) origin: vec3f, @lo
     var out: SphereOut;
     out.eye = frame.view * world;
     out.position = frame.projection * out.eye;
-    out.colour = select(colour, draw.copyColour, draw.params.z > 0.5);
+    // A grey symmetry copy keeps its own alpha: see-through where the original is
+    out.colour = select(colour, vec4f(draw.copyColour.rgb, colour.a), draw.params.z > 0.5);
     out.quad = corner;
     out.radius = r;
     out.centre = centre;

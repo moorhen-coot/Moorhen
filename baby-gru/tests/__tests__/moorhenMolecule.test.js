@@ -141,7 +141,9 @@ describe("Testing MoorhenMolecule", () => {
         const molecule = new MoorhenMolecule(mockMoorhenInstance)
         await molecule.loadToCootFromURL(fileUrl, 'mol-test')
         const coordData = await molecule.getAtoms()
-        expect(coordData).toHaveLength(248188)
+        expect(coordData).toHaveLength(250132)
+        // The file's sequence (SEQRES) reaches Coot's copy of the atoms since gemmi 0.7.4, and is written back
+        expect(coordData.split("\n").filter(line => line.startsWith("SEQRES"))).toHaveLength(24)
     })
 
     test("get_atoms mmcif", async () => {
@@ -246,7 +248,7 @@ describe("Testing MoorhenMolecule", () => {
         const atom_count_merged = molecules_container.get_number_of_atoms(molecule.molNo)
         expect(atom_count_merged).toBe(atom_count_1 + atom_count_2)
         expect(molecule.ligands).toHaveLength(1)
-        expect(molecule.ligands).toEqual([{"chainName": "B", "cid": "/1/B/1(LZA)", "modelName": "1", "resName": "LZA", "resNum": "1"}])
+        expect(molecule.ligands).toEqual([{"chainName": "B", "cid": "/1/B/1(LZA)", "modelName": "1", "resName": "LZA", "resNum": "1", "covalent": false}])
     })
 
     test("addLigandOfType HOH adds a water without hydrogens", async () => {

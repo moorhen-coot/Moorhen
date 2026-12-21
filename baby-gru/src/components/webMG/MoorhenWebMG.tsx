@@ -14,6 +14,7 @@ import { MoorhenContextMenu } from "../context-menu/MoorhenContextMenu"
 import type { ActionButtonSettings } from '../context-menu/MoorhenContextMenu';
 import { useCommandCentre, useMoorhenInstance } from '../../InstanceManager';
 import { cidToSpec } from '../../utils/utils';
+import { goToBlob } from '../../utils/goToBlob';
 import { moorhen } from "../../types/moorhen";
 import { webGL } from "../../types/mgWebGL";
 import { moorhenKeyPress } from '../../utils/MoorhenKeyboardPress';
@@ -343,10 +344,8 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
 
     const handleGoToBlobDoubleClick = useCallback(async (evt) => {
         const { front, back } = evt.detail
-        const newOrigin = await moorhenInstance.workerCommand.go_to_blob_array([front[0], front[1], front[2]], [back[0], back[1], back[2]], 0.5)
-        if(newOrigin.length===3)
-           dispatch(setOrigin([-newOrigin[0], -newOrigin[1], -newOrigin[2]]))
-    }, [moorhenInstance, glRef])
+        await goToBlob(moorhenInstance, [front[0], front[1], front[2]], [back[0], back[1], back[2]])
+    }, [moorhenInstance])
 
     const handleMiddleClickGoToAtom = useCallback(evt => {
         if (hoveredAtom?.molecule && hoveredAtom?.cid){
@@ -1022,7 +1021,11 @@ export const MoorhenWebMG = forwardRef<webGL.MGWebGL, MoorhenWebMGPropsInterface
     return  <>
                 {/* Isolated, so that the 2D objects drawn behind the scene (z-index -1, Moorhen2DOverlay) go
                     under the 3D view but stay above whatever is behind the figure. */}
-                <figure style={{position: "absolute", top: 0, left: 0, width: `${width}px`, height: `${height}px`, margin: "0px", isolation: "isolate"}}>
+                <figure
+                    style={{position: "absolute", top: 0, left: 0, width: `${width}px`, height: `${height}px`, margin: "0px", isolation: "isolate", userSelect: "none", WebkitUserSelect: "none"}}
+                    // The canvases are a live view, never something to drag: without this a text selection
+                    // spanning the figure lets the browser drag the canvases away as a ghost image.
+                    onDragStart={(e) => e.preventDefault()}>
                 <MGWebGL
                     ref={glRef}
                     onAtomHovered={(enableAtomHovering && !isRotatingAtoms && !isDraggingAtoms && !isChangingRotamers) ? props.onAtomHovered : null}

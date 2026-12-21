@@ -4,6 +4,16 @@ import * as mat4 from "gl-matrix/mat4";
 import * as quat4 from "gl-matrix/quat";
 import * as vec3 from "gl-matrix/vec3";
 import "pako";
+import { CommandSquashedError, throwIfModelNotReplaced } from "@/InstanceManager/CommandCentre/CootCommandError";
+import { LatestRun } from "@/InstanceManager/CommandCentre/LatestRun";
+import type { WorkerCommandOptions } from "@/InstanceManager/CommandCentre/WorkerQueue";
+import type { WorkerWrapper } from "@/InstanceManager/CommandCentre/WorkerWrapper";
+import { CommandCentre, CootCommandError } from "@/InstanceManager/CommandCentre/index";
+import { MoleculeRevisions } from "@/InstanceManager/MoleculeRevisions";
+import { MoorhenInstance } from "@/InstanceManager/index";
+import { SeqElement } from "@/components/sequence-viewer/MoorhenSeqViewTypes";
+import { MoleculeToSeqViewerSequences } from "@/components/sequence-viewer/utils";
+import type { LoadedDictionary } from "@/store/dictionariesSlice";
 import { quatToMat4 } from "../WebGLgComponents/quatToMat4.js";
 import { isDarkBackground } from "../WebGLgComponents/webGLUtils";
 import { enqueueSnackbar, setOrigin, setQuat, setRequestDrawScene, setZoom } from "../store";
@@ -13,12 +23,33 @@ import { libcootApi } from "../types/libcoot";
 import { webGL } from "../types/mgWebGL";
 import { moorhen } from "../types/moorhen";
 import { privateer } from "../types/privateer";
+import { version as moorhenVersion } from "../version";
 import { ColourRule, ColourRuleType } from "./MoorhenColourRule";
-import { MoleculeRepresentation, RepresentationStyles, gaussianSurfSettings, m2tParameters, residueEnvironmentOptions } from "./Representation/MoorhenMoleculeRepresentation";
-import type { wormOptions } from "./Representation/wormRadii";
+import {
+    MoleculeRepresentation,
+    RepresentationStyles,
+    defaultRibbonLookParams,
+    gaussianSurfSettings,
+    m2tParameters,
+    residueEnvironmentOptions,
+} from "./Representation/MoorhenMoleculeRepresentation";
 import { cidBuildParams } from "./Representation/RepresentationBuilder";
 import { groupLinksForCoot, planCrossRepresentationLinks, readConnections } from "./Representation/crossRepresentationLinks";
-import type { PlannedLink } from "./Representation/crossRepresentationLinks";
+import type { ConnectionLink, PlannedLink } from "./Representation/crossRepresentationLinks";
+import type { wormOptions } from "./Representation/wormRadii";
+import {
+    ALL_MOLECULES,
+    findLoadedDictionary,
+    flushDictionaryRecords,
+    isReadForEveryMolecule,
+    readDictionary,
+    splitDictionary,
+} from "./dictionaries";
+import { ZOOM_DIVISOR, moleculeDiameter } from "./moleculeExtent";
+import { queueMoleculeRecord, queuedMoleculeRecord } from "./moleculeRecords";
+import { fetchMonomerDictionary } from "./monomerLibrary";
+import { symmetryOperatorCode } from "./symmetryOperatorCode";
+import { yieldToBrowser } from "./timeSlicing";
 import {
     centreOnGemmiAtoms,
     doDownload,
@@ -33,29 +64,6 @@ import {
     readGemmiStructure,
     restrictCidToAltConf,
 } from "./utils";
-import { ZOOM_DIVISOR, moleculeDiameter } from "./moleculeExtent";
-import { SeqElement } from "@/components/sequence-viewer/MoorhenSeqViewTypes";
-import { MoleculeToSeqViewerSequences } from "@/components/sequence-viewer/utils";
-import { MoorhenInstance } from "@/InstanceManager/index";
-import { CommandCentre, CootCommandError } from "@/InstanceManager/CommandCentre/index";
-import type { WorkerWrapper } from "@/InstanceManager/CommandCentre/WorkerWrapper";
-import type { WorkerCommandOptions } from "@/InstanceManager/CommandCentre/WorkerQueue";
-import { LatestRun } from "@/InstanceManager/CommandCentre/LatestRun";
-import { MoleculeRevisions } from "@/InstanceManager/MoleculeRevisions";
-import { CommandSquashedError, throwIfModelNotReplaced } from "@/InstanceManager/CommandCentre/CootCommandError";
-import { fetchMonomerDictionary } from "./monomerLibrary";
-import { queueMoleculeRecord, queuedMoleculeRecord } from "./moleculeRecords";
-import {
-    ALL_MOLECULES,
-    findLoadedDictionary,
-    flushDictionaryRecords,
-    isReadForEveryMolecule,
-    readDictionary,
-    splitDictionary,
-} from "./dictionaries";
-import type { LoadedDictionary } from "@/store/dictionariesSlice";
-import { version as moorhenVersion } from "../version";
-import { symmetryOperatorCode } from "./symmetryOperatorCode";
 
 export type ResidueInfo = {
     resCode: string;
@@ -69,10 +77,31 @@ export type LigandInfo = {
     resNum: string;
     modelName: string;
     cid: string;
+    /** Covalently bound to the polymer, directly or through other ligands (LigandBonding). */
+    covalent?: boolean;
     svg?: string;
     flev_svg?: string;
     smiles?: string;
     chem_comp_info?: { first: string; second: string }[];
+};
+
+/**
+ * A ligand - any residue neither polymer nor water: small molecules, sugars, ions - and whether it is
+ * covalently bound to the polymer (wasm_src/ligand-bonding.hh): bonded to a polymer residue, or to a
+ * ligand that is, so every sugar of an N-linked glycan is bound through the NAG on its Asn. Bonded:
+ * a covalent or disulphide LINK in the file, or two atoms within the sum of their covalent radii plus
+ * 0.4 A (hydrogens, metals and symmetry copies left out).
+ */
+export type LigandBonding = {
+    /** /model/chain/seqid(NAME), as LigandInfo.cid */
+    cid: string;
+    resName: string;
+    chainName: string;
+    resNum: string;
+    modelName: string;
+    covalent: boolean;
+    /** The polymer residue it is bound to (through other ligands, the one their chain is bound to); "" if none. */
+    anchor: string;
 };
 
 export type Sequence = {
@@ -92,7 +121,7 @@ export type ChemShift = {
     chemshift: number;
     uncertainty?: number;
     ambiguityFlag: boolean;
-}
+};
 
 export type NEFRestraint = {
     atom1: string;
@@ -105,7 +134,7 @@ export type NEFRestraint = {
     name2: number;
     ambiguityFlag: boolean;
     restraintID: number;
-}
+};
 
 /**
  * Whether a representation's buffer is a mesh, rather than one of the plain records appendOtherData
@@ -120,6 +149,12 @@ const isMeshBuffer = (buffer: unknown): buffer is moorhen.DisplayObject =>
 export const FIT_CORRELATION_KEY = "Fit correlation";
 /** The metadata key of the volume of the density blob a ligand pose was fitted into */
 export const FIT_CLUSTER_VOLUME_KEY = "Fitted density volume";
+
+
+// Selections that are the whole molecule, every atom in every alternate location, as gemmi reads them: the same
+// atoms, in the same order, as "/*/*/*/*" (checked on 5a3h, which has alternate locations, and 1ibm). "/*/*/*/*:*" is
+// a representation's default selection and "/*/*/*/:*" what the representation builder makes for a whole molecule.
+const WHOLE_MOLECULE_CIDS = new Set(["/*/*/*/*:*", "/*/*/*/:*", "/*/*/*/", "/*/*/*"]);
 
 /**
  * The record of a structure: a gemmi structure holding models (chains, residues, atoms), with the cell and space
@@ -191,6 +226,8 @@ export class MoorhenMolecule {
     sequences: Sequence[];
     representations: moorhen.MoleculeRepresentation[];
     ligands: LigandInfo[];
+    /** Every ligand and whether it is covalently bound to the polymer; updated with `ligands`. */
+    ligandBonding: LigandBonding[];
     ligandDicts: { [comp_id: string]: string };
     /**
      * Facts about the molecule as plain strings, by name: what a file said about it that is not a
@@ -222,9 +259,12 @@ export class MoorhenMolecule {
     unitCellRepresentation: moorhen.MoleculeRepresentation;
     environmentRepresentation: moorhen.MoleculeRepresentation;
     selectionRepresentation: moorhen.MoleculeRepresentation;
+    /** The residue selection drawn (drawResidueSelection), or null: Moorhen's own bonds outline it (hoverOutline.ts) */
+    residueSelectionCid: string | null = null;
     hasGlycans: boolean;
     hasDNA: boolean;
     restraints: { maxRadius: number; cid: string }[];
+    // Used by CCP4 Cloud (its exit data leaves ligands out): keep the name and meaning
     isLigand: boolean;
     coordsFormat: moorhen.coorFormats;
     cachedPrivateerValidation: privateer.ResultsEntry[];
@@ -235,12 +275,13 @@ export class MoorhenMolecule {
     adaptativeBondsEnabled: boolean;
     store: Store;
     headerInfo: libcootApi.headerInfoJS;
+    // Used by CCP4 Cloud (its exit data always includes MR search models): keep the name and meaning
     isMRSearchModel: boolean;
     chemShifts: ChemShift[];
     NEFRestraints: NEFRestraint[];
     NEFRestraintRepresentation: moorhen.MoleculeRepresentation;
     moleculeCardState: { showXpidList: boolean };
-    private _seqViewerData: SeqElement[]
+    private _seqViewerData: SeqElement[];
     moleculeChangedCallbacks: ((molecule: string, changeType: string) => void)[];
     /**
      * Links drawn between two bond representations, one internal layer per representation whose
@@ -276,6 +317,7 @@ export class MoorhenMolecule {
         this.cachedLigandSVGs = null;
         this.cachedPrivateerValidation = null;
         this.ligands = null;
+        this.ligandBonding = null;
         this.ligandDicts = {};
         this.metadata = {};
         this.connectedToMaps = null;
@@ -304,6 +346,9 @@ export class MoorhenMolecule {
             showAniso: false,
             showOrtep: false,
             showHs: true,
+            showBasePairHBonds: true,
+            dashedCovalentLinks: true,
+            showCisPeptides: true,
         };
         this.defaultM2tParams = {
             ribbonStyleCoilThickness: 0.3,
@@ -320,6 +365,7 @@ export class MoorhenMolecule {
             nucleotideRibbonStyle: "StickBases",
             dishStyleAngularSampling: 32,
             ssUsageScheme: 2,
+            ...defaultRibbonLookParams(),
         };
         this.defaultResidueEnvironmentOptions = {
             maxDist: 3.5,
@@ -396,6 +442,16 @@ export class MoorhenMolecule {
      */
     get revision(): number {
         return this.revisions.get(this);
+    }
+
+    /**
+     * Whether the atoms changed since the molecule was last read from a file or text: loaded, replaced
+     * (`files.replace`), or restored from a session or backup. Undoing back to that state makes it false again; a
+     * change that changed nothing leaves it false. A molecule made in Moorhen (a monomer, a copy) is unmodified until
+     * its atoms change.
+     */
+    get isModified(): boolean {
+        return this.revision !== this.fileRevision;
     }
 
     /**
@@ -548,7 +604,10 @@ export class MoorhenMolecule {
      * @returns The diff that undoes this, to be deleted by the caller, and whether the record it puts back is the
      * file's
      */
-    applyStructureRecordDiff(diff: gemmi.StructureRecordDiff, restoresFile: boolean): { diff: gemmi.StructureRecordDiff; restoresFile: boolean } {
+    applyStructureRecordDiff(
+        diff: gemmi.StructureRecordDiff,
+        restoresFile: boolean
+    ): { diff: gemmi.StructureRecordDiff; restoresFile: boolean } {
         const queue = this.moorhenInstance?.workerCommand;
         if (!this.gemmiStructure || this.gemmiStructure.isDeleted()) {
             throw new Error(`Molecule ${this.name} has no structure to put a change back into`);
@@ -1108,9 +1167,7 @@ export class MoorhenMolecule {
     get seqViewerData(): SeqElement[] {
         const cachedMolNo = this._seqViewerData?.[0]?.molNo;
         const needsRefresh =
-            !this._seqViewerData ||
-            this._seqViewerData.length === 0 ||
-            (this.molNo !== null && cachedMolNo !== this.molNo);
+            !this._seqViewerData || this._seqViewerData.length === 0 || (this.molNo !== null && cachedMolNo !== this.molNo);
         if (needsRefresh) {
             this.updateSeqViewerData();
         }
@@ -1121,7 +1178,7 @@ export class MoorhenMolecule {
         this._seqViewerData = newData;
     }
 
-        /**
+    /**
      * Check if the molecule instance consists of a ligand
      * @returns {boolean} True if the molecule is a ligand
      */
@@ -1329,7 +1386,11 @@ export class MoorhenMolecule {
             // Coot keeps dictionaries per molecule, and the copy is a new one: it needs the ligand
             // dictionaries before its refinement is set up, or a ligand is refined with no restraints
             await this.transferLigandDicts(newMolecule);
-            await this.workerCommand.init_refinement_of_molecule_as_fragment_based_on_reference(newMolecule.molNo, this.molNo, refinementMap.molNo);
+            await this.workerCommand.init_refinement_of_molecule_as_fragment_based_on_reference(
+                newMolecule.molNo,
+                this.molNo,
+                refinementMap.molNo
+            );
             if (redraw) {
                 const drawMissingLoops = this.store.getState().sceneSettings.drawMissingLoops;
                 if (drawMissingLoops) {
@@ -1663,7 +1724,9 @@ export class MoorhenMolecule {
         if (!asMmcif) {
             return this.workerCommand.molecule_to_PDB_string(this.molNo);
         }
-        return useGemmi ? this.workerCommand.molecule_to_mmCIF_string_with_gemmi(this.molNo) : this.workerCommand.molecule_to_mmCIF_string(this.molNo);
+        return useGemmi
+            ? this.workerCommand.molecule_to_mmCIF_string_with_gemmi(this.molNo)
+            : this.workerCommand.molecule_to_mmCIF_string(this.molNo);
     }
 
     /**
@@ -2019,11 +2082,7 @@ export class MoorhenMolecule {
             // thousand random pairs from a global stream that nothing seeds, so its answer depended
             // on what else had drawn random numbers first - and since zoom sets clipStart, the front
             // clip plane moved with it between one load and the next. See utils/moleculeExtent.
-            this.moleculeDiameter = moleculeDiameter(selectionAtoms, [
-                -selectionCentre[0],
-                -selectionCentre[1],
-                -selectionCentre[2],
-            ]);
+            this.moleculeDiameter = moleculeDiameter(selectionAtoms, [-selectionCentre[0], -selectionCentre[1], -selectionCentre[2]]);
             // A single atom has no extent. Falling back to the same zoom a residue selection uses
             // beats dividing zero by the divisor; coot returned -1 here, which was worse.
             zoomLevel = this.moleculeDiameter > 0 ? this.moleculeDiameter / ZOOM_DIVISOR : 0.4;
@@ -2100,6 +2159,9 @@ export class MoorhenMolecule {
      * @param {moorhen.m2tParameters} [m2tParams=undefined] - An object that describes ribbon width, nucleotide style and other ribbon settings.
      * @param {string} [neighboursMoleculeUid=""] - The molecule neighboursCid is in (uniqueId), if not this one.
      * @param {wormOptions} [wormOptions=undefined] - A "Worm"'s own options (see wormRadii.ts); none: the general ones.
+     * @param surface - Surfaces: `chainsSeparate`, each chain's smooth surface from its own atoms;
+     * `excludeBondedLigands` / `excludeFreeLigands`, leave out the ligands covalently bound to the
+     * polymer (default false) / the rest (default true) (LigandBonding).
      * @deprecated Use MoleculeRepresentation.create() instead.
      */
     async addRepresentation(
@@ -2118,7 +2180,8 @@ export class MoorhenMolecule {
         hbondedTo: boolean = false,
         neighboursDistance: number = 6.0,
         neighboursMoleculeUid: string = "",
-        wormOptions?: Partial<wormOptions>
+        wormOptions?: Partial<wormOptions>,
+        surface: { chainsSeparate?: boolean; excludeBondedLigands?: boolean; excludeFreeLigands?: boolean } = {}
     ) {
         if (!this.defaultColourRules) {
             await this.fetchDefaultColourRules();
@@ -2140,6 +2203,9 @@ export class MoorhenMolecule {
         representation.neighboursDistance = neighboursDistance;
         representation.neighboursMoleculeUid = neighboursMoleculeUid;
         representation.setWormOptions(wormOptions);
+        representation.surfaceChainsSeparate = !!surface.chainsSeparate;
+        representation.surfaceExcludeBondedLigands = !!surface.excludeBondedLigands;
+        representation.surfaceExcludeFreeLigands = surface.excludeFreeLigands ?? true;
         representation.interfaceOption = { visible: undefined, selectionType: cid === "/*/*/*/*:*" ? "molecule" : "cid" };
         representation.buildParams = cidBuildParams(representation);
 
@@ -2229,11 +2295,11 @@ export class MoorhenMolecule {
             this.environmentRepresentation?.deleteBuffers();
         } else if (style === "residueSelection") {
             this.selectionRepresentation?.deleteBuffers();
+            this.markResidueSelection(null);
         } else if (style === "adaptativeBonds") {
             this.adaptativeBondsRepresentation?.deleteBuffers();
-         } else if (style === "NEFRestraints") {
+        } else if (style === "NEFRestraints") {
             this.NEFRestraintRepresentation?.deleteBuffers();
-                       
         } else {
             this.representations.forEach(representation => (representation.style === style ? representation.deleteBuffers() : null));
             this.representations = this.representations.filter(representation => representation.style !== style);
@@ -2285,6 +2351,21 @@ export class MoorhenMolecule {
      * of them, each in the style of the representation that owns it (see crossRepresentationLinks.ts),
      * and take away those that no longer qualify.
      */
+    /**
+     * The molecule's links, as its gemmi structure holds them (struct_conn / LINK records): what Coot builds its own from
+     * when it reads a file. Empty while there is no structure. Read afresh each time: a few hundred at most.
+     */
+    connectionLinks(): ConnectionLink[] {
+        try {
+            const structure = this.gemmiStructure;
+            if (!structure || structure.isDeleted()) return [];
+            return readConnections(structure);
+        } catch (err) {
+            console.warn("Reading the molecule's links failed", err);
+            return [];
+        }
+    }
+
     async updateCrossRepresentationLinks(): Promise<void> {
         if (this.crossLinksDisposed) return;
         if (this.gemmiStructureStale) await this.updateAtoms();
@@ -2447,9 +2528,28 @@ export class MoorhenMolecule {
      */
     async drawResidueSelection(selectionString: string): Promise<void> {
         if (typeof selectionString === "string") {
+            this.markResidueSelection(selectionString);
             this.selectionRepresentation.cid = selectionString;
             await this.selectionRepresentation.redraw();
         }
+    }
+
+    /**
+     * Record the residue selection (null: none) and mark it on the representations that outline it themselves
+     * (Moorhen's own bonds), asking for the scene to be drawn again if any did.
+     */
+    markResidueSelection(cid: string | null): void {
+        this.residueSelectionCid = cid;
+        const marked = (this.representations ?? []).map(representation => representation.markSelectedResidues?.(cid) ?? false);
+        if (marked.some(Boolean)) this.store.dispatch(setRequestDrawScene(true));
+    }
+
+    /**
+     * The residues (residueKeyOf) the residue selection is shown on by the representations themselves rather than drawn
+     * with balls: own bonds' (outlined), ribbons' and surfaces' (filled and outlined)
+     */
+    residuesOutlinedBySelection(): Set<string> {
+        return new Set((this.representations ?? []).flatMap(representation => representation.residuesShowingSelection?.() ?? []));
     }
 
     /**
@@ -2526,10 +2626,8 @@ export class MoorhenMolecule {
             if (molecule?.molNo === this.molNo && cid) {
                 this.NEFRestraintRepresentation.cid = cid;
                 await this.NEFRestraintRepresentation.redraw();
-
             }
         }
-
     }
     /**
      * Redraw the molecule representations
@@ -2872,7 +2970,15 @@ export class MoorhenMolecule {
         }
         ligandInfoVec.delete();
 
+        const bondingVec = window.gemmiModule.get_ligand_bonding_for_structure(this.gemmiStructure);
+        const bonding: LigandBonding[] = [];
+        for (let i = 0; i < bondingVec.size(); i++) bonding.push({ ...bondingVec.get(i) });
+        bondingVec.delete();
+        const covalent = new Map(bonding.map(ligand => [ligand.cid, ligand.covalent]));
+        for (const ligand of ligandList) ligand.covalent = covalent.get(ligand.cid) ?? false;
+
         this.ligands = ligandList;
+        this.ligandBonding = bonding;
         this.checkIsLigand();
         this.refreshRecord();
         if (askWorker) void this.refreshMissingDictionaries();
@@ -2894,7 +3000,13 @@ export class MoorhenMolecule {
         const record: MoleculeRecord = {
             uniqueId: this.uniqueId,
             isLigandOnly: this.isLigandOnly(),
-            ligands: (this.ligands ?? []).map(({ resName, chainName, resNum, modelName, cid }) => ({ resName, chainName, resNum, modelName, cid })),
+            ligands: (this.ligands ?? []).map(({ resName, chainName, resNum, modelName, cid }) => ({
+                resName,
+                chainName,
+                resNum,
+                modelName,
+                cid,
+            })),
             missingDictionaries: missingDictionaries ?? previous?.missingDictionaries ?? [],
         };
         if (JSON.stringify(record) !== JSON.stringify(previous)) queueMoleculeRecord(this.store, this.uniqueId, record);
@@ -2919,16 +3031,38 @@ export class MoorhenMolecule {
     }
 
     /**
+     * Whether the residue `cid` (/model/chain/seqid(NAME), or /model/chain/seqid) is a ligand covalently
+     * bound to the polymer (LigandBonding); false for a ligand that is not, undefined for a residue
+     * that is no ligand (polymer, water) or not there.
+     */
+    isCovalentlyBound(cid: string): boolean | undefined {
+        const key = cid.replace(/\/\*$/, "");
+        const found = (this.ligandBonding ?? []).find(ligand => ligand.cid === key || ligand.cid.replace(/\(.*\)$/, "") === key);
+        return found?.covalent;
+    }
+
+    /**
      * Get atom information for a given CID selection
      * @param {string} cid - The CID selection
+     * @param {boolean} omitExcludedCids - Leave out the hidden atoms (excludedSelections)
+     * @param {string[]} excludedCids - With omitExcludedCids, the selections to leave out in place of excludedSelections
+     *   (an adaptive draw's background leaves out its focus residues instead)
      * @returns {Promise<moorhen.AtomInfo[]>} JS objects containing atom information
      */
-    async gemmiAtomsForCid(cid: string, omitExcludedCids: boolean = false): Promise<moorhen.AtomInfo[]> {
+    async gemmiAtomsForCid(cid: string, omitExcludedCids: boolean = false, excludedCids?: string[]): Promise<moorhen.AtomInfo[]> {
         if (this.gemmiStructureStale || !this.gemmiStructure || this.gemmiStructure.isDeleted()) {
             await this.updateAtoms();
         }
 
-        if (this.cachedGemmiAtoms && (cid === "/*/*/*/*" || cid === "//")) {
+        // Every way of writing the whole molecule (WHOLE_MOLECULE_CIDS: a representation's default selection, and the
+        // one the representation builder makes) shares the whole-molecule cache - unless atoms are to be left out, when
+        // what is read is not the whole molecule and must neither come from the cache nor go into it. Without the
+        // cache, every redraw of a whole-molecule representation read every atom out of gemmi again: about 140 ms a
+        // redraw for a ribosome (1ibm), most of the time a slider drag took.
+        const excluded = omitExcludedCids ? (excludedCids ?? this.excludedSelections).filter(selection => selection) : [];
+        const wholeMolecule = (cid === "/*/*/*/*" || cid === "//" || WHOLE_MOLECULE_CIDS.has(cid)) && excluded.length === 0;
+
+        if (this.cachedGemmiAtoms && wholeMolecule) {
             return this.cachedGemmiAtoms;
         }
 
@@ -2936,16 +3070,24 @@ export class MoorhenMolecule {
         const atomInfoVec = window.gemmiModule.get_atom_info_for_selection(
             this.gemmiStructure,
             cid,
-            omitExcludedCids ? this.excludedSelections.join("||") : ""
+            excluded.join("||")
         );
         const atomInfoVecSize = atomInfoVec.size();
+        // Each atom comes over as an object, a few microseconds each: on a large structure, about a
+        // tenth of a second - so the browser gets a turn every 10 ms (timeSlicing.ts). The vector
+        // is a copy, independent of the structure, so it stays valid across the turns.
+        let slice = performance.now();
         for (let i = 0; i < atomInfoVecSize; i++) {
+            if ((i & 1023) === 1023 && performance.now() - slice > 10) {
+                await yieldToBrowser();
+                slice = performance.now();
+            }
             const atomInfo = atomInfoVec.get(i);
             result.push(atomInfo);
         }
         atomInfoVec.delete();
 
-        if (cid === "/*/*/*/*" || cid === "//") {
+        if (wholeMolecule) {
             this.cachedGemmiAtoms = result;
         }
 
@@ -3111,7 +3253,9 @@ export class MoorhenMolecule {
         }
 
         try {
-            const fitStatus = await this.workerCommand.auto_fit_rotamer(fragmentMolNo, chainId, resNo, insCode, altConf, map.molNo, { journal: false });
+            const fitStatus = await this.workerCommand.auto_fit_rotamer(fragmentMolNo, chainId, resNo, insCode, altConf, map.molNo, {
+                journal: false,
+            });
             if (fitStatus !== 1) {
                 return 0;
             }
@@ -3228,7 +3372,6 @@ export class MoorhenMolecule {
         await newMolecule.animateRefine(50, 30, 50);
         await this.mergeFragmentFromRefinement(cidList.join("||"), newMolecule, true, true);
     }
-    
 
     /**
      * Refine a molecule with animation effect
@@ -3263,7 +3406,6 @@ export class MoorhenMolecule {
         if (redraw) {
             await this.redraw();
         }
-
 
         return result;
     }
@@ -3345,7 +3487,7 @@ export class MoorhenMolecule {
     ): Promise<moorhen.Molecule[]> {
         const originState = this.store.getState().sceneSettings.origin;
         let newMolecules: moorhen.Molecule[] = [];
-        const eigen_orientation_search_mode = 2
+        const eigen_orientation_search_mode = 2;
 
         let fits: { imol: number; info: libcootApi.fitLigandInfo | null }[] | null = null;
         try {
@@ -3364,7 +3506,15 @@ export class MoorhenMolecule {
                 );
                 fits = imols.map(imol => ({ imol, info: null }));
             } else {
-                const infos = await this.workerCommand.fit_ligand(this.molNo, mapMolNo, ligandMolNo, 1, useConformers, conformerCount, eigen_orientation_search_mode);
+                const infos = await this.workerCommand.fit_ligand(
+                    this.molNo,
+                    mapMolNo,
+                    ligandMolNo,
+                    1,
+                    useConformers,
+                    conformerCount,
+                    eigen_orientation_search_mode
+                );
                 // Coot lists the poses cluster by cluster, biggest blob of density first, and sorts by
                 // correlation only within a cluster: the best pose of the biggest blob need not be the
                 // best fit. Best correlation first across all of them, so that #1 is the best fit.
@@ -3427,41 +3577,35 @@ export class MoorhenMolecule {
         const models = this.gemmiStructure.models;
 
         for (let modelIndex = 0; modelIndex < models.size(); modelIndex++) {
-
             const model = models.get(modelIndex);
             const chains = model.chains;
 
             for (let chainIndex = 0; chainIndex < chains.size(); chainIndex++) {
-
                 const chain = chains.get(chainIndex);
                 const residues = chain.residues;
 
                 for (let residueIndex = 0; residueIndex < residues.size(); residueIndex++) {
-
                     const residue = residues.get(residueIndex);
 
-                    const residueKey =
-                        `${chain.name}/${residue.seqid.str()}`;
+                    const residueKey = `${chain.name}/${residue.seqid.str()}`;
 
                     const atoms = residue.atoms;
 
                     for (let atomIndex = 0; atomIndex < atoms.size(); atomIndex++) {
-
                         const atom = atoms.get(atomIndex);
 
                         if (atom.name.trim() === "CA") {
-
                             if (!residueMap.has(residueKey)) {
                                 residueMap.set(residueKey, {
                                     cid: residueKey,
-                                    positions: []
+                                    positions: [],
                                 });
                             }
 
                             residueMap.get(residueKey).positions.push({
                                 x: atom.pos.x,
                                 y: atom.pos.y,
-                                z: atom.pos.z
+                                z: atom.pos.z,
                             });
                         }
 
@@ -3490,62 +3634,53 @@ export class MoorhenMolecule {
      */
     getRMSFs() {
         const result: { cid: string; RMSF: number }[] = [];
-        const residueMap = this.getResidueCAPositions()
+        const residueMap = this.getResidueCAPositions();
         const averagePositions = [];
         for (const [cid, residue] of residueMap.entries()) {
-
             const n = residue.positions.length;
 
-            const avgX =
-                residue.positions.reduce((s,p)=>s+p.x,0) / n;
+            const avgX = residue.positions.reduce((s, p) => s + p.x, 0) / n;
 
-            const avgY =
-                residue.positions.reduce((s,p)=>s+p.y,0) / n;
+            const avgY = residue.positions.reduce((s, p) => s + p.y, 0) / n;
 
-            const avgZ =
-                residue.positions.reduce((s,p)=>s+p.z,0) / n;
+            const avgZ = residue.positions.reduce((s, p) => s + p.z, 0) / n;
 
             averagePositions.push({
                 cid,
                 x: avgX,
                 y: avgY,
-                z: avgZ
+                z: avgZ,
             });
         }
         const rmsfValues = [];
         for (const [cid, residue] of residueMap.entries()) {
-
             const n = residue.positions.length;
 
-            const avgX =
-                residue.positions.reduce((s,p)=>s+p.x,0) / n;
+            const avgX = residue.positions.reduce((s, p) => s + p.x, 0) / n;
 
-            const avgY =
-                residue.positions.reduce((s,p)=>s+p.y,0) / n;
+            const avgY = residue.positions.reduce((s, p) => s + p.y, 0) / n;
 
-            const avgZ =
-                residue.positions.reduce((s,p)=>s+p.z,0) / n;
+            const avgZ = residue.positions.reduce((s, p) => s + p.z, 0) / n;
 
             let sumSq = 0;
 
             residue.positions.forEach(pos => {
-
                 const dx = pos.x - avgX;
                 const dy = pos.y - avgY;
                 const dz = pos.z - avgZ;
 
-                sumSq += dx*dx + dy*dy + dz*dz;
+                sumSq += dx * dx + dy * dy + dz * dz;
             });
 
             const RMSF = Math.sqrt(sumSq / n);
 
             rmsfValues.push({
                 cid,
-                RMSF
+                RMSF,
             });
         }
         return rmsfValues;
-        }
+    }
 
     /**
      * Get chain IDs that are related by NCS or molecular symmetry
@@ -3666,7 +3801,7 @@ export class MoorhenMolecule {
             return this.cachedPrivateerValidation;
         }
 
-        const input_cif_string = window.gemmiModule.get_mmcif_string_from_gemmi_struct(this.gemmiStructure)
+        const input_cif_string = window.gemmiModule.get_mmcif_string_from_gemmi_struct(this.gemmiStructure);
         const result = await this.workerCommand.privateer_validate(input_cif_string);
 
         if (useCache) {
@@ -3686,7 +3821,7 @@ export class MoorhenMolecule {
             return this.cachedPrivateerCremerPopleParameters;
         }
 
-        const input_cif_string = window.gemmiModule.get_mmcif_string_from_gemmi_struct(this.gemmiStructure)
+        const input_cif_string = window.gemmiModule.get_mmcif_string_from_gemmi_struct(this.gemmiStructure);
         const result = await this.workerCommand.privateer_calculate_cremer_pople_parameters(input_cif_string);
 
         if (useCache) {
@@ -3695,7 +3830,6 @@ export class MoorhenMolecule {
 
         return result;
     }
-
 
     /**
      * Get SVG descriptions for the ligand environment

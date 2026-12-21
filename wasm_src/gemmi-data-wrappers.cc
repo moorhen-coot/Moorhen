@@ -1,5 +1,12 @@
 #include "gemmi-wrappers-helpers.h"
 
+// Ccp4::prepare_ccp4_header_except_mode_and_stats() takes the grid from gemmi 0.7.1 on (it is Ccp4Base's): bound
+// as before, without an argument, for the map's own grid
+template <typename T>
+void ccp4_prepare_header_except_mode_and_stats(gemmi::Ccp4<T>& map) {
+    map.prepare_ccp4_header_except_mode_and_stats(map.grid);
+}
+
 EMSCRIPTEN_BINDINGS(gemmi_data) {
     class_<gemmi::SmallStructure::Site>("SmallStructureSite")
     .property("label",&gemmi::SmallStructure::Site::label)
@@ -103,7 +110,6 @@ EMSCRIPTEN_BINDINGS(gemmi_data) {
     ;
 
     class_<gemmi::CifToMtz>("CifToMtz")
-    .property("verbose",&gemmi::CifToMtz::verbose)
     .property("force_unmerged",&gemmi::CifToMtz::force_unmerged)
     .property("title",&gemmi::CifToMtz::title)
     .property("history",&gemmi::CifToMtz::history)
@@ -153,29 +159,33 @@ EMSCRIPTEN_BINDINGS(gemmi_data) {
     .function("matrix_U",&gemmi::Mtz::Batch::matrix_U)
     ;
 
-    class_<gemmi::Mtz>("Mtz")
-    .property("source_path",&gemmi::Mtz::source_path)
-    .property("same_byte_order",&gemmi::Mtz::same_byte_order)
-    .property("indices_switched_to_original",&gemmi::Mtz::indices_switched_to_original)
-    .property("header_offset",&gemmi::Mtz::header_offset)
-    .property("version_stamp",&gemmi::Mtz::version_stamp)
-    .property("title",&gemmi::Mtz::title)
-    .property("nreflections",&gemmi::Mtz::nreflections)
-    .property("sort_order",&gemmi::Mtz::sort_order)//std::array<int, 5>
-    .property("min_1_d2",&gemmi::Mtz::min_1_d2)
-    .property("max_1_d2",&gemmi::Mtz::max_1_d2)
-    .property("valm",&gemmi::Mtz::valm)
-    .property("title",&gemmi::Mtz::title)
-    .property("nsymop",&gemmi::Mtz::nsymop)
-    .property("cell",&gemmi::Mtz::cell)
-    .property("spacegroup_number",&gemmi::Mtz::spacegroup_number)
-    .property("spacegroup_name",&gemmi::Mtz::spacegroup_name)
-    .property("symops",&gemmi::Mtz::symops)
+    // Mtz's header fields are declared in its base, MtzMetadata (gemmi 0.7.1 on), and embind binds a member
+    // with the class that declares it
+    class_<gemmi::MtzMetadata>("MtzMetadata")
+    .property("source_path",&gemmi::MtzMetadata::source_path)
+    .property("same_byte_order",&gemmi::MtzMetadata::same_byte_order)
+    .property("indices_switched_to_original",&gemmi::MtzMetadata::indices_switched_to_original)
+    .property("header_offset",&gemmi::MtzMetadata::header_offset)
+    .property("version_stamp",&gemmi::MtzMetadata::version_stamp)
+    .property("title",&gemmi::MtzMetadata::title)
+    .property("nreflections",&gemmi::MtzMetadata::nreflections)
+    .property("sort_order",&gemmi::MtzMetadata::sort_order)//std::array<int, 5>
+    .property("min_1_d2",&gemmi::MtzMetadata::min_1_d2)
+    .property("max_1_d2",&gemmi::MtzMetadata::max_1_d2)
+    .property("valm",&gemmi::MtzMetadata::valm)
+    .property("nsymop",&gemmi::MtzMetadata::nsymop)
+    .property("cell",&gemmi::MtzMetadata::cell)
+    .property("spacegroup_number",&gemmi::MtzMetadata::spacegroup_number)
+    .property("spacegroup_name",&gemmi::MtzMetadata::spacegroup_name)
+    .property("symops",&gemmi::MtzMetadata::symops)
+    .property("history",&gemmi::MtzMetadata::history)
+    .property("appended_text",&gemmi::MtzMetadata::appended_text)
+    ;
+
+    class_<gemmi::Mtz, base<gemmi::MtzMetadata>>("Mtz")
     .property("datasets",&gemmi::Mtz::datasets)
     .property("columns",&gemmi::Mtz::columns)
     .property("batches",&gemmi::Mtz::batches)
-    .property("history",&gemmi::Mtz::history)
-    .property("appended_text",&gemmi::Mtz::appended_text)
     .property("data",&gemmi::Mtz::data)
     .function("add_base",&gemmi::Mtz::add_base)
     .function("resolution_high",&gemmi::Mtz::resolution_high)
@@ -247,7 +257,7 @@ EMSCRIPTEN_BINDINGS(gemmi_data) {
     ;
 
     class_<gemmi::Ccp4<float>, base<gemmi::Ccp4Base>>("Ccp4")
-    .function("prepare_ccp4_header_except_mode_and_stats",&gemmi::Ccp4<float>::prepare_ccp4_header_except_mode_and_stats)
+    .function("prepare_ccp4_header_except_mode_and_stats",&ccp4_prepare_header_except_mode_and_stats<float>)
     .function("update_ccp4_header",&gemmi::Ccp4<float>::update_ccp4_header)
     //.function("mode_for_data",&gemmi::Ccp4<float>::mode_for_data) //static ?
     .function("full_cell",&gemmi::Ccp4<float>::full_cell)
@@ -261,7 +271,7 @@ EMSCRIPTEN_BINDINGS(gemmi_data) {
     ;
 
     class_<gemmi::Ccp4<int8_t>, base<gemmi::Ccp4Base>>("Ccp4Int8_t")
-    .function("prepare_ccp4_header_except_mode_and_stats",&gemmi::Ccp4<int8_t>::prepare_ccp4_header_except_mode_and_stats)
+    .function("prepare_ccp4_header_except_mode_and_stats",&ccp4_prepare_header_except_mode_and_stats<int8_t>)
     .function("update_ccp4_header",&gemmi::Ccp4<int8_t>::update_ccp4_header)
     //.function("mode_for_data",&gemmi::Ccp4<int8_t>::mode_for_data) //static ?
     .function("full_cell",&gemmi::Ccp4<int8_t>::full_cell)
@@ -425,6 +435,18 @@ EMSCRIPTEN_BINDINGS(gemmi_data) {
     ;
 
     register_vector<LigandInfo>("VectorLigandInfo");
+
+    value_object<ligand_bonding::ligand_t>("LigandBonding")
+    .field("cid", &ligand_bonding::ligand_t::cid)
+    .field("resName", &ligand_bonding::ligand_t::res_name)
+    .field("chainName", &ligand_bonding::ligand_t::chain_name)
+    .field("resNum", &ligand_bonding::ligand_t::res_num)
+    .field("modelName", &ligand_bonding::ligand_t::model_name)
+    .field("covalent", &ligand_bonding::ligand_t::covalent)
+    .field("anchor", &ligand_bonding::ligand_t::anchor)
+    ;
+
+    register_vector<ligand_bonding::ligand_t>("VectorLigandBonding");
 
     value_object<AtomInfo>("AtomInfo")
     .field("x", &AtomInfo::x)
@@ -626,6 +648,7 @@ GlobWalk
     function("cif_parse_string",&cif_parse_string);
     function("get_atom_info_for_selection", &get_atom_info_for_selection);
     function("get_ligand_info_for_structure", &get_ligand_info_for_structure);
+    function("get_ligand_bonding_for_structure", &get_ligand_bonding_for_structure);
     function("get_sequence_info", &get_sequence_info);
     function("get_structure_bfactors", &get_structure_bfactors);
     function("guess_coord_data_format", &guess_coord_data_format);

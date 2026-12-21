@@ -13,6 +13,7 @@ import { triggerUpdate } from "../store/moleculeMapUpdateSlice";
 import { setOrigin, setZoom, setQuat, setShortCutHelp,setClipStart, setClipEnd, triggerClearLabels } from "../store";
 import { Shortcut } from '../InstanceManager/Preferences';
 import { cidToSpec, getCentreAtom } from "./utils"
+import { goToBlob } from "./goToBlob"
 import { setShownControl, RootState, enqueueSnackbar  } from '@/store';
 import { MoorhenInstance } from '@/InstanceManager';
 
@@ -266,16 +267,11 @@ export const moorhenKeyPress = (
             windowY: frontAndBack[3],
         };
 
-        moorhenInstance.workerCommand.go_to_blob_array(
+        void goToBlob(
+            moorhenInstance,
             [goToBlobEvent.front[0], goToBlobEvent.front[1], goToBlobEvent.front[2]],
-            [goToBlobEvent.back[0], goToBlobEvent.back[1], goToBlobEvent.back[2]],
-            0.5
+            [goToBlobEvent.back[0], goToBlobEvent.back[1], goToBlobEvent.back[2]]
         )
-        .then(newOrigin => {
-            if (newOrigin.length === 3) {
-                dispatch(setOrigin([-newOrigin[0], -newOrigin[1], -newOrigin[2]]))
-            }
-        })
     }
 
     else if (action === 'clear_labels') {

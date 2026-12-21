@@ -9,6 +9,7 @@ import { setRequestDrawScene } from "@/store/glRefSlice";
 import { setBusy } from "@/store/globalUISlice";
 import { SOURCE_LIGAND_CONTACTS, TAG_MOLECULE, TAG_PARTNER, TAG_SOURCE, matchesTags } from "@/utils/tags";
 import type { MoorhenInstance } from "./MoorhenInstance";
+import { M2T_SURFACE_REPRESENTATIONS } from "@/utils/enums";
 
 /**
  * A store value kept in sync with something outside the store (usually Coot): `apply` runs every time
@@ -152,6 +153,21 @@ const STORE_SYNCS: StoreSync<unknown>[] = [
         name: "map sampling rate",
         selector: state => state.mapContourSettings.defaultMapSamplingRate,
         apply: (instance, rate) => instance.workerCommand?.set_map_sampling_rate(rate),
+    }),
+    sync({
+        // Every surface on screen drawn again - analytic, smooth or M2T as the preferences now say;
+        // hidden ones are drawn that way when next shown.
+        name: "surface kind",
+        selector: state => `${state.generalStates.useAnalyticSurface}|${state.generalStates.useSmoothSurface}`,
+        apply: async instance => {
+            for (const molecule of instance.getMoleculeList()) {
+                for (const representation of molecule.representations) {
+                    if (representation.visible && M2T_SURFACE_REPRESENTATIONS.includes(representation.style)) {
+                        await representation.redraw();
+                    }
+                }
+            }
+        },
     }),
     // The spinner is kept on while a task reports its progress, whatever the worker's queue
     // (MoorhenInstance, onActiveMessagesChanged): once it reports none it follows the queue again,

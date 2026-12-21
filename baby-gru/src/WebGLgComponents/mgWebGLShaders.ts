@@ -1016,6 +1016,10 @@ export function initShadersInstanced(vertexShader, fragmentShader, gl) {
     // declare these gets null back, and the draw code skips them.
     shaderProgramInstanced.uHighlightFrom = gl.getUniformLocation(shaderProgramInstanced, "uHighlightFrom");
     shaderProgramInstanced.uHighlightTo = gl.getUniformLocation(shaderProgramInstanced, "uHighlightTo");
+    // And a run of whole instances, for instances that light by residue (Moorhen's own bonds).
+    shaderProgramInstanced.uHighlightInstanceFrom = gl.getUniformLocation(shaderProgramInstanced, "uHighlightInstanceFrom");
+    shaderProgramInstanced.uHighlightInstanceTo = gl.getUniformLocation(shaderProgramInstanced, "uHighlightInstanceTo");
+    shaderProgramInstanced.uHighlightInstanceBoost = gl.getUniformLocation(shaderProgramInstanced, "uHighlightInstanceBoost");
 
     gl.enableVertexAttribArray(shaderProgramInstanced.vertexColourAttribute);
 

@@ -44,7 +44,7 @@ describe("the WebGPU renderer", () => {
         const hover = hoverHighlight(
             { state: { hoveridx: 0, hover_point: 0 }, pickLevel: 0, hoverSuppressed: true },
             [buffer] as never);
-        expect(hover.forBuffer(buffer as never)).toEqual({ instance: -1, from: -1, to: -1 });
+        expect(hover.forBuffer(buffer as never)).toEqual({ instance: -1, from: -1, to: -1, runFrom: -1, runTo: -1 });
         expect(hover.overlays).toEqual([]);
     });
 

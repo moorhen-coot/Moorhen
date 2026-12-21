@@ -6,6 +6,7 @@ import { moorhen } from '../types/moorhen';
 import { vec3Create  } from './mgMaths.js';
 import type { MeshIndex } from './rayMesh';
 import type { BufferMaterial } from './textureRegistry';
+import type { SurfaceField } from '../WebGPUComponents/smoothSurface/surfaceField';
 import { clampFade, isFaded } from './objectFade';
 import type { MGWebGLBuffer, PendingInfluence } from './glResources';
 import type { ExactInstances } from './instancePick';
@@ -38,7 +39,7 @@ export class DisplayBuffer {
     // section_level_ranges and section_level_points are coarser readings of the same sections,
     // each indexed by section exactly as section_ranges is, so a consumer swaps one level's
     // array in and its existing section index still means something. Level 0 repeats the finest.
-    pick_info: {influence_weights_width?:number,influence_index_offsets_width?:number,influence_point_indexes_width?:number,influence_weights_texture?:number,influence_index_offsets_texture?:number,influence_point_indexes_texture?:number,pick_points?:[], point_triangles?:number[][], pick_point_instances?:number[], pick_point_sections?:number[], section_ranges?:number[][], section_level_ranges?:number[][][], section_level_points?:number[][][], pick_spans?:number[][], pick_radius?:number, pick_point_tags?:string[], pick_tag_kind?:string, instance_tags?:string[], instance_tag_kind?:string, claims_pointer?:boolean, pick_priority?:number, highlight_whole?:boolean, highlight_group?:string|null, pick_exact?:boolean, pick_bounds?:{low:[number,number,number],high:[number,number,number]}, vertex_pick_points?:Uint32Array, mesh_index?:MeshIndex, owner_codes?:Uint32Array, influence_weights?:Float32Array, influence_point_indexes?:Uint32Array, influence_index_offsets?:Uint32Array, pending_influence?:PendingInfluence, influence?:PendingInfluence, exact_instances?:ExactInstances}
+    pick_info: {influence_weights_width?:number,influence_index_offsets_width?:number,influence_point_indexes_width?:number,influence_weights_texture?:number,influence_index_offsets_texture?:number,influence_point_indexes_texture?:number,pick_points?:[], point_triangles?:number[][], pick_point_instances?:number[], pick_point_sections?:number[], section_ranges?:number[][], section_level_ranges?:number[][][], section_level_points?:number[][][], pick_spans?:number[][], pick_radius?:number, pick_point_tags?:string[], pick_tag_kind?:string, instance_tags?:string[], instance_tag_kind?:string, claims_pointer?:boolean, pick_priority?:number, highlight_whole?:boolean, highlight_group?:string|null, pick_exact?:boolean, pick_bounds?:{low:[number,number,number],high:[number,number,number]}, vertex_pick_points?:Uint32Array, mesh_index?:MeshIndex, owner_codes?:Uint32Array, influence_weights?:Float32Array, influence_point_indexes?:Uint32Array, influence_index_offsets?:Uint32Array, pending_influence?:PendingInfluence, influence?:PendingInfluence, exact_instances?:ExactInstances, instance_level_ranges?:ArrayLike<number>[][], section_tags?:string[], selected_sections?:Int32Array|null, section_bounds?:Float32Array, selected_owners?:Int32Array|null, sphere_geometries?:number[], cylinder_geometries?:number[], ortep_geometries?:number[]}
     origin: number[];
     visible: boolean;
     name_label: string;
@@ -103,6 +104,13 @@ export class DisplayBuffer {
      * object. Sparse - most sub-buffers have no entry, and that means "vertex colours alone".
      */
     materials: (BufferMaterial | undefined)[];
+    /**
+     * A smooth surface's field, kept on the GPU, for the WebGPU renderer to shade the sub-buffer
+     * per pixel from (WebGPUComponents/smoothSurface/surfaceField.ts). Sparse, as materials; the
+     * vertex normals stay, for WebGL and anything else. Owned by the representation, which releases
+     * it with the buffer.
+     */
+    fieldShading: (SurfaceField | undefined)[];
     primitiveSizes: number[][];
     bufferTypes: string[];
     customColour: [number,number,number,number] | null;
@@ -176,6 +184,28 @@ export class DisplayBuffer {
             this.transparent = true
         else
             this.transparent = false
+    }
+
+    /**
+     * New colours for the vertices of triangle set j (RGBA, 4 per vertex), drawn without rebuilding
+     * anything else: the buffer is marked dirty, so WebGL uploads it again and WebGPU sees its
+     * dataVersion move. What a recolour of a smooth surface does instead of a redraw.
+     */
+    setVertexColours(colours: Float32Array, j = 0) {
+        this.triangleColours[j] = colours;
+        this.isDirty = true;
+    }
+
+    /**
+     * New hover shares (the influence lists the shader sums), for a mesh that has them: WebGL makes
+     * its textures again from pending_influence (deleting the old ones), WebGPU uploads again for
+     * the new object.
+     */
+    setInfluence(influence: PendingInfluence) {
+        if (!this.pick_info) return;
+        this.pick_info.influence = influence;
+        this.pick_info.pending_influence = influence;
+        this.isDirty = true;
     }
 
     /**
@@ -284,6 +314,7 @@ export class DisplayBuffer {
         this.triangleNormals = [];
         this.triangleTextureCoords = [];
         this.materials = [];
+        this.fieldShading = [];
         this.primitiveSizes = [];
         this.bufferTypes = [];
         this.customColour = null;

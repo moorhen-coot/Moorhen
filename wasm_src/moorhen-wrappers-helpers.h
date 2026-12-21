@@ -24,6 +24,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include <map>
 #include <random>
 #include <ctime>
 #include <cstdlib>
@@ -70,6 +71,10 @@
 #include "ligand/rotamer.hh"
 #include "api/interfaces.hh"
 #include "api/molecules-container.hh"
+#include "coords/Bond_lines.hh"
+#include "coot-utils/atom-selection-container.hh"
+#include "coot-utils/coot-coord-utils.hh"
+#include "utils/coot-utils.hh"
 #include "api/validation-information.hh"
 #include "api/header-info.hh"
 #include "coot-utils/g_triangle.hh"
@@ -460,6 +465,7 @@ std::pair<coot::simple_mesh_t,std::vector<std::vector<std::pair<unsigned,float>>
 
 coot::instanced_mesh_t DrawSugarBlocks(mmdb::Manager *molHnd, const std::string &cid_str);
 #include "bloboids.hh"
+#include "smooth-surface.hh"
 bool isSugar(const std::string &resName);
 
 // Heap usage for leak hunting (see baby-gru/tests/e2e/worker-memory.spec.ts). A free function,
@@ -584,6 +590,284 @@ class molecules_container_js : public molecules_container_t {
             for (const auto &residue_and_sse : it->second)
                 residue_and_sse.first->SSE = residue_and_sse.second;
             saved_residue_sse.erase(it);
+        }
+
+        // Every residue's secondary structure as Moorhen's own ribbons draw it
+        // (baby-gru/src/utils/ribbons), in every model, as MMDB's SSE code in int_user_data:
+        // flag 0 (USE_HEADER) from the HELIX and SHEET records, 1 (DONT_USE) none, 2
+        // (CALC_SECONDARY_STRUCTURE) calculated, bulges kept - each as MoleculesToTriangles
+        // reads it for a ribbon. The residues' own SSE is put back afterwards, so this changes
+        // nothing that M2T, or anything else, sees.
+        std::vector<coot::residue_spec_t> get_ribbon_secondary_structure(int imol, int flag) {
+            std::vector<coot::residue_spec_t> v;
+            mmdb::Manager *mol = get_mol(imol);
+            if (!mol) return v;
+            std::vector<std::pair<mmdb::Residue *, int> > saved;
+            for (int imod = 1; imod <= mol->GetNumberOfModels(); imod++) {
+                mmdb::Model *model_p = mol->GetModel(imod);
+                if (!model_p) continue;
+                for (int ichain = 0; ichain < model_p->GetNumberOfChains(); ichain++) {
+                    mmdb::Chain *chain_p = model_p->GetChain(ichain);
+                    if (!chain_p) continue;
+                    for (int ires = 0; ires < chain_p->GetNumberOfResidues(); ires++) {
+                        mmdb::Residue *residue_p = chain_p->GetResidue(ires);
+                        if (!residue_p) continue;
+                        saved.push_back(std::make_pair(residue_p, int(residue_p->SSE)));
+                        residue_p->SSE = mmdb::SSE_None;
+                    }
+                }
+            }
+            // Mark residues of chain_id numbered from..to in this model.
+            auto mark = [] (mmdb::Model *model_p, const std::string &chain_id, int from, int to, int sse) {
+                for (int ichain = 0; ichain < model_p->GetNumberOfChains(); ichain++) {
+                    mmdb::Chain *chain_p = model_p->GetChain(ichain);
+                    if (!chain_p || chain_id != chain_p->GetChainID()) continue;
+                    for (int ires = 0; ires < chain_p->GetNumberOfResidues(); ires++) {
+                        mmdb::Residue *residue_p = chain_p->GetResidue(ires);
+                        if (residue_p && residue_p->GetSeqNum() >= from && residue_p->GetSeqNum() <= to)
+                            residue_p->SSE = sse;
+                    }
+                }
+            };
+            for (int imod = 1; imod <= mol->GetNumberOfModels(); imod++) {
+                mmdb::Model *model_p = mol->GetModel(imod);
+                if (!model_p) continue;
+                if (flag == 2) {
+                    model_p->CalcSecStructure(true);
+                } else if (flag == 0) {
+                    for (int ih = 1; ih <= model_p->GetNumberOfHelices(); ih++) {
+                        mmdb::Helix *helix_p = model_p->GetHelix(ih);
+                        if (helix_p) mark(model_p, helix_p->initChainID, helix_p->initSeqNum, helix_p->endSeqNum, mmdb::SSE_Helix);
+                    }
+                    for (int isheet = 1; isheet <= model_p->GetNumberOfSheets(); isheet++) {
+                        for (int istrand = 1; istrand <= model_p->GetNumberOfStrands(isheet); istrand++) {
+                            mmdb::Strand *strand_p = model_p->GetStrand(isheet, istrand);
+                            if (strand_p) mark(model_p, strand_p->initChainID, strand_p->initSeqNum, strand_p->endSeqNum, mmdb::SSE_Strand);
+                        }
+                    }
+                }
+                for (int ichain = 0; ichain < model_p->GetNumberOfChains(); ichain++) {
+                    mmdb::Chain *chain_p = model_p->GetChain(ichain);
+                    if (!chain_p) continue;
+                    for (int ires = 0; ires < chain_p->GetNumberOfResidues(); ires++) {
+                        mmdb::Residue *residue_p = chain_p->GetResidue(ires);
+                        if (!residue_p) continue;
+                        coot::residue_spec_t spec(residue_p);
+                        spec.model_number = imod;
+                        spec.int_user_data = residue_p->SSE;
+                        v.push_back(spec);
+                    }
+                }
+            }
+            for (const auto &residue_and_sse : saved)
+                residue_and_sse.first->SSE = residue_and_sse.second;
+            return v;
+        }
+
+        // The bonds of a molecule as Coot works them out, for Moorhen to draw itself
+        // (baby-gru/src/utils/bonds): which atoms are bonded and how (single, double, triple, the
+        // inner bond of a Kekule double bond, each line already offset as Coot draws it), the caps,
+        // the dashes of missing loops, and which atoms are drawn as balls and how big - everything
+        // get_bonds_mesh_instanced and get_bonds_mesh_for_selection_instanced draw, but not the
+        // drawing: no meshes, sizes or colours. It is read from the same bonds container
+        // (Bond_lines_container, graphical_bonds_container), made with the same arguments, and
+        // changes nothing in the molecule.
+        //
+        // mode: "COLOUR-BY-CHAIN-AND-DICTIONARY" or "CA+LIGANDS". cid: "/*/*/*/*", "//" or "" for
+        // the whole molecule, bonded as it is (as get_bonds_mesh_instanced does); otherwise an MMDB
+        // selection, "||" between several, bonded as a molecule of its own made from those atoms (as
+        // get_bonds_mesh_for_selection_instanced does).
+        //
+        // Returns an object:
+        //   atomCount, atomPositions (Float32Array, 3 an atom), atomIds (one line an atom:
+        //     "model\tchain\tresNo\tinsCode\tresName\tatomName\taltLoc\telement"). An atom's place is
+        //     its atom index, which the lines and balls give.
+        //   lineCount, lineStarts and lineEnds (Float32Array, 3 a line), lineAtoms (Int32Array, the
+        //     two atoms of the bond, -1 for none), lineFlags (Uint8Array): bits 0-2 the cylinder class
+        //     (graphics_line_t: 0 UNK, 1 SINGLE, 2 DOUBLE, 3 TRIPLE, 4 KEK_DOUBLE_BOND_INNER_BOND),
+        //     8 a cap at the start, 16 at the end, 32 a thin line (drawn at half width).
+        //     Half-bonds: the half from atom 1 to the midpoint, then the half on to atom 2.
+        //   ballCount, ballAtoms (Int32Array), ballPositions (Float32Array, 3 a ball),
+        //     ballRadiusScale (Float32Array: over 1 for waters, metals and atoms with no dictionary,
+        //     which Coot sizes from the bond radius), ballFlags (Uint8Array: 1 water, 2 hydrogen,
+        //     4 anisotropic U set), ballAniso (Float32Array, 6 a ball: u11 u22 u33 u12 u13 u23, or 0).
+        emscripten::val get_bonds_topology(int imol, const std::string &cid, const std::string &mode,
+                                          bool draw_hydrogen_atoms_flag, bool draw_missing_residue_loops_flag) {
+            auto typed = [] (const char *type, auto &values) {
+                emscripten::val view{emscripten::typed_memory_view(values.size(), values.data())};
+                // A double, not size_t: size_t is a BigInt in the 64-bit build, which new Float32Array() refuses
+                emscripten::val out = emscripten::val::global(type).new_(double(values.size()));
+                out.call<void>("set", view);
+                return out;
+            };
+            auto trimmed = [] (const char *text) {
+                std::string s = text ? text : "";
+                const auto first = s.find_first_not_of(' ');
+                if (first == std::string::npos) return std::string();
+                return s.substr(first, s.find_last_not_of(' ') - first + 1);
+            };
+
+            emscripten::val result = emscripten::val::object();
+            result.set("atomCount", 0);
+            result.set("lineCount", 0);
+            result.set("ballCount", 0);
+            if (!is_valid_model_molecule(imol)) return result;
+            coot::molecule_t &molecule = (*this)[imol];
+            coot::protein_geometry *geom_p = &get_geometry();
+            const std::set<int> &no_bonds = molecule.no_bonds_to_these_atom_indices;
+
+            const bool whole = cid.empty() || cid == "/*/*/*/*" || cid == "//";
+            atom_selection_container_t selection_asc;
+            if (!whole) {
+                mmdb::Manager *mol = molecule.atom_sel.mol;
+                int selhnd = mol->NewSelection();
+                for (const auto &part : coot::util::split_string(cid, "||"))
+                    mol->Select(selhnd, mmdb::STYPE_ATOM, part.c_str(), mmdb::SKEY_OR);
+                mmdb::Manager *selection_mol = coot::util::create_mmdbmanager_from_atom_selection(mol, selhnd, false);
+                mol->DeleteSelection(selhnd);
+                selection_asc = make_asc(selection_mol);
+            }
+            const atom_selection_container_t &asc = whole ? molecule.atom_sel : selection_asc;
+
+            graphical_bonds_container gbc;
+            if (mode == "CA+LIGANDS") {
+                Bond_lines_container bonds(geom_p, "dummy-CA-mode", no_bonds, false);
+                bonds.do_Ca_plus_ligands_bonds(asc, imol, geom_p, 2.4, 4.7, draw_missing_residue_loops_flag,
+                                               draw_hydrogen_atoms_flag);
+                gbc = bonds.make_graphical_bonds_no_thinning();
+            } else {
+                Bond_lines_container bonds(geom_p, no_bonds, draw_hydrogen_atoms_flag);
+                bonds.do_colour_by_chain_bonds(asc, false, imol, draw_hydrogen_atoms_flag, draw_missing_residue_loops_flag,
+                                               true, false, false);
+                gbc = bonds.make_graphical_bonds();
+            }
+
+            // The atoms, each at its atom index
+            const int n_atoms = asc.n_selected_atoms;
+            std::vector<float> atom_positions(3 * std::max(n_atoms, 0), 0.0f);
+            std::vector<std::string> ids(std::max(n_atoms, 0));
+            // Per atom: 1 = its residue type has no dictionary (Coot draws those magenta), 2 = HETATM
+            std::vector<uint8_t> atom_flags(std::max(n_atoms, 0), 0);
+            std::map<std::string, bool> have_dictionary;
+            for (int i = 0; i < n_atoms; i++) {
+                mmdb::Atom *at = asc.atom_selection[i];
+                if (!at) continue;
+                int index = i;
+                if (asc.UDDAtomIndexHandle >= 0) {
+                    int udd_index = -1;
+                    if (at->GetUDData(asc.UDDAtomIndexHandle, udd_index) == mmdb::UDDATA_Ok && udd_index >= 0 && udd_index < n_atoms)
+                        index = udd_index;
+                }
+                atom_positions[3 * index] = at->x;
+                atom_positions[3 * index + 1] = at->y;
+                atom_positions[3 * index + 2] = at->z;
+                ids[index] = std::to_string(at->GetModelNum()) + "\t" + trimmed(at->GetChainID()) + "\t" +
+                             std::to_string(at->GetSeqNum()) + "\t" + trimmed(at->GetInsCode()) + "\t" +
+                             trimmed(at->GetResName()) + "\t" + trimmed(at->name) + "\t" + trimmed(at->altLoc) + "\t" +
+                             trimmed(at->element);
+                const std::string res_name = at->GetResName() ? at->GetResName() : "";
+                auto known = have_dictionary.find(res_name);
+                if (known == have_dictionary.end())
+                    known = have_dictionary.emplace(res_name, geom_p->have_at_least_minimal_dictionary_for_residue_type(res_name, imol)).first;
+                uint8_t flags = 0;
+                if (!known->second) flags |= 1;
+                if (at->Het) flags |= 2;
+                atom_flags[index] = flags;
+            }
+            std::string atom_ids;
+            for (const auto &id : ids) {
+                atom_ids += id;
+                atom_ids += "\n";
+            }
+
+            // The lines (bonds and half-bonds), colour list by colour list
+            std::vector<float> line_starts, line_ends;
+            std::vector<int> line_atoms;
+            std::vector<uint8_t> line_flags;
+            for (int icol = 0; icol < gbc.num_colours; icol++) {
+                graphical_bonds_lines_list<graphics_line_t> &ll = gbc.bonds_[icol];
+                for (int j = 0; j < ll.num_lines; j++) {
+                    const graphics_line_t &line = ll.pair_list[j];
+                    const coot::Cartesian &start = line.positions.getStart();
+                    const coot::Cartesian &finish = line.positions.getFinish();
+                    line_starts.insert(line_starts.end(), {start.x(), start.y(), start.z()});
+                    line_ends.insert(line_ends.end(), {finish.x(), finish.y(), finish.z()});
+                    line_atoms.push_back(line.atom_index_1);
+                    line_atoms.push_back(line.atom_index_2);
+                    uint8_t flags = static_cast<uint8_t>(static_cast<int>(line.cylinder_class) & 7);
+                    if (line.has_begin_cap) flags |= 8;
+                    if (line.has_end_cap) flags |= 16;
+                    if (ll.thin_lines_flag) flags |= 32;
+                    line_flags.push_back(flags);
+                }
+            }
+
+            // The atoms drawn as balls
+            std::vector<int> ball_atoms;
+            std::vector<float> ball_positions, ball_scales, ball_aniso;
+            std::vector<uint8_t> ball_flags;
+            for (int icol = 0; icol < gbc.n_consolidated_atom_centres; icol++) {
+                const graphical_bonds_points_list<graphical_bonds_atom_info_t> &points = gbc.consolidated_atom_centres[icol];
+                for (unsigned int i = 0; i < points.num_points; i++) {
+                    const graphical_bonds_atom_info_t &info = points.points[i];
+                    mmdb::Atom *at = info.atom_p;
+                    ball_atoms.push_back(info.atom_index);
+                    if (at) ball_positions.insert(ball_positions.end(), {float(at->x), float(at->y), float(at->z)});
+                    else ball_positions.insert(ball_positions.end(), {info.position.x(), info.position.y(), info.position.z()});
+                    ball_scales.push_back(info.radius_scale);
+                    uint8_t flags = 0;
+                    if (info.is_water) flags |= 1;
+                    if (info.is_hydrogen_atom) flags |= 2;
+                    // gemmi's copy_to_mmdb (how Coot reads a file here) sets the U it copies with ASET_Anis_tFSigma, not
+                    // ASET_Anis_tFac (checkout/gemmi/include/gemmi/mmdb.hpp): taken as set by either, where it has a U
+                    const bool aniso = at && ((at->WhatIsSet & mmdb::ASET_Anis_tFac) ||
+                                              ((at->WhatIsSet & mmdb::ASET_Anis_tFSigma) &&
+                                               (at->u11 != 0.0 || at->u22 != 0.0 || at->u33 != 0.0)));
+                    if (aniso) flags |= 4;
+                    ball_flags.push_back(flags);
+                    if (aniso) ball_aniso.insert(ball_aniso.end(), {float(at->u11), float(at->u22), float(at->u33),
+                                                                    float(at->u12), float(at->u13), float(at->u23)});
+                    else ball_aniso.insert(ball_aniso.end(), {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f});
+                }
+            }
+
+            // The cis peptides Coot marks (make_graphical_bonds_cis_peptides): CA, C, N and the next CA of each, 12 floats;
+            // its kind, 1 cis, 2 cis before a proline, 3 twisted trans (twisted wins, as Coot's); its four atoms' indices
+            std::vector<float> cis_peptide_quads;
+            std::vector<uint8_t> cis_peptide_types;
+            std::vector<int> cis_peptide_atoms;
+            for (int i = 0; i < gbc.n_cis_peptide_markups; i++) {
+                const graphical_bonds_cis_peptide_markup &m = gbc.cis_peptide_markups[i];
+                for (const coot::Cartesian *c : {&m.pt_ca_1, &m.pt_c_1, &m.pt_n_2, &m.pt_ca_2})
+                    cis_peptide_quads.insert(cis_peptide_quads.end(), {c->x(), c->y(), c->z()});
+                cis_peptide_types.push_back(m.is_twisted ? 3 : m.is_pre_pro_cis_peptide ? 2 : 1);
+                cis_peptide_atoms.insert(cis_peptide_atoms.end(), {m.atom_index_quad.index1, m.atom_index_quad.index2,
+                                                                   m.atom_index_quad.index3, m.atom_index_quad.index4});
+            }
+
+            result.set("atomCount", n_atoms);
+            result.set("atomPositions", typed("Float32Array", atom_positions));
+            result.set("atomIds", atom_ids);
+            result.set("atomFlags", typed("Uint8Array", atom_flags));
+            result.set("lineCount", int(line_flags.size()));
+            result.set("lineStarts", typed("Float32Array", line_starts));
+            result.set("lineEnds", typed("Float32Array", line_ends));
+            result.set("lineAtoms", typed("Int32Array", line_atoms));
+            result.set("lineFlags", typed("Uint8Array", line_flags));
+            result.set("ballCount", int(ball_flags.size()));
+            result.set("ballAtoms", typed("Int32Array", ball_atoms));
+            result.set("ballPositions", typed("Float32Array", ball_positions));
+            result.set("ballRadiusScale", typed("Float32Array", ball_scales));
+            result.set("ballFlags", typed("Uint8Array", ball_flags));
+            result.set("ballAniso", typed("Float32Array", ball_aniso));
+            result.set("cisPeptideCount", int(cis_peptide_types.size()));
+            result.set("cisPeptideQuads", typed("Float32Array", cis_peptide_quads));
+            result.set("cisPeptideTypes", typed("Uint8Array", cis_peptide_types));
+            result.set("cisPeptideAtoms", typed("Int32Array", cis_peptide_atoms));
+
+            gbc.clear_up();
+            if (!whole) selection_asc.clear_up();  // deletes the selection's molecule
+            return result;
         }
 
         std::string get_validation(int imol){
@@ -2383,6 +2667,141 @@ inline emscripten::val getLineIndicesFromSimpleMesh(const coot::simple_mesh_t &m
 
     return uint32ArrayFromVector(uintArray);
 
+}
+
+// The smooth surface's atoms from a Float32Array packed x, y, z, van der Waals radius per atom.
+inline std::vector<smooth_surface::atom_t> smoothSurfaceAtoms(const emscripten::val &packedAtoms) {
+    auto packed = emscripten::convertJSArrayToNumberVector<float>(packedAtoms);
+    std::vector<smooth_surface::atom_t> atoms(packed.size() / 4);
+    for (size_t i = 0; i < atoms.size(); i++) atoms[i] = {packed[4 * i], packed[4 * i + 1], packed[4 * i + 2], packed[4 * i + 3]};
+    return atoms;
+}
+
+// Its options from a JS object (spacing, sigma, maxShift, openRadius, openUncapped, healBlur, refine;
+// threads); anything left out is the default.
+inline smooth_surface::options_t smoothSurfaceOptions(const emscripten::val &optionsObject) {
+    smooth_surface::options_t options;
+    auto option = [&](const char *name) { return optionsObject.isUndefined() || optionsObject.isNull() ? emscripten::val::undefined() : optionsObject[name]; };
+    if (!option("spacing").isUndefined()) options.spacing = option("spacing").as<double>();
+    if (!option("sigma").isUndefined()) options.sigma = option("sigma").as<double>();
+    if (!option("maxShift").isUndefined()) options.max_shift = option("maxShift").as<double>();  // Infinity passes as infinity
+    if (!option("openRadius").isUndefined()) options.open_radius = option("openRadius").as<double>();
+    if (!option("refine").isUndefined()) options.refine = option("refine").as<bool>();
+    if (!option("openUncapped").isUndefined()) options.open_uncapped = option("openUncapped").as<bool>();
+    if (!option("healBlur").isUndefined()) options.heal_blur = option("healBlur").as<double>();
+    if (!option("threads").isUndefined()) options.threads = option("threads").as<int>();
+    return options;
+}
+
+/*
+ * Moorhen's smooth surface (smooth-surface.hh) of atoms packed as a Float32Array (x, y, z, van der
+ * Waals radius per atom), with an Int32Array residue index per atom, and an options object (spacing,
+ * sigma, maxShift, openRadius, openUncapped, healBlur, refine; threads) - anything left out is the default. Returns the
+ * surface (positions, normals, indices, atom, other, weight, near, nearGap, as typed arrays: the
+ * AtomSurface of baby-gru/src/utils/smoothSurface.ts) plus the grid and timings for the log; null if
+ * there is nothing to contour.
+ */
+inline emscripten::val smoothSurfaceFromAtoms(const emscripten::val &packedAtoms, const emscripten::val &residueOfObject,
+                                              double probe, const emscripten::val &optionsObject) {
+    auto residue_of = emscripten::convertJSArrayToNumberVector<int32_t>(residueOfObject);
+    std::vector<smooth_surface::atom_t> atoms = smoothSurfaceAtoms(packedAtoms);
+    smooth_surface::options_t options = smoothSurfaceOptions(optionsObject);
+    smooth_surface::surface_t s = smooth_surface::surface_from_atoms(atoms, residue_of, probe, options);
+    if (s.indices.empty()) return emscripten::val::null();
+    // A typed array of the JS type `type` holding a copy of `data`. The length goes over as a double:
+    // a size_t is a BigInt in JS in the 64-bit build, which a typed array constructor refuses.
+    auto copy = [](const char *type, const auto &data) {
+        emscripten::val view{ emscripten::typed_memory_view(data.size(), data.data()) };
+        emscripten::val result = emscripten::val::global(type).new_(double(data.size()));
+        result.template call<void>("set", view);
+        return result;
+    };
+    auto result = emscripten::val::object();
+    result.set("positions", copy("Float32Array", s.positions));
+    result.set("normals", copy("Float32Array", s.normals));
+    result.set("indices", copy("Uint32Array", s.indices));
+    result.set("atom", copy("Int32Array", s.atom));
+    result.set("other", copy("Int32Array", s.other));
+    result.set("weight", copy("Float32Array", s.weight));
+    result.set("near", copy("Int32Array", s.near));
+    result.set("nearGap", copy("Float32Array", s.near_gap));
+    auto grid = emscripten::val::object();
+    grid.set("nx", s.nx); grid.set("ny", s.ny); grid.set("nz", s.nz); grid.set("spacing", s.spacing);
+    result.set("grid", grid);
+    auto timings = emscripten::val::object();
+    timings.set("sas", s.timings.sas); timings.set("seeds", s.timings.seeds); timings.set("transform", s.timings.transform);
+    timings.set("distance", s.timings.distance); timings.set("blur", s.timings.blur); timings.set("contour", s.timings.contour);
+    timings.set("atoms", s.timings.atoms);
+    result.set("timings", timings);
+    return result;
+}
+
+/*
+ * The smooth surface's field only, for the rest to be made on the GPU (baby-gru/src/WebGPUComponents/
+ * smoothSurface): the same atoms and options as smoothSurfaceFromAtoms; returns { input, nx, ny, nz,
+ * origin, spacing, timings } - `input` the field ready to contour (a Float32Array, x fastest:
+ * negative inside, the surface at 0, iso - field as surface_from_atoms contours it) - or null if
+ * there are no atoms.
+ */
+inline emscripten::val smoothSurfaceFieldFromAtoms(const emscripten::val &packedAtoms, double probe, const emscripten::val &optionsObject) {
+    std::vector<smooth_surface::atom_t> atoms = smoothSurfaceAtoms(packedAtoms);
+    smooth_surface::options_t o = smoothSurfaceOptions(optionsObject);
+    smooth_surface::grid_t grid = smooth_surface::ses_field(atoms, probe, o.spacing, o.sigma, o.max_shift, o.open_radius, o.threads,
+                                                            o.open_uncapped, o.heal_blur);
+    if (grid.field.empty()) return emscripten::val::null();
+    for (auto &v : grid.field) v = float(grid.iso - v);
+    emscripten::val view{ emscripten::typed_memory_view(grid.field.size(), grid.field.data()) };
+    emscripten::val input = emscripten::val::global("Float32Array").new_(double(grid.field.size()));
+    input.call<void>("set", view);
+    auto result = emscripten::val::object();
+    result.set("input", input);
+    result.set("nx", grid.nx); result.set("ny", grid.ny); result.set("nz", grid.nz);
+    auto origin = emscripten::val::array();
+    for (int k = 0; k < 3; k++) origin.call<void>("push", grid.origin[k]);
+    result.set("origin", origin);
+    result.set("spacing", grid.spacing);
+    auto timings = emscripten::val::object();
+    timings.set("sas", grid.timings.sas); timings.set("seeds", grid.timings.seeds); timings.set("transform", grid.timings.transform);
+    timings.set("distance", grid.timings.distance); timings.set("blur", grid.timings.blur);
+    result.set("timings", timings);
+    return result;
+}
+
+/*
+ * The smooth surface's field up to the opening, unblurred, for the blur and everything after to be made
+ * on the GPU (baby-gru/src/WebGPUComponents/smoothSurface, stage 2): the same atoms and options as
+ * smoothSurfaceFromAtoms; returns { field, changed, interior, clamp, nx, ny, nz, origin, spacing,
+ * timings } - `field` a Float32Array (x fastest, positive inside), `changed` a Uint8Array (255 where the
+ * opening changed the field) or null when neither openUncapped nor healBlur wants it, `interior` the
+ * points inside (the volume the level keeps) - or null if there are no atoms.
+ */
+inline emscripten::val smoothSurfaceUnblurredFieldFromAtoms(const emscripten::val &packedAtoms, double probe, const emscripten::val &optionsObject) {
+    std::vector<smooth_surface::atom_t> atoms = smoothSurfaceAtoms(packedAtoms);
+    smooth_surface::options_t o = smoothSurfaceOptions(optionsObject);
+    smooth_surface::grid_t grid = smooth_surface::ses_field_unblurred(atoms, probe, o.spacing, o.sigma, o.max_shift, o.open_radius, o.threads,
+                                                                      o.open_uncapped, o.heal_blur);
+    if (grid.field.empty()) return emscripten::val::null();
+    auto copy = [](const char *type, const auto &data) {
+        emscripten::val view{ emscripten::typed_memory_view(data.size(), data.data()) };
+        emscripten::val result = emscripten::val::global(type).new_(double(data.size()));
+        result.template call<void>("set", view);
+        return result;
+    };
+    auto result = emscripten::val::object();
+    result.set("field", copy("Float32Array", grid.field));
+    result.set("changed", grid.changed.empty() ? emscripten::val::null() : copy("Uint8Array", grid.changed));
+    result.set("interior", double(grid.interior));
+    result.set("clamp", grid.clamp);
+    result.set("nx", grid.nx); result.set("ny", grid.ny); result.set("nz", grid.nz);
+    auto origin = emscripten::val::array();
+    for (int k = 0; k < 3; k++) origin.call<void>("push", grid.origin[k]);
+    result.set("origin", origin);
+    result.set("spacing", grid.spacing);
+    auto timings = emscripten::val::object();
+    timings.set("sas", grid.timings.sas); timings.set("seeds", grid.timings.seeds); timings.set("transform", grid.timings.transform);
+    timings.set("distance", grid.timings.distance);
+    result.set("timings", timings);
+    return result;
 }
 
 inline emscripten::val testFloat32Array(const emscripten::val &floatArrayObject){

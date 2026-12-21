@@ -954,8 +954,11 @@ export class MoorhenMap {
         "isMasked",
         "wholeMapRmsd",
         "selectedColumns",
-        "hasReflectionData",
-        "associatedReflectionFileName",
+        // Not hasReflectionData and associatedReflectionFileName: the reflection data is a file in the worker that
+        // the map it was associated with deletes along with itself (delete), and Coot knows it for that map only.
+        // A copy naming it lost it when either map was deleted (sessions then failed to save), was taken for a map
+        // with data (updating maps, refinement) and was redone from the MTZ when the sampling rate changed. Until
+        // Moorhen keeps the reflection data itself (worker-state.md, phase 5), a map made from another has none.
     ] as const satisfies readonly (keyof MoorhenMap)[];
 
     copyMapParametersTo(newMap: MoorhenMap): void {
