@@ -262,13 +262,12 @@ export interface ConformationalAnalysis {
 export function getAtomKey(
     atom: Pick<
         ConformationalAtom,
-        "chainId" | "residueId" | "residueName" | "atomName" | "altLoc"
+        "chainId" | "residueId" | "atomName" | "altLoc"
     >
 ): string {
     return JSON.stringify([
         atom.chainId,
         atom.residueId,
-        atom.residueName,
         atom.atomName,
         atom.altLoc
     ]);
@@ -1033,10 +1032,7 @@ export function applyConformationalChange(
     const referencePositions: Vector3[] = [];
     const targetPositions: Vector3[] = [];
     for (const key of transformation.alignmentAtomKeys) {
-        const referenceKey = JSON.stringify([
-            key.chainId, key.residueId, key.residueName,
-            key.atomName, key.altLoc
-        ]);
+        const referenceKey = getAtomKey(key);
         const referenceAtom = transformation.referenceAtoms.find(atom =>
             getAtomKey(atom) === referenceKey
         );
@@ -1056,10 +1052,7 @@ export function applyConformationalChange(
     const alignment = calculateAlignment(targetPositions, referencePositions);
     const displacementByReferenceKey = new Map(
         transformation.displacements.map(item => [
-            JSON.stringify([
-                item.key.chainId, item.key.residueId, item.key.residueName,
-                item.key.atomName, item.key.altLoc
-            ]), item
+            getAtomKey(item.key), item
         ])
     );
 
