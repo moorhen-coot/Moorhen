@@ -72,6 +72,7 @@ export namespace libcootApi {
         get_nef_info(nef_input:string): string;
         get_nef_restraints(nef_input:string): string;
         get_chem_shift_info(nef_input:string): string;
+        calculate_omega_for_model(nef_input:string): string;
 
         cidToNeighboursCid: (arg0: gemmi.Structure, arg1: string, arg2: string, arg3: number, arg4: boolean) => string;
         /** The residues of the first selection near those of the second, in another structure */
@@ -103,6 +104,7 @@ export namespace libcootApi {
         get_nef_info(nef_input:string): string;
         get_nef_restraints(nef_input:string): string;
         get_chem_shift_info(nef_input:string): string;
+        calculate_omega_for_model(nef_input:string): string;
 
     };
     type headerInfoGemmi = {
@@ -496,6 +498,15 @@ export namespace libcootApi {
         string_user_data: string;
         model_number: number;
     }
+    interface PlainAtomOverlap {
+        ligand_atom_index: number;
+        atom_spec_1: AtomSpecT;
+        atom_spec_2: AtomSpecT;
+        overlap_volume: number;
+        r_1: number;
+        r_2: number;
+        is_h_bond: boolean;
+    }
     interface ResidueValidationInformationT {
         label: string;
         residue_spec: ResidueSpecT;
@@ -793,6 +804,7 @@ export namespace libcootApi {
         get_nef_info(nef_input:string): string;
         get_nef_restraints(nef_input:string): string;
         get_chem_shift_info(nef_input:string): string;
+        calculate_omega_for_model(nef_input:string): string;
 
         // Gemmi free functions
         read_structure_file(filePath: string, format: number): gemmi.Structure;
@@ -832,6 +844,7 @@ export namespace libcootApi {
         get_nef_info(nef_input:string): string;
         get_chem_shift_info(nef_input:string): string;
         get_nef_restraints(nef_input:string): string;
+        calculate_omega_for_model(nef_input:string): string;
 
     };
     interface DoublePairDoubleJS {
@@ -844,6 +857,7 @@ export namespace libcootApi {
         set_max_number_of_simple_mesh_vertices(maxVertex: number);
         get_max_number_of_simple_mesh_vertices(): numbers;
         get_overlap_dots(imol: number): void;
+        get_atom_overlaps(imol: number): PlainAtomOverlap[];
         set_colour_map_for_map_coloured_by_other_map(arg0: any): void;
         set_refinement_is_verbose(arg0: boolean): void;
         set_use_gemmi(arg0: boolean): void;
