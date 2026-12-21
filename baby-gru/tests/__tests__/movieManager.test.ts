@@ -166,3 +166,21 @@ describe("without a 3D view", () => {
         expect(cloud.store.getState().movie.status).toBe("That snapshot has no view to make a keyframe from");
     });
 });
+
+describe("the movie stage", () => {
+    test("shows only what its keyframe holds: a molecule loaded since the snapshot is hidden", async () => {
+        const { userScene } = cloud.instance;
+        const id = userScene.takeSnapshot("One molecule");
+        await cloud.instance.files.loadFiles({ url: jobUrl("5a3h.pdb"), filename: "second.pdb" }, "cloud");
+        const second = cloud.instance.getMoleculeList().find(molecule => molecule.uniqueId !== moleculeUid);
+        const drawnOf = (uniqueId: string) =>
+            cloud.store.getState().molecules.customRepresentations.filter(rep => rep.parentMolecule.uniqueId === uniqueId);
+        expect(drawnOf(second.uniqueId).length).toBeGreaterThan(0);
+
+        const look = userScene.snapshots.find(snapshot => snapshot.id === id).content;
+        expect(await userScene.showMovieStage(look, "Movie")).toBe(true);
+        expect(userScene.selected).toBe(MOVIE_SCENE_ID);
+        expect(drawnOf(moleculeUid).length).toBeGreaterThan(0);
+        expect(drawnOf(second.uniqueId)).toEqual([]);
+    });
+});

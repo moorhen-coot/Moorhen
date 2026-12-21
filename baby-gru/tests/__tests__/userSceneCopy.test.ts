@@ -143,6 +143,28 @@ describe("how scenes draw new molecules", () => {
         const styles = cloud.store.getState().molecules.customRepresentations.map(rep => rep.style);
         expect(styles).toEqual(["CBs"]);
     });
+
+    test("a snapshot hides the molecules loaded since it was taken; a scene that has not seen them draws them", async () => {
+        const { userScene } = cloud.instance;
+        await cloud.instance.files.loadFiles({ url: jobUrl("5a3h.pdb"), filename: "first.pdb" }, "cloud");
+        const [first] = cloud.instance.getMoleculeList();
+        const snapshotId = userScene.takeSnapshot("One molecule");
+        await userScene.select("Model Building");
+        await cloud.instance.files.loadFiles({ url: jobUrl("5a3h.pdb"), filename: "second.pdb" }, "cloud");
+        const second = cloud.instance.getMoleculeList().find(molecule => molecule !== first);
+        const drawnOf = (uniqueId: string) =>
+            cloud.store.getState().molecules.customRepresentations.filter(rep => rep.parentMolecule.uniqueId === uniqueId);
+
+        expect(await userScene.select(snapshotId)).toBe(true);
+        expect(drawnOf(first.uniqueId).length).toBeGreaterThan(0);
+        expect(drawnOf(second.uniqueId)).toEqual([]);
+        expect(cloud.store.getState().molecules.visibleMolecules).not.toContain(second.molNo);
+        // Nor is it in the snapshot afterwards
+        expect(userScene.snapshots.find(snapshot => snapshot.id === snapshotId).content.objects.molecules).not.toHaveProperty(second.uniqueId);
+
+        expect(await userScene.select("General")).toBe(true);
+        expect(drawnOf(second.uniqueId).length).toBeGreaterThan(0);
+    });
 });
 
 describe("global settings", () => {

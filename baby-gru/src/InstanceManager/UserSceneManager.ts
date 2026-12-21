@@ -77,6 +77,12 @@ import { hiddenBySceneSnackbar } from "./mapDisplayRecords";
 
 const isSnapshot = (sceneId: string) => sceneId.startsWith("snapshot-");
 
+/**
+ * Whether a scene shows only what it was made with: a snapshot, and the movie stage (keyframes are snapshots). A
+ * molecule or map loaded since is hidden there, not drawn in the scene's default style as a scene draws it.
+ */
+const showsOnlyWhatItSaw = (sceneId: string) => isSnapshot(sceneId) || sceneId === MOVIE_SCENE_ID;
+
 /** An object with fields (not null, not an array): what a scene and its sections are */
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
@@ -137,7 +143,9 @@ const colourRulesData = (molecule: MoorhenMolecule): ColourRuleData[] | null =>
  * Switching scene saves the current custom representations of every molecule, deletes them,
  * then restores the representations saved for the new scene. A scene visited for the first
  * time starts as a copy of the current one. Molecules a scene has not seen are drawn in its
- * default style, a scene setting (`defaultRepresentationStyle`: bonds in "Model Building").
+ * default style, a scene setting (`defaultRepresentationStyle`: bonds in "Model Building"), and maps
+ * in its default for new maps. A snapshot, and the movie stage, show only what they were made with:
+ * molecules and maps loaded since are hidden there.
  * Access it through `moorhenInstance.userScene`.
  *
  * The scenes and snapshots, with what each shows (`content`), the selected scene and whether a
@@ -1099,10 +1107,11 @@ export class MoorhenUserSceneManager {
             }
         }
         this.putInSceneOrder(wanted.map(({ params }) => params.uniqueId));
-        // Molecules loaded since the scene was saved get its default style (its settings are applied by now)
+        // Molecules loaded since the scene was saved get its default style (its settings are applied by now). A
+        // snapshot draws none: their representations, not in it, are gone already
         const style = this.instance.store.getState().sceneSettings.defaultRepresentationStyle;
         for (const molecule of this.instance.getMoleculeList()) {
-            if (!Object.hasOwn(content.objects.molecules, molecule.uniqueId)) {
+            if (!showsOnlyWhatItSaw(sceneId) && !Object.hasOwn(content.objects.molecules, molecule.uniqueId)) {
                 await drawDefaultRepresentation(this.instance, molecule.uniqueId, style);
             }
         }
@@ -1200,6 +1209,7 @@ export class MoorhenUserSceneManager {
      * does not show new maps of that kind (`defaultCrystalMapVisible` / `defaultEMMapVisible`: the representations
      * are there, hidden) or the map was loaded hidden and never shown. A map already drawn that way is left alone
      * (not redrawn).
+     * A snapshot, and the movie stage, hide them instead: as they are drawn, so the next scene shows them as before.
      * A scene that says nothing of maps (saved before they were in scenes) keeps the shown ones.
      */
     private showUnseenMaps(sceneId: string, content: SceneContent) {
@@ -1215,6 +1225,12 @@ export class MoorhenUserSceneManager {
             const shown = records.filter(record => record.mapUid === map.uniqueId);
             // Not reached the store yet: the display driver gives it the scene's default
             if (shown.length === 0) continue;
+            if (showsOnlyWhatItSaw(sceneId)) {
+                if (shown.every(record => !record.visible)) continue;
+                mapUids.push(map.uniqueId);
+                wanted.push(...shown.map(record => ({ ...record, visible: false })));
+                continue;
+            }
             const { hiddenWithMap: _hiddenWithMap, ...first } = shown[0];
             // To be shown where the scene shows maps of its kind (sceneDefaultMapRecords): a map another scene does
             // not show, or that was hidden there, is shown here. One loaded hidden and not shown since (a local

@@ -258,7 +258,7 @@ describe("a scene's default map representations", () => {
         expect(records(mapUid)).toEqual(inGeneral);
     });
 
-    test("a snapshot taken before a map was loaded shows it with the default the snapshot holds", async () => {
+    test("a snapshot taken before a map was loaded hides it, as it is drawn; the next scene shows it again", async () => {
         const { userScene } = cloud.instance;
         cloud.store.dispatch(setDefaultCrystalMapRepresentation("filled-mesh"));
         const before = userScene.takeSnapshot("Before the maps");
@@ -266,7 +266,10 @@ describe("a scene's default map representations", () => {
         const [mapUid] = await loadMaps();
         expect(styles(mapUid)).toEqual(["lines"]);
         await userScene.select(before);
-        expect(styles(mapUid)).toEqual(["lines", "solid"]);
+        expect(styles(mapUid)).toEqual(["lines"]);
+        expect(records(mapUid).map(record => record.visible)).toEqual([false]);
+        await userScene.select("Model Building");
+        expect(records(mapUid).some(record => record.visible)).toBe(true);
     });
 
     test("resetting a scene's representations gives every map the scene's default again", async () => {
