@@ -7,6 +7,7 @@ import fetch from 'node-fetch'
 import { MoorhenMolecule } from "../../src/utils/MoorhenMolecule"
 import { MoleculeRepresentation } from "../../src/utils/Representation/MoorhenMoleculeRepresentation"
 import { ribbonSettings } from "../../src/utils/ribbons/moorhenRibbons"
+import { bondsSettings } from "../../src/utils/bonds/moorhenBonds"
 import { RibbonWorkerCore } from "../../src/utils/ribbons/ribbonWorkerCore"
 import { ribbonWorkerSettings, ribbonWorkerStats, setRibbonWorkerFactory } from "../../src/utils/ribbons/ribbonWorkerClient"
 import { MockMoorhenCommandCentre } from "../__mocks__/mockMoorhenCommandCentre"
@@ -139,7 +140,8 @@ describe("dragging a slider", () => {
         }
         await Promise.all(draws)
         const sent = history.slice(before).map(c => c.command)
-        return { commands: sent.length, meshes: sent.filter(c => /mesh/.test(c)).length, builds: rep.builds }
+        // A mesh from Coot, or the topology Moorhen's own bonds are drawn from
+        return { commands: sent.length, meshes: sent.filter(c => /mesh|topology/.test(c)).length, builds: rep.builds }
     }
 
     test("Coot's ribbons: of a burst of redraws, only the last asks the worker for anything", async () => {
@@ -161,17 +163,23 @@ describe("dragging a slider", () => {
         }
     })
 
-    test("bonds: of a burst of redraws, only the last asks the worker for anything", async () => {
-        const molecule = await load('5a3h.pdb')
-        const rep = representationOf(molecule, "CBs")
-        rep.useDefaultBondOptions = false
-        await rep.redraw()
-        rep.builds = 0
-        const result = await burst(rep, k => { rep.bondOptions = { ...rep.bondOptions, width: 0.1 + 0.01 * k } })
-        console.log("5a3h bonds, 20 redraws at once:", JSON.stringify(result))
-        expect(result.meshes).toBe(1)
-        expect(result.builds).toBe(1)
-        expect(result.commands).toBeLessThanOrEqual(3)
+    test.each([["Coot's", false], ["Moorhen's own", true]])("%s bonds: of a burst of redraws, only the last asks the worker for anything", async (_, own) => {
+        const ownBonds = bondsSettings.enabled
+        bondsSettings.enabled = own
+        try {
+            const molecule = await load('5a3h.pdb')
+            const rep = representationOf(molecule, "CBs")
+            rep.useDefaultBondOptions = false
+            await rep.redraw()
+            rep.builds = 0
+            const result = await burst(rep, k => { rep.bondOptions = { ...rep.bondOptions, width: 0.1 + 0.01 * k } })
+            console.log(`5a3h ${own ? "own" : "Coot"} bonds, 20 redraws at once:`, JSON.stringify(result))
+            expect(result.meshes).toBe(1)
+            expect(result.builds).toBe(1)
+            expect(result.commands).toBeLessThanOrEqual(3)
+        } finally {
+            bondsSettings.enabled = ownBonds
+        }
     })
 
     test("a single redraw is not held up", async () => {

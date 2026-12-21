@@ -59,6 +59,9 @@ describe("reading the connections", () => {
             name: "covale1",
             end1: { chain: "A", resNo: "229", seqNum: 229, insCode: "", resName: "LYS", atomName: "NZ", altLoc: "" },
             end2: { chain: "A", resNo: "3001", seqNum: 3001, insCode: "", resName: "2FP", atomName: "C2", altLoc: "" },
+            // gemmi's connection type, and that both atoms are in the asymmetric unit
+            type: "covale",
+            asu: "same",
         });
     });
 

@@ -6,10 +6,11 @@
  *
  * `send` is a fake worker whose replies the test gives by hand (as in workerWrapper.test.ts).
  */
-import { describe, expect, test } from "@jest/globals";
+import { afterAll, beforeAll, describe, expect, test } from "@jest/globals";
 import { WorkerWrapper } from "../../src/InstanceManager/CommandCentre/WorkerWrapper";
 import type { WorkerResponse, cootCommandKwargs } from "../../src/InstanceManager/CommandCentre/MoorhenCommandCentre";
 import { MoleculeRepresentation } from "../../src/utils/Representation/MoorhenMoleculeRepresentation";
+import { bondsSettings } from "../../src/utils/bonds/moorhenBonds";
 
 type SentCommand = { kwargs: cootCommandKwargs; reply: (result: unknown) => void };
 
@@ -48,6 +49,12 @@ const setUp = (style: "CBs" | "adaptativeBonds", cid: string) => {
 };
 
 describe("a molecule representation drawn again before its last draw is done", () => {
+    // Coot's bonds: these script the worker's replies to its mesh commands (Moorhen's own bonds ask for a topology,
+    // and are run against the worker in sliderDrag.test.js)
+    const ownBonds = bondsSettings.enabled;
+    beforeAll(() => { bondsSettings.enabled = false; });
+    afterAll(() => { bondsSettings.enabled = ownBonds; });
+
     test("the worker computes the mesh once, for the latest draw, and both callers resume after it is built", async () => {
         const { representation, workerCommand, sent, built } = setUp("CBs", "//A/1");
         // Something else is running, so the meshes wait in the queue

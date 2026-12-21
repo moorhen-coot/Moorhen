@@ -1928,6 +1928,30 @@ export class WorkerWrapper extends WorkerQueue {
         return this.runCoot({ command: "get_bonds_mesh_for_selection_instanced", commandArgs: [imol, cid, ...bondArgs], returnType: meshType }, false, options);
     }
 
+    /**
+     * The bonds Coot works out for a bonds drawing, without the drawing: which atoms are bonded and how, the caps, the
+     * dashes of missing loops, which atoms are balls (see libcootApi.BondsTopologyJS). For Moorhen's own bonds
+     * (utils/bonds). The arrays come back transferred, not copied.
+     *
+     * @param cid - "/*\/*\/*\/*" for the whole molecule, else a selection ("||" between several)
+     * @param mode - "COLOUR-BY-CHAIN-AND-DICTIONARY" (bonds, ligands) or "CA+LIGANDS"
+     */
+    async get_bonds_topology(
+        imol: number,
+        cid: string,
+        mode: string,
+        drawHydrogens: boolean,
+        drawMissingLoops: boolean,
+        options?: WorkerCommandOptions
+    ): Promise<libcootApi.BondsTopologyJS> {
+        // Untyped until libcoot.generated.d.ts is made from a wasm build with it (scripts/update-libcoot-types.sh).
+        return this.command<libcootApi.BondsTopologyJS>(
+            { command: "get_bonds_topology", commandArgs: [imol, cid, mode, drawHydrogens, drawMissingLoops], returnType: "bonds_topology" },
+            false,
+            options
+        );
+    }
+
     /** Stop drawing the bonds of a selection (until {@link clear_non_drawn_bonds}). */
     async add_to_non_drawn_bonds(imol: number, cid: string, options?: WorkerCommandOptions): Promise<void> {
         return this.runCoot({ command: "add_to_non_drawn_bonds", commandArgs: [imol, cid], returnType: "status" }, false, options);

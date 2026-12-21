@@ -16,6 +16,14 @@ var triangle_instanced_gbuffer_vertex_shader_source = `#version 300 es\n
 
     out mediump mat4 mvInvMatrix;
 
+
+    // A normal through the instance's frame and size: by their inverse transpose, right for a frame that stretches
+    // unevenly (a thermal ellipsoid's, utils/bonds/ellipsoids.ts) and the frame's turn alone for any other
+    vec3 instanceNormal(vec3 n, vec3 size) {
+      vec3 s = vec3(abs(size.x) > 1e-9 ? size.x : 1.0, abs(size.y) > 1e-9 ? size.y : 1.0, abs(size.z) > 1e-9 ? size.z : 1.0);
+      return normalize(transpose(inverse(mat3(instanceOrientation))) * (n / s));
+    }
+
     void main(void) {
 
       vec4 theVert = vec4(instancePosition,1.0)+instanceOrientation*vec4(instanceSize*aVertexPosition,1.0);
@@ -33,7 +41,7 @@ var triangle_instanced_gbuffer_vertex_shader_source = `#version 300 es\n
       rotMat[2][2] = uMVMatrix[2][2];
 
       gl_Position = uPMatrix * uMVMatrix * theVert;
-      vNormal = -rotMat * (instanceOrientation*vec4(aVertexNormal,1.0)).xyz;
+      vNormal = -rotMat * instanceNormal(aVertexNormal, instanceSize);
       eyePos = uMVMatrix * theVert;
       mvInvMatrix = uMVINVMatrix;
       v = gl_Position;

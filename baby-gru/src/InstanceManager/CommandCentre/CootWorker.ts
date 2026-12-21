@@ -2747,9 +2747,15 @@ const dispatchMessage = function (e: MessageEvent) {
             ? (result as { result?: { result?: { field?: SmoothNativeField | null } } }).result?.result?.field : null
         const unblurred = e.data.command === "shim_smooth_surface_unblurred_field_from_atoms"
             ? (result as { result?: { result?: { field?: SmoothNativeUnblurred | null } } }).result?.result?.field : null
+        // So are a bonds topology's (get_bonds_topology).
+        const topology = e.data.command === "get_bonds_topology"
+            ? (result as { result?: { result?: Record<string, unknown> } }).result?.result : null
+        const topologyBuffers = topology
+            ? [...new Set(Object.values(topology).filter(v => ArrayBuffer.isView(v)).map(v => (v as ArrayBufferView).buffer as ArrayBuffer))]
+            : []
         const smoothed = surface ? [...new Set(Object.values(surface).map(v => v.buffer as ArrayBuffer))]
             : field ? [field.input.buffer as ArrayBuffer]
             : unblurred ? [unblurred.field.buffer as ArrayBuffer, ...(unblurred.changed ? [unblurred.changed.buffer as ArrayBuffer] : [])] : []
-        postMessage(result, grid instanceof Float32Array ? [grid.buffer] : smoothed)
+        postMessage(result, grid instanceof Float32Array ? [grid.buffer] : topology ? topologyBuffers : smoothed)
     }
 }

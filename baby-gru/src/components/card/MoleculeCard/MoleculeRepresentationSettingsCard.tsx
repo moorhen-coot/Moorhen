@@ -73,6 +73,11 @@ export const BondSettingsPanel = (props: MoleculeSettingPanelProps) => {
         molecule ? molecule.defaultBondOptions.showOrtep : representation.bondOptions.showOrtep
     );
     const [showHs, setShowHs] = useState<boolean>(molecule ? molecule.defaultBondOptions.showHs : representation.bondOptions.showHs);
+    // Each on where unset (an older session): as Coot draws them
+    const options = molecule ? molecule.defaultBondOptions : representation.bondOptions;
+    const [showBasePairHBonds, setShowBasePairHBonds] = useState<boolean>(options.showBasePairHBonds !== false);
+    const [dashedCovalentLinks, setDashedCovalentLinks] = useState<boolean>(options.dashedCovalentLinks !== false);
+    const [showCisPeptides, setShowCisPeptides] = useState<boolean>(options.showCisPeptides !== false);
     // Smoothness is the enum value (1 = Coarse, 2 = Nice, 3 = Smooth) - no slider-space conversion needed.
     const [bondSmoothness, setBondSmoothness] = useState<number>(
         molecule ? molecule.defaultBondOptions.smoothness : representation.bondOptions.smoothness
@@ -90,6 +95,9 @@ export const BondSettingsPanel = (props: MoleculeSettingPanelProps) => {
             showAniso !== (molecule ? molecule.defaultBondOptions.showAniso : representation.bondOptions.showAniso) ||
             showOrtep !== (molecule ? molecule.defaultBondOptions.showOrtep : representation.bondOptions.showOrtep) ||
             showHs !== (molecule ? molecule.defaultBondOptions.showHs : representation.bondOptions.showHs) ||
+            showBasePairHBonds !== (options.showBasePairHBonds !== false) ||
+            dashedCovalentLinks !== (options.dashedCovalentLinks !== false) ||
+            showCisPeptides !== (options.showCisPeptides !== false) ||
             bondSmoothness !== (molecule ? molecule.defaultBondOptions.smoothness : representation.bondOptions.smoothness)
         ) {
             let representations: MoleculeRepresentation[];
@@ -100,6 +108,9 @@ export const BondSettingsPanel = (props: MoleculeSettingPanelProps) => {
                 showOrtep: showOrtep,
                 showHs: true,
                 smoothness: bondSmoothness,
+                showBasePairHBonds,
+                dashedCovalentLinks,
+                showCisPeptides,
             };
             if (props.molecule) {
                 representations = props.molecule.representations.filter(
@@ -121,7 +132,7 @@ export const BondSettingsPanel = (props: MoleculeSettingPanelProps) => {
                 }
             });
         }
-    }, [bondSmoothness, bondWidth, atomRadiusBondRatio, showAniso, showOrtep, showHs]);
+    }, [bondSmoothness, bondWidth, atomRadiusBondRatio, showAniso, showOrtep, showHs, showBasePairHBonds, dashedCovalentLinks, showCisPeptides]);
 
     return (
         <MoorhenStack card>
@@ -150,6 +161,10 @@ export const BondSettingsPanel = (props: MoleculeSettingPanelProps) => {
             <MoorhenToggle type="switch" checked={showAniso} onChange={() => setShowAniso(prev => !prev)} label="Show Thermal ellipsoids" />
             <MoorhenToggle type="switch" checked={showOrtep} onChange={() => setShowOrtep(prev => !prev)} label="Ortep style" />
             {/* <MoorhenToggle type="switch" checked={showHs} onChange={() => setShowHs(prev => !prev)} label="Show Hs" /> */}
+            {/* The file's links and Coot's markup, as Coot draws them by default (utils/bonds/linkBonds.ts, cisPeptides.ts) */}
+            <MoorhenToggle type="switch" checked={showBasePairHBonds} onChange={() => setShowBasePairHBonds(prev => !prev)} label="Show base-pair H-bonds" />
+            <MoorhenToggle type="switch" checked={dashedCovalentLinks} onChange={() => setDashedCovalentLinks(prev => !prev)} label="Draw covalent links dashed" />
+            <MoorhenToggle type="switch" checked={showCisPeptides} onChange={() => setShowCisPeptides(prev => !prev)} label="Show cis-peptide markup" />
             <BondQualityRadios
                 value={bondSmoothness}
                 onChange={setBondSmoothness}
