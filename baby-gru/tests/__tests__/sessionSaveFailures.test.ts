@@ -55,13 +55,13 @@ const restoreAsFile = async (session: backupSession) => {
     return second;
 };
 
-test("a map whose reflection data the worker lost is saved without it", async () => {
-    // The user's error, by another way than theirs (a copy deleting its original's file, mapCopies.test.ts): the
-    // worker's file of the reflection data is gone
+test("a map whose reflection data is lost is saved without it", async () => {
+    // The reflection data is kept on the main thread (instance.reflections), not in the worker's files: the record
+    // is gone
     first = await createCloudInstance();
     await loadModel(first, "5a3h.pdb");
-    const { map } = await loadMaps(first);
-    await first.instance.workerCommand.delete_file_name(map.associatedReflectionFileName);
+    await loadMaps(first);
+    first.instance.reflections.clear();
 
     const session = await timeCapsuleOf(first).fetchSession(true);
 
@@ -77,8 +77,7 @@ test("a map whose reflection data the worker lost is saved without it", async ()
             "no live map updates or R-factors once loaded.",
     ]);
     expect(report.details).toHaveLength(1);
-    // The file is not there (in the app with the worker's words around it)
-    expect(report.details[0]).toMatch(/^map: .*no such file or directory/i);
+    expect(report.details[0]).toMatch(/^map: .*its reflection data is not kept/);
     expect(timeCapsuleOf(first).busy).toBe(false);
 
     const restored = await restoreAsFile(session);
