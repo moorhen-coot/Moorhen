@@ -84,10 +84,14 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 const isNumberArray = (value: unknown, length: number): value is number[] =>
     Array.isArray(value) && value.length === length && value.every(item => typeof item === "number");
 
-/** No saved representations (every molecule gets the scene's default style when shown) */
+/**
+ * No saved representations: every molecule gets the scene's default style when it is shown, and every map its
+ * default representation (a maps section with no map in it; without the section the scene would say nothing of maps
+ * and keep the shown ones, as one saved before maps were in scenes)
+ */
 export const emptyContent = (sceneSettings: SceneSettingsSnapshot): SceneContent => ({
-    objects: { molecules: {} },
-    sections: { representations: [], sceneSettings },
+    objects: { molecules: {}, maps: {} },
+    sections: { representations: [], maps: [], sceneSettings },
 });
 
 export const toFileEntry = ({ id, name, content }: UserScene): UserSceneFileEntry => ({ id, name, ...content });

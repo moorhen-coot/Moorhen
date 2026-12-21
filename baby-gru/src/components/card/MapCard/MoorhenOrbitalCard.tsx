@@ -33,6 +33,7 @@ import { DeleteDisplayObject } from "../../menu-item";
 import { ItemName } from "../utils/ItemName";
 import { MapColourSelector } from "./MapColourSelector";
 import { MapSettingsAccordion } from "./MapSettingsAccordion";
+import { useMapCardStartsOpen } from "./mapCardStartsOpen";
 import { MoorhenMapInfoCard } from "./MoorhenMapInfoCard";
 
 type MoorhenOrbitalCardPropsInterface = {
@@ -105,11 +106,14 @@ export const MoorhenOrbitalCard = (props: MoorhenOrbitalCardPropsInterface) => {
         </MoorhenPopoverButton>,
     ];
 
+    // Collapsed for a map loaded hidden and not shown since (mapCardStartsOpen.ts)
+    const startsOpen = useMapCardStartsOpen(props.map);
+
     return (
         <MoorhenAccordion
             title={cardTitle}
             type="card"
-            defaultOpen={true}
+            defaultOpen={startsOpen}
             extraControls={extraControls}
             onChange={isOpen => props.onCollapseToggle?.(props.map.molNo, isOpen)}
             open={props.isOpen}

@@ -224,7 +224,6 @@ describe("mapRepresentations slice", () => {
 });
 
 describe("createDefaultMapRepresentationData", () => {
-    const preferences = { defaultMapLitLines: false, defaultMapSurface: false };
     const fakeMap = (fields: Partial<MoorhenMap>) =>
         ({
             uniqueId: "map-uid",
@@ -241,8 +240,8 @@ describe("createDefaultMapRepresentationData", () => {
             ...fields,
         }) as MoorhenMap;
 
-    test("crystallographic map: 1 rmsd, difference map 3 rmsd, local radius, preferred style, follows the view", () => {
-        const map = createDefaultMapRepresentationData(fakeMap({}), { ...preferences, defaultMapLitLines: true });
+    test("crystallographic map: 1 rmsd, difference map 3 rmsd, local radius, the style asked for, follows the view", () => {
+        const map = createDefaultMapRepresentationData(fakeMap({}), "lit-lines");
         expect(map.mapUid).toBe("map-uid");
         expect(map.contourLevel).toBe(0.25);
         expect(map.radius.local).toBe(12);
@@ -250,17 +249,17 @@ describe("createDefaultMapRepresentationData", () => {
         expect(map.originLock).toBeNull();
         expect(map.alpha).toEqual({ lines: 1, "lit-lines": 1, solid: 1, slice: 1 });
 
-        expect(createDefaultMapRepresentationData(fakeMap({ isDifference: true }), preferences).contourLevel).toBe(0.75);
+        expect(createDefaultMapRepresentationData(fakeMap({ isDifference: true }), "lines").contourLevel).toBe(0.75);
     });
 
-    test("EM map: suggested level, solid, whole map around its centre (world coordinates)", () => {
+    test("EM map: suggested level, whole map around its centre (world coordinates)", () => {
         const map = createDefaultMapRepresentationData(
             fakeMap({
                 isEM: true,
                 headerInfo: { spacegroup: "P 1", cell: { a: 200 } as MoorhenMap["headerInfo"]["cell"], resolution: 3 },
                 mapCentre: [-100, -50, -25],
             }),
-            preferences
+            "solid"
         );
         expect(map.contourLevel).toBe(0.4);
         expect(map.style).toBe("solid");
@@ -270,7 +269,7 @@ describe("createDefaultMapRepresentationData", () => {
         // Without a suggested radius, the whole cell
         const noSuggestion = createDefaultMapRepresentationData(
             fakeMap({ isEM: true, suggestedRadius: null, headerInfo: { spacegroup: "P 1", cell: { a: 200 } as MoorhenMap["headerInfo"]["cell"], resolution: 3 } }),
-            preferences
+            "solid"
         );
         expect(noSuggestion.radius.full).toBe(Math.ceil((200 * 1.732) / 2));
         // mapCentre is a scene origin (negated world coordinates)
@@ -278,7 +277,7 @@ describe("createDefaultMapRepresentationData", () => {
     });
 
     test("Gaussian cube: the file's suggested level and radius as given, even when signed", () => {
-        const map = createDefaultMapRepresentationData(fakeMap({ isCube: true, isDifference: true, suggestedContourLevel: 0.05, suggestedRadius: 8 }), preferences);
+        const map = createDefaultMapRepresentationData(fakeMap({ isCube: true, isDifference: true, suggestedContourLevel: 0.05, suggestedRadius: 8 }), "lines");
         expect(map.contourLevel).toBe(0.05);
         expect(map.radius.local).toBe(8);
     });

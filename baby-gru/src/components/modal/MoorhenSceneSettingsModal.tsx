@@ -40,10 +40,17 @@ import {
 } from "../../store/sceneSettingsSlice";
 import {
     DEFAULT_REPRESENTATION_STYLES,
+    type DefaultMapRepresentation,
     type DefaultRepresentationStyle,
     applySceneSettingsSnapshot,
+    setDefaultCrystalMapRepresentation,
+    setDefaultCrystalMapVisible,
+    setDefaultEMMapDrawMode,
+    setDefaultEMMapVisible,
+    setDefaultEMMapRepresentation,
     setDefaultRepresentationStyle,
 } from "../../store/sceneSettingsSlice";
+import { DEFAULT_MAP_REPRESENTATION_OPTIONS } from "../../utils/Representation/defaultMapRepresentation";
 import { isBuiltInScene } from "../../store/userScenesSlice";
 import { moorhen } from "../../types/moorhen";
 import { ColourRule } from "../../utils/MoorhenColourRule";
@@ -54,6 +61,7 @@ import { MAX_SHADOW_SOFTNESS } from "../../WebGLgComponents/shadowFrustum";
 import { MoorhenColorSwatch } from "../inputs/MoorhenColourPicker/MoorhenColorSwatch";
 import { MoorhenStack } from "../interface-base";
 import { MoorhenDraggableModalBase } from "../interface-base/ModalBase/DraggableModalBase";
+import { MoorhenPopoverButton } from "../interface-base/Popovers/PopoverButton";
 import { MoorhenTooltip } from "../interface-base/Popovers/Tooltip";
 import { CopySceneButton } from "../menu-system/SceneSelector/CopySceneButton";
 import { ResetSceneButton } from "../menu-system/SceneSelector/ResetSceneButton";
@@ -564,6 +572,113 @@ const DefaultRepresentationSelect = () => {
     );
 };
 
+/**
+ * How the scene shown draws maps it has not seen (loaded while it is shown, or since it was last shown): one choice
+ * for crystallographic maps, one for EM maps, whether EM maps are drawn around the view (as the map card's
+ * "Draw Local Map") or whole, and whether the scene shows each kind at all (hidden, they still get the
+ * representations chosen). Maps already drawn are not changed.
+ */
+const DefaultMapRepresentationSelects = () => {
+    const dispatch = useDispatch();
+    const crystal = useSelector((state: RootState) => state.sceneSettings.defaultCrystalMapRepresentation);
+    const em = useSelector((state: RootState) => state.sceneSettings.defaultEMMapRepresentation);
+    const emDrawMode = useSelector((state: RootState) => state.sceneSettings.defaultEMMapDrawMode);
+    const crystalVisible = useSelector((state: RootState) => state.sceneSettings.defaultCrystalMapVisible);
+    const emVisible = useSelector((state: RootState) => state.sceneSettings.defaultEMMapVisible);
+    const options = DEFAULT_MAP_REPRESENTATION_OPTIONS.map(option => (
+        <option key={option.value} value={option.value} title={option.description}>
+            {option.label}
+        </option>
+    ));
+    return (
+        <>
+            <MoorhenSelect
+                label="New crystal maps shown as"
+                style={{ flexWrap: "wrap", rowGap: "0.2rem" }}
+                value={crystal}
+                onChange={event => dispatch(setDefaultCrystalMapRepresentation(event.target.value as DefaultMapRepresentation))}
+            >
+                {options}
+            </MoorhenSelect>
+            <MoorhenToggle
+                type="switch"
+                label="Hide new crystal maps (toggle visibility in the maps panel)"
+                checked={!crystalVisible}
+                onChange={() => dispatch(setDefaultCrystalMapVisible(!crystalVisible))}
+            />
+            <MoorhenSelect
+                label="New EM maps shown as"
+                style={{ flexWrap: "wrap", rowGap: "0.2rem" }}
+                value={em}
+                onChange={event => dispatch(setDefaultEMMapRepresentation(event.target.value as DefaultMapRepresentation))}
+            >
+                {options}
+            </MoorhenSelect>
+            <MoorhenToggle
+                type="switch"
+                label="Draw new EM maps locally (around the view)"
+                checked={emDrawMode === "local"}
+                onChange={() => dispatch(setDefaultEMMapDrawMode(emDrawMode === "local" ? "full" : "local"))}
+            />
+            <MoorhenToggle
+                type="switch"
+                label="Hide new EM maps (toggle visibility in the maps panel)"
+                checked={!emVisible}
+                onChange={() => dispatch(setDefaultEMMapVisible(!emVisible))}
+            />
+        </>
+    );
+};
+
+/**
+ * How the scene shown draws what it has not seen, in a line of text, with a button that opens the controls: they
+ * are set once for a scene and seldom after, so they do not take the room the scene's other settings need.
+ */
+export const NewObjectDefaults = () => {
+    const style = useSelector((state: RootState) => state.sceneSettings.defaultRepresentationStyle);
+    const crystal = useSelector((state: RootState) => state.sceneSettings.defaultCrystalMapRepresentation);
+    const em = useSelector((state: RootState) => state.sceneSettings.defaultEMMapRepresentation);
+    const emDrawMode = useSelector((state: RootState) => state.sceneSettings.defaultEMMapDrawMode);
+    const crystalVisible = useSelector((state: RootState) => state.sceneSettings.defaultCrystalMapVisible);
+    const emVisible = useSelector((state: RootState) => state.sceneSettings.defaultEMMapVisible);
+    const mapLabel = (value: DefaultMapRepresentation) => DEFAULT_MAP_REPRESENTATION_OPTIONS.find(option => option.value === value)?.label;
+    const parts: [string, string][] = [
+        ["New molecules", DEFAULT_STYLE_LABELS[style]],
+        ["crystal maps", `${mapLabel(crystal)}${crystalVisible ? "" : " (hidden)"}`],
+        ["EM maps", `${mapLabel(em)}, ${emDrawMode === "local" ? "local" : "whole map"}${emVisible ? "" : " (hidden)"}`],
+    ];
+    return (
+        <MoorhenStack direction="line" align="center" gap="0.5rem" style={{ minWidth: 0 }}>
+            <div aria-label="How new molecules and maps are shown" style={{ flex: "1 1 0", minWidth: 0, fontSize: "0.85rem" }}>
+                {parts.map(([name, value], index) => (
+                    <span key={name}>
+                        {index > 0 && " · "}
+                        <span style={{ opacity: 0.7 }}>{name}: </span>
+                        {value}
+                    </span>
+                ))}
+            </div>
+            <MoorhenPopoverButton
+                type="default"
+                size="small"
+                icon="MatSymEdit"
+                label="Change"
+                tooltip="Change how this scene shows new molecules and maps"
+                ariaLabel="Change how new molecules and maps are shown"
+                popoverPlacement="left"
+            >
+                <MoorhenStack direction="vertical" gap="0.5rem" style={{ minWidth: "19rem" }}>
+                    <span style={{ fontSize: "0.8rem", opacity: 0.7 }}>
+                        For molecules and maps this scene has not shown yet. What is already drawn stays as it is.
+                    </span>
+                    <DefaultRepresentationSelect />
+                    <DefaultMapRepresentationSelects />
+                </MoorhenStack>
+            </MoorhenPopoverButton>
+        </MoorhenStack>
+    );
+};
+
 /** Ready-made looks (lighting and effects) for the scene shown: the one its settings match shows as selected */
 const SceneLooks = () => {
     const dispatch = useDispatch();
@@ -633,7 +748,7 @@ const CurrentScenePanel = () => {
                 {!isSnapshot && <CopySceneButton sceneId={selectedScene} />}
                 {!isSnapshot && isBuiltIn && <ResetSceneButton sceneId={selectedScene} />}
             </MoorhenStack>
-            <DefaultRepresentationSelect />
+            <NewObjectDefaults />
             {isSnapshot && (
                 <div style={{ fontSize: "0.85rem", opacity: 0.8 }}>
                     Snapshots cannot be changed: changes made here are not kept, unless you create a new scene or snapshot.

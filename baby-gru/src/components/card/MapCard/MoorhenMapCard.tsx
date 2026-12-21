@@ -21,6 +21,7 @@ import { ItemName } from "../utils/ItemName";
 import { MapColourSelector } from "./MapColourSelector";
 import { MapHistogramAccordion } from "./MapHistogramAccordion";
 import { MapSettingsAccordion } from "./MapSettingsAccordion";
+import { useMapCardStartsOpen } from "./mapCardStartsOpen";
 import { MoorhenMapInfoCard } from "./MoorhenMapInfoCard";
 
 type MoorhenMapCardPropsInterface = {
@@ -126,11 +127,14 @@ export const MoorhenMapCard = (props: MoorhenMapCardPropsInterface) => {
         </MoorhenPopoverButton>,
     ];
 
+    // Collapsed for a map loaded hidden and not shown since (mapCardStartsOpen.ts)
+    const startsOpen = useMapCardStartsOpen(props.map);
+
     return (
         <MoorhenAccordion
             title={cardTitle}
             type="card"
-            defaultOpen={true}
+            defaultOpen={startsOpen}
             extraControls={extraControls}
             onChange={isOpen => (props.onCollapseToggle ? props.onCollapseToggle(props.map.molNo, isOpen) : () => {})}
             open={props.isOpen}
